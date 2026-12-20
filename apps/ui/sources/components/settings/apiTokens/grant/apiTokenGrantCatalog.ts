@@ -1,6 +1,4 @@
-import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
-import { listActionSpecsForSurface, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { listActionSpecsForSurface } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
 import type {
@@ -8,33 +6,47 @@ import type {
     DaemonProviderModelProjectionRowV1,
 } from '@happier-dev/protocol/rpc';
 
-import { buildActionPickerCatalog, type ActionPickerCatalog } from '@/components/settings/actions/picker/actionPickerCatalog';
+import type { ActionSettingsContributedAction } from '@/components/settings/actions/buildActionSettingsEntries';
+import type { ApprovalProfileSelectedActions } from '@/components/settings/actions/approvalProfileWrites';
+import { resolveSelectedActionIds } from '@/components/settings/actions/picker/actionPickerSelection';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { buildActionPickerCatalog, buildActionPickerPluginCategories, type ActionPickerCatalog } from '@/components/settings/actions/picker/actionPickerCatalog';
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
 
-import { apiTokenGrantModelKey } from './apiTokenGrantDraft';
+import type { ApiTokenGrantAudience } from './ApiTokenGrantEditor';
+import { apiTokenGrantModelKey, readApiTokenGrantSelection } from './apiTokenGrantDraft';
 
-/** Decisions are the Approve switch, and discovery always passes: neither is chosen as an Action. */
-const NOT_CHOSEN_AS_ACTIONS: ReadonlySet<string> = new Set<string>([
-    ...DECISION_ACTION_IDS,
-    ...ACTION_ID_FAMILIES_V1.discovery,
-]);
+const grantCatalog = {
+    api: memoizeForLanguage(() => buildApiTokenGrantActionCatalog([], new Map(), 'api')),
+    mcp: memoizeForLanguage(() => buildApiTokenGrantActionCatalog([], new Map(), 'mcp')),
+};
 
-const CONVERSATIONAL_INPUT_ACTION_IDS: ReadonlySet<string> = new Set<string>(TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS);
+/** The shared picker reads the declared Actions for the credential's audience. */
+export function readApiTokenGrantActionCatalog(audience: ApiTokenGrantAudience = 'api'): ActionPickerCatalog {
+    return grantCatalog[audience]();
+}
 
-function isGrantableSpec(spec: ActionSpec): boolean {
-    if (NOT_CHOSEN_AS_ACTIONS.has(spec.id)) return false;
-    return spec.requiredAuthority === 'account_automation'
-        || CONVERSATIONAL_INPUT_ACTION_IDS.has(spec.id);
+export function buildApiTokenGrantActionCatalog(
+    contributed: readonly ActionSettingsContributedAction[],
+    pluginTitles: ReadonlyMap<string, string>,
+    audience: ApiTokenGrantAudience,
+): ActionPickerCatalog {
+    return buildActionPickerCatalog(listActionSpecsForSurface(audience),
+        buildActionPickerPluginCategories(contributed.filter((action) => action.surfaces.includes(audience)), pluginTitles));
 }
 
 /**
- * The Actions a token can be granted, for the shared picker: what the External API & SDK surface exposes (the spec's
- * own `surfaces.api`) that automation may run. Readers share one catalog for the active language.
+ * A key's own selection as a profile can hold it: exact Actions, a whole group as the ones it has today, and every row the
+ * key stores for them, so the profile is never wider than the key.
  */
-export const readApiTokenGrantActionCatalog = memoizeForLanguage(
-    (): ActionPickerCatalog => buildActionPickerCatalog(listActionSpecsForSurface('api').filter(isGrantableSpec)),
-);
+export function readApiTokenGrantSelectedActions(grant: ApiTokenGrantV1, catalog: ActionPickerCatalog): ApprovalProfileSelectedActions {
+    const selection = readApiTokenGrantSelection(grant);
+    const selected = resolveSelectedActionIds(selection, catalog);
+    const ids = [...selected];
+    const rows = Object.fromEntries(Object.entries(grant.actionPolicy ?? {}).filter(([id]) => selected.has(id)));
+    return { ids, askFirst: ids.filter((id) => selection.modes?.[id] === 'ask_first'), wholeGroups: selection.families.length > 0, rows };
+}
 
 export type ApiTokenGrantModelOption = Readonly<{
     key: string;

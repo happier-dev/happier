@@ -207,10 +207,13 @@ function PinnedBand(props: Readonly<{ pinned: boolean; onLayout: (event: LayoutC
             onLayout={props.onLayout}
             style={[styles.band, STICKY, {
                 backgroundColor: ground,
-                borderBottomColor: showsEdge ? theme.colors.border.default : 'transparent',
             }]}
         >
-            <ItemGroup surface="none" header="none">{props.children}</ItemGroup>
+            <ItemGroup surface="none" header="none">
+                <View style={[styles.bandContent, { borderBottomColor: showsEdge ? theme.colors.divider : 'transparent' }]}>
+                    {props.children}
+                </View>
+            </ItemGroup>
         </View>
     );
 }
@@ -222,8 +225,11 @@ const styles = StyleSheet.create((theme) => ({
     // At rest the band starts one section gap below the header, part of it its own padding, so pinned it keeps a margin.
     band: {
         marginTop: PAGE_LIST_METRICS.sectionGapPx - theme.space.s12,
-        paddingVertical: theme.space.s12,
+        paddingTop: theme.space.s12,
         marginBottom: -theme.space.s12,
+    },
+    bandContent: {
+        paddingBottom: theme.space.s12,
         borderBottomWidth: StyleSheet.hairlineWidth,
     },
     footnote: {

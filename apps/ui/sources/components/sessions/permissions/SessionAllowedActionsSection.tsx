@@ -371,6 +371,8 @@ function SessionAllowedAddAction(
         id: entry.actionId,
         title: entry.title,
         ...(entry.description ? { subtitle: entry.description } : {}),
+        // Found by its id too, as in every Action list.
+        searchText: entry.actionId,
         category,
         testID: `session-allowed-actions:add:${entry.actionId}`,
       }));

@@ -27,20 +27,20 @@ export type McpOAuthConsentCopy = Readonly<{
     readOnly: Readonly<{ title: string; description: string }>;
     full: Readonly<{ title: string; description: string }>;
     limited: Readonly<{ title: string; description: string }>;
-    profiles: Readonly<{
-        label: string; loading: string; empty: string; unavailable: string; makeCopy: string;
-        selected: string; inherit: string; notOwnerExclusive: string; profileUnavailable: string;
-    }>;
+    /** Why the Home won't let a saved profile decide for this connection. */
+    profiles: Readonly<{ notOwnerExclusive: string; profileUnavailable: string }>;
     approveOn: string;
     /** The one line beside Connect that restates the answer while the choices are scrolled away (lab r5 `a-phone-summary`). */
     summaryApprove: string;
-    summaryChooseProfile: string;
+    summaryChoose: string;
+    /** Limited's Action step (lab r4 `a-chooser`). */
+    stepTitle: string;
+    stepLead: string;
     /** r5b: the encrypted-content choice restated beside Connect on encrypted Accounts. */
     summaryEncryptedAllowed: string;
     summaryEncryptedRefused: string;
     encryptedAccount: string;
     /** Beside it when the answer reaches commands or files on the computer (owner decision 14 December). */
-    encryptedComputer: string;
     connect: string;
     deny: string;
     checking: string;
@@ -52,6 +52,7 @@ export type McpOAuthConsentCopy = Readonly<{
         framedTitle: string; framedBody: string;
         refusedTitle: string; refusedBody: string;
         brokenTitle: string; brokenBody: string;
+        clientMetadataTimeoutTitle: string; clientMetadataTimeoutBody: string;
     }>;
     goHome: string;
     tryAgain: string;
@@ -59,7 +60,7 @@ export type McpOAuthConsentCopy = Readonly<{
 
 export function createMcpOAuthConsentTranslations(copy: McpOAuthConsentCopy) {
     const format = (value: string, parameters: Readonly<Record<string, string>>) =>
-        value.replace(/\{(app|home|host|time|count|name)\}/g, (match, name: string) => parameters[name] ?? match);
+        value.replace(/\{(app|home|host|time|count)\}/g, (match, name: string) => parameters[name] ?? match);
     const app = (value: string) => (parameters: Readonly<{ app: string }>) => format(value, parameters);
     const home = (value: string) => (parameters: Readonly<{ home: string }>) => format(value, parameters);
     const host = (value: string) => (parameters: Readonly<{ host: string }>) => format(value, parameters);
@@ -72,8 +73,7 @@ export function createMcpOAuthConsentTranslations(copy: McpOAuthConsentCopy) {
             openUntil: (parameters: Readonly<{ time: string }>) => format(copy.openUntil, parameters),
             lastsDays: count(copy.lastsDays),
             accessLabel: app(copy.accessLabel),
-            profiles: { ...copy.profiles, selected: count(copy.profiles.selected), inherit: count(copy.profiles.inherit),
-                makeCopy: (parameters: Readonly<{ name: string }>) => format(copy.profiles.makeCopy, parameters) },
+            stepTitle: app(copy.stepTitle),
             approveOn: app(copy.approveOn),
             connect: app(copy.connect),
             refusals: { ...copy.refusals, chooseAccess: app(copy.refusals.chooseAccess), other: home(copy.refusals.other) },

@@ -13,6 +13,7 @@ import {
     OutboundIdentityEndpointError,
     type OutboundIdentityNetworkPolicy,
 } from "@/app/net/outboundIdentityNetworkPolicy";
+import { debug } from "@/utils/logging/log";
 
 /** A client metadata document, fetched (CIMD) or posted (dynamic registration). */
 export const CIMD_MAX_RESPONSE_BYTES = 64 * 1024;
@@ -46,7 +47,7 @@ export type FetchMcpOAuthClientMetadata = (clientIdUrl: string) => Promise<unkno
 
 export type CimdValidationResult =
     | Readonly<{ ok: true; metadata: McpOAuthClientMetadataDocument }>
-    | Readonly<{ ok: false; error: "invalid_client"; description: string }>;
+    | Readonly<{ ok: false; error: "invalid_client"; description: string; reason?: "client_metadata_timeout" }>;
 
 /**
  * Validates an MCP OAuth 2.1 CIMD `client_id` URL per draft-parecki-oauth-client-id-metadata-document
@@ -146,17 +147,15 @@ export async function fetchAndValidateMcpOAuthCimd(
             ? await fetchClientMetadata(clientId)
             : await defaultFetchCimdDocument(clientId);
     } catch (error) {
-        if (error instanceof OutboundIdentityEndpointError) {
-            return {
-                ok: false,
-                error: "invalid_client",
-                description: error.reason ?? error.code,
-            };
+        const denial = error instanceof OutboundIdentityEndpointError ? error : null;
+        if (denial) {
+            debug({ code: denial.code, reason: denial.reason }, "CIMD metadata fetch refused");
         }
         return {
             ok: false,
             error: "invalid_client",
             description: "Unable to fetch client metadata document",
+            ...(denial?.code === "outbound_timeout" ? { reason: "client_metadata_timeout" } : {}),
         };
     }
 

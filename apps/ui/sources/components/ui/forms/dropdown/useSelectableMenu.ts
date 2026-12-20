@@ -85,7 +85,8 @@ export function useSelectableMenu(params: {
         for (const item of allItemsRaw) {
             if (item.keepWhileSearching) exits.push(item);
             else if (matchesHappierMenuQuery({ label: item.title, query })) titleMatches.push(item);
-            else if (matchesHappierMenuQuery({ label: '', description: item.subtitle, query })) descriptionMatches.push(item);
+            else if (matchesHappierMenuQuery({ label: '', description: item.subtitle, query })
+                || (item.searchText !== undefined && matchesHappierMenuQuery({ label: item.searchText, query }))) descriptionMatches.push(item);
         }
         const filtered = [...titleMatches, ...descriptionMatches, ...exits];
 

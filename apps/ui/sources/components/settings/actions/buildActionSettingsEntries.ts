@@ -22,10 +22,9 @@ import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSe
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { TranslationKey } from '@/text';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
-import { resolveActionTitle } from '@/text/actionTitles';
+import { resolveActionDescription, resolveActionTitle } from '@/text/actionTitles';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
-import { describeActionForSettings } from './describeActionForSettings';
 import { isActionSettingsTargetSupportedInUiApp } from './actionSettingsTargetSupport';
 
 export type ActionSettingsAvailability = Readonly<{
@@ -110,6 +109,11 @@ function splitNormalizedQueryTokens(normalizedQuery: string): readonly string[] 
     return normalizedQuery.split(/\s+/).filter((token) => token.length > 0);
 }
 
+/** Settings → Actions' match: the whole query, or each of its words anywhere in the Action's search text. */
+export function matchesActionSettingsSearchText(searchText: string, query: string): boolean {
+    return matchesSearchText(searchText, normalizeQuery(query));
+}
+
 function matchesSearchText(
     searchText: string,
     normalizedQuery: string,
@@ -125,7 +129,8 @@ function matchesSearchText(
     return true;
 }
 
-function buildSearchText(params: Readonly<{
+/** What Settings → Actions searches an Action by: its id, name, description and every caller's name, lower-cased. */
+export function buildActionSettingsSearchText(params: Readonly<{
     actionId: ActionSettingsActionId;
     title: string;
     description: string | null;
@@ -244,7 +249,7 @@ const SUPPORTED_SURFACES: ReadonlySet<keyof ActionSurfaces> = new Set(
 );
 const SUPPORTED_UI_PLACEMENTS: ReadonlySet<string> = new Set(ActionUiPlacementSchema.options);
 
-function contributionTargetSource(action: ActionSettingsContributedAction): ActionSettingsTargetSource {
+export function contributionTargetSource(action: ActionSettingsContributedAction): ActionSettingsTargetSource {
     if (action.resource) return { surfaces: {}, placements: [], resource: true };
     // API and trusted-plugin invocation are host-owned broad surfaces. A contribution's declared
     // presentation surfaces add UI-specific targets but must not withdraw either control.
@@ -304,7 +309,7 @@ function hostDescriptorFromSpec(spec: ActionSpec): ActionSettingsDescriptor {
         kind: 'host' as const,
         actionId: spec.id,
         title: resolveActionTitle(spec.id, spec),
-        description: describeActionForSettings(spec),
+        description: resolveActionDescription(spec),
         source: spec,
     };
 }
@@ -377,7 +382,7 @@ function readHostSearchTexts(
     if (cached && cached.hostRef === hostDescriptors) {
         return cached.searchTexts;
     }
-    const searchTexts = Object.freeze(hostDescriptors.map((descriptor) => buildSearchText({
+    const searchTexts = Object.freeze(hostDescriptors.map((descriptor) => buildActionSettingsSearchText({
         actionId: descriptor.actionId,
         title: descriptor.title,
         description: descriptor.description,
@@ -403,16 +408,33 @@ function buildContributedDescriptors(
     return [...descriptors.values()];
 }
 
+/** Every Action Settings lists today: the catalog's and the chosen Machine's plugin Actions and resource permissions. */
+export function listCurrentActionSettingsIds(contributedActions: readonly ActionSettingsContributedAction[] | undefined): ReadonlySet<string> {
+    const descriptors = [...buildHostDescriptors(), ...(contributedActions?.length ? buildContributedDescriptors(contributedActions) : [])];
+    return new Set(descriptors.map((descriptor) => descriptor.actionId));
+}
+
+/**
+ * The plugin Actions Settings still lists only because the Account keeps a setting for them (a row, or a foreign-session
+ * HTML policy), though no Machine offers them now. One rule for the entries below and for any list keyed by them.
+ */
+export function listRetainedActionSettingsIds(
+    settings: ActionsSettingsV1,
+    currentIds: ReadonlySet<string>,
+): readonly (QualifiedPluginActionId | QualifiedPluginResourcePolicyId)[] {
+    return [...new Set([...Object.keys(settings.actions),
+        ...Object.keys(settings.callerSurfacePolicies?.foreign_session_html ?? {})])]
+        .filter(isQualifiedRetainedActionId)
+        .filter((actionId) => !currentIds.has(actionId));
+}
+
 function buildRetainedDescriptors(params: Readonly<{
     settings: ActionsSettingsV1;
     currentDescriptors: readonly ActionSettingsDescriptor[];
     translate?: ((key: TranslationKey) => string) | undefined;
 }>): readonly ActionSettingsDescriptor[] {
-    const currentActionIds = new Set(params.currentDescriptors.map((descriptor) => descriptor.actionId));
-    return [...new Set([...Object.keys(params.settings.actions),
-        ...Object.keys(params.settings.callerSurfacePolicies?.foreign_session_html ?? {})])]
-        .filter(isQualifiedRetainedActionId)
-        .filter((actionId) => !currentActionIds.has(actionId))
+    const currentActionIds = new Set<string>(params.currentDescriptors.map((descriptor) => descriptor.actionId));
+    return listRetainedActionSettingsIds(params.settings, currentActionIds)
         .map((actionId) => retainedDescriptorFromId(actionId, params.translate));
 }
 
@@ -434,7 +456,7 @@ function buildActionSettingsEntryFromDescriptor(params: Readonly<{
     if (descriptor.kind !== 'retained' && targetDefinitions.length === 0) return null;
 
     if (params.normalizedQuery) {
-        const searchText = params.precomputedSearchText ?? buildSearchText({
+        const searchText = params.precomputedSearchText ?? buildActionSettingsSearchText({
             actionId: descriptor.actionId,
             title: descriptor.title,
             description: descriptor.description,

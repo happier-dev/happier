@@ -5,6 +5,7 @@ import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connec
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -18,7 +19,7 @@ import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionEx
 import { t } from '@/text';
 import { isClipboardWriteCopied } from '@/utils/ui/clipboard';
 
-import { assistantTokenSetup, CHATGPT_CONNECT_URL, claudeConnectUrl, type AssistantRecipe } from './assistantRecipes';
+import { assistantNativeSetup, cursorOAuthSetup, assistantTokenSetup, CHATGPT_CONNECT_URL, claudeConnectUrl, type AssistantRecipe } from './assistantRecipes';
 
 const MARK_PX = 20;
 
@@ -46,8 +47,8 @@ function recipeSummary(id: AssistantRecipe['id']): string {
     switch (id) {
         case 'claude': return t('connectAssistant.summary.claude');
         case 'chatgpt': return t('connectAssistant.summary.chatgpt');
-        case 'grokBot': return t('connectAssistant.summary.grokBot');
-        case 'cursor': return t('connectAssistant.summary.cursor');
+        case 'grokBot': return t('connectAssistant.summary.grokBotOAuth');
+        case 'cursor': return t('connectAssistant.summary.cursorOAuth');
         case 'codex':
         case 'claudeCode': return t('connectAssistant.summary.terminal');
         case 'other': return t('connectAssistant.summary.other');
@@ -96,6 +97,7 @@ export const AssistantRecipeRow = React.memo(function AssistantRecipeRow(props: 
 function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipeRow> & Readonly<{ testID: string }>) {
     const { recipe, scope, address, testID } = props;
     const writeClipboard = useClipboardWriteResult(scope);
+    const [tokenExpanded, setTokenExpanded] = React.useState(false);
     const unavailable = address === null || props.outOfReach;
 
     const open = (url: string) => openExternalUrlWithFeedback(url, scope
@@ -133,6 +135,11 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
         detail: t('connectAssistant.step.approveBody', { app }),
     });
 
+    const commandBlock = (code: string, language: string, segment: string) => (
+        <CodeBlockView code={code} language={language} showHeaderRow={false} wrap
+            showCopyButton={address !== null} scrollTestID={`${testID}.${segment}`} />
+    );
+    const offersToken = recipe.id === 'codex' || recipe.id === 'claudeCode' || recipe.id === 'cursor' || recipe.id === 'grokBot';
     const steps = ((): readonly SetupStep[] => {
         const first = unavailable ? 'upcoming' : 'current';
         switch (recipe.id) {
@@ -153,24 +160,25 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
                 ];
             case 'grokBot':
                 return [
-                    createToken(recipe.name),
-                    { key: 'add', title: t('connectAssistant.step.addGrokBot'), detail: t('connectAssistant.step.addGrokBotBody') },
+                    { key: 'add', state: first, title: t('connectAssistant.step.addGrokBot'), detail: t('connectAssistant.step.addGrokBotOAuthBody') },
+                    approve(recipe.name),
                 ];
             case 'cursor':
+                return [
+                    { key: 'add', state: first, title: t('connectAssistant.step.addCursor'), detail: t('connectAssistant.step.addCursorOAuthBody'),
+                        body: commandBlock(cursorOAuthSetup(address ?? '…'), 'json', 'setup') },
+                    approve(recipe.name),
+                ];
             case 'codex':
             case 'claudeCode': {
-                // Until the address is known the block keeps its place; there is nothing right to copy yet.
-                const setup = assistantTokenSetup(recipe.id, address ?? '…');
-                const cursor = recipe.id === 'cursor';
+                const setup = assistantNativeSetup(recipe.id, address ?? '…');
                 return [
-                    createToken(recipe.name),
-                    {
-                        key: 'add',
-                        title: t(cursor ? 'connectAssistant.step.addCursor' : 'connectAssistant.step.addTerminal'),
-                        detail: cursor ? t('connectAssistant.step.addCursorBody') : t('connectAssistant.step.addTerminalBody', { app: recipe.name }),
-                        body: <CodeBlockView code={setup.code} language={setup.language} showHeaderRow={false}
-                            showCopyButton={address !== null} scrollTestID={`${testID}.setup`} />,
-                    },
+                    { key: 'add', state: first, title: t('connectAssistant.step.addTerminal'),
+                        detail: t('connectAssistant.step.addTerminalNativeBody', { app: recipe.name }),
+                        body: commandBlock(setup.add, 'bash', 'setup') },
+                    { key: 'login', title: t('connectAssistant.step.signInTerminal'),
+                        detail: t('connectAssistant.step.signInTerminalBody'),
+                        body: commandBlock(setup.login, 'bash', 'login') },
                 ];
             }
             case 'other':
@@ -182,9 +190,33 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
         }
     })();
 
+    const tokenSteps = offersToken && tokenExpanded ? (() => {
+        const token = createToken(recipe.name);
+        if (recipe.id === 'grokBot') return [token, {
+            key: 'bearer', title: t('connectAssistant.step.addGrokBot'), detail: t('connectAssistant.step.addGrokBotBody'),
+        }];
+        if (recipe.id !== 'codex' && recipe.id !== 'claudeCode' && recipe.id !== 'cursor') return null;
+        const setup = assistantTokenSetup(recipe.id, address ?? '…');
+        return [{
+            ...token,
+            detail: recipe.id === 'cursor' ? t('connectAssistant.step.addCursorBody') : t('connectAssistant.step.addTerminalBody', { app: recipe.name }),
+            body: <>{token.body}{commandBlock(setup.code, setup.language, 'token-setup')}</>,
+        }];
+    })() : null;
+
     return (
         <SectionContentRow showDivider={false} continuesRow leading={<RecipeGutter />}>
             <SetupSteps steps={steps} testID={`${testID}.steps`} />
+            {offersToken ? (
+                <TextLinkButton
+                    testID={`${testID}.token-fallback`}
+                    label={t('connectAssistant.step.useTokenInstead')}
+                    size="body"
+                    expanded={tokenExpanded}
+                    onPress={() => setTokenExpanded(value => !value)}
+                />
+            ) : null}
+            {tokenSteps ? <SetupSteps steps={tokenSteps} plain /> : null}
         </SectionContentRow>
     );
 }

@@ -2,8 +2,7 @@ import React from 'react';
 import { expect } from 'vitest';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import 'fake-indexeddb/auto';
-import {
-    API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectPrivateLabelForRecipientV1, PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -22,7 +21,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
  */
 export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
     failure?: 'network' | 'mismatch' | 'unsupported' | 'malformed' | 'conflict' | 'account-disabled';
-    updateFailure?: 'network';
+    updateFailure?: 'network' | 'unsupported' | 'lost-response';
     revokeFailure?: 'network' | 'not-revoked';
     /** Holds the create response after the Home has durably accepted it. */
     hold?: Promise<void>;
@@ -185,6 +184,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         }
         if (url.pathname === '/v1/auth/api-tokens/update') {
             if (options.updateFailure === 'network') throw new Error('update failed');
+            if (options.updateFailure === 'unsupported') return new Response(null, { status: 501 });
             const tokenId = typeof body.tokenId === 'string' ? body.tokenId : '';
             const rowIndex = rows.findIndex((row) => row.tokenId === tokenId);
             if (rowIndex < 0) {
@@ -192,15 +192,26 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
             } else {
                 const current = rows[rowIndex]!;
                 const storedLabel = PrivateLabelStoredV1Schema.safeParse(body.label);
+                const { oauthEncryptedContent, oauthEncryptedContentProof, ...summaryFields } = body;
+                const grant = ApiTokenGrantV1Schema.parse(current.grant);
+                let updatedGrant = grant;
+                if (grant.oauth && oauthEncryptedContent !== undefined) {
+                    const { encryptedContent: _consent, encryptedContentProof: _proof, ...oauth } = grant.oauth;
+                    updatedGrant = { ...grant, oauth: typeof oauthEncryptedContentProof === 'string'
+                        ? { ...oauth, encryptedContent: 'via_home', encryptedContentProof: oauthEncryptedContentProof }
+                        : oauth };
+                }
                 rows[rowIndex] = {
                     ...current,
-                    ...body,
+                    ...summaryFields,
+                    grant: summaryFields.grant ?? updatedGrant,
                     ...(storedLabel.success
                         ? { label: projectPrivateLabelForRecipientV1({ stored: storedLabel.data, recipientAccountId: account.scope.accountId }) }
                         : {}),
                 };
                 response = { apiToken: rows[rowIndex] };
             }
+            if (options.updateFailure === 'lost-response') throw new Error('update response lost after commit');
         }
         if (url.pathname.endsWith('/revoke')) {
             if (revokeFailure === 'network') throw new Error('revoke failed');

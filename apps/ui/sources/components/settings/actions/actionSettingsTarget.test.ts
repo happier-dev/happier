@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { applyApprovalProfileOverlayV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ActionPolicyInputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
-import { readActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import { readActionAudiencePolicy, resetApprovalProfileActionV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
 import {
-  buildApprovalProfileActionResetChange,
   resolveActionSettingsTargetWrite,
 } from './actionSettingsTarget';
 
@@ -52,14 +51,15 @@ describe('Actions settings writer target', () => {
     expect(updated(resolveActionSettingsTargetWrite({
       target: profileTarget, account, profileRows: [editable], input,
     })).actions?.['session.stop']?.approvalRequiredSurfaces).toContain('agent');
-    expect(updated(buildApprovalProfileActionResetChange(editable, 'session.spawn_new')))
+    const reset = { edit: (profile: Parameters<typeof resetApprovalProfileActionV1>[0]) => resetApprovalProfileActionV1(profile, 'session.spawn_new') };
+    expect(updated(resolveActionSettingsTargetWrite({ target: profileTarget, account, profileRows: [editable], input: reset })))
       .toEqual({ id: careful.id, name: careful.name });
 
     const viewOnly = { ...profileRow, access: 'view' as const };
     expect(resolveActionSettingsTargetWrite({
       target: profileTarget, account, profileRows: [viewOnly], input,
     })).toMatchObject({ ok: false, errorCode: 'forbidden' });
-    expect(buildApprovalProfileActionResetChange(viewOnly, 'session.spawn_new'))
+    expect(resolveActionSettingsTargetWrite({ target: profileTarget, account, profileRows: [viewOnly], input: reset }))
       .toMatchObject({ ok: false, errorCode: 'forbidden' });
     expect(resolveActionSettingsTargetWrite({
       target: profileTarget, account, profileRows: [viewOnly],
@@ -254,13 +254,5 @@ describe('Actions settings writer target', () => {
         },
       }),
     ).toBeNull();
-  });
-
-  it('"Use Account setting" removes only that Action from the profile', () => {
-    const write = buildApprovalProfileActionResetChange(
-      profileRow,
-      'session.spawn_new',
-    );
-    expect(updated(write)).toEqual({ id: careful.id, name: careful.name });
   });
 });

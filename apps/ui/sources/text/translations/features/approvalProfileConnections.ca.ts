@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "No pot executar res",
     sharedProfileTitle: "Aquest perfil es va compartir per editar-lo",
     sharedProfileBody: "No poden executar res fins que triïs un perfil per a cadascuna: {names}.",
+    sessions: "Sessions: {count}",
     failure: {
         offline: "Aquest dispositiu no arriba al teu Home ara mateix.",
         profileChanged: "Mentrestant el perfil s’ha tornat a desar. Torna-ho a provar per fer servir l’última versió.",

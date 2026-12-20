@@ -35,7 +35,7 @@ import { ApiTokenExpiryChoiceItem } from './ApiTokenExpiryChoiceItem';
 import { ApiTokenRevealBody, ApiTokenRevealDone } from './ApiTokenReveal';
 import { resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPickerDone, doesApiTokenGrantPickerFill, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
-import { API_TOKEN_LIMITED_GRANT_START_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
+import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -150,9 +150,12 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     const actionSettingsHitArea = useHappierHitArea({ restingStyle: () => null, hitReach: { left: 0, right: 0 } });
     const [stage, setStage] = React.useState<CreateStage>('basics');
     const draft = state.createDraft;
-    const limited = draft.access === 'limited';
+    const restricted = draft.access === 'limited';
+    // Read only is a complete answer by itself: it needs no second step.
+    const readOnly = restricted && draft.grant !== undefined && areApiTokenGrantsEqual(draft.grant, API_TOKEN_READ_ONLY_GRANT_V1);
+    const limited = restricted && !readOnly;
     const grant = draft.grant ?? API_TOKEN_LIMITED_GRANT_START_V1;
-    const onAccessStage = limited && stage === 'access' && !reveal;
+    const onAccessStage = restricted && stage === 'access' && !reveal;
     const grantPicker = useApiTokenGrantPicker();
     const deployment = props.deploymentTitle !== undefined;
     const pickerOpen = onAccessStage && grantPicker.picker !== null;
@@ -161,7 +164,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     // A deployment token is minted on a plain Account and, with encryption access, on an E2EE one (CI-E2EE-176).
     const deploymentReady = !deployment || canMintDeploymentCiToken(state.encryptionAvailability);
     const canSubmit = labelReady && !state.createPending && !state.recoveryTokenId
-        && deploymentReady && (!limited || isApiTokenGrantDraftSendable(grant));
+        && deploymentReady && (!restricted || isApiTokenGrantDraftSendable(grant));
 
     React.useEffect(() => {
         if (!reveal) return;
@@ -316,15 +319,17 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 title={t('settingsApiTokens.create.access')}
                                 testIDPrefix="settings-api-tokens-access"
                                 options={[
+                                    { id: 'readOnly' as const, label: t('mcpOAuthConsent.readOnly.title'), description: t('apiTokenActions.readOnlyDescription') },
                                     { id: 'full' as const, label: t('settingsApiTokens.create.accessFull') },
                                     { id: 'limited' as const, label: t('settingsApiTokens.create.accessLimited'), description: t('settingsApiTokens.create.accessLimitedDescription') },
                                 ]}
-                                value={limited ? 'limited' : 'full'}
+                                value={readOnly ? 'readOnly' : limited ? 'limited' : 'full'}
                                 disabled={state.createPending}
-                                onChange={(access) => setDraft({
+                                onChange={(choice) => setDraft({
                                     ...draft,
-                                    access,
-                                    ...(access === 'limited' && !draft.grant ? { grant: API_TOKEN_LIMITED_GRANT_START_V1 } : {}),
+                                    access: choice === 'full' ? 'full' : 'limited',
+                                    ...(choice === 'readOnly' ? { grant: API_TOKEN_READ_ONLY_GRANT_V1 }
+                                        : choice === 'limited' && (readOnly || !draft.grant) ? { grant: API_TOKEN_LIMITED_GRANT_START_V1 } : {}),
                                 })}
                             /> : null}
                             <ApiTokenExpiryChoiceItem
@@ -338,7 +343,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 <Item
                                     title={t('settingsApiTokens.encryption.choice')}
                                     // Only a full grant on a switched Account receives the content root (v2); otherwise the original content key (v1).
-                                    subtitle={t(!limited && state.encryptionIssuesContentRoot
+                                    subtitle={t(!restricted && state.encryptionIssuesContentRoot
                                         ? 'settingsApiTokens.encryption.consequence'
                                         : 'settingsApiTokens.encryption.originalKeyConsequence')}
                                     subtitleLines={0}
@@ -375,7 +380,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 <RoundButton size="normal" display="inverted" title={t('common.retry')} action={props.controller.refreshEncryptionAvailability} />
                             </ItemGroup>
                         ) : null}
-                        {!limited ? (
+                        {!restricted ? (
                             <View style={[styles.guidanceRow, styles.note]}>
                                 <Text style={styles.guidanceText}>{t('settingsApiTokens.create.actionSettingsPrefix')}</Text>
                                 <Pressable

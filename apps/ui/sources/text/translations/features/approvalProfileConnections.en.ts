@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "Can’t run anything",
     sharedProfileTitle: "This profile was shared for editing",
     sharedProfileBody: "These can’t run anything until you choose a profile for them: {names}.",
+    sessions: "Sessions: {count}",
     failure: {
         offline: "This device can’t reach your Home right now.",
         profileChanged: "The profile was saved again meanwhile. Retry to use the latest version.",

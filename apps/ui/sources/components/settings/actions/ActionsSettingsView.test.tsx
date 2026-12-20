@@ -1,8 +1,10 @@
 import * as React from 'react';
 
 import { act } from 'react-test-renderer';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderRealScreen, standardCleanup } from '@/dev/testkit';
+import type { SelectionListStep } from '@/components/ui/selectionList/_types';
 import {
   installSettingsViewCommonModuleMocks,
   resetSettingsViewCommonModuleMockState,
@@ -73,8 +75,22 @@ const daemonProjection = vi.hoisted(() => ({
   },
 }));
 
-// One test reads a row that departs from its defaults; every other test reads the shipped defaults.
-const seededActionsSettings = vi.hoisted(() => ({ value: null as unknown }));
+// Draws of each row's switch and status line, counted where they are drawn.
+const drawn = vi.hoisted(() => ({ switches: [] as string[], statuses: [] as string[] }));
+vi.mock('@/components/ui/forms/Switch', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/forms/Switch')>();
+  return { ...actual, Switch: (props: React.ComponentProps<typeof actual.Switch>) => {
+    drawn.switches.push(String(props.testID));
+    return React.createElement(actual.Switch, props);
+  } };
+});
+vi.mock('@/components/ui/text/Text', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/text/Text')>();
+  return { ...actual, Text: (props: React.ComponentProps<typeof actual.Text>) => {
+    if (typeof props.testID === 'string' && props.testID.endsWith(':status')) drawn.statuses.push(props.testID);
+    return React.createElement(actual.Text, props);
+  } };
+});
 
 vi.mock('@legendapp/list/react-native', async (importOriginal) => {
   const { createCapturingLegendListMock } =
@@ -159,8 +175,7 @@ installSettingsViewCommonModuleMocks({
               privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true },
             },
           },
-          fallback: key => key === 'actionsSettingsV1' && seededActionsSettings.value
-            ? seededActionsSettings.value : settingsDefaults[key],
+          fallback: key => settingsDefaults[key],
         }),
       },
     });
@@ -186,7 +201,7 @@ afterEach(() => {
 const { ActionsSettingsView } = await import('./ActionsSettingsView');
 const { Item } = await import("@/components/ui/lists/Item");
 const { ItemGroup } = await import("@/components/ui/lists/ItemGroup");
-const { CompactSearchField } = await import("@/components/ui/forms/CompactSearchField");
+const { SelectionList } = await import("@/components/ui/selectionList/SelectionList");
 let renderedScreen: Awaited<ReturnType<typeof renderRealScreen>> | null = null;
 async function renderScreen(...args: Parameters<typeof renderRealScreen>) {
     renderedScreen = await renderRealScreen(...args);
@@ -197,321 +212,174 @@ function renderedProps(component: React.ElementType): Array<Record<string, unkno
 }
 
 
-describe('ActionsSettingsView', () => {
-  it('virtualizes the full catalog as bounded family segments', async () => {
-    await renderScreen(<ActionsSettingsView />);
+const row = (id: string) => `action-picker.action:${id}`;
+async function search(text: string) {
+  const list = renderedScreen!.findAllByType(SelectionList)[0]!;
+  await act(async () => { (list.props.onChangeInputValue as (value: string) => void)(text); });
+}
+function sectionTitles(): readonly (string | undefined)[] {
+  const step = renderedScreen!.findAllByType(SelectionList)[0]!.props.rootStep as SelectionListStep;
+  return step.sections.map((section) => section.title);
+}
+function listOptions() {
+  const step = renderedScreen!.findAllByType(SelectionList)[0]!.props.rootStep as SelectionListStep;
+  return step.sections.flatMap((section) => section.kind === 'static' ? section.options : []);
+}
+function hasRow(id: string): boolean {
+  return renderedScreen!.findByTestId(row(id)) !== null;
+}
 
-    expect(capture.virtualizedListProps).toEqual(expect.objectContaining({
-      recycleItems: true,
-      estimatedItemSize: 560,
-    }));
-    const segments = capture.virtualizedListProps?.data as
-      | ReadonlyArray<{ items: readonly unknown[] }>
-      | undefined;
-    expect(segments?.length).toBeGreaterThan(1);
-    expect(Math.max(...(segments ?? []).map((segment) => segment.items.length))).toBeLessThanOrEqual(8);
+describe('ActionsSettingsView on the Account: the shared Action list', () => {
+  it('is the one shared list, with nothing to select, the page head and profiles above its search', async () => {
+    const screen = await renderScreen(<ActionsSettingsView />);
+    const list = screen.findAllByType(SelectionList)[0]!;
+    expect(list).toBeTruthy();
+    expect(list.props.selection).toBeUndefined();
+    expect(list.props.inputPlacement).toBe('body');
+    expect(screen.findByTestId('settings-actions:approval-profiles:empty') ?? screen.findAll((node) => String(node.props.testID ?? '').startsWith('settings-actions:approval-profile')).at(0)).toBeTruthy();
+    expect((list.props.rootStep as { sections: readonly unknown[] }).sections.length).toBeGreaterThan(1);
+    expect(hasRow('review.start')).toBe(true);
   });
 
-  it('shows separate Resources reading and changing sections', async () => {
+  it('shows separate Resources reading and changing sections, the changing one ending with its related Actions', async () => {
     await renderScreen(<ActionsSettingsView />);
-
-    expect(renderedProps(ItemGroup).map(props => props.title)).toContain(
-      'settingsActions.families.resources.reading.title',
-    );
-    expect(renderedProps(ItemGroup).map(props => props.title)).toContain(
-      'settingsActions.families.resources.changing.title',
-    );
-    expect(
-      renderedProps(Item).some(
-        (item) => item.testID === 'settings-actions:action:machines.vitals.get',
-      ),
-    ).toBe(true);
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:machines.storage.trash.move',
-      ),
-    ).toBe(true);
+    const titles = sectionTitles();
+    expect(titles).toContain('settingsActions.families.resources.reading.title');
+    expect(titles).toContain('settingsActions.families.resources.changing.title');
+    expect(hasRow('machines.vitals.get')).toBe(true);
+    expect(hasRow('machines.storage.trash.move')).toBe(true);
+    await renderedScreen!.pressByTestIdAsync('settings-actions:list.related:session.stop');
+    expect(capture.routerPush).toHaveBeenCalledWith('/settings/actions/session.stop');
+    // One membership per Action: its own row stays in its own category.
+    expect(listOptions().filter(option => option.id === 'session.stop')).toHaveLength(1);
   });
 
-  it('links Resources · changing to the session stop Action that keeps its own family', async () => {
-    capture.reset();
-    await renderScreen(<ActionsSettingsView />);
+  it('uses the same effective Account answers in the picker while keeping its saved choices', async () => {
+    const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+    const { ApiTokenGrantEditor } = await import('../apiTokens/grant/ApiTokenGrantEditor');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const id = 'com.acme.a/actions/approve';
+    daemonProjection.byMachineId = {
+      'machine-a': { phase: 'ready', inputs: { pluginProjectionById: { 'com.acme.a': { pluginId: 'com.acme.a', resources: [],
+        actions: [{ id: 'approve', title: 'Approve changes', description: null, icon: null, surfaces: ['api', 'mcp'], placementBindings: [],
+          dangerLevel: 'writesLocal' }] } } } },
+    };
+    const screen = await renderScreen(<ApiTokenGrantEditor value={{ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [id] } }}
+      picker="actionList" onPickerChange={() => {}} label="Zed" expiresAt={null} onChange={() => {}} />);
+    await act(async () => { administrationTargetSelection.controller.select('machine-a'); });
+    const result = () => screen.findByTestId(`api-token-grant-action-result:${id}`)?.props.children;
+    const saved = () => screen.findByTestId(`action-picker.mode:${id}:allowed`)?.props.accessibilityState?.checked;
+    const showOnly = async (choice: string) => {
+      const filters = screen.findAllByType(SelectionList)[0]!.props.filters as readonly { id: string; onChange?: (id: string) => void }[];
+      await act(async () => { filters.find(filter => filter.id === 'show-only')!.onChange!(choice); });
+    };
+    const details = `action-picker.details:${id}`;
+    const { RecordFacts } = await import('@/components/ui/lists/RecordFacts');
+    const expectDetail = async (value: string) => {
+      await screen.pressByTestIdAsync(details);
+      const accountAnswers = screen.findAllByType(RecordFacts).find(node => node.props.testID === 'action-picker.details.account');
+      expect(accountAnswers?.props.facts).toContainEqual(expect.objectContaining({ key: 'api', value }));
+      await screen.pressByTestIdAsync('api-token-grant-actions-picker.details.back');
+    };
 
-    const link = renderedProps(Item).find(
-      (item) => item.testID === 'settings-actions:related:session.stop',
-    );
-    expect(link).toBeTruthy();
-    (link?.onPress as undefined | (() => void))?.();
-    expect(capture.routerPush).toHaveBeenCalledWith(
-      '/settings/actions/session.stop',
-    );
-    // One membership per Action: the row itself stays in its own family.
-    expect(
-      renderedProps(Item).filter(
-        (item) => item.testID === 'settings-actions:action:session.stop',
-      ),
-    ).toHaveLength(1);
-  });
+    expect(screen.findByTestId(details)).not.toBeNull();
+    expect(result()).toBe('actionPicker.accountAsks');
+    expect(saved()).toBe(true);
+    await showOnly('ask');
+    await expectDetail('settingsActions.modes.askFirst');
 
-  it('renders actions as a searchable list without inline target controls', async () => {
-    capture.reset();
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
-    await renderScreen(<ActionsSettingsView />);
-
-    expect(renderedProps(CompactSearchField)).toHaveLength(1);
-    expect(
-      renderedProps(Item).some(
-        (item) => item.testID === 'settings-actions:action:review.start',
-      ),
-    ).toBe(true);
-    expect(
-      renderedProps(Item).every((item) =>
-        String(item.testID).startsWith('settings-actions:action:')
-        || String(item.testID).startsWith('settings-actions:related:')
-        || String(item.testID).startsWith('settings-actions:approval-profile:')
-        || item.testID === 'settings-actions:approval-profiles:empty',
-      ),
-    ).toBe(true);
+    const before = storage.getState().settings;
+    try {
+      await act(async () => storage.setState({ settings: {
+        ...before, actionsSettingsV1: { ...before.actionsSettingsV1, profileActionDefaults: [{ unlistedDefault: 'off' }] },
+      } }));
+      await showOnly('off');
+      expect(result()).toBe('actionPicker.accountOff');
+      expect(saved()).toBe(true);
+      await expectDetail('settingsActions.modes.off');
+    } finally {
+      await act(async () => storage.setState({ settings: before }));
+    }
   });
 
   it('uses the canonical machine selection for contributed-action scoping and never mixes daemon projections', async () => {
-    capture.reset();
     daemonProjection.byMachineId = {
-      'machine-a': {
-        phase: 'ready',
-        inputs: {
-          pluginProjectionById: {
-            'com.acme.a': {
-              pluginId: 'com.acme.a',
-              resources: [],
-              actions: [
-                {
-                  id: 'review/a',
-                  title: 'Action from machine A',
-                  description: null,
-                  icon: null,
-                  surfaces: ['plugin'],
-                  placementBindings: [],
-                },
-              ],
-            },
-          },
-        },
-      },
-      'machine-b': {
-        phase: 'ready',
-        inputs: {
-          pluginProjectionById: {
-            'com.acme.b': {
-              pluginId: 'com.acme.b',
-              resources: [],
-              actions: [
-                {
-                  id: 'review/b',
-                  title: 'Action from machine B',
-                  description: null,
-                  icon: null,
-                  surfaces: [],
-                  placementBindings: [],
-                },
-              ],
-            },
-          },
-        },
-      },
+      'machine-a': { phase: 'ready', inputs: { pluginProjectionById: { 'com.acme.a': { pluginId: 'com.acme.a', resources: [],
+        actions: [{ id: 'review/a', title: 'Action from machine A', description: null, icon: null, surfaces: ['plugin'], placementBindings: [] }] } } } },
+      'machine-b': { phase: 'ready', inputs: { pluginProjectionById: { 'com.acme.b': { pluginId: 'com.acme.b', resources: [],
+        actions: [{ id: 'review/b', title: 'Action from machine B', description: null, icon: null, surfaces: [], placementBindings: [] }] } } } },
     };
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
     await renderScreen(<ActionsSettingsView />);
-    expect(administrationSelectionCalls).toContainEqual({
-      selectionKey: 'actions.settings',
-      options: undefined,
-    });
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID ===
-          'settings-actions:contributed:machine-selection-required',
-      ),
-    ).toBe(false);
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:com.acme.a/actions/review/a',
-      ),
-    ).toBe(false);
-    await act(async () => {
-      administrationTargetSelection.controller.select('machine-a');
-    });
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:com.acme.a/actions/review/a',
-      ),
-    ).toBe(true);
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:com.acme.b/actions/review/b',
-      ),
-    ).toBe(false);
-    await act(async () => {
-      administrationTargetSelection.controller.select('machine-b');
-    });
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:com.acme.a/actions/review/a',
-      ),
-    ).toBe(false);
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:com.acme.b/actions/review/b',
-      ),
-    ).toBe(true);
+    expect(administrationSelectionCalls).toContainEqual({ selectionKey: 'actions.settings', options: undefined });
+    expect(hasRow('com.acme.a/actions/review/a')).toBe(false);
+    await act(async () => { administrationTargetSelection.controller.select('machine-a'); });
+    expect(hasRow('com.acme.a/actions/review/a')).toBe(true);
+    expect(hasRow('com.acme.b/actions/review/b')).toBe(false);
+    // The plugin's category leads with its mark, as the page always did.
+    expect(renderedScreen!.findByTestId('settings-actions:plugin:com.acme.a:mark')).not.toBeNull();
+    await act(async () => { administrationTargetSelection.controller.select('machine-b'); });
+    expect(hasRow('com.acme.a/actions/review/a')).toBe(false);
+    expect(hasRow('com.acme.b/actions/review/b')).toBe(true);
   });
 
   it('exposes browser recording attach in action settings now its executor is wired (§3.2)', async () => {
-    // FINALIZATION-PLAN §3.2/§3.3: `browser.recording.attachToComposer` has a real executor and
-    // is surfaced on ui/agent, so it is now a configurable settings row. The no-executor
-    // related executor-backed recording actions are configurable; unrelated families stay hidden.
-    capture.reset();
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
     await renderScreen(<ActionsSettingsView />);
-
-    const searchHeader = renderedProps(CompactSearchField)[0];
-    expect(typeof searchHeader?.onChangeText).toBe('function');
-    await act(async () => {
-      (searchHeader?.onChangeText as (value: string) => void)('browser');
-    });
-
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID ===
-          'settings-actions:action:browser.recording.attachToComposer',
-      ),
-    ).toBe(true);
-    expect(
-      renderedProps(Item).some(
-        (item) =>
-          item.testID === 'settings-actions:action:browser.recording.start',
-      ),
-    ).toBe(true);
-    expect(
-      renderedProps(Item).some(
-        (item) => item.testID === 'settings-actions:action:review.start',
-      ),
-    ).toBe(false);
+    await search('browser');
+    expect(hasRow('browser.recording.attachToComposer')).toBe(true);
+    expect(hasRow('browser.recording.start')).toBe(true);
+    expect(hasRow('review.start')).toBe(false);
   });
 
   it('groups actions into runtime family sections with localized headers (§3.3)', async () => {
-    capture.reset();
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
     await renderScreen(<ActionsSettingsView />);
-
-    const searchHeader = renderedProps(CompactSearchField)[0];
-    await act(async () => {
-      (searchHeader?.onChangeText as (value: string) => void)('browser');
-    });
-
-    // A Browser family section header is rendered, and the grouped rows are browser actions.
-    expect(renderedProps(ItemGroup).map(props => props.title)).toContain(
-      'settingsActions.families.browser.title',
-    );
-    expect(
-      renderedProps(Item).some(
-        (item) => item.testID === 'settings-actions:action:browser.navigate',
-      ),
-    ).toBe(true);
+    await search('browser');
+    expect(sectionTitles()).toContain('settingsActions.families.browser.title');
+    expect(hasRow('browser.navigate')).toBe(true);
   });
 
-  it('opens an action detail page from the action row without toggling action enablement', async () => {
-    capture.reset();
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
+  it('finds an Action by each word of a search, as the page always did', async () => {
     await renderScreen(<ActionsSettingsView />);
+    const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const title = findActionSpec('review.start')!.title.toLowerCase().split(/\s+/);
+    // Two of its words, the other way round: no part of its name holds that phrase.
+    await search(`${title.at(-1)} ${title[0]}`);
+    expect(hasRow('review.start')).toBe(true);
+  });
 
-    const reviewRow = renderedProps(Item).find(
-      (item) => item.testID === 'settings-actions:action:review.start',
-    );
-    expect(reviewRow).toBeTruthy();
+  it('finds an Action by where it can be called, as the page always did', async () => {
+    await renderScreen(<ActionsSettingsView />);
+    await search('review.start');
+    expect(hasRow('review.start')).toBe(true);
+    await search('settingsActions.targets.mcp.title');
+    expect(hasRow('review.start')).toBe(true);
+  });
 
-    const onPress = reviewRow?.onPress as undefined | (() => void);
-    expect(typeof onPress).toBe('function');
-    onPress?.();
-
-    expect(capture.routerPush).toHaveBeenCalledWith(
-      '/settings/actions/review.start',
-    );
+  it('opens an Action’s page from its row without touching its switch', async () => {
+    await renderScreen(<ActionsSettingsView />);
+    await renderedScreen!.pressByTestIdAsync(row('review.start'));
+    expect(capture.routerPush).toHaveBeenCalledWith('/settings/actions/review.start');
   });
 
   it('percent-encodes a qualified contributed action id when opening its detail page', async () => {
     daemonProjection.byMachineId = {
-      'machine-a': {
-        phase: 'ready',
-        inputs: {
-          pluginProjectionById: {
-            'happier.inspector': {
-              pluginId: 'happier.inspector',
-              resources: [],
-              actions: [
-                {
-                  id: 'self-check',
-                  title: 'Run Inspector self-check',
-                  description: 'Checks the Inspector plugin.',
-                  icon: null,
-                  surfaces: ['ui'],
-                  placementBindings: ['toolbar'],
-                },
-              ],
-            },
-          },
-        },
-      },
+      'machine-a': { phase: 'ready', inputs: { pluginProjectionById: { 'happier.inspector': { pluginId: 'happier.inspector', resources: [],
+        actions: [{ id: 'self-check', title: 'Run Inspector self-check', description: 'Checks the Inspector plugin.', icon: null,
+          surfaces: ['ui'], placementBindings: ['toolbar'] }] } } } },
     };
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
     await renderScreen(<ActionsSettingsView />);
-    await act(async () => {
-      administrationTargetSelection.controller.select('machine-a');
-    });
-
-    const inspectorRow = renderedProps(Item).find(
-      (item) =>
-        item.testID ===
-        'settings-actions:action:happier.inspector/actions/self-check',
-    );
-    expect(inspectorRow).toBeTruthy();
-
-    (inspectorRow?.onPress as () => void)();
-
-    expect(capture.routerPush).toHaveBeenCalledWith(
-      '/settings/actions/happier.inspector%2Factions%2Fself-check',
-    );
+    await act(async () => { administrationTargetSelection.controller.select('machine-a'); });
+    await renderedScreen!.pressByTestIdAsync(row('happier.inspector/actions/self-check'));
+    expect(capture.routerPush).toHaveBeenCalledWith('/settings/actions/happier.inspector%2Factions%2Fself-check');
   });
 
-  // A phone row keeps one control (DESIGN.md "Phones recompose"). WAVE-ACCEPT-1117C (UI refinements ruling) keeps
-  // that control the enable switch, as on wide rows; the row itself still opens the Action, so no chevron beside it.
   it('keeps one control on a phone: the enable switch, while the row still opens the Action', async () => {
-    capture.reset();
-    // The window is the platform boundary: a phone-sized one, read the way every layout hook reads it.
     const { Dimensions } = await import('react-native');
     const windowSize = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     try {
-      const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
       const screen = await renderScreen(<ActionsSettingsView />);
-
       expect(await screen.findByTestId('settings-actions:action:review.start:enabled')).toBeTruthy();
       expect(screen.findAllByTestId('settings-actions:action:review.start:configure')).toHaveLength(0);
-      const reviewRow = renderedProps(Item).find((item) => item.testID === 'settings-actions:action:review.start');
-      (reviewRow?.onPress as () => void)();
+      await screen.pressByTestIdAsync(row('review.start'));
       expect(capture.routerPush).toHaveBeenCalledWith('/settings/actions/review.start');
     } finally {
       windowSize.mockRestore();
@@ -519,24 +387,18 @@ describe('ActionsSettingsView', () => {
   });
 
   it('shows a row\'s keys only when the Action has some and offers no shortcut control on the row', async () => {
-    capture.reset();
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { getKeyboardCommand } = await import('@/keyboard/commands');
     expect(getKeyboardCommand('action:review.start')).toBeDefined();
     const before = storage.getState().settings;
     storage.setState({ settings: { ...before, keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'mod+alt+r' }] } } });
     try {
-      const { ActionsSettingsView } = await import('./ActionsSettingsView');
       const screen = await renderScreen(<ActionsSettingsView />);
       await screen.findByTestId('settings-actions:action:review.start:enabled');
-      // Assigning keys happens on the Action's page; a row is never a button for it, enabled or not.
-      expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut')).toHaveLength(0);
       expect(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':shortcut'))).toHaveLength(0);
       const { KeyCombinationHint } = await import('@/components/ui/keyboard/KeyHint');
-      // Only the Action with keys draws them.
       const keyed = screen.findAllByType(KeyCombinationHint).map(node => node.props.testID);
       expect(keyed).toContain('settings-actions:action:review.start:keys');
-      // A row draws keys only for an Action whose command has some; an Action without any draws none.
       expect(keyed.length).toBeLessThan(screen.findAll(node => typeof node.props.testID === 'string'
         && /^settings-actions:action:[^:]+:enabled$/.test(node.props.testID)).length);
     } finally {
@@ -544,61 +406,88 @@ describe('ActionsSettingsView', () => {
     }
   });
 
-  it('keeps the switch and settings affordance beside each action and the status in its text column', async () => {
-    capture.reset();
-    // An untouched row says nothing, so this row is turned off to give it a status.
-    seededActionsSettings.value = { v: 1, actions: { 'review.start': { enabled: false } } };
+  it('keeps the switch and settings affordance beside each action and the status under its description', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const before = storage.getState().settings;
     try {
-      const { ActionsSettingsView } = await import('./ActionsSettingsView');
-
+      await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({
+        v: 1, actions: { 'review.start': { enabled: false } },
+      }) } }); });
       const screen = await renderScreen(<ActionsSettingsView />);
-
-      const reviewRow = renderedProps(Item).find(
-        (item) => item.testID === 'settings-actions:action:review.start',
-      );
-      expect(reviewRow).toBeTruthy();
-      expect(reviewRow?.showChevron).toBe(false);
-      expect(reviewRow?.rightElementOutsidePressable).toBe(true);
-      // Status reads under the description at every width; a narrow column beside the switch
-      // wrapped one fact into four lines.
-      expect(reviewRow?.subtitleAccessory).toBeTruthy();
-      expect(
-        (await screen.findByTestId('settings-actions:action:review.start:status')).props.numberOfLines,
-      ).toBe(1);
-      expect(screen.findAllByTestId('settings-actions:action:review.start:status-container')).toHaveLength(0);
+      expect(screen.findByTestId('settings-actions:action:review.start:status')?.props.numberOfLines).toBe(1);
       expect(await screen.findByTestId('settings-actions:action:review.start:configure')).toBeTruthy();
-      expect(
-        (await screen.findByTestId('settings-actions:action:review.start:enabled'))?.props.accessibilityLabel,
-      ).toBe(reviewRow?.title);
+      expect((await screen.findByTestId('settings-actions:action:review.start:enabled'))?.props.accessibilityLabel)
+        .toBe(listOptions().find(option => option.id === 'review.start')?.label);
+      // Show only › Off in Account settings narrows the list to it.
+      expect(screen.findByTestId('settings-actions:list.filter:show-only')).not.toBeNull();
     } finally {
-      seededActionsSettings.value = null;
+      await act(async () => { storage.setState({ settings: before }); });
     }
   });
 
-  it('reads useActionSettingsNarrowLayout once at list root and keeps renderItem stable across settings changes', async () => {
-    capture.reset();
+  it('filters Account answers without constructing entries for the catalog on a rules edit', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const before = storage.getState().settings;
+    const entries = await import('./buildActionSettingsEntries');
+    const builds = vi.spyOn(entries, 'buildActionSettingsEntry');
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+      'session.list': { enabled: false },
+      'session.status.get': { approvalRequiredSurfaces: ['api'] },
+    } });
+    try {
+      await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: settings } }); });
+      const screen = await renderScreen(<ActionsSettingsView />);
+      const showOnly = async (choice: string) => {
+        const filters = screen.findAllByType(SelectionList)[0]!.props.filters as readonly {
+          id: string; onChange: (value: string) => void;
+        }[];
+        await act(async () => { filters.find(filter => filter.id === 'show-only')!.onChange(choice); });
+      };
+      builds.mockClear();
+      await showOnly('off');
+      expect(screen.findByTestId(row('session.list'))).not.toBeNull();
+      expect(screen.findByTestId(row('session.status.get'))).toBeNull();
+      const offBuilds = builds.mock.calls.length;
+      builds.mockClear();
+      await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({
+        ...settings, actions: { ...settings.actions, 'session.list': { enabled: true } },
+      }) } }); });
+      expect(screen.findByTestId(row('session.list'))).toBeNull();
+      const editBuilds = builds.mock.calls.length;
+      builds.mockClear();
+      await showOnly('ask');
+      expect(screen.findByTestId(row('session.status.get'))).not.toBeNull();
+      expect(screen.findByTestId(row('session.list'))).toBeNull();
+      const askBuilds = builds.mock.calls.length;
+      console.log('[account-action-picker] full entries built per Off, toggle under Off, Ask', [offBuilds, editBuilds, askBuilds]);
+      expect([offBuilds, editBuilds, askBuilds]).toEqual([0, 0, 0]);
+    } finally {
+      builds.mockRestore();
+      await act(async () => { storage.setState({ settings: before }); });
+    }
+  });
+
+  it('turns an Action off from its switch; the change redraws that row’s switch and status line only, and keeps every row option', async () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const beforeSettings = storage.getState().settings;
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
     try {
-      const { ActionsSettingsView } = await import('./ActionsSettingsView');
+      await act(async () => { storage.setState({ settings: { ...beforeSettings, actionsSettingsV1: settings } }); });
       const screen = await renderScreen(<ActionsSettingsView />);
       await screen.findByTestId('settings-actions:action:review.start:enabled');
-      // One narrow-layout measurement at list root instead of repeating per rendered row.
       expect(capture.windowDimensionReads).toBeLessThanOrEqual(2);
-      const initialRenderItem = capture.virtualizedListProps?.renderItem;
-      expect(initialRenderItem).toBeTypeOf('function');
+      const optionsOf = () => (screen.findAllByType(SelectionList)[0]!.props.rootStep as { sections: readonly { options: readonly unknown[] }[] }).sections[0]!.options;
+      const optionsBefore = optionsOf();
+      drawn.switches.length = 0;
+      drawn.statuses.length = 0;
       await act(async () => {
-        storage.setState({
-          settings: {
-            ...beforeSettings,
-            actionsSettingsV1: { v: 1, actions: { 'review.start': { enabled: false } } },
-          },
-        });
+        storage.setState({ settings: { ...beforeSettings, actionsSettingsV1: normalizeActionsSettingsV1({ ...settings, actions: { ...settings.actions, 'review.start': { enabled: false } } }) } });
       });
-      await screen.update(<ActionsSettingsView />);
-      expect(capture.virtualizedListProps?.renderItem).toBe(initialRenderItem);
+      expect(drawn.switches).toEqual(['settings-actions:action:review.start:enabled']);
+      expect(drawn.statuses).toEqual(['settings-actions:action:review.start:status']);
+      expect(optionsOf()[0]).toBe(optionsBefore[0]);
     } finally {
-      storage.setState({ settings: beforeSettings });
+      await act(async () => { storage.setState({ settings: beforeSettings }); });
     }
   });
 });

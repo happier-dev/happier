@@ -1,17 +1,20 @@
 import * as React from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     McpOAuthWebConsentInfoV1Schema,
     McpOAuthWebConsentRefusalV1Schema,
 } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
 
 import type { McpOAuthConsentProblem, McpOAuthConsentState } from '@/auth/routing/useMcpOAuthConsent';
+import { setApiTokenGrantProfile } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import {
     McpOAuthConsentChecking,
     McpOAuthConsentProblemSheet,
     McpOAuthConsentReviewSheet,
+    MCP_OAUTH_CONSENT_INITIAL_DRAFT,
     type McpOAuthConsentContext,
     type McpOAuthConsentDraft,
 } from '@/components/auth/mcpOAuth/McpOAuthConsentSheet';
@@ -59,6 +62,8 @@ const PROFILES: readonly ReadableApprovalProfileV1[] = [
     profile('careful-agent', 'Careful agent', 'owner', 'inherit', 4),
     profile('release-reviews', 'Release reviews', 'edit', 'off', 9),
 ];
+const DOCS_BOT = setApiTokenGrantProfile(API_TOKEN_FULL_GRANT_V1, PROFILES[0]!);
+const CUSTOM = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list', 'session.message.send'] } };
 
 const CONTEXT: McpOAuthConsentContext = {
     homeName: 'Mira’s Home',
@@ -96,11 +101,14 @@ type ReviewScene = Readonly<{
 const REVIEW: Readonly<Record<string, ReviewScene>> = {
     'a-read': { info: CLAUDE },
     'a-full': { info: CLAUDE, draft: { access: 'full' } },
-    'a-approve': { info: CLAUDE, draft: { approve: true, encryptedContent: false } },
+    'a-approve': { info: CLAUDE, draft: { approve: true } },
     'a-app': { info: CODEX },
-    'a-limited': { info: CLAUDE, draft: { access: 'limited', profileId: 'docs-bot' } },
-    'a-limited-empty': { info: CLAUDE, draft: { access: 'limited' }, context: { ...CONTEXT, profiles: { rows: [], ready: true, unavailable: false } } },
-    'a-limited-loading': { info: CLAUDE, draft: { access: 'limited' }, context: { ...CONTEXT, profiles: { rows: [], ready: false, unavailable: false } } },
+    'a-limited': { info: CLAUDE, draft: { access: 'limited', limited: DOCS_BOT } },
+    'a-limited-start': { info: CLAUDE, draft: { access: 'limited' } },
+    'a-chooser': { info: CLAUDE, draft: { access: 'limited', limited: DOCS_BOT, picker: 'actions' } },
+    'a-custom': { info: CLAUDE, draft: { access: 'limited', limited: CUSTOM, picker: 'actionList' } },
+    'a-chooser-empty': { info: CLAUDE, draft: { access: 'limited', picker: 'actions' }, context: { ...CONTEXT, profiles: { rows: [], ready: true, unavailable: false } } },
+    'a-chooser-loading': { info: CLAUDE, draft: { access: 'limited', picker: 'actions' }, context: { ...CONTEXT, profiles: { rows: [], ready: false, unavailable: false } } },
     'a-encrypted': { info: CLAUDE, context: { ...CONTEXT, encrypted: true } },
     'a-encrypted-full': { info: CLAUDE, context: { ...CONTEXT, encrypted: true }, draft: { access: 'full' } },
     'a-encrypted-on': { info: CLAUDE, context: { ...CONTEXT, encrypted: true }, draft: { encryptedContent: true } },
@@ -108,10 +116,10 @@ const REVIEW: Readonly<Record<string, ReviewScene>> = {
         info: CLAUDE, context: { ...CONTEXT, encrypted: true }, draft: { encryptedContent: true },
         refusal: { error: 'invalid_request', reason: 'encrypted_content_unavailable' },
     },
-    'a-long': { info: LONG, context: LONG_CONTEXT, draft: { access: 'limited', profileId: 'docs-bot', approve: true, encryptedContent: false } },
+    'a-long': { info: LONG, context: LONG_CONTEXT, draft: { access: 'limited', limited: DOCS_BOT, approve: true } },
     'a-refused': {
         info: CLAUDE,
-        draft: { access: 'limited', profileId: 'docs-bot' },
+        draft: { access: 'limited', limited: DOCS_BOT },
         refusal: { error: 'invalid_request', reason: 'invalid_access_selection' },
     },
     'a-connecting': { info: CLAUDE, submitting: true },
@@ -129,14 +137,14 @@ const PROBLEMS: Readonly<Record<string, McpOAuthConsentProblem>> = {
 
 function ReviewSpecimen(props: Readonly<{ scene: ReviewScene }>) {
     const { scene } = props;
-    const [draft, setDraft] = React.useState<McpOAuthConsentDraft>({ access: 'read_only', profileId: null, approve: false, encryptedContent: false, ...scene.draft });
+    const [draft, setDraft] = React.useState<McpOAuthConsentDraft>({ ...MCP_OAUTH_CONSENT_INITIAL_DRAFT, ...scene.draft });
     const refusal = scene.refusal === undefined ? undefined : McpOAuthWebConsentRefusalV1Schema.parse(scene.refusal);
     const state: Extract<McpOAuthConsentState, { kind: 'review' }> = {
         kind: 'review', info: scene.info, submitting: scene.submitting === true, submit, readProfileEligibility: async () => null,
         ...(refusal ? { refusal } : {}),
     };
-    return <McpOAuthConsentReviewSheet state={state} context={scene.context ?? CONTEXT} draft={draft} onDraft={setDraft}
-        onNotYou={noop} onCopyProfile={noop} />;
+    return <McpOAuthConsentReviewSheet state={state} context={scene.context ?? CONTEXT} draft={draft}
+        onDraft={(patch) => setDraft((current) => ({ ...current, ...patch }))} onNotYou={noop} />;
 }
 
 /**

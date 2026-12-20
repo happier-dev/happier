@@ -463,13 +463,16 @@ describe('createApiTokenSettingsController', () => {
         harness.controller.retire();
     });
 
-    it('clears a cancelled create draft even when no secret has been revealed', () => {
+    it('clears the create draft when the modal is dismissed before issuance', async () => {
         const harness = createHarness([]);
         harness.controller.setCreateDraft({ label: TOKEN_A.label, expiryPreset: '30d' });
 
-        harness.controller.clearReveal();
+        const confirm = vi.fn(async () => false);
+        await expect(harness.controller.requestRevealDismiss(confirm, 'action')).resolves.toBe(true);
 
+        expect(confirm).not.toHaveBeenCalled();
         expect(harness.controller.getState()).toMatchObject({
+            tokens: [],
             createDraft: { label: '', expiryPreset: '90d' },
             createError: null,
             reveal: null,

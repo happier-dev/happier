@@ -73,6 +73,9 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.en';
 import { managedMachines } from './features/managedMachines.en';
 import { projectWorkers } from './features/projectWorkers.en';
 import { actionPicker } from './features/actionPicker.en';
+import { approvalProfilePage } from './features/approvalProfilePage.en';
+import { apiTokenRecord } from './features/apiTokenRecord.en';
+import { apiTokenActions } from './features/apiTokenActions.en';
 import { publicIdentity } from './features/publicIdentity.en';
 import { connectAssistant } from './features/connectAssistant.en';
 import { themeSurfaces } from './features/themeSurfaces.en';
@@ -27208,6 +27211,9 @@ export const en: TranslationStructure = {
   ...managedMachines,
   ...projectWorkers,
   ...actionPicker,
+  ...approvalProfilePage,
+  ...apiTokenRecord,
+  ...apiTokenActions,
   ...publicIdentity,
   ...connectAssistant,
   ...themeSurfaces,
@@ -28307,7 +28313,7 @@ type EnglishNamespaces28 = TranslationOverlay<
 
 type EnglishNamespaces29 = TranslationOverlay<
   EnglishNamespaces28,
-  typeof projectWorkers & typeof actionPicker & typeof approvalProfileConnections
+  typeof projectWorkers & typeof actionPicker & typeof approvalProfileConnections & typeof approvalProfilePage & typeof apiTokenRecord & typeof apiTokenActions
 >;
 
 type EnglishNamespaces30 = TranslationOverlay<

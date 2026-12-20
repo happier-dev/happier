@@ -2,12 +2,17 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions/approvalProfileSettingsRoute';
+import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
 import type { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions';
@@ -15,6 +20,9 @@ import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions';
 export const APPROVAL_PROFILE_ACCOUNT_OPTION_ID = 'account_settings';
 export const APPROVAL_PROFILE_INHERIT_OPTION_ID = 'inherit';
 export const APPROVAL_PROFILE_NONE_OPTION_ID = 'none';
+/** The rows after the choices: open the chosen profile, or make a new one and choose it. */
+const EDIT_CHOSEN_ID = '__edit_profile';
+const NEW_PROFILE_ID = '__new_profile';
 
 /**
  * `session`: a stored Session profile; null uses your approval settings. `draft`: absent inherits at creation.
@@ -122,7 +130,7 @@ export function approvalProfileChipLabel(params: Readonly<{
 export function ApprovalProfileSelect(props: Choice & Readonly<{
     testID: string;
     source: Pick<ReturnType<typeof useApprovalProfiles>, 'profiles' | 'ready' | 'unavailable'>
-        & Partial<Pick<ReturnType<typeof useApprovalProfiles>, 'profileRows' | 'requestCatalog' | 'displayProfiles' | 'selectedDescriptor'>>;
+        & Partial<Pick<ReturnType<typeof useApprovalProfiles>, 'profileRows' | 'requestCatalog' | 'displayProfiles' | 'selectedDescriptor' | 'binding'>>;
     machineDefault?: ApprovalProfileMachineDefault;
     disabled?: boolean;
     titleMeta?: React.ReactNode;
@@ -148,13 +156,23 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     changedAccessibilityHint?: string;
 }>) {
     const [open, setOpen] = React.useState(false);
+    const router = useRouter();
+    // Edit and New act on the active Account (its settings route and writer), so they show only for that Account's profiles.
+    const activeScope = useActiveServerAccountScope();
+    const authorsHere = !!props.source.binding && !!activeScope && areServerAccountScopesEqual(props.source.binding.scope, activeScope);
     const machineDefault = props.machineDefault ?? null;
     const displayProfiles = props.source.displayProfiles ?? props.source.profiles;
     const defaultChoices = props.mode === 'default' ? props.defaultChoices : undefined;
     const unsetLabel = props.value === undefined ? props.unsetLabel : undefined;
     const selectedId = unsetLabel === undefined ? approvalProfileChoiceId(props.mode, props.value) : null;
-    const items = React.useMemo(() => buildApprovalProfileChoices(props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId),
-        [props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId]);
+    // Every place a profile is chosen (Machine, Team defaults, Automations, the composer, Sessions, Workflows) can also open
+    // the chosen one or make a new one, from this one list.
+    const chosen = typeof props.value === 'string' ? displayProfiles.find((profile) => profile.id === props.value) ?? null : null;
+    const items = React.useMemo(() => [
+        ...buildApprovalProfileChoices(props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId),
+        ...(chosen && authorsHere ? [{ id: EDIT_CHOSEN_ID, testID: `${props.testID}:edit`, title: t('approvalProfilePage.editNamed', { name: chosen.name }) }] : []),
+        ...(props.source.ready && authorsHere ? [{ id: NEW_PROFILE_ID, testID: `${props.testID}:new`, title: t('workflows.triggers.guided.profile.add') }] : []),
+    ], [props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId, chosen, props.source.ready, authorsHere]);
     const displayReady = props.source.ready || props.source.selectedDescriptor !== undefined;
     const missing = displayReady && typeof props.value === 'string'
         && !displayProfiles.some(profile => profile.id === props.value);
@@ -162,6 +180,15 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     const select = (id: string) => {
         if (disabled || !props.source.ready) return;
         setOpen(false);
+        if (id === EDIT_CHOSEN_ID) {
+            if (chosen && authorsHere) router.push(buildApprovalProfileSettingsRoute(chosen.id));
+            return;
+        }
+        if (id === NEW_PROFILE_ID) {
+            if (!authorsHere) return;
+            showNewApprovalProfile({ profileRows: props.source.profileRows ?? [], onCreated: (_profile, row) => props.onChange(row.id) });
+            return;
+        }
         const value = approvalProfileChoiceValue(id);
         if (props.mode === 'default' || props.mode === 'draft') props.onChange(value);
         else if (value !== undefined) props.onChange(value);

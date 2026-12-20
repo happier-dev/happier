@@ -43,6 +43,8 @@ export type SectionRenderPlan = Readonly<{
     id: string;
     title?: string;
     description?: string;
+    /** Static sections only: the mark before the title. */
+    titleLeading?: SelectionListLazyVisual;
     rightAccessory?: SelectionListLazyVisual;
     count?: number;
     action?: SelectionListSectionAction;
@@ -177,7 +179,7 @@ export function synthesizeSelectionListRenderPlan(
             const { status } = descriptor;
             if (status) {
                 const entry = { id: descriptor.id, title: descriptor.title, description: descriptor.description,
-                    rightAccessory: descriptor.rightAccessory, virtualization: descriptor.virtualization, options: EMPTY_OPTIONS };
+                    titleLeading: descriptor.titleLeading, rightAccessory: descriptor.rightAccessory, virtualization: descriptor.virtualization, options: EMPTY_OPTIONS };
                 plan.push(status.kind === 'loading'
                     ? { ...entry, dynamicState: 'loading', isStale: false,
                         skeletonRowCount: status.skeletonRows ?? SELECTION_LIST_DEFAULT_LOADING_SKELETON_ROWS }
@@ -234,6 +236,7 @@ export function synthesizeSelectionListRenderPlan(
                 id: filtered.id,
                 title: filtered.title,
                 description: filtered.description,
+                titleLeading: filtered.titleLeading,
                 rightAccessory: filtered.rightAccessory,
                 count: filtered.count,
                 action: filtered.action,

@@ -23,6 +23,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     paddingTop: MODAL_CARD_TOP_PLACEMENT_GAP_PX,
     paddingHorizontal: theme.space.s20,
   },
+  fill: {
+    flex: 1,
+    minHeight: 0,
+  },
   pagePhone: {
     flex: 1,
     alignSelf: 'stretch',
@@ -34,10 +38,10 @@ const stylesheet = StyleSheet.create((theme) => ({
  * The question's body stands on the flow sheet's edge, the same edge as its footer (24 wide, 20 on a phone). A body
  * that carries its own answer (no footer) keeps that edge below its last control too.
  */
-function ConnectFamilySheetBody(props: Readonly<{ children: React.ReactNode; ownsAnswer: boolean }>) {
+function ConnectFamilySheetBody(props: Readonly<{ children: React.ReactNode; ownsAnswer: boolean; fills: boolean }>) {
   const gutter = useFlowSheetGutterPx();
   return (
-    <View style={{ paddingHorizontal: gutter, paddingBottom: props.ownsAnswer ? gutter : 0 }}>{props.children}</View>
+    <View style={[props.fills ? stylesheet.fill : null, { paddingHorizontal: gutter, paddingBottom: props.ownsAnswer ? gutter : 0 }]}>{props.children}</View>
   );
 }
 
@@ -54,6 +58,10 @@ export function ConnectFamilySheet(
     captions?: readonly [ConnectFamilyCaption, ConnectFamilyCaption, ConnectFamilyCaption];
     title?: string;
     subtitle?: string;
+    /** One step inside the question: its own heading, with no picture. */
+    step?: string;
+    /** The body scrolls between the head and the answer; `fill` gives it the sheet's whole height to scroll itself. */
+    body?: 'fill';
     footer?: React.ReactNode;
     children?: React.ReactNode;
     onClose?: () => void;
@@ -68,7 +76,7 @@ export function ConnectFamilySheet(
       <ModalCardFrame
         testID={props.testID}
         header="question"
-        headerTop={<ConnectFamilyHead end={props.end} phase={props.phase} captions={props.captions} />}
+        headerTop={props.step ? undefined : <ConnectFamilyHead end={props.end} phase={props.phase} captions={props.captions} />}
         title={props.title}
         subtitle={props.subtitle}
         {...(props.testID
@@ -81,15 +89,15 @@ export function ConnectFamilySheet(
         footer={props.footer}
         onClose={props.onClose}
         size="md"
-        scrollHost="bounded"
-        // No question's body scrolls itself, so the frame scrolls it; on a phone the picture and title leave with it.
-        bodyScroll="auto"
+        scrollHost={props.body === 'fill' ? 'body' : 'bounded'}
+        bodyScroll={props.body === 'fill' ? 'none' : 'auto'}
+        screenKey={props.step}
         // The route holds the sheet at the top placement's gap, as the modal host holds a top-placed flow sheet: it never
         // re-centres, so it fits each state instead of keeping the height a press acted on (FO-VISUAL-C items 3 and 6).
         topPlacementDepth={0}
         presentation={phone ? 'sheet' : 'card'}
       >
-        {props.children ? <ConnectFamilySheetBody ownsAnswer={!props.footer}>{props.children}</ConnectFamilySheetBody> : null}
+        {props.children ? <ConnectFamilySheetBody ownsAnswer={!props.footer} fills={props.body === 'fill'}>{props.children}</ConnectFamilySheetBody> : null}
       </ModalCardFrame>
     </View>
   );

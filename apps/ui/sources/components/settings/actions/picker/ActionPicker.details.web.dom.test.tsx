@@ -1,0 +1,77 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+
+import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
+import { listWebFocusableElements } from '@/keyboard/webFocusableElements';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const native = await import('react-native');
+    const mock = createReanimatedModuleMock();
+    const Animated = { ...mock.default, View: native.View, ScrollView: native.ScrollView, Text: native.Text };
+    return { ...mock, ...Animated, default: Animated };
+});
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
+
+installWebLayoutBridge();
+const { ActionPicker } = await import('./ActionPicker');
+const { buildActionPickerCatalog } = await import('./actionPickerCatalog');
+
+let unmount: (() => void) | undefined;
+afterEach(() => unmount?.());
+
+it('moves focus into details, skips the covered picker, and restores the invoking caret', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const catalog = buildActionPickerCatalog([getActionSpec('session.list')]);
+    await act(async () => root.render(<ActionPicker catalog={catalog} value={{ families: [], ids: [] }} onChange={() => {}} />));
+    const control = (id: string) => {
+        const node = host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        if (!node) throw new Error(`Missing control ${id}`);
+        return node;
+    };
+    const caret = control('action-picker.details:session.list');
+    caret.focus();
+    expect(document.activeElement).toBe(caret);
+    await act(async () => caret.click());
+    const back = control('action-picker.details.back');
+    expect(document.activeElement).toBe(back);
+    expect(listWebFocusableElements(host)).not.toContain(caret);
+    await act(async () => back.click());
+    expect(document.activeElement).toBe(caret);
+});
+
+it('scrolls the Manage header, single search input and Action rows in that order', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const catalog = buildActionPickerCatalog([getActionSpec('session.list')]);
+    await act(async () => root.render(
+        <ActionPicker catalog={catalog} value={{ families: [], ids: [] }} onChange={() => {}}
+            manage={{ onOpen: () => {}, renderControl: () => null, head: <div data-testid="manage-header" /> }} />,
+    ));
+
+    const header = host.querySelector('[data-testid="manage-header"]');
+    const inputs = host.querySelectorAll('input[data-testid="action-picker.search"]');
+    const row = host.querySelector('[data-testid="action-picker.action:session.list"]');
+    expect(header).not.toBeNull();
+    expect(inputs).toHaveLength(1);
+    expect(row).not.toBeNull();
+    expect(header!.compareDocumentPosition(inputs[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(inputs[0]!.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const resultsScroller = row!.closest('legendlist');
+    expect(resultsScroller).not.toBeNull();
+    expect(resultsScroller!.contains(header)).toBe(true);
+    expect(resultsScroller!.contains(inputs[0]!)).toBe(true);
+});

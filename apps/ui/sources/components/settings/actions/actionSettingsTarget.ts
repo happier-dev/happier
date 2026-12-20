@@ -1,6 +1,5 @@
 import * as React from 'react';
 import {
-  resetApprovalProfileActionV1,
   setApprovalProfileActionPolicyV1,
 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import type { ActionPolicySetInput } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
@@ -23,7 +22,9 @@ import {
 } from '@happier-dev/protocol/actions/actionSettings';
 
 import { useSetting } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
+import { useApprovalProfileDraft } from './profile/approvalProfileDrafts';
 import { readArtifactAccessCapabilities, type ArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 
 /** Whose Approval settings the Actions screens edit: the Account's own rows, or one saved profile's overlay of them. */
@@ -45,7 +46,12 @@ type SessionAttentionSettingsIntent = Readonly<{
   sessionAttention: ApprovalProfileSessionAttentionBoundsV1 | null;
 }>;
 
-export type ActionSettingsTargetIntent = ActionPolicySetInput | SessionAttentionSettingsIntent;
+/** An edit only a profile has: add, reset or choose for several surfaces at once. It starts from the profile's unsaved rules. */
+export type ApprovalProfileEditIntent = Readonly<{
+  edit: (profile: ApprovalProfileV1, account: ActionsSettingsV1) => ApprovalProfileV1;
+}>;
+
+export type ActionSettingsTargetIntent = ActionPolicySetInput | SessionAttentionSettingsIntent | ApprovalProfileEditIntent;
 export type ActionSettingsTargetWrite = ActionPolicySetInput | ActionExecuteFailure;
 
 const FORBIDDEN_PROFILE_WRITE: ActionExecuteFailure = { ok: false, errorCode: 'forbidden', error: 'forbidden' };
@@ -65,6 +71,7 @@ export function useActionSettingsForTarget(
   options?: Readonly<{ demandProfiles?: boolean }>,
 ): Readonly<{
   account: ActionsSettingsV1;
+  /** The profile with its unsaved edits; `profileRow` is the saved one. */
   profile: ApprovalProfileV1 | null;
   profileRow: ReadableApprovalProfileV1 | null;
   profileCapabilities: ApprovalProfileCapabilities | null;
@@ -85,7 +92,8 @@ export function useActionSettingsForTarget(
   const { profiles, profileRows, selection, selectionRow: profileRow, machineApprovalProfiles, ready, unavailable, requestCatalog } = useApprovalProfiles(
     profileId, undefined, { demand: target.kind === 'profile' || options?.demandProfiles === true },
   );
-  const profile = selection?.profile ?? profileRow?.profile ?? null;
+  const draft = useApprovalProfileDraft(useStorage(state => state.settingsScope, { settingsScope: true }), profileId);
+  const profile = (profileRow ? draft?.profile : undefined) ?? selection?.profile ?? profileRow?.profile ?? null;
   const profileAccess = profileRow?.access ?? null;
   const profileCapabilities = React.useMemo(() => readApprovalProfileCapabilities(profileAccess), [profileAccess]);
   const settings = React.useMemo(
@@ -140,7 +148,7 @@ export function resolveActionSettingsTargetWrite(
   }>,
 ): ActionSettingsTargetWrite | null {
   const { target, account, profileRows, input } = params;
-  if (target.kind === 'account') return 'sessionAttention' in input ? null : input;
+  if (target.kind === 'account') return 'sessionAttention' in input || 'edit' in input ? null : input;
   if ('profileChange' in input) {
     const change = input.profileChange;
     if (change.kind === 'create' || change.kind === 'machine_default') return input;
@@ -154,6 +162,8 @@ export function resolveActionSettingsTargetWrite(
   if (!row || ('scope' in input && input.scope !== undefined)) return null;
   if (!readApprovalProfileCapabilities(row.access)?.canEdit) return FORBIDDEN_PROFILE_WRITE;
   const profile = row.profile;
+  if ('edit' in input) return { profileChange: { kind: 'update', id: row.id, expectedRevision: row.revision,
+    profile: toApprovalProfileContentV1(input.edit(profile, account)) } };
   if ('sessionAttention' in input) {
     const { [input.actionId]: currentRow, ...actions } = profile.actions ?? {};
     const { sessionAttention: _previous, ...otherPolicy } = currentRow ?? {};
@@ -209,22 +219,6 @@ export function resolveActionSettingsTargetWrite(
         input.audience,
         input.mode,
       )),
-    },
-  };
-}
-
-/** "Use Account setting": the profile stops naming this Action, so it follows the Account again. */
-export function buildApprovalProfileActionResetChange(
-  row: ReadableApprovalProfileV1,
-  actionId: ActionSettingsActionId,
-): ActionSettingsTargetWrite {
-  if (!readApprovalProfileCapabilities(row.access)?.canEdit) return FORBIDDEN_PROFILE_WRITE;
-  return {
-    profileChange: {
-      kind: 'update',
-      id: row.id,
-      expectedRevision: row.revision,
-      profile: toApprovalProfileContentV1(resetApprovalProfileActionV1(row.profile, actionId)),
     },
   };
 }

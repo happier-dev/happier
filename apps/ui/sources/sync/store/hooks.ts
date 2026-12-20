@@ -1677,6 +1677,7 @@ const HIDDEN_MACHINE_INVENTORY_SCOPE: StorageSubscriptionScope = Object.freeze({
   profileScope: true,
 });
 const MACHINES_ONLY_SCOPE: StorageSubscriptionScope = Object.freeze({ machines: true });
+const SESSION_ROW_FACTS_SCOPE: StorageSubscriptionScope = Object.freeze({ sessions: true, isDataReady: true });
 const MACHINE_LIST_BY_SERVER_SCOPE: StorageSubscriptionScope = Object.freeze({ machineListByServerId: true });
 const MACHINE_LIST_BY_SERVER_PRESENTED_SCOPE: StorageSubscriptionScope = Object.freeze({
   machineListByServerId: true,
@@ -3734,6 +3735,7 @@ export function useSessionRowFacts<Row extends readonly unknown[]>(
   project: (session: Session) => Row | null,
   enabled = true,
 ): readonly Row[] {
+  // Subscribed to the Sessions alone, and not at all while off: no other store change re-sorts or re-projects them.
   const flat = useStorage(
     useShallow((state) => {
       if (!enabled || !state.isDataReady) return NO_SESSION_ROW_FACTS;
@@ -3743,7 +3745,8 @@ export function useSessionRowFacts<Row extends readonly unknown[]>(
         if (row) out.push(row.length, ...row);
       }
       return out;
-    })
+    }),
+    enabled ? SESSION_ROW_FACTS_SCOPE : EMPTY_STORAGE_SCOPE,
   );
   return React.useMemo(() => {
     const rows: Row[] = [];

@@ -65,6 +65,8 @@ export type DropdownMenuItem = Readonly<{
     testID?: string;
     title: string;
     subtitle?: string;
+    /** Matched after the title and the description, never drawn (an Action's id). */
+    searchText?: string;
     /** The subtitle's line clamp: a one-line preview rather than a description that wraps. */
     subtitleLines?: number;
     accessibilityLabel?: string;
@@ -759,6 +761,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             testID: item.testID,
             title: item.title,
             subtitle: item.subtitle,
+            ...(item.searchText !== undefined ? { searchText: item.searchText } : {}),
             ...(item.subtitleLines !== undefined ? { rowSubtitleLines: item.subtitleLines } : {}),
             accessibilityLabel: item.accessibilityLabel,
             category: item.category,

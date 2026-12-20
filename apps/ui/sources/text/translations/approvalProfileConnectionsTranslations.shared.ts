@@ -1,3 +1,5 @@
+import { fillTranslation } from './fillTranslation';
+
 /** The keys and assistants a profile decides for, and a key its profile stopped (lab mcp-connect-1212 r4 `p-failed`, `m-outofdate`, `m-missing`). */
 export type ApprovalProfileConnectionsCopy = Readonly<{
     usedByTitle: string;
@@ -27,6 +29,7 @@ export type ApprovalProfileConnectionsCopy = Readonly<{
     nothing: string;
     sharedProfileTitle: string;
     sharedProfileBody: string;
+    sessions: string;
     failure: Readonly<{
         offline: string;
         profileChanged: string;
@@ -37,23 +40,20 @@ export type ApprovalProfileConnectionsCopy = Readonly<{
     }>;
 }>;
 
-/** Every value goes in at once, so a key's or profile's own name is never read as a placeholder. */
-const fill = <T extends Readonly<Record<string, string | number>>>(template: string) => (values: T): string =>
-    template.replace(/\{(\w+)\}/g, (whole, key: string) => key in values ? String(values[key]) : whole);
-
 export function createApprovalProfileConnectionsTranslations(copy: ApprovalProfileConnectionsCopy) {
     return {
         approvalProfileConnections: {
             ...copy,
-            sharedProfileBody: fill<{ names: string }>(copy.sharedProfileBody),
-            partialTitle: fill<{ updated: number; total: number }>(copy.partialTitle),
-            partialBody: fill<{ names: string }>(copy.partialBody),
-            updatingTitle: fill<{ label: string }>(copy.updatingTitle),
-            outOfDateTitle: fill<{ label: string }>(copy.outOfDateTitle),
-            outOfDateChanged: fill<{ profile: string }>(copy.outOfDateChanged),
-            deletedTitle: fill<{ label: string }>(copy.deletedTitle),
-            sharedTitle: fill<{ label: string }>(copy.sharedTitle),
-            allUpdated: fill<{ count: number }>(copy.allUpdated),
+            sessions: fillTranslation<{ count: number }>(copy.sessions),
+            sharedProfileBody: fillTranslation<{ names: string }>(copy.sharedProfileBody),
+            partialTitle: fillTranslation<{ updated: number; total: number }>(copy.partialTitle),
+            partialBody: fillTranslation<{ names: string }>(copy.partialBody),
+            updatingTitle: fillTranslation<{ label: string }>(copy.updatingTitle),
+            outOfDateTitle: fillTranslation<{ label: string }>(copy.outOfDateTitle),
+            outOfDateChanged: fillTranslation<{ profile: string }>(copy.outOfDateChanged),
+            deletedTitle: fillTranslation<{ label: string }>(copy.deletedTitle),
+            sharedTitle: fillTranslation<{ label: string }>(copy.sharedTitle),
+            allUpdated: fillTranslation<{ count: number }>(copy.allUpdated),
         },
     } as const;
 }

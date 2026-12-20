@@ -9,6 +9,8 @@ import {
     resolveApiTokenGrantDraftIssues,
     setApiTokenGrantAllActions,
     setApiTokenGrantAnyAutomation,
+    setApiTokenGrantSelection,
+    readApiTokenGrantSelection,
     toggleApiTokenGrantAutomation,
 } from './apiTokenGrantDraft';
 
@@ -32,6 +34,37 @@ it('ends a saved-profile binding and everything it carried when the person picks
     expect(setApiTokenGrantAllActions(bound, true)).toEqual(API_TOKEN_FULL_GRANT_V1);
     expect(setApiTokenGrantAllActions(bound, false)).toEqual({
         ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] },
+    });
+    const chosen = setApiTokenGrantSelection(bound, { families: [], ids: ['artifact.list'] });
+    expect(chosen).toEqual({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['artifact.list'] } });
+    expect(isApiTokenGrantDraftSendable(chosen)).toBe(true);
+});
+
+describe('a key’s own Actions edited in the picker', () => {
+    const stored: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: ['filesystem'], ids: ['session.list', 'session.stop'] },
+        actionPolicy: {
+            'session.stop': { enabled: false },
+            'session.list': { disabledSurfaces: ['mcp'] },
+            'daemon.filesystem.readFile': { approvalRequiredSurfaces: ['api', 'mcp'] },
+        } };
+
+    it('keeps every stored row of an Action still selected, a whole group’s included, when an unrelated one is ticked', () => {
+        const picked = readApiTokenGrantSelection(stored);
+        const next = setApiTokenGrantSelection(stored, { ...picked, ids: [...picked.ids, 'project.list'] });
+        expect(next.actions).toEqual({ families: ['filesystem'], ids: ['session.list', 'session.stop', 'project.list'] });
+        expect(next.actionPolicy).toEqual(stored.actionPolicy);
+    });
+
+    it('changes only the Ask first the person changed, on the surfaces a key calls through, and drops rows of unselected Actions', () => {
+        const picked = readApiTokenGrantSelection(stored);
+        const next = setApiTokenGrantSelection(stored, { families: [], ids: ['session.list', 'session.stop'],
+            modes: { ...picked.modes, 'session.list': 'ask_first' } });
+        expect(next.actionPolicy).toEqual({
+            'session.stop': { enabled: false },
+            'session.list': { disabledSurfaces: ['mcp'], approvalRequiredSurfaces: ['api', 'mcp'] },
+        });
+        const allowed = setApiTokenGrantSelection(next, { ...readApiTokenGrantSelection(next), modes: { 'session.list': 'allowed' } });
+        expect(allowed.actionPolicy?.['session.list']).toEqual({ disabledSurfaces: ['mcp'] });
     });
 });
 

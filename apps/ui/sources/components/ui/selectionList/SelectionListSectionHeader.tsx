@@ -53,6 +53,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     monoTitle?: boolean;
     /** What the section holds, finishing the heading's thought on its own line in quieter ink. */
     description?: string;
+    /** A small mark before the title, on the heading's row (static sections only). */
+    titleLeading?: React.ReactNode;
     /** Optional section-owned action rendered at the trailing edge. */
     rightAccessory?: React.ReactNode;
     /** The section's one quiet destination, drawn as a text link at the trailing edge. */
@@ -174,6 +176,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     markReserve: {
         width: ICON_SIZE.sm + SELECTION_LIST_SELECTED_MARK_GAP_PX,
     },
+    // A mark before the title stands on the title's line, a word space from it.
+    titleLeading: {
+        marginRight: theme.space.s6,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     // The heading's second half: the title's type, one ink step quieter, the gap a word space would leave.
     descriptionFill: {
         flexGrow: 1,
@@ -274,6 +282,7 @@ export function SelectionListSectionHeader(
                     </HappierPressable>
                 )
             ) : null}
+            {props.titleLeading != null && props.titleLeading !== false ? <View style={styles.titleLeading}>{props.titleLeading}</View> : null}
             <Text
                 {...(surface ? { dataSet: { ...surface, state: surface.state ?? 'default' } } : {})}
                 style={[styles.label, trailing || props.description ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, selectionState === undefined ? null : styles.checkboxLabel, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}

@@ -13,6 +13,7 @@ export type McpOAuthWebConsentEncryptedContentV1 = z.infer<typeof McpOAuthWebCon
 export const McpOAuthWebConsentRefusalReasonV1Schema = z.enum([
     'access_selection_required',
     'consent_expired',
+    'client_metadata_timeout',
     'encrypted_content_unavailable',
     'invalid_access_selection',
 ]);

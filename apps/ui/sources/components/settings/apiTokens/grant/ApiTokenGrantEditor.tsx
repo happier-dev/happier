@@ -1,14 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { ActionPicker } from '@/components/settings/actions/picker/ActionPicker';
+import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
+import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
 import type { ActionPickerSelection } from '@/components/settings/actions/picker/actionPickerSelection';
-import { resolveActionSettingsTargetControlState } from '@/components/settings/actions/resolveActionSettingsControlState';
+import { contributionTargetSource } from '@/components/settings/actions/buildActionSettingsEntries';
+import { listActionSettingsTargetDefinitions, type ActionSettingsTargetDefinition } from '@/components/settings/actions/actionSettingsTargetDefinitions';
+import { resolveAccountAnswer } from '@/components/settings/actions/resolveActionSettingsEntryStatusSummary';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -23,18 +28,16 @@ import { StepTransitionFrame } from '@/components/ui/motion';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useAutomations, useActiveMachineFacts, useSessionRowFacts } from '@/sync/store/hooks';
+import { useAutomations, useActiveMachineFacts } from '@/sync/store/hooks';
 import { formatAutomationTriggerLabel } from '@/components/automations/list/automationListFormatting';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { t, usePreferredLanguage } from '@/text';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
-import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSetting, useSettingsSelector } from '@/sync/domains/state/storage';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import type { Session } from '@/sync/domains/state/storageTypes';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 import {
@@ -43,20 +46,26 @@ import {
     API_TOKEN_LIMITED_GRANT_START_V1,
     apiTokenGrantOffersAutomations,
     readApiTokenGrantOriginInput,
+    readApiTokenGrantSelection,
     reconcileApiTokenGrantDeployApproval,
     removeApiTokenGrantOrigin,
     resolveApiTokenGrantDraftIssues,
-    setApiTokenGrantAllActions,
     setApiTokenGrantAllTargets,
     setApiTokenGrantAnyAutomation,
     setApiTokenGrantAnyModel,
     setApiTokenGrantApprove,
     setApiTokenGrantDeployApproval,
+    setApiTokenGrantProfile,
+    setApiTokenGrantSelection,
     toggleApiTokenGrantAutomation,
     toggleApiTokenGrantModel,
     toggleApiTokenGrantTarget,
 } from './apiTokenGrantDraft';
-import { buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog } from './apiTokenGrantCatalog';
+import { ApiTokenGrantActionsChooser, type ApiTokenGrantProfileSource } from './ApiTokenGrantActionsChooser';
+import { ActionPickerAccountAnswers } from '@/components/settings/actions/picker/ActionPickerAccountAnswers';
+import { useActionSettingsContributions } from '@/components/settings/actions/useActionSettingsContributions';
+import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { buildApiTokenGrantActionCatalog, buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions } from './apiTokenGrantCatalog';
 import {
     useApiTokenGrantEnvironmentName,
     useApiTokenGrantModelAgents,
@@ -67,6 +76,7 @@ import {
     useApiTokenGrantProfileName,
     useApiTokenGrantProviderModelGroups,
     type ApiTokenGrantModelAgent,
+    useApiTokenSessionFacts,
 } from './useApiTokenGrantCatalogs';
 import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '../apiTokenSettingsPresentation';
 
@@ -78,7 +88,11 @@ import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '..
  * through untouched.
  */
 
-export type ApiTokenGrantPicker = 'actions' | 'automations' | 'targets' | 'models';
+/** `actions` chooses where the Actions come from; `actionList` picks them for this key alone. */
+export type ApiTokenGrantPicker = 'actions' | 'actionList' | 'automations' | 'targets' | 'models';
+
+/** A key calls through the API; an assistant's connection through MCP. */
+export type ApiTokenGrantAudience = 'api' | 'mcp';
 
 export type ApiTokenGrantEditorProps = Readonly<{
     value: ApiTokenGrantV1;
@@ -152,13 +166,14 @@ export function ApiTokenGrantPickerDone(props: Readonly<{ onPress: () => void }>
 
 /** Whether the open picker scrolls itself: its container then gives it the body's height instead of scrolling around it. */
 export function doesApiTokenGrantPickerFill(picker: ApiTokenGrantPicker | null, grant: ApiTokenGrantV1): boolean {
-    return picker === 'actions' && grant.actions !== null;
+    return picker === 'actionList' && grant.actions !== null;
 }
 
 export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props: ApiTokenGrantEditorProps) {
     const { picker, onPickerChange } = props;
     const styles = stylesheet;
-    const close = React.useCallback(() => onPickerChange(null), [onPickerChange]);
+    // The list was opened from the choice, so Back returns there; Done closes both.
+    const close = React.useCallback(() => onPickerChange(picker === 'actionList' ? 'actions' : null), [onPickerChange, picker]);
     const testID = props.testID ?? 'api-token-grant-editor';
     const fills = doesApiTokenGrantPickerFill(picker, props.value);
     // Every edit passes the one coherence step: an edit that widens a token past the exact
@@ -197,10 +212,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                     <View style={styles.pickerHead}>
                         <SelectionListBackChip label={t('settingsApiTokens.grant.back')} onPress={close} testID={`${testID}-back`} />
                     </View>
-                    {picker === 'actions' ? <ApiTokenGrantActionsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
-                    {picker === 'automations' ? <ApiTokenGrantAutomationsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
-                    {picker === 'targets' ? <ApiTokenGrantTargetsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
-                    {picker === 'models' ? <ApiTokenGrantModelsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
+                    <ApiTokenGrantPickerBody picker={picker} onPickerChange={onPickerChange} value={props.value} onChange={onChange} disabled={props.disabled} />
                 </View>
             )}
         </StepTransitionFrame>
@@ -213,11 +225,51 @@ type GrantPartProps = Readonly<{
     disabled?: boolean;
 }>;
 
+/** The open picker's own content, for a container that draws its own head and way back (this editor, the consent sheet). */
+export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
+    picker: ApiTokenGrantPicker;
+    onPickerChange: (picker: ApiTokenGrantPicker) => void;
+    /** Back to the choice from the Action list, keeping its changes; opens the choice by default. */
+    onReturnToChoice?: () => void;
+    /** Which saved profiles can decide here, when the container has asked the Home; the person's own otherwise. */
+    profiles?: ApiTokenGrantProfileSource;
+    /** How this credential calls: whose Account answer a row is compared with. */
+    audience?: ApiTokenGrantAudience;
+}>) {
+    const { disabled, onChange, picker, value } = props;
+    if (picker === 'actions') {
+        return <ApiTokenGrantActionsChooser value={value} onChange={onChange} disabled={disabled} profiles={props.profiles}
+            onOpenList={() => props.onPickerChange('actionList')} />;
+    }
+    if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? 'api'}
+            onSavedAsProfile={props.onReturnToChoice ?? (() => props.onPickerChange('actions'))} />;
+    if (picker === 'automations') return <ApiTokenGrantAutomationsPicker value={value} onChange={onChange} disabled={disabled} />;
+    if (picker === 'targets') return <ApiTokenGrantTargetsPicker value={value} onChange={onChange} disabled={disabled} />;
+    return <ApiTokenGrantModelsPicker value={value} onChange={onChange} disabled={disabled} />;
+}
+
 /** Actions, reach and models as value summaries, then the Approve switch and, for a deployment token, its Deploys choice. */
 const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSection(props: GrantPartProps & Readonly<{
     onOpenPicker: (picker: ApiTokenGrantPicker) => void;
     /** Automatic deploys were just turned off by an edit that widened this token. */
     automaticCleared: boolean;
+}>) {
+    return (
+        <ItemGroup title={t('settingsApiTokens.grant.accessTitle')}>
+            <ApiTokenGrantAccessRows value={props.value} disabled={props.disabled} onOpenPicker={props.onOpenPicker} />
+            <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
+            {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
+                <ApiTokenGrantDeployApprovalRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
+            ) : null}
+        </ItemGroup>
+    );
+});
+
+/** The grant's limits as rows that open their pickers: Actions, Automations where it can run them, Sessions and machines, models. */
+export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRows(props: Readonly<{
+    value: ApiTokenGrantV1;
+    disabled?: boolean;
+    onOpenPicker: (picker: ApiTokenGrantPicker) => void;
 }>) {
     const offersAutomations = apiTokenGrantOffersAutomations(props.value);
     const names = useApiTokenGrantNames(offersAutomations && Boolean(props.value.automationIds?.length));
@@ -260,7 +312,7 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
             : summarizeNames(models.map((ref) => names.modelName(ref) ?? ref.modelId));
 
     return (
-        <ItemGroup title={t('settingsApiTokens.grant.accessTitle')}>
+        <>
             <Item
                 testID="api-token-grant-actions"
                 title={t('settingsApiTokens.grant.actions.title')}
@@ -292,11 +344,7 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
                 onPress={() => props.onOpenPicker('models')}
                 disabled={props.disabled}
             />
-            <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
-            {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
-                <ApiTokenGrantDeployApprovalRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
-            ) : null}
-        </ItemGroup>
+        </>
     );
 });
 
@@ -519,8 +567,7 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     allTitle: string;
     onlyTitle: string;
     onlySubtitle: string | null;
-    all: boolean | null;
-    currentTitle?: string;
+    all: boolean;
     disabled?: boolean;
     onChange: (all: boolean) => void;
 }>) {
@@ -528,17 +575,13 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     const selectedMark = <Icon name="check" size={16} color={theme.colors.text.primary} />;
     return (
         <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={props.onlyTitle}>
-            {props.currentTitle ? (
-                <Item title={props.currentTitle} accessibilityRole="radio" webRole="radio" selected
-                    rightElement={selectedMark} showChevron={false} mode="info" />
-            ) : null}
             <Item
                 testID={`${props.testIDPrefix}-all`}
                 title={props.allTitle}
                 accessibilityRole="radio"
                 webRole="radio"
-                selected={props.all === true}
-                rightElement={props.all === true ? selectedMark : undefined}
+                selected={props.all}
+                rightElement={props.all ? selectedMark : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onChange(true)}
                 showChevron={false}
@@ -549,8 +592,8 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
                 subtitle={props.onlySubtitle ?? undefined}
                 accessibilityRole="radio"
                 webRole="radio"
-                selected={props.all === false}
-                rightElement={props.all === false ? selectedMark : undefined}
+                selected={!props.all}
+                rightElement={!props.all ? selectedMark : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onChange(false)}
                 showChevron={false}
@@ -559,57 +602,97 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     );
 });
 
-/** Every action, or only the ones chosen in the shared picker. It fills the height its container gives it. */
-const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
-    const { value, onChange } = props;
-    const { actions } = value;
-    const profile = useApiTokenGrantProfileLabel(value);
-    usePreferredLanguage(actions !== null);
-    const setAllActions = useEventCallback((all: boolean) => onChange(setApiTokenGrantAllActions(value, all)));
-    const setActions = useEventCallback((next: ActionPickerSelection) => {
-        onChange({ ...setApiTokenGrantAllActions(value, false), actions: { families: [...next.families], ids: [...next.ids] } });
-    });
+/** The Actions picked for this key alone, each Allowed or Ask first. It fills the height its container gives it. */
+const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps & Readonly<{
+    audience: ApiTokenGrantAudience;
+    /** The selection became a profile this credential now uses: the choice shows it. */
+    onSavedAsProfile: () => void;
+}>) {
+    const { audience, value, onChange } = props;
+    const { contributedActions, pluginTitles, selection: machines, renderPluginMark } = useActionSettingsContributions();
+    const language = usePreferredLanguage();
+    const catalog = React.useMemo(() => contributedActions.length === 0 ? readApiTokenGrantActionCatalog(audience)
+        : buildApiTokenGrantActionCatalog(contributedActions, pluginTitles, audience), [audience, contributedActions, language, pluginTitles]);
+    const selection = React.useMemo(() => readApiTokenGrantSelection(value), [value]);
+    const setSelection = useEventCallback((next: ActionPickerSelection) => onChange(setApiTokenGrantSelection(value, next)));
+    const write = useActionPolicyWriter();
+    const saveAsProfile = useEventCallback(() => showNewApprovalProfile({ profileRows: [], write, selection: readApiTokenGrantSelectedActions(value, catalog),
+        onCreated: (_profile, created) => {
+            onChange(setApiTokenGrantProfile(value, created));
+            props.onSavedAsProfile();
+        } }));
+    const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
+    const targets = React.useMemo(() => {
+        const byId = new Map<string, ActionSettingsTargetDefinition>();
+        for (const action of contributedActions) {
+            const target = listActionSettingsTargetDefinitions(contributionTargetSource(action)).find(entry => entry.id === audience);
+            if (target) byId.set(formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId }), target);
+        }
+        return byId;
+    }, [audience, contributedActions]);
+    const resultOf = React.useCallback((id: string, settings: ActionsSettingsV1) => resolveAccountAnswer({
+        settings, actionId: id as ActionSettingsActionId, targetId: audience, target: targets.get(id), scmRemoteConfirmPolicy,
+    }).answer, [audience, scmRemoteConfirmPolicy, targets]);
+    // A stored Off row (from the API, the CLI or an agent) draws as Off with no choice, never as Allowed. Keyed by content,
+    // so a tick that keeps the same rows keeps every drawn row.
+    const offKey = React.useMemo(() => Object.entries(value.actionPolicy ?? {}).flatMap(([id, row]) =>
+        row.enabled === false || row.disabledSurfaces?.includes(audience) ? [id] : []).sort().join('\n'), [audience, value.actionPolicy]);
+    const off = React.useMemo(() => new Set(offKey ? offKey.split('\n') : []), [offKey]);
+    const resolveMode = React.useCallback((id: string) => off.has(id) ? undefined : 'allowed' as const, [off]);
+    const renderResult = React.useCallback((id: string) => off.has(id) ? <KeyOffResult actionId={id} />
+        : <ApiTokenActionAccountResult actionId={id} audience={audience} target={targets.get(id)} />, [audience, off, targets]);
+    const renderAccountAnswers = React.useCallback((id: string) => <ActionPickerAccountAnswers actionId={id} contributedActions={contributedActions} />,
+        [contributedActions]);
     return (
         <>
-            <ScopeChoice
-                testIDPrefix="api-token-grant-actions-scope"
-                allTitle={t('settingsApiTokens.grant.actions.all')}
-                onlyTitle={t('settingsApiTokens.grant.onlyThese')}
-                onlySubtitle={null}
-                all={profile !== null ? null : actions === null}
-                currentTitle={profile ?? undefined}
+            {/* Whose plugin Actions are listed: the Machine Settings → Actions shows too. */}
+            <MachineAdministrationTargetSelector selection={machines} testIDPrefix="api-token-grant-actions.machine" presentation="chip" />
+            <ActionPicker
+                testID="api-token-grant-actions-picker"
+                catalog={catalog}
+                value={selection}
+                onChange={setSelection}
                 disabled={props.disabled}
-                onChange={setAllActions}
+                resolveMode={resolveMode}
+                renderResult={renderResult}
+                resultOf={resultOf}
+                renderAccountAnswers={renderAccountAnswers}
+                renderCategoryMark={renderPluginMark}
             />
-            {actions ? (
-                <ActionPicker
-                    testID="api-token-grant-actions-picker"
-                    catalog={readApiTokenGrantActionCatalog()}
-                    value={value.approvalProfile ? API_TOKEN_LIMITED_GRANT_START_V1.actions : actions}
-                    onChange={setActions}
-                    disabled={props.disabled}
-                    renderResult={renderAccountResult}
-                />
-            ) : null}
+            {selection.families.length + selection.ids.length > 0 ? <SaveAsProfileRow disabled={props.disabled} onPress={saveAsProfile} /> : null}
         </>
     );
 });
 
-const renderAccountResult = (id: string) => <ApiTokenActionAccountResult actionId={id} />;
+/** Under the list whatever it shows, and never redrawn by a selection. */
+const SaveAsProfileRow = React.memo(function SaveAsProfileRow(props: Readonly<{ disabled?: boolean; onPress: () => void }>) {
+    return <Item testID="api-token-grant-save-as-profile" title={t('approvalProfilePage.saveAsTitle')} subtitle={t('approvalProfilePage.saveAsDescription')}
+        icon={<Icon name="list-checks" />} disabled={props.disabled} onPress={props.onPress} />;
+});
 
-/** The Account's own answer where it is tighter than the token's: a token never widens it. Allowed says nothing. */
-function ApiTokenActionAccountResult(props: Readonly<{ actionId: string }>) {
-    const settings = useSetting('actionsSettingsV1');
-    const state = resolveActionSettingsTargetControlState({ settings, actionId: props.actionId as ActionSettingsActionId, targetId: 'api' });
-    const off = settings.actions[props.actionId as ActionSettingsActionId]?.enabled === false || state.value === 'off';
-    const asks = state.kind === 'approval'
-        && (state.value === 'ask_first' || state.value === 'default' && state.approvalRequiredByPolicy);
-    if (!off && !asks) return null;
+/** The Account's tighter answer for one mounted row; a row the key itself has off says only that, reading nothing. */
+const ApiTokenActionAccountResult = React.memo(function ApiTokenActionAccountResult(props: Readonly<{
+    actionId: string;
+    audience: ApiTokenGrantAudience;
+    target?: ActionSettingsTargetDefinition;
+}>) {
+    const answer = useSettingsSelector(
+        ({ actionsSettingsV1: settings, scmRemoteConfirmPolicy }) => resolveAccountAnswer({
+            settings, actionId: props.actionId as ActionSettingsActionId, targetId: props.audience, target: props.target, scmRemoteConfirmPolicy,
+        }).answer,
+        ['actionsSettingsV1', 'scmRemoteConfirmPolicy'],
+        'apiTokenActionAccountResult',
+    );
+    if (answer === 'allowed') return null;
     return (
         <Text testID={`api-token-grant-action-result:${props.actionId}`} style={stylesheet.accountResult}>
-            {t(off ? 'actionPicker.accountOff' : 'actionPicker.accountAsks')}
+            {t(answer === 'off' ? 'actionPicker.accountOff' : 'actionPicker.accountAsks')}
         </Text>
     );
+});
+
+function KeyOffResult(props: Readonly<{ actionId: string }>) {
+    return <Text testID={`api-token-grant-action-result:${props.actionId}`} style={stylesheet.accountResult}>{t('settingsActions.modes.off')}</Text>;
 }
 
 /**
@@ -620,7 +703,10 @@ function ApiTokenActionAccountResult(props: Readonly<{ actionId: string }>) {
 /** The same identity the Automations list shows: what starts it, then Off when it is turned off. */
 function describeGrantAutomation(automation: ReturnType<typeof useAutomations>[number], sessionNames: ReadonlyMap<string, string>): string | null {
     const triggerLabels = automation.triggers.map(trigger => formatAutomationTriggerLabel(
-        trigger, trigger.kind === 'sessionLifecycle' ? sessionNames.get(trigger.sourceSessionId) : undefined,
+        trigger,
+        trigger.kind === 'sessionLifecycle' && trigger.sourceSessionId
+            ? sessionNames.get(trigger.sourceSessionId)
+            : undefined,
     ));
     const parts = [
         automation.description,
@@ -634,16 +720,15 @@ export const ApiTokenGrantAutomationsPicker = React.memo(function ApiTokenGrantA
     const automationIds = props.value.automationIds ?? null;
     const automations = useAutomations({ read: automationIds !== null });
     const scope = useActiveServerAccountScope();
-    const sourceIds = React.useMemo(() => new Set(automations.flatMap(automation => automation.triggers.flatMap(
-        trigger => trigger.kind === 'sessionLifecycle' ? [trigger.sourceSessionId] : [],
-    ))), [automations]);
-    const projectSourceName = React.useCallback((session: Session) => sourceIds.has(session.id)
-        ? [session.id, getSessionName(session)] as const : null, [sourceIds]);
-    const readsSources = automationIds !== null && sourceIds.size > 0;
-    const sourceNames = useSessionRowFacts(projectSourceName, readsSources);
+    const sourceIds = React.useMemo(() => Array.from(new Set(automations.flatMap(automation => automation.triggers.flatMap(
+        trigger => trigger.kind === 'sessionLifecycle' && trigger.sourceSessionId ? [trigger.sourceSessionId] : [],
+    )))), [automations]);
+    const readsSources = automationIds !== null && sourceIds.length > 0;
+    const sourceNames = useApiTokenSessionFacts(readsSources ? scope?.serverId : undefined, sourceIds);
     const isSessionVisible = useSessionRecordingVisibility(readsSources);
-    const sessionNames = React.useMemo(() => new Map(sourceNames.filter(([sessionId]) =>
-        isSessionVisible({ sessionId, serverId: scope?.serverId }))), [sourceNames, isSessionVisible, scope?.serverId]);
+    const sessionNames = React.useMemo(() => new Map(sourceNames.flatMap(([sessionId, name]) =>
+        isSessionVisible({ sessionId, serverId: scope?.serverId }) ? [[sessionId, name] as const] : [],
+    )), [sourceNames, isSessionVisible, scope?.serverId]);
     const pagination = useAutomationDefinitionPagination();
     const listed = React.useMemo(() => new Set(automations.map((automation) => automation.id)), [automations]);
     const unlisted = automationIds ? automationIds.filter((id) => !listed.has(id)) : [];
@@ -737,10 +822,6 @@ export const ApiTokenGrantTargetsPicker = React.memo(function ApiTokenGrantTarge
     );
 });
 
-const projectApiTokenTargetSessionFact = (session: Session) => (
-    [session.id, getSessionName(session), session.metadata?.machineId ?? null] as const
-);
-
 /** Mounted only while restricting to specific targets, so "All" never subscribes to machines or sessions. */
 const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTargets(props: Readonly<{
     value: ApiTokenGrantV1;
@@ -756,7 +837,7 @@ const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTa
     const scope = useActiveServerAccountScope();
     const presenceNowMs = useMachinePresenceNowMs(machines);
     useMachineReachabilityRevision(scope != null, scope ?? undefined);
-    const sessionFacts = useSessionRowFacts(projectApiTokenTargetSessionFact, true);
+    const sessionFacts = useApiTokenSessionFacts(scope?.serverId, null);
     const [query, setQuery] = React.useState('');
     const isSessionVisible = useSessionRecordingVisibility(true);
     const normalized = query.trim().toLowerCase();

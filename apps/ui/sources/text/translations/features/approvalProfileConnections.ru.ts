@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "Ничего не может выполнить",
     sharedProfileTitle: "Этим профилем поделились для редактирования",
     sharedProfileBody: "Эти подключения ничего не могут выполнить, пока вы не выберете профиль для каждого из них: {names}.",
+    sessions: "Сессии: {count}",
     failure: {
         offline: "Сейчас это устройство не может связаться с вашим Home.",
         profileChanged: "Тем временем профиль сохранили снова. Повторите, чтобы использовать последнюю версию.",

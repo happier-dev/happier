@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "無法執行任何內容",
     sharedProfileTitle: "此設定檔已共用給他人編輯",
     sharedProfileBody: "在你為它們選擇設定檔之前，以下各項無法執行任何內容：{names}。",
+    sessions: "工作階段：{count}",
     failure: {
         offline: "此裝置目前無法連線到你的 Home。",
         profileChanged: "此設定檔在此期間又被儲存。重試以使用最新版本。",

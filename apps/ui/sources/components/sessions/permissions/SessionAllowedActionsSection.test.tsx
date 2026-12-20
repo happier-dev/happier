@@ -189,6 +189,36 @@ describe('Session › Allowed › Actions', () => {
     await vi.waitFor(() => expect(writes).toEqual([{ actionId: publish, audience: 'agent', mode: 'allowed' }]));
   });
 
+  it('finds an Action in Add an Action by its id', async () => {
+    const screen = await renderScreen(group({ status: 'ready', rows: [] }, undefined, CATALOG));
+    await screen.pressByTestIdAsync('session-allowed-actions:add:trigger');
+    await vi.waitFor(() => expect(screen.findAll((node) => typeof node.props.onChangeText === 'function').length).toBeGreaterThan(0));
+    await act(async () => { screen.findAll((node) => typeof node.props.onChangeText === 'function')[0]?.props.onChangeText('session.list'); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-allowed-actions:add:session.list:scroll-frame')).not.toBeNull());
+  });
+
+  it('says “Do this in Happier” only where the admission owner refuses: a key, never a Session', async () => {
+    const { listActionSpecs } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { resolveCredentialActionAdmissionV1, resolveCredentialActionChoiceV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+    const { isSessionApprovalConsentEligibleV1 } = await import('@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1');
+    const { readApiTokenGrantActionCatalog } = await import('@/components/settings/apiTokens/grant/apiTokenGrantCatalog');
+    const { actionPicker } = await import('@/text/translations/features/actionPicker.en');
+    const key = readApiTokenGrantActionCatalog();
+    const spec = listActionSpecs().find((candidate) => resolveCredentialActionChoiceV1(candidate) === 'person_only'
+      && candidate.surfaces.agent === true && isSessionApprovalConsentEligibleV1(candidate.id) && key.byId.has(candidate.id))!;
+    expect(spec).toBeTruthy();
+    // The key picker: the owner refuses a credential, so the row is person-only.
+    expect(key.byId.get(spec.id)?.personOnly).toBe(true);
+    // A Session: the same owner, asked in the Session's own context, refuses nothing, so the menu says nothing.
+    expect(resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation', grant: null, surface: 'agent' }).ok).toBe(true);
+    const screen = await renderScreen(group({ status: 'ready', rows: [] }, undefined, CATALOG));
+    await screen.pressByTestIdAsync('session-allowed-actions:add:trigger');
+    await vi.waitFor(() => expect(screen.findAll((node) => typeof node.props.onChangeText === 'function').length).toBeGreaterThan(0));
+    await act(async () => { screen.findAll((node) => typeof node.props.onChangeText === 'function')[0]?.props.onChangeText(spec.id); });
+    await vi.waitFor(() => expect(screen.findByTestId(`session-allowed-actions:add:${spec.id}:scroll-frame`)).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(actionPicker.doInHappier);
+  });
+
   it('groups Add an Action as Settings › Actions does, each Action with what it does', async () => {
     const screen = await renderScreen(group({ status: 'ready', rows: [] }, undefined, CATALOG));
     await screen.pressByTestIdAsync('session-allowed-actions:add:trigger');

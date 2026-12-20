@@ -211,13 +211,14 @@ function projectMcpObservation(input: unknown): unknown {
   };
 }
 function mcpSpec<TId extends McpServerActionIdV1>(id: TId, title: string, summary: string, options: Readonly<{
-  read?: boolean; danger?: boolean; machine?: boolean; confirm?: boolean; direct?: boolean;
+  read?: boolean; danger?: boolean; machine?: boolean; confirm?: boolean; direct?: boolean; configuresMachine?: boolean;
   fields?: NonNullable<PreNormalizedActionSpec['inputHints']>['fields'];
 }>): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: (typeof inputs)[TId]; outputSchema: (typeof outputs)[TId] }> {
   return {
     id, approvalPolicy: options.confirm ? { uiConfirmation: 'policy' } : options.direct ? { uiConfirmation: 'direct' } : {},
     approval: { result: options.danger ? 'required' : 'none' }, title, safety: options.danger ? 'danger' : 'safe', sideEffectClass: options.read ? 'read' : 'write',
     requiredAuthority: 'account_automation', executionPlacement: options.machine ? 'machine' : 'account', placements: [],
+    ...(options.configuresMachine ? { agentMachineReach: 'configures' as const } : {}),
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
     inputSchema: inputs[id], outputSchema: outputs[id], inputHints: { description: summary, fields: options.fields ?? [] },
@@ -286,7 +287,7 @@ function createMcpServerActionSpecsV1() {
       commands: [{ path: ['mcp', 'servers', 'tools', 'set'], positionals: ['itemId', 'operation', 'toolName', 'setting'],
         visibility: 'canonical' as const }] } },
   { ...mcpSpec('mcp.servers.create', 'Add MCP server',
-    'Add an MCP server, which gives agents extra tools.', { danger: true, direct: true,
+    'Add an MCP server, which gives agents extra tools.', { danger: true, direct: true, configuresMachine: true,
       fields: [{ path: 'suggestionId', title: 'Suggested MCP server', widget: 'select',
         options: MCP_SERVER_CATALOG_SUGGESTIONS_V1.map(suggestion => ({ value: suggestion.id, label: suggestion.title,
           description: suggestion.description })) }] }),
@@ -302,9 +303,9 @@ function createMcpServerActionSpecsV1() {
       },
       commands: [{ path: ['mcp', 'servers', 'add'], positionals: ['name'], visibility: 'canonical' as const }] } },
   mcpSpec('mcp.servers.update', 'Update MCP server',
-    'Change how an MCP server starts or signs in.', { danger: true, direct: true }),
+    'Change how an MCP server starts or signs in.', { danger: true, direct: true, configuresMachine: true }),
   { ...mcpSpec('mcp.servers.duplicate', 'Duplicate MCP server',
-    'Make a copy of an MCP server to adjust.', { danger: true, direct: true }),
+    'Make a copy of an MCP server to adjust.', { danger: true, direct: true, configuresMachine: true }),
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)) }),
       bindInput: (value: unknown) => ({ serverId: readRecord(value).itemId }),
       commands: [{ path: ['mcp', 'servers', 'duplicate'], positionals: ['itemId'], visibility: 'canonical' as const }] } },
@@ -321,9 +322,9 @@ function createMcpServerActionSpecsV1() {
         directory: input.directory, machineId: input.machineId }; },
       commands: [{ path: ['mcp', 'servers', 'test'], positionals: ['itemId'], visibility: 'canonical' as const }] } },
   { ...mcpSpec('mcp.servers.import', 'Import MCP servers',
-    'Review a config or install link and choose every named value before adding its servers.', { danger: true, direct: true }), approvalInputCustody: 'live_only' as const },
+    'Review a config or install link and choose every named value before adding its servers.', { danger: true, direct: true, configuresMachine: true }), approvalInputCustody: 'live_only' as const },
   { ...mcpSpec('mcp.found.adopt', 'Add a found MCP server',
-    'Add a machine configuration after choosing its environment and header values.', { danger: true, direct: true }), approvalInputCustody: 'live_only' as const },
+    'Add a machine configuration after choosing its environment and header values.', { danger: true, direct: true, configuresMachine: true }), approvalInputCustody: 'live_only' as const },
   { ...mcpSpec('mcp.found.list', 'Detect MCP servers on a machine',
     'Look for MCP servers already set up for the agents on a machine.', { read: true, machine: true }),
     returnsContent: 'none',

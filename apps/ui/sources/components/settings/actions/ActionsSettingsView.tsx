@@ -3,8 +3,8 @@ import { View, Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import type { ApprovalProfileActionDefaultV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
+import { isActionGloballyEnabledByActionsSettingsV1, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { resetApprovalProfileActionV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -14,35 +14,46 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { Text } from '@/components/ui/text/Text';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
-import { machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
-import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useSetting, useSettingsSelector } from '@/sync/domains/state/storage';
 import { t, usePreferredLanguage } from '@/text';
 
 import {
     buildActionSettingsEntries,
-    ACTION_SETTINGS_PROJECTION_SECTIONS,
-    buildActionSettingsContributedActions,
+    listCurrentActionSettingsIds,
+    listRetainedActionSettingsIds,
+    type ActionSettingsContributedAction,
     type ActionSettingsEntry,
 } from './buildActionSettingsEntries';
+import { ActionPicker } from './picker/ActionPicker';
+import { buildActionPickerManageCatalog, type ActionPickerItem } from './picker/actionPickerCatalog';
+import type { ActionPickerSelection } from './picker/actionPickerSelection';
+import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 import { groupActionSettingsEntriesByFamily } from './groupActionSettingsEntriesByFamily';
 import { useActionPolicyWriter } from './useActionPolicyWriter';
 import {
     listActionSettingsEntryStatusParts,
+    resolveAccountAnswer,
     resolveActionSettingsEntryStatusSummary,
+    type ActionSettingsEntryStatusTarget,
 } from './resolveActionSettingsEntryStatusSummary';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { ApprovalProfilesSection } from './ApprovalProfilesSection';
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
+import { useActionSettingsContributions, type PluginCategoryMark } from './useActionSettingsContributions';
 import { useActionSettingsAvailability } from './useActionSettingsAvailability';
-import { ApprovalProfilePageHeader } from './ApprovalProfilePageHeader';
+import { ApprovalProfilePageFooter, ApprovalProfilePageHeader } from './ApprovalProfilePageHeader';
+import { addReadOnlyActions, readOnlyProfileActionIds } from './profile/addApprovalProfileActions';
+import { showAddApprovalProfileActions } from './profile/AddApprovalProfileActionsModal';
+import { setApprovalProfileActionChoice } from './profile/approvalProfileActionChoice';
+import { ApiTokenSettingsScope } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
+import { ApprovalProfileConnectionsNotice, ApprovalProfileUsedBy } from './ApprovalProfileConnections';
+import { ApprovalProfileDraftBar } from './profile/ApprovalProfileDraftBar';
+import { ApprovalProfileRuleRow, type ApprovalProfileRulesContext } from './profile/ApprovalProfileRuleRow';
+import { ApprovalProfileDefaultRow, ApprovalProfileRulesHeading } from './profile/ApprovalProfileRulesSection';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
-import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileControlsAction, useActionSettingsForTarget,
+import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileSetsAction, useActionSettingsForTarget,
     type ActionSettingsTarget } from './actionSettingsTarget';
-import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -52,10 +63,11 @@ import { getKeyboardCommand } from '@/keyboard/commands';
 import { ActionShortcutKeys } from './ActionShortcut';
 
 const ACTION_SETTINGS_SEGMENT_SIZE = 8;
+/** A profile's rules fit in view without one; the settings lists' shared step. */
+const SEARCH_THRESHOLD = 8;
 
-type ActionSettingsVirtualizedItem =
-    | Readonly<{ kind: 'action'; entry: ActionSettingsEntry; statusText: string; showsShortcut: boolean; isProfile: boolean }>
-    | Readonly<{ kind: 'related'; entry: ActionSettingsEntry }>;
+/** A profile's page lists its rules; the Account page is the shared Action list (`ActionPicker` in manage mode). */
+type ActionSettingsVirtualizedItem = Readonly<{ entry: ActionSettingsEntry; statusText: () => string; reset: boolean }>;
 
 type ActionSettingsVirtualizedSegment = Readonly<{
     key: string;
@@ -67,6 +79,8 @@ type ActionSettingsVirtualizedSegment = Readonly<{
     machineId?: string;
     serverId?: string;
     narrowLayout: boolean;
+    /** A profile's categories are labels inside its one list of rules, with how many rules each holds. */
+    ruleCount: number;
     items: readonly ActionSettingsVirtualizedItem[];
     first: boolean;
     last: boolean;
@@ -74,39 +88,24 @@ type ActionSettingsVirtualizedSegment = Readonly<{
 
 function buildActionSettingsVirtualizedSegments(params: Readonly<{
     sections: ReturnType<typeof groupActionSettingsEntriesByFamily>;
-    entries: readonly ActionSettingsEntry[];
     settings: ActionsSettingsV1;
     account: ActionsSettingsV1;
     scmRemoteConfirmPolicy: unknown;
-    target: ActionSettingsTarget;
     profile: ApprovalProfileV1 | null;
+    savedProfile: ApprovalProfileV1 | null;
     installedPackagesById: Readonly<Record<string, React.ComponentProps<typeof PluginMark>['installedPackage']>> | undefined;
     machineId: string | undefined;
     serverId: string | undefined;
     narrowLayout: boolean;
 }>): readonly ActionSettingsVirtualizedSegment[] {
-    const entriesById = new Map(params.entries.map((entry) => [entry.actionId, entry]));
-    const isProfile = params.target.kind === 'profile';
     const profilePreview = params.profile ? { account: params.account, profile: params.profile } : undefined;
-    const actionDefault = params.settings.profileActionDefaults?.[0];
     return params.sections.flatMap((section) => {
         const items: ActionSettingsVirtualizedItem[] = section.entries.map((entry) => ({
-            kind: 'action',
             entry,
-            statusText: presentTargetStatus(
-                getActionSettingsEntryStatusText(entry, params.settings, params.scmRemoteConfirmPolicy, profilePreview),
-                params.target,
-                params.profile,
-                actionDefault,
-                entry,
-            ),
-            showsShortcut: !isProfile && !parseQualifiedPluginResourcePolicyId(entry.actionId),
-            isProfile,
+            // Only a row whose callers differ shows it, so it is worked out there.
+            statusText: () => getActionSettingsEntryStatusText(entry, params.settings, params.scmRemoteConfirmPolicy, profilePreview),
+            reset: params.savedProfile !== null && !approvalProfileSetsAction(params.profile, entry.actionId),
         }));
-        for (const actionId of section.relatedActionIds ?? []) {
-            const related = entriesById.get(actionId);
-            if (related) items.push({ kind: 'related', entry: related });
-        }
 
         const firstItem = items[0];
         const pluginId = firstItem?.entry.kind !== 'host'
@@ -128,6 +127,7 @@ function buildActionSettingsVirtualizedSegments(params: Readonly<{
                 machineId: params.machineId,
                 serverId: params.serverId,
                 narrowLayout: params.narrowLayout,
+                ruleCount: items.length,
                 items: items.slice(start, start + ACTION_SETTINGS_SEGMENT_SIZE),
                 first,
                 last,
@@ -151,6 +151,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 16,
         marginTop: theme.space.s4,
     },
+    ruleCount: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
+    // The shared list fills the page below the shell and scrolls the page's head with its rows.
+    accountList: { flex: 1, minHeight: 0 },
     actionConfigureIcon: {
         width: Platform.select({ ios: 24, default: 24 }),
         height: Platform.select({ ios: 24, default: 24 }),
@@ -159,11 +162,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+/** The row's own controls, from plain values: a change to another Action leaves it as it is. */
 const ActionSettingsRowAccessory = React.memo(function ActionSettingsRowAccessory(props: Readonly<{
-    entry: ActionSettingsEntry;
+    actionId: string;
+    title: string;
+    enabled: boolean;
     testIDPrefix: string;
-    /** Absent in a profile: profiles turn surfaces off one by one, never the whole Action. */
-    onEnabledChange: ((enabled: boolean) => void) | null;
+    onEnabledChange: (enabled: boolean) => void;
     /** Whether the row says its keys: an Account row of an Action the keyboard can run. */
     showsShortcut: boolean;
     narrowLayout: boolean;
@@ -172,19 +177,17 @@ const ActionSettingsRowAccessory = React.memo(function ActionSettingsRowAccessor
     const styles = stylesheet;
     // The row opens the Action's details, where its shortcut is set; the enable switch acts independently.
     // A phone row keeps its one control beside the title; the keys stay on the Action's page there.
-    const keyboardCommand = props.showsShortcut && !props.narrowLayout ? getKeyboardCommand(`action:${props.entry.actionId}`) : undefined;
+    const keyboardCommand = props.showsShortcut && !props.narrowLayout ? getKeyboardCommand(`action:${props.actionId}`) : undefined;
     return (
         <View style={styles.actionRightAccessory}>
             {keyboardCommand ? <ActionShortcutKeys commandId={keyboardCommand.id} testID={`${props.testIDPrefix}:keys`} /> : null}
-            {props.onEnabledChange ? (
-                <Switch
-                    testID={`${props.testIDPrefix}:enabled`}
-                    accessibilityLabel={props.entry.title}
-                    value={props.entry.enabled}
-                    onValueChange={props.onEnabledChange}
-                />
-            ) : null}
-            {props.narrowLayout && props.onEnabledChange ? null : (
+            <Switch
+                testID={`${props.testIDPrefix}:enabled`}
+                accessibilityLabel={props.title}
+                value={props.enabled}
+                onValueChange={props.onEnabledChange}
+            />
+            {props.narrowLayout ? null : (
                 <View
                     testID={`${props.testIDPrefix}:configure`}
                     style={styles.actionConfigureIcon}
@@ -198,76 +201,9 @@ const ActionSettingsRowAccessory = React.memo(function ActionSettingsRowAccessor
     );
 });
 
-const ActionSettingsEntryRow = React.memo(function ActionSettingsEntryRow(props: Readonly<{
-    entry: ActionSettingsEntry;
-    statusText: string;
-    showsShortcut: boolean;
-    isProfile: boolean;
-    narrowLayout: boolean;
-    onOpen: (actionId: ActionSettingsActionId) => void;
-    onEnabledChange: (actionId: ActionSettingsActionId, enabled: boolean) => void;
-}>) {
-    const { entry, onEnabledChange, onOpen } = props;
-    const actionTestIdPrefix = `settings-actions:action:${entry.actionId}`;
-    const handleToggle = React.useCallback((nextValue: boolean) => {
-        onEnabledChange(entry.actionId, nextValue);
-    }, [entry.actionId, onEnabledChange]);
-    const handlePress = React.useCallback(() => {
-        onOpen(entry.actionId);
-    }, [entry.actionId, onOpen]);
-    return (
-        <Item
-            testID={actionTestIdPrefix}
-            title={entry.title}
-            subtitle={entry.description ?? undefined}
-            subtitleAccessory={props.statusText ? (
-                <Text
-                    testID={`${actionTestIdPrefix}:status`}
-                    style={stylesheet.actionStatusSubtitle}
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                >
-                    {props.statusText}
-                </Text>
-            ) : null}
-            rightElement={(
-                <ActionSettingsRowAccessory
-                    entry={entry}
-                    testIDPrefix={actionTestIdPrefix}
-                    onEnabledChange={props.isProfile ? null : handleToggle}
-                    showsShortcut={props.showsShortcut}
-                    narrowLayout={props.narrowLayout}
-                />
-            )}
-            showChevron={false}
-            rightElementOutsidePressable
-            onPress={handlePress}
-        />
-    );
-});
-
-const ActionSettingsRelatedRow = React.memo(function ActionSettingsRelatedRow(props: Readonly<{
-    entry: ActionSettingsEntry;
-    onOpen: (actionId: ActionSettingsActionId) => void;
-}>) {
-    const { entry, onOpen } = props;
-    const handlePress = React.useCallback(() => {
-        onOpen(entry.actionId);
-    }, [entry.actionId, onOpen]);
-    return (
-        <Item
-            testID={`settings-actions:related:${entry.actionId}`}
-            title={entry.title}
-            subtitle={t('settingsActions.families.resources.related')}
-            onPress={handlePress}
-        />
-    );
-});
-
 const ActionSettingsSegmentGroup = React.memo(function ActionSettingsSegmentGroup(props: Readonly<{
     segment: ActionSettingsVirtualizedSegment;
-    onOpen: (actionId: ActionSettingsActionId) => void;
-    onEnabledChange: (actionId: ActionSettingsActionId, enabled: boolean) => void;
+    rules: ApprovalProfileRulesContext | null;
 }>) {
     const { segment } = props;
     return (
@@ -284,50 +220,152 @@ const ActionSettingsSegmentGroup = React.memo(function ActionSettingsSegmentGrou
                 />
             ) : undefined}
             description={segment.first && segment.descriptionKey ? t(segment.descriptionKey) : undefined}
+            titleRole="label"
+            titleAccessory={segment.first ? <Text variant="meta" style={stylesheet.ruleCount}>{String(segment.ruleCount)}</Text> : undefined}
             virtualizedSegment={{ first: segment.first, last: segment.last }}
             selectableItemCountOverride={segment.items.length}
         >
-            {segment.items.map((item) => item.kind === 'action' ? (
-                <ActionSettingsEntryRow
+            {props.rules ? segment.items.map((item) => (
+                <ApprovalProfileRuleRow
                     key={item.entry.actionId}
                     entry={item.entry}
                     statusText={item.statusText}
-                    showsShortcut={item.showsShortcut}
-                    isProfile={item.isProfile}
+                    reset={item.reset}
                     narrowLayout={segment.narrowLayout}
-                    onOpen={props.onOpen}
-                    onEnabledChange={props.onEnabledChange}
+                    context={props.rules!}
                 />
-            ) : (
-                <ActionSettingsRelatedRow
-                    key={`related:${item.entry.actionId}`}
-                    entry={item.entry}
-                    onOpen={props.onOpen}
-                />
-            ))}
+            )) : null}
         </ItemGroup>
     );
 });
 
 const EMPTY_SEGMENTS: readonly ActionSettingsVirtualizedSegment[] = Object.freeze([]);
+const EMPTY_ENTRIES: readonly ActionSettingsEntry[] = Object.freeze([]);
+const NOTHING_CHOSEN: ActionPickerSelection = Object.freeze({ families: [], ids: [] });
+const noChoice = () => {};
+type AccountActionRow = Readonly<{
+    actionId: ActionSettingsActionId;
+    title: string;
+    targets: readonly ActionSettingsEntryStatusTarget[];
+}>;
 
-/** In a profile, each row says whose answer it shows: the Account's until this profile changes it. */
-function presentTargetStatus(statusText: string, target: ActionSettingsTarget, profile: ApprovalProfileV1 | null,
-    actionDefault: ApprovalProfileActionDefaultV1 | undefined, entry: ActionSettingsEntry): string {
-    if (target.kind === 'account') return statusText;
-    const definition = entry.kind === 'contributed' && actionDefault !== undefined
-        ? readActionSettingsEnablementDefinition(entry.actionId, entry.targets[0]?.definition.contributedAction)
-        : undefined;
-    if (approvalProfileControlsAction(profile, actionDefault, entry.actionId, definition)) {
-        return statusText ? t('workflows.triggers.guided.profile.profileValue', { value: statusText })
-            : t('workflows.triggers.guided.profile.thisProfile');
-    }
-    return statusText ? t('workflows.triggers.guided.profile.accountValue', { value: statusText })
-        : t('workflows.triggers.guided.profile.followsAccount');
+function readAccountActionEnabled(row: AccountActionRow, settings: ActionsSettingsV1): boolean {
+    return isActionGloballyEnabledByActionsSettingsV1(row.actionId, settings, settings.profileActionDefaults
+        ? readActionSettingsEnablementDefinition(row.actionId, row.targets[0]?.definition.contributedAction)
+        : undefined);
 }
 
+/**
+ * Settings → Actions on the Account (plan U5, "One list for every host"): the shared Action list in manage mode. Each row
+ * keeps the Account's enable switch, its keys and a caret, says what the Account answers under its description, and
+ * opens the Action's page. The page's head and the profiles scroll with the rows.
+ */
+const AccountActionsList = React.memo(function AccountActionsList(props: Readonly<{
+    settings: ActionsSettingsV1;
+    availability: ReturnType<typeof useActionSettingsAvailability>;
+    scmRemoteConfirmPolicy: unknown;
+    contributedActions: readonly ActionSettingsContributedAction[];
+    pluginTitles: ReadonlyMap<string, string>;
+    narrowLayout: boolean;
+    onOpen: (actionId: ActionSettingsActionId) => void;
+    onEnabledChange: (actionId: ActionSettingsActionId, enabled: boolean) => void;
+    renderPluginMark: PluginCategoryMark;
+    head: React.ReactNode;
+}>) {
+    const { availability, contributedActions, narrowLayout, onEnabledChange, pluginTitles, scmRemoteConfirmPolicy, settings } = props;
+    // Which Actions there are changes with the catalog, the chosen Machine, or a setting kept for an Action this app no
+    // longer lists. Each mounted row subscribes to its own displayed facts.
+    // Keyed by the same rule the rows are built with (which kept plugin Actions are listed), and by the language titles are in.
+    const currentIds = React.useMemo(() => listCurrentActionSettingsIds(contributedActions), [contributedActions]);
+    const kept = JSON.stringify(listRetainedActionSettingsIds(settings, currentIds).map(id => [
+        id, settings.callerSurfacePolicies?.foreign_session_html?.[id] !== undefined,
+    ]));
+    const language = usePreferredLanguage();
+    const latest = React.useRef(settings);
+    latest.current = settings;
+    const { catalog, entriesById } = React.useMemo(() => {
+        const entries = buildActionSettingsEntries({ query: '', settings: latest.current, availability, contributedActions, translate: t });
+        return {
+            catalog: buildActionPickerManageCatalog(entries, contributedActions, pluginTitles, t),
+            entriesById: new Map<string, AccountActionRow>(entries.map(({ actionId, title, targets }) => [actionId, {
+                actionId,
+                title,
+                targets: targets.map(({ id, definition, state }) => ({ id, definition, state: state === 'unavailable' ? state : 'on' })),
+            }])),
+        };
+    }, [availability, contributedActions, kept, language, pluginTitles]);
+    const renderControl = React.useCallback((item: ActionPickerItem) => {
+        const row = entriesById.get(item.id);
+        return row ? <AccountActionControl row={row} narrowLayout={narrowLayout} onEnabledChange={onEnabledChange} /> : null;
+    }, [entriesById, narrowLayout, onEnabledChange]);
+    const renderStatus = React.useCallback((id: string) => {
+        const row = entriesById.get(id);
+        return row ? <AccountActionStatus row={row} /> : null;
+    }, [entriesById]);
+    // Read only by Show only › Ask first or Off, on the rows a search left.
+    const resultOf = React.useCallback((id: string, settings: ActionsSettingsV1) => {
+        const entry = entriesById.get(id);
+        if (!entry) return null;
+        if (!readAccountActionEnabled(entry, settings)) return 'off' as const;
+        const asks = entry.targets.some((target) => {
+            if (target.definition.kind !== 'surface' || target.state === 'unavailable') return false;
+            return resolveAccountAnswer({
+                settings, actionId: entry.actionId, targetId: target.id, target: target.definition, scmRemoteConfirmPolicy,
+            }).answer === 'ask_first';
+        });
+        return asks ? 'ask_first' as const : 'allowed' as const;
+    }, [entriesById, scmRemoteConfirmPolicy]);
+    const manage = React.useMemo(() => ({ onOpen: (id: string) => props.onOpen(id as ActionSettingsActionId), renderControl, renderStatus,
+        head: props.head }), [props.head, props.onOpen, renderControl, renderStatus]);
+    return (
+        <View style={stylesheet.accountList}>
+            <ActionPicker testID="settings-actions:list" catalog={catalog} value={NOTHING_CHOSEN} onChange={noChoice}
+                resultOf={resultOf} manage={manage} renderCategoryMark={props.renderPluginMark} later="followAccount" />
+        </View>
+    );
+});
+
+const AccountActionControl = React.memo(function AccountActionControl(props: Readonly<{
+    row: AccountActionRow;
+    narrowLayout: boolean;
+    onEnabledChange: (actionId: ActionSettingsActionId, enabled: boolean) => void;
+}>) {
+    const { row, onEnabledChange } = props;
+    const { actionId, title } = row;
+    const enabled = useSettingsSelector(settings => settings.actionsSettingsV1.actions[actionId]?.enabled !== false,
+        ['actionsSettingsV1'], 'accountActionControl');
+    const onToggle = React.useCallback((enabled: boolean) => onEnabledChange(actionId, enabled), [actionId, onEnabledChange]);
+    return (
+        <ActionSettingsRowAccessory
+            actionId={actionId}
+            title={title}
+            enabled={enabled}
+            testIDPrefix={`settings-actions:action:${actionId}`}
+            onEnabledChange={onToggle}
+            showsShortcut={!parseQualifiedPluginResourcePolicyId(actionId)}
+            narrowLayout={props.narrowLayout}
+        />
+    );
+});
+
+/** What the Account answers for the Action, under its description; an untouched row says nothing. */
+const AccountActionStatus = React.memo(function AccountActionStatus({ row }: Readonly<{ row: AccountActionRow }>) {
+    const text = useSettingsSelector(({ actionsSettingsV1: settings, scmRemoteConfirmPolicy }) => {
+        return getActionSettingsEntryStatusText(row, settings, scmRemoteConfirmPolicy, undefined);
+    }, ['actionsSettingsV1', 'scmRemoteConfirmPolicy'], 'accountActionStatus');
+    return text ? <AccountActionStatusLine actionId={row.actionId} text={text} /> : null;
+});
+
+const AccountActionStatusLine = React.memo(function AccountActionStatusLine(props: Readonly<{ actionId: string; text: string }>) {
+    return (
+        <Text testID={`settings-actions:action:${props.actionId}:status`} style={stylesheet.actionStatusSubtitle} numberOfLines={1} ellipsizeMode="tail">
+            {props.text}
+        </Text>
+    );
+});
+
 function getActionSettingsEntryStatusText(
-    entry: ActionSettingsEntry,
+    entry: Readonly<{ actionId: ActionSettingsActionId; targets: readonly ActionSettingsEntryStatusTarget[] }>,
     settings: ActionsSettingsV1,
     scmRemoteConfirmPolicy: unknown,
     profilePreview: Parameters<typeof resolveActionSettingsEntryStatusSummary>[0]['profilePreview'],
@@ -351,8 +389,9 @@ function getActionSettingsEntryStatusText(
 }
 
 /**
- * Settings → Actions. With a profile `target` the same list edits that profile: rows read the Account's answer until
- * the profile changes them, and Account-only controls (placements, tool exposure, per-Machine choices) stay out.
+ * Settings → Actions. With a profile `target` the page lists only that profile's own rules, over one line that says what
+ * every other Action does. Its edits wait in a draft until Save; Account-only controls (placements, tool exposure,
+ * per-Machine choices) stay out.
  */
 export const ActionsSettingsView = React.memo(function ActionsSettingsView(props: Readonly<{ target?: ActionSettingsTarget }>) {
     const target = props.target ?? ACCOUNT_ACTION_SETTINGS_TARGET;
@@ -364,73 +403,49 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
     const profile = targetSettings.profile;
     const writePolicy = useActionPolicyWriter(target);
     const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
-    // Contributed actions are machine-local daemon declarations. The shared controller may
-    // initialize one verified online machine, but host actions remain account-wide.
-    const administrationTargetSelection = useMachineAdministrationTargetSelection(
-        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.actions,
-    );
-    const executionTarget = React.useMemo(() => {
-        const selectedTarget = administrationTargetSelection.selectedTarget;
-        const resolvedTarget = administrationTargetSelection.resolveExecutionTarget();
-        return selectedTarget !== null
-            && resolvedTarget !== null
-            && machineAdministrationTargetsEqual(selectedTarget, resolvedTarget.target)
-            ? resolvedTarget
-            : null;
-    }, [administrationTargetSelection]);
-    // Do not retain prior inputs through target replacement. A contribution catalog belongs to
-    // precisely one daemon, so a machine switch must remove the previous machine's rows first.
-    const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        machineId: executionTarget?.machine.id ?? null,
-        serverId: executionTarget?.serverId ?? null,
-        enabled: executionTarget !== null,
-        sections: ACTION_SETTINGS_PROJECTION_SECTIONS,
-    });
-    const contributedActions = React.useMemo(() => (
-        executionTarget && daemonMergedProjection.inputs
-            ? buildActionSettingsContributedActions(daemonMergedProjection.inputs.pluginProjectionById)
-            : []
-    ), [daemonMergedProjection.inputs, executionTarget]);
+    const { selection: administrationTargetSelection, executionTarget, inputs: contributionInputs, contributedActions, pluginTitles, renderPluginMark } = useActionSettingsContributions();
 
     const { settings, account } = targetSettings;
     const availability = useActionSettingsAvailability();
 
-    const language = usePreferredLanguage();
-    const entries = React.useMemo(() => buildActionSettingsEntries({
+    const language = usePreferredLanguage(target.kind !== 'account');
+    const savedProfile = targetSettings.profileRow?.profile ?? null;
+    // The Account page's list builds its own rows; only a profile's page lists entries here.
+    const allEntries = React.useMemo(() => target.kind === 'account' || !profile ? EMPTY_ENTRIES : buildActionSettingsEntries({
         query: searchQuery,
         settings,
         availability,
         contributedActions,
         translate: t,
-    }), [availability, contributedActions, language, searchQuery, settings]);
+    }), [availability, contributedActions, language, profile, searchQuery, settings, target.kind]);
+    // A saved profile lists what it names, a rule put back to the default included until Save; a built-in one what it allows.
+    const entries = React.useMemo(() => target.kind === 'account' ? EMPTY_ENTRIES
+        : allEntries.filter((entry) => savedProfile ? approvalProfileSetsAction(profile, entry.actionId)
+            || approvalProfileSetsAction(savedProfile, entry.actionId) : entry.enabled),
+    [allEntries, profile, savedProfile, target.kind]);
 
     // Group actions into runtime FAMILY sections (FINALIZATION-PLAN §3.3) so the user can scan and
     // configure each family (browser, simulator, plugins, local services, …) together. The per-row
     // enable toggle + per-action approval controls (detail view) are unchanged.
-    const pluginTitles = React.useMemo(() => new Map(
-        Object.values(daemonMergedProjection.inputs?.pluginProjectionById ?? {})
-            .map((plugin) => [plugin.pluginId, plugin.title] as const),
-    ), [daemonMergedProjection.inputs]);
     const familySections = React.useMemo(
         () => groupActionSettingsEntriesByFamily(entries, pluginTitles),
         [entries, pluginTitles],
     );
-    const installedPackagesById = daemonMergedProjection.inputs?.pluginProjectionV2?.installedPackagesById;
+    const installedPackagesById = contributionInputs?.pluginProjectionV2?.installedPackagesById;
     const virtualizedSegments = React.useMemo(
         () => buildActionSettingsVirtualizedSegments({
             sections: familySections,
-            entries,
             settings,
             account,
             scmRemoteConfirmPolicy,
-            target,
             profile,
+            savedProfile,
             installedPackagesById,
             machineId: executionTarget?.machine.id,
             serverId: executionTarget?.serverId,
             narrowLayout,
         }),
-        [account, entries, executionTarget?.machine.id, executionTarget?.serverId, familySections, installedPackagesById, narrowLayout, profile, scmRemoteConfirmPolicy, settings, target],
+        [account, executionTarget?.machine.id, executionTarget?.serverId, familySections, installedPackagesById, narrowLayout, profile, savedProfile, scmRemoteConfirmPolicy, settings],
     );
 
     const handleActionEnabledChange = useEventCallback((actionId: ActionSettingsActionId, enabled: boolean) => {
@@ -443,30 +458,25 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
             : `/settings/actions/${encodeURIComponent(actionId)}`);
     });
 
-    const keyExtractor = React.useCallback((segment: ActionSettingsVirtualizedSegment) => segment.key, []);
-
-    const renderSegment = React.useCallback(({ item: segment }: Readonly<{ item: ActionSettingsVirtualizedSegment }>) => (
-        <ActionSettingsSegmentGroup
-            segment={segment}
-            onOpen={openActionDetails}
-            onEnabledChange={handleActionEnabledChange}
-        />
-    ), [handleActionEnabledChange, openActionDetails]);
-
-    return (
-        <VirtualizedItemList
-            testID="settings-actions:virtualized-list"
-            data={target.kind === 'profile' && !profile ? EMPTY_SEGMENTS : virtualizedSegments}
-            keyExtractor={keyExtractor}
-            renderItem={renderSegment}
-            ListHeaderComponent={(
-                <>
-                    {target.kind === 'profile' ? (
-                        <ApprovalProfilePageHeader
-                            profileRow={targetSettings.profileRow}
-                            machineApprovalProfiles={targetSettings.machineApprovalProfiles}
-                            write={writePolicy}
-                            machineChip={(
+    const canEdit = targetSettings.profileCapabilities?.canEdit === true;
+    const chooseRule = useEventCallback((...[actionId, choice, mode]: Parameters<ApprovalProfileRulesContext['onChoose']>) => {
+        void writePolicy({ edit: (current, currentAccount) => setApprovalProfileActionChoice({ account: currentAccount, profile: current, actionId, choice, mode }) });
+    });
+    const resetRule = useEventCallback((actionId: ActionSettingsActionId) => {
+        void writePolicy({ edit: (current) => resetApprovalProfileActionV1(current, actionId) });
+    });
+    const rules = React.useMemo<ApprovalProfileRulesContext | null>(() => profile ? {
+        settings, account, profile, scmRemoteConfirmPolicy, readOnly: !canEdit, onOpen: openActionDetails, onChoose: chooseRule, onReset: resetRule,
+    } : null, [account, canEdit, chooseRule, openActionDetails, profile, resetRule, scmRemoteConfirmPolicy, settings]);
+    const addActions = useEventCallback(() => {
+        if (profile) showAddApprovalProfileActions({ profile, account, contributedActions, pluginTitles, renderPluginMark, onDone: (edit) => { void writePolicy({ edit }); } });
+    });
+    // The Account page's head, kept between renders so the list's rows and sections stay as they are.
+    const accountHead = React.useMemo(() => target.kind !== 'account' ? null : (
+                    <>
+                        <SettingsPageHeader
+                            description={t('settings.actionsSubtitle')}
+                            actions={(
                                 <MachineAdministrationTargetSelector
                                     selection={administrationTargetSelection}
                                     testIDPrefix="settings.actions.administration.target"
@@ -474,11 +484,57 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                 />
                             )}
                         />
-                    ) : (
+                        <ApprovalProfilesSection
+                            profileRows={targetSettings.profileRows}
+                            machineApprovalProfiles={targetSettings.machineApprovalProfiles}
+                            write={writePolicy}
+                        />
+                    </>
+    ), [administrationTargetSelection, target.kind, targetSettings.machineApprovalProfiles, targetSettings.profileRows, writePolicy]);
+    const searching = searchQuery.trim().length > 0;
+    const showsSearch = searching || entries.length > SEARCH_THRESHOLD;
+
+    const keyExtractor = React.useCallback((segment: ActionSettingsVirtualizedSegment) => segment.key, []);
+
+    const renderSegment = React.useCallback(({ item: segment }: Readonly<{ item: ActionSettingsVirtualizedSegment }>) => (
+        <ActionSettingsSegmentGroup segment={segment} rules={rules} />
+    ), [rules]);
+
+    if (target.kind === 'account') {
+        return (
+            <AccountActionsList
+                settings={settings}
+                availability={availability}
+                scmRemoteConfirmPolicy={scmRemoteConfirmPolicy}
+                contributedActions={contributedActions}
+                pluginTitles={pluginTitles}
+                narrowLayout={narrowLayout}
+                onOpen={openActionDetails}
+                onEnabledChange={handleActionEnabledChange}
+                renderPluginMark={renderPluginMark}
+                head={accountHead}
+            />
+        );
+    }
+
+    // Only its owner's keys can use a profile, so nobody else's page reads theirs.
+    const owned = targetSettings.profileRow?.access === 'owner';
+    const page = (
+        <VirtualizedItemList
+            testID="settings-actions:virtualized-list"
+            data={!profile ? EMPTY_SEGMENTS : virtualizedSegments}
+            keyExtractor={keyExtractor}
+            renderItem={renderSegment}
+            ListHeaderComponent={(
+                <>
+                    {(
                         <>
-                            <SettingsPageHeader
-                                description={t('settings.actionsSubtitle')}
-                                actions={(
+                            <ApprovalProfilePageHeader
+                                profileRow={targetSettings.profileRow}
+                                builtIn={targetSettings.profileRow ? null : profile}
+                                edited={profile}
+                                write={writePolicy}
+                                machineChip={(
                                     <MachineAdministrationTargetSelector
                                         selection={administrationTargetSelection}
                                         testIDPrefix="settings.actions.administration.target"
@@ -486,14 +542,20 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                     />
                                 )}
                             />
-                            <ApprovalProfilesSection
-                                profileRows={targetSettings.profileRows}
-                                machineApprovalProfiles={targetSettings.machineApprovalProfiles}
-                                write={writePolicy}
-                            />
+                            {targetSettings.profileRow ? (
+                                <ApprovalProfileDraftBar profileRow={targetSettings.profileRow} account={account}
+                                    contributedActions={contributedActions} write={writePolicy} />
+                            ) : null}
+                            {owned && profile ? <ApprovalProfileConnectionsNotice profileId={profile.id} /> : null}
+                            {profile ? (
+                                <ApprovalProfileRulesHeading profile={profile} count={searching ? null : entries.length}
+                                    readActionCount={canEdit ? readOnlyProfileActionIds().length : null}
+                                    onAdd={canEdit ? addActions : null}
+                                    onAddReads={() => { void writePolicy({ edit: addReadOnlyActions }); }} />
+                            ) : null}
                         </>
                     )}
-                    {target.kind === 'profile' && !profile ? null : (
+                    {!profile || !showsSearch ? null : (
                         <CompactSearchField
                             // The search belongs to the actions below, so it opens a new section after the profiles.
                             style={styles.searchAfterProfiles}
@@ -503,7 +565,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                             placeholder={t('settingsActions.searchPlaceholder')}
                         />
                     )}
-                    {virtualizedSegments.length === 0 && (target.kind === 'account' || profile) ? (
+                    {virtualizedSegments.length === 0 && searching ? (
                         <ItemGroup>
                             <Item
                                 testID="settings-actions:no-results"
@@ -515,6 +577,18 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                     ) : null}
                 </>
             )}
+            ListFooterComponent={profile && targetSettings.profileRow ? (
+                <>
+                    <ApprovalProfileDefaultRow profile={profile} disabled={!canEdit}
+                        onChange={(next) => {
+                            void writePolicy({ edit: ({ unlistedDefault: _previous, ...current }) => next === 'off'
+                                ? { ...current, unlistedDefault: 'off' } : current });
+                        }} />
+                    {owned ? <ApprovalProfileUsedBy profileId={profile.id} /> : null}
+                    <ApprovalProfilePageFooter profile={targetSettings.profileRow.profile}
+                        machineApprovalProfiles={targetSettings.machineApprovalProfiles} write={writePolicy} />
+                </>
+            ) : null}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}
@@ -523,4 +597,5 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
             maintainVisibleContentPosition
         />
     );
+    return owned ? <ApiTokenSettingsScope>{page}</ApiTokenSettingsScope> : page;
 });

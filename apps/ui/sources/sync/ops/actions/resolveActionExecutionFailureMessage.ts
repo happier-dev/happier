@@ -587,6 +587,7 @@ export function presentActionExecutionResult(result: ActionExecuteResult): void 
 
 export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions & Readonly<{
     fallbackMessage?: string;
+    title?: string;
     recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
     alert?: Parameters<typeof alertActionFailure>[1];
 }>): void {
@@ -595,6 +596,7 @@ export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, op
         return;
     }
     alertActionFailure({
+        title: options?.title,
         reason: presentActionExecutionFailure(failure, options?.fallbackMessage, options).reason,
         code: failure.errorCode,
         requestId: failure.requestId,

@@ -1,4 +1,4 @@
-import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionGloballyEnabledByActionsSettingsV1, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { TranslationKey } from '@/text';
 
 import {
@@ -8,7 +8,7 @@ import {
 import type { ActionSettingsTargetState } from './buildActionSettingsEntries';
 import type { ActionSettingsTargetDefinition } from './actionSettingsTargetDefinitions';
 import { getActionTargetApprovalPolicy, type ActionApprovalProfilePreview } from './actionSettingsTargetApproval';
-import { getActionSettingsTargetDefaultSelected } from './actionSettingsTargetSelection';
+import { getActionSettingsTargetDefaultSelected, getActionSettingsTargetSelected, readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 
 export type ActionSettingsEntryStatusTarget = Readonly<{
     id: ActionSettingsTargetId;
@@ -43,6 +43,28 @@ export type ActionSettingsEntryStatusPart = Readonly<{
     partial: boolean;
 }>;
 
+/** The effective answer for this surface, with the control state used to describe saved choices. */
+export function resolveAccountAnswer(params: Readonly<{
+    settings: ActionsSettingsV1;
+    profilePreview?: ActionApprovalProfilePreview;
+    actionId: ActionSettingsActionId;
+    targetId: ActionSettingsTargetId;
+    target?: ActionSettingsTargetDefinition;
+    selected?: boolean;
+    scmRemoteConfirmPolicy?: unknown;
+}>) {
+    const { actionId, settings, target } = params;
+    const enabled = isActionGloballyEnabledByActionsSettingsV1(actionId, settings, settings.profileActionDefaults
+        ? readActionSettingsEnablementDefinition(actionId, target?.contributedAction) : undefined);
+    const selected = enabled && (params.selected ?? getActionSettingsTargetSelected({ ...params, actionEnabled: enabled }));
+    const control = resolveActionSettingsTargetControlState({ ...params, selected });
+    if (control.value === 'off') return { answer: 'off' as const, control };
+    // A visibility switch can still carry an execution approval policy.
+    const asks = control.kind === 'approval' ? control.approvalRequiredByPolicy
+        : getActionTargetApprovalPolicy(params).approvalRequiredByPolicy;
+    return { answer: asks ? 'ask_first' as const : 'allowed' as const, control };
+}
+
 export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
     settings: ActionsSettingsV1;
     profilePreview?: ActionApprovalProfilePreview;
@@ -68,28 +90,19 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
             continue;
         }
 
-        const controlState = resolveActionSettingsTargetControlState({
+        const { answer, control: controlState } = resolveAccountAnswer({
             settings: params.settings,
             profilePreview: params.profilePreview,
             actionId: params.actionId,
             targetId: target.id,
             target: target.definition,
             selected: target.selected,
-            available: true,
             scmRemoteConfirmPolicy: params.scmRemoteConfirmPolicy,
         });
         const audience: ActionSettingsAudience = target.id === 'agent' || target.id === 'voice' || target.id === 'voice_panel'
             ? 'agent' : target.definition.kind === 'placement' || target.id === 'contextual_ui' || target.id === 'slash_command'
                 ? 'human' : 'integration';
-        // Visibility controls do not own execution approval. The incumbent
-        // approval owner maps the target and retains its manifest facts.
-        const approvalRequired = controlState.kind === 'approval' ? controlState.approvalRequiredByPolicy
-            : getActionTargetApprovalPolicy({
-                settings: params.settings, profilePreview: params.profilePreview, actionId: params.actionId, targetId: target.id,
-                target: target.definition, scmRemoteConfirmPolicy: params.scmRemoteConfirmPolicy,
-            }).approvalRequiredByPolicy;
-        const key = params.settings.actions[params.actionId]?.enabled === false || controlState.value === 'off'
-            ? 'offCount' : approvalRequired ? 'askFirstCount' : 'allowedCount';
+        const key = answer === 'off' ? 'offCount' : answer === 'ask_first' ? 'askFirstCount' : 'allowedCount';
         summary[key] += 1;
         const index = audiences.findIndex((entry) => entry.audience === audience);
         const previous = index === -1 ? { audience, allowedCount: 0, askFirstCount: 0, offCount: 0 } : audiences[index]!;

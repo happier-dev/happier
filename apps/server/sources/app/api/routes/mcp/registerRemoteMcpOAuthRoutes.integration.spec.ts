@@ -23,6 +23,7 @@ import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/action
 import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { McpOAuthWebConsentRefusalV1Schema } from "@happier-dev/protocol/mcp/mcpOAuthWebConsentV1";
 
 import { auth } from "@/app/auth/auth";
 import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
@@ -126,6 +127,47 @@ const VALID_CIMD_DOCUMENT = {
     response_types: ["code"],
     token_endpoint_auth_method: "none",
 };
+
+it("returns the same public CIMD refusal for distinct resolution failures", async () => {
+    const { OutboundIdentityEndpointError } = await import("@/app/net/outboundIdentityNetworkPolicy");
+    const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+    const app = createTestApp({ oauth: { fetchClientMetadata, resolvePublicBaseUrl: () => REGISTRATION_HOME } });
+    await app.ready();
+    try {
+        const { codeChallenge } = createPkcePair();
+        const request = {
+            method: "GET" as const,
+            headers: { accept: "application/json" },
+            url: `/oauth/mcp/authorize?${new URLSearchParams({
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge,
+                code_challenge_method: "S256",
+            })}`,
+        };
+        expect((await app.inject(request)).statusCode).toBe(200);
+
+        fetchClientMetadata.mockRejectedValueOnce(
+            new OutboundIdentityEndpointError("outbound_address_forbidden", VALID_CLIENT_ID, "resolved address is not public unicast"),
+        ).mockRejectedValueOnce(
+            new OutboundIdentityEndpointError("outbound_dns_unresolved", VALID_CLIENT_ID, "hostname could not be resolved"),
+        );
+        const forbidden = await app.inject(request);
+        const unresolved = await app.inject(request);
+
+        expect(forbidden.statusCode).toBe(400);
+        expect(unresolved.statusCode).toBe(400);
+        expect(forbidden.json()).toMatchObject({ error: "invalid_client" });
+        expect(unresolved.json()).toEqual(forbidden.json());
+        expect(forbidden.json()).toEqual({
+            error: "invalid_client",
+            error_description: "Unable to fetch client metadata document",
+        });
+    } finally {
+        await app.close();
+    }
+});
 
 describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -915,6 +957,59 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
+    it("issues the consent sheet's Limited choice unchanged and retains its target restriction", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const person = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>();
+        const app = createTestApp({ dispatch, oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        await app.ready();
+        try {
+            // The grant McpOAuthConsentSheet posts for Limited with two Actions picked, one set to Ask first, and one machine.
+            const chosen = ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: ["artifact.list", "session.list"] },
+                actionPolicy: { "session.list": { approvalRequiredSurfaces: ["api", "mcp"] } },
+                targets: { sessions: [], machines: ["mcp-oauth-machine"] },
+            });
+            const { codeVerifier, codeChallenge } = createPkcePair();
+            const resource = "https://home.happier.example/mcp";
+            const request = { response_type: "code", client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge, code_challenge_method: "S256", state: "limited", scope: "mcp:tools", resource };
+            const approved = await app.inject({ method: "POST", url: "/oauth/mcp/authorize", headers: { authorization: `Bearer ${person}` },
+                payload: { decision: "approve", ...request, grant: chosen } });
+            expect(approved.statusCode, approved.body).toBe(200);
+            const issued = await app.inject({ method: "POST", url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({ grant_type: "authorization_code", code: approved.json().code, redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID, code_verifier: codeVerifier, resource }).toString() });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const stored = ApiTokenGrantV1Schema.parse((await db.accountApiToken.findUniqueOrThrow({
+                where: { id: issued.json().token_id }, select: { accessGrant: true } })).accessGrant);
+            const { oauth, ...rest } = stored;
+            expect(oauth).toMatchObject({ resource });
+            expect(rest).toEqual(chosen);
+
+            const call = async (actionId: string) => {
+                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                    headers: { authorization: `Bearer ${issued.json().access_token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "action_execute", arguments: { actionId, input: {} } } } }));
+                expect(response.statusCode, response.body).toBe(200);
+                const { result, error } = response.json();
+                expect(error, response.body).toBeUndefined();
+                return { isError: result.isError === true, payload: JSON.parse(result.content[0].text) };
+            };
+            expect(await call("artifact.list")).toMatchObject({
+                isError: true, payload: { errorCode: "credential_scope_denied", reason: "target_required" },
+            });
+            expect(await call(ACCOUNT_PLAN_GET_ACTION_ID)).toMatchObject({
+                isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
+            });
+            expect(dispatch).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
     it("lets only Connect and Manage give an assistant the encrypted-content consent", async () => {
         const { createRotatedE2eeAccount } = await import("@/testkit/rotatedAccount");
         const account = { id: (await createRotatedE2eeAccount({ seed: 91 })).accountId };
@@ -1210,6 +1305,35 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             });
             expect(afterBurn.statusCode).toBe(400);
             expect(afterBurn.json()).toMatchObject({ error: "invalid_grant" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("preserves the client metadata timeout for consent recovery", async () => {
+        const { OutboundIdentityEndpointError } = await import("@/app/net/outboundIdentityNetworkPolicy");
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT).mockRejectedValueOnce(
+            new OutboundIdentityEndpointError("outbound_timeout", VALID_CLIENT_ID),
+        );
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        const resumePath = `${nativeClientAuthorizePath(VALID_CLIENT_ID, VALID_REDIRECT_URI)}&resume=1`;
+        const resume = () => app.inject({
+            method: "GET",
+            url: resumePath,
+            headers: { accept: "application/json", authorization: `Bearer ${bearer}` },
+        });
+        try {
+            const response = await resume();
+            expect(response.statusCode).toBe(400);
+            expect(McpOAuthWebConsentRefusalV1Schema.parse(response.json()))
+                .toEqual({ error: "invalid_client", reason: "client_metadata_timeout" });
+            const recovered = await resume();
+            expect(recovered.statusCode, recovered.body).toBe(200);
+            expect(recovered.json()).toMatchObject({ clientName: VALID_CIMD_DOCUMENT.client_name });
         } finally {
             await app.close();
         }

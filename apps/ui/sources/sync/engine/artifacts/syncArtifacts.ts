@@ -1785,138 +1785,133 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: true,
         provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, params.source) });
 
-    try {
-        // Generate unique artifact ID
-        const artifactId = params.artifactId ?? randomUUID();
-        const active = params.request ? undefined : getActiveServerSnapshot();
-        const sourceServerId = params.serverId ?? active?.serverId;
-        const capturedTransport = params.request ?? createServerFetchForActiveServer(active);
-        const capturedRequest: ServerFetch = params.request ?? ((path, init, options) =>
-            capturedTransport(path, init, { includeAuth: false, ...options }));
-        const accountMode = params.accountMode
-            ?? (await fetchAccountEncryptionMode(credentials, { request: params.request, usage: 'identity' })).mode;
+    // Generate unique artifact ID
+    const artifactId = params.artifactId ?? randomUUID();
+    const active = params.request ? undefined : getActiveServerSnapshot();
+    const sourceServerId = params.serverId ?? active?.serverId;
+    const capturedTransport = params.request ?? createServerFetchForActiveServer(active);
+    const capturedRequest: ServerFetch = params.request ?? ((path, init, options) =>
+        capturedTransport(path, init, { includeAuth: false, ...options }));
+    const accountMode = params.accountMode
+        ?? (await fetchAccountEncryptionMode(credentials, { request: params.request, usage: 'identity' })).mode;
 
-        let storedDataEncryptionKey: string;
-        let storedHeader: string;
-        let storedBody: string;
-        let artifactEncryption: ArtifactEncryption | null = null;
-        let accountRecipient: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>> | undefined;
-        let ownerFingerprint: string | undefined;
+    let storedDataEncryptionKey: string;
+    let storedHeader: string;
+    let storedBody: string;
+    let artifactEncryption: ArtifactEncryption | null = null;
+    let accountRecipient: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>> | undefined;
+    let ownerFingerprint: string | undefined;
 
-        if (accountMode === 'plain') {
-            storedDataEncryptionKey = ARTIFACT_PLAIN_DATA_KEY_MARKER;
-            storedHeader = encodePlainArtifactStoredContent(rawHeader);
-            storedBody = encodePlainArtifactStoredContent(envelope);
-        } else {
-            const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
-            {
-                accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
-            }
-            const seal = accountRecipient ? await sealAccountRecipientDataKey({
-                dataKey: dataEncryptionKey, purpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind),
-                randomBytes: getRandomBytes, recipient: accountRecipient,
-            }) : undefined;
-            const encryptedKey = seal?.encryptedDataKey ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
-                { suite: 'legacy', purpose: 'artifact' }), 'base64');
-            ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
-
-            // Remember the key against the envelope the server will report back, so the
-            // next list refresh recognises it as unchanged instead of re-opening it.
-            artifactDataKeys.set(artifactId, {
-                envelope: encryptedKey,
-                dataKey: dataEncryptionKey,
-            });
-
-            // Create artifact encryption instance
-            artifactEncryption = new ArtifactEncryption(dataEncryptionKey);
-
-            // Encrypt header and body
-            storedHeader = await artifactEncryption.encryptHeader(rawHeader);
-            storedBody = await artifactEncryption.encryptBody(envelope);
-            storedDataEncryptionKey = encryptedKey;
+    if (accountMode === 'plain') {
+        storedDataEncryptionKey = ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        storedHeader = encodePlainArtifactStoredContent(rawHeader);
+        storedBody = encodePlainArtifactStoredContent(envelope);
+    } else {
+        const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
+        {
+            accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
         }
+        const seal = accountRecipient ? await sealAccountRecipientDataKey({
+            dataKey: dataEncryptionKey, purpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind),
+            randomBytes: getRandomBytes, recipient: accountRecipient,
+        }) : undefined;
+        const encryptedKey = seal?.encryptedDataKey ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
+            { suite: 'legacy', purpose: 'artifact' }), 'base64');
+        ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
 
-        // Create the request
-        const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, artifactId, bodyVersion: 1, mode: accountMode, provenance, accountRecipient });
-        const kind = tryDeriveArtifactStoredKindV1(rawHeader);
-        const request: ArtifactCreateRequest = {
-            ...(params.reviewMetadata === undefined ? {} : { reviewMetadata: params.reviewMetadata }),
-            ...(kind === undefined ? {} : { kind }),
-            ...deriveApprovalArtifactQueryHintsV1(rawHeader),
-            id: artifactId,
-            ...(params.idScope === undefined ? {} : { idScope: params.idScope }),
-            header: storedHeader,
-            body: storedBody,
-            dataEncryptionKey: storedDataEncryptionKey,
-            ...privateMetadata.write,
-            ...(ownerFingerprint ? { expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}),
-            ...(params.memoryDecisionSource ? { memoryDecisionSource: params.memoryDecisionSource } : {}),
-        };
-        if (params.body !== null && typeof params.body === 'object' && 'bytes' in params.body && typeof body === 'object' && body !== null) {
-            request.blob = { blobId: body.blobId, content: await sealArtifactBinaryContent(params.body.bytes, accountMode, artifactEncryption) };
-        }
+        // Remember the key against the envelope the server will report back, so the
+        // next list refresh recognises it as unchanged instead of re-opening it.
+        artifactDataKeys.set(artifactId, {
+            envelope: encryptedKey,
+            dataKey: dataEncryptionKey,
+        });
 
-        // Send to server
-        throwIfAborted(params.signal);
-        // The create API owns retries and binary framing. Admit the prepared
-        // encoding at its physical send port on every attempt, not before crypto.
-        const createRequest: ServerFetch = async (path, init, options) => {
-            const currentMode = (await fetchAccountEncryptionMode(credentials, {
-                request: capturedRequest, usage: 'fresh-authority',
-            })).mode;
-            if (currentMode !== accountMode) {
-                throw new HappyError('Artifact content does not match its Account mode', false, {
-                    code: 'artifact_account_mode_mismatch',
-                });
-            }
-            throwIfAborted(params.signal);
-            return capturedRequest(path, init, options);
-        };
-        const artifact = await createArtifactApi(credentials, request, { request: createRequest, readTransport: params.readTransport,
-            signal: params.signal, serverId: sourceServerId });
-        if (artifact.dataEncryptionKey === request.dataEncryptionKey
-            && artifact.provenanceDataEncryptionKey === request.provenanceDataEncryptionKey)
-            await acknowledgeArtifactProvenanceWrite({ ...params, artifactId }, privateMetadata);
+        // Create artifact encryption instance
+        artifactEncryption = new ArtifactEncryption(dataEncryptionKey);
 
-        // Exact-id create can return a pre-existing row after a same-id race. Its
-        // content and key are authoritative, not the plaintext we attempted to save.
-        if (params.artifactId !== undefined || artifact.created === false) {
-            const returnedArtifact = await decryptArtifactWithBody({ artifact, encryption, artifactDataKeys });
-            if (!returnedArtifact?.isDecrypted) {
-                throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-            }
-            addArtifact(returnedArtifact);
-            return { artifact: returnedArtifact, created: artifact.created };
-        }
-
-        // Add to local storage
-        const normalizedHeader = projectArtifactHeaderForDisplay(rawHeader);
-        const decryptedArtifact: DecryptedArtifact = {
-            id: artifact.id,
-            header: normalizedHeader,
-            rawHeader,
-            title: normalizedHeader.title,
-            sessions: normalizedHeader.sessions,
-            draft: normalizedHeader.draft,
-            body,
-            provenance,
-            headerVersion: artifact.headerVersion,
-            bodyVersion: artifact.bodyVersion,
-            seq: artifact.seq,
-            createdAt: artifact.createdAt,
-            updatedAt: artifact.updatedAt,
-            isDecrypted: true,
-            storageMode: accountMode,
-            ...artifactAccessProjection(artifact),
-        };
-
-        addArtifact(decryptedArtifact);
-
-        return { artifact: decryptedArtifact, created: artifact.created };
-    } catch (error) {
-        console.error('Failed to create artifact:', error);
-        throw error;
+        // Encrypt header and body
+        storedHeader = await artifactEncryption.encryptHeader(rawHeader);
+        storedBody = await artifactEncryption.encryptBody(envelope);
+        storedDataEncryptionKey = encryptedKey;
     }
+
+    // Create the request
+    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, artifactId, bodyVersion: 1, mode: accountMode, provenance, accountRecipient });
+    const kind = tryDeriveArtifactStoredKindV1(rawHeader);
+    const request: ArtifactCreateRequest = {
+        ...(params.reviewMetadata === undefined ? {} : { reviewMetadata: params.reviewMetadata }),
+        ...(kind === undefined ? {} : { kind }),
+        ...deriveApprovalArtifactQueryHintsV1(rawHeader),
+        id: artifactId,
+        ...(params.idScope === undefined ? {} : { idScope: params.idScope }),
+        header: storedHeader,
+        body: storedBody,
+        dataEncryptionKey: storedDataEncryptionKey,
+        ...privateMetadata.write,
+        ...(ownerFingerprint ? { expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}),
+        ...(params.memoryDecisionSource ? { memoryDecisionSource: params.memoryDecisionSource } : {}),
+    };
+    if (params.body !== null && typeof params.body === 'object' && 'bytes' in params.body && typeof body === 'object' && body !== null) {
+        request.blob = { blobId: body.blobId, content: await sealArtifactBinaryContent(params.body.bytes, accountMode, artifactEncryption) };
+    }
+
+    // Send to server
+    throwIfAborted(params.signal);
+    // The create API owns retries and binary framing. Admit the prepared
+    // encoding at its physical send port on every attempt, not before crypto.
+    const createRequest: ServerFetch = async (path, init, options) => {
+        const currentMode = (await fetchAccountEncryptionMode(credentials, {
+            request: capturedRequest, usage: 'fresh-authority',
+        })).mode;
+        if (currentMode !== accountMode) {
+            throw new HappyError('Artifact content does not match its Account mode', false, {
+                code: 'artifact_account_mode_mismatch',
+            });
+        }
+        throwIfAborted(params.signal);
+        return capturedRequest(path, init, options);
+    };
+    const artifact = await createArtifactApi(credentials, request, { request: createRequest, readTransport: params.readTransport,
+        signal: params.signal, serverId: sourceServerId });
+    if (artifact.dataEncryptionKey === request.dataEncryptionKey
+        && artifact.provenanceDataEncryptionKey === request.provenanceDataEncryptionKey)
+        await acknowledgeArtifactProvenanceWrite({ ...params, artifactId }, privateMetadata);
+
+    // Exact-id create can return a pre-existing row after a same-id race. Its
+    // content and key are authoritative, not the plaintext we attempted to save.
+    if (params.artifactId !== undefined || artifact.created === false) {
+        const returnedArtifact = await decryptArtifactWithBody({ artifact, encryption, artifactDataKeys });
+        if (!returnedArtifact?.isDecrypted) {
+            throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        }
+        addArtifact(returnedArtifact);
+        return { artifact: returnedArtifact, created: artifact.created };
+    }
+
+    // Add to local storage
+    const normalizedHeader = projectArtifactHeaderForDisplay(rawHeader);
+    const decryptedArtifact: DecryptedArtifact = {
+        id: artifact.id,
+        header: normalizedHeader,
+        rawHeader,
+        title: normalizedHeader.title,
+        sessions: normalizedHeader.sessions,
+        draft: normalizedHeader.draft,
+        body,
+        provenance,
+        headerVersion: artifact.headerVersion,
+        bodyVersion: artifact.bodyVersion,
+        seq: artifact.seq,
+        createdAt: artifact.createdAt,
+        updatedAt: artifact.updatedAt,
+        isDecrypted: true,
+        storageMode: accountMode,
+        ...artifactAccessProjection(artifact),
+    };
+
+    addArtifact(decryptedArtifact);
+
+    return { artifact: decryptedArtifact, created: artifact.created };
 }
 
 function stableStringifyJsonValue(value: unknown): string {

@@ -11,11 +11,15 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { applyApprovalProfileToApiTokens, listApprovalProfileConnections, readApiTokenProfileState, useApprovalProfileApplyProgress } from '@/sync/engine/settings/approvalProfileConnections';
+import { useSessionRowFacts } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 const TEST_ID = 'settings-actions:approval-profile-connections';
 
@@ -97,6 +101,7 @@ export const ApprovalProfileConnectionsNotice = React.memo(function ApprovalProf
         if (!scope || retrying) return;
         setRetrying(true);
         try {
+            // Retry only brings keys still on this profile up to date; one moved to another profile is left alone.
             await applyApprovalProfileToApiTokens({ scope, tokenIds: waiting, profileId, retry: true });
         } finally {
             setRetrying(false);
@@ -158,6 +163,14 @@ export const ApprovalProfileUsedBy = React.memo(function ApprovalProfileUsedBy(p
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
     const connections = React.useMemo(() => listApprovalProfileConnections(state.tokens, props.profileId), [props.profileId, state.tokens]);
+    const { profileId } = props;
+    const serverId = useActiveServerAccountScope()?.serverId;
+    const project = React.useCallback((session: Session) => session.metadata?.approvalProfileId === profileId
+        ? [session.id, getSessionName(session)] as const : null, [profileId]);
+    const chosen = useSessionRowFacts(project);
+    const isVisible = useSessionRecordingVisibility(chosen.length > 0);
+    // A Session hidden while the screen is shared is counted, never named.
+    const sessionNames = chosen.map(([sessionId, name]) => isVisible({ sessionId, serverId }) ? name : t('settings.session'));
     const loading = state.tokens.length === 0 && (state.phase === 'idle' || state.phase === 'loading');
     const unreadable = state.tokens.length === 0 && state.phase === 'error';
     return (
@@ -167,9 +180,13 @@ export const ApprovalProfileUsedBy = React.memo(function ApprovalProfileUsedBy(p
                 <ItemLoadStateRows testID="settings-actions:approval-profile-used-by:load" rows={1} lines={2}
                     accessibilityLabel={t('approvalProfileConnections.usedByTitle')}
                     state={loading ? { kind: 'loading' } : { kind: 'failed', reason: t('common.requestFailed'), onRetry: controller.refresh }} />
-            ) : connections.length === 0 ? (
+            ) : connections.length === 0 && chosen.length === 0 ? (
                 <Item testID="settings-actions:approval-profile-used-by:none" title={t('approvalProfileConnections.usedByNone')} mode="info" showChevron={false} />
             ) : connections.map((token) => <ApprovalProfileConnectionRow key={token.tokenId} token={token} />)}
+            {chosen.length > 0 ? (
+                <Item testID="settings-actions:approval-profile-used-by:sessions" title={t('approvalProfileConnections.sessions', { count: chosen.length })}
+                    subtitle={sessionNames.join(', ')} subtitleLines={1} icon={<Icon name="terminal" />} mode="info" showChevron={false} />
+            ) : null}
         </ItemGroup>
     );
 });

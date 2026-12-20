@@ -4,7 +4,7 @@ import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readArtifactAudienceFactsV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -273,6 +273,44 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await request(owner, 'DELETE', `/v1/artifact-folders/${root}/access/grants`, { principal: teamPrincipal })).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
             expect(await reviewList(reader)).toMatchObject({ items: [] });
+        });
+    });
+
+    it('queries bound API keys only when a folder first permits foreign profile writes', async () => {
+        const [owner, editor, reader] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Profile collaborators' } });
+        await db.teamMembership.createMany({ data: [owner, editor, reader].map(account => ({
+            accountId: account.id, teamId: team.id, role: account.id === owner.id ? 'owner' : 'member',
+        })) });
+        const kind = APPROVAL_PROFILE_ARTIFACT_KIND_V1;
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const profile = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind: deriveArtifactStoredKindV1({ kind }),
+            header: plain({ kind, title: 'Release approval' }), body: plain({ body: 'Profile contents' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
+        } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const request = (method: 'POST' | 'PUT', url: string, payload: object) =>
+                app.inject({ method, url, headers: { 'x-test-user-id': owner.id,
+                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) }, payload });
+            const folder = await request('POST', '/v1/artifact-folders', { name: 'Profiles' });
+            expect(folder.statusCode, folder.body).toBe(200);
+            const { id: folderId } = folder.json<{ id: string }>();
+            expect((await request('PUT', `/v1/artifacts/${profile.id}/folder`, { folderId })).statusCode).toBe(200);
+            const changeGrant = async (accountId: string, accessLevel: 'view' | 'edit') => {
+                let withdrawals = 0;
+                const stop = observePrismaRequests(db, { before({ model, action }) {
+                    if (model === 'AccountApiToken' && action === 'findMany') withdrawals++;
+                } });
+                const result = await request('PUT', `/v1/artifact-folders/${folderId}/access/grants`, {
+                    principal: { kind: 'account', accountId }, accessLevel,
+                }).finally(stop);
+                expect(result.statusCode, result.body).toBe(200);
+                return withdrawals;
+            };
+            expect(await changeGrant(editor.id, 'edit')).toBe(1);
+            expect(await changeGrant(reader.id, 'view')).toBe(0);
         });
     });
 

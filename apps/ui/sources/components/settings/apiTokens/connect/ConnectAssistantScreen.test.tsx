@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
 
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -136,6 +137,42 @@ describe('ConnectAssistantScreen', () => {
         const screen = await renderConnect();
         await waitForHomeGovernance(() => expect(screen.findByTestId('connect-assistant.reach:network')).toBeTruthy());
         expect(screen.findByTestId('connect-assistant.open-reach')).toBeNull();
+    });
+
+    it.each([
+        ['codex', "codex mcp add happier --url 'https://terminal.example/mcp'", 'codex mcp login happier'],
+        ['claudeCode', "claude mcp add --transport http happier 'https://terminal.example/mcp'", 'claude mcp login happier'],
+    ] as const)('offers %s native sign-in before the manual token setup', async (id, add, login) => {
+        const home = await addHome('Studio');
+        harness.answer(home.serverId, ENDPOINT, { body: endpointBody('https://terminal.example') });
+        focus(home.scope);
+        const screen = await renderConnect();
+        await waitForHomeGovernance(() => expect(shownAddress(screen)).toBe('https://terminal.example/mcp'));
+
+        await screen.pressByTestIdAsync(`connect-assistant.${id}`);
+        expect(screen.findAllByType(CodeBlockView).map(block => block.props.code)).toEqual([add, login]);
+        expect(screen.findByTestId(`connect-assistant.${id}.create-token`)).toBeNull();
+
+        await screen.pressByTestIdAsync(`connect-assistant.${id}.token-fallback`);
+        expect(screen.findAllByType(CodeBlockView)[2]?.props.code).toContain('HAPPIER_MCP_TOKEN');
+        expect(screen.findByTestId(`connect-assistant.${id}.create-token`)?.props.disabled).toBeFalsy();
+    });
+
+    it.each(['cursor', 'grokBot'] as const)('leads %s with OAuth and keeps the token optional', async (id) => {
+        const home = await addHome('Studio');
+        const address = 'https://oauth.example/mcp';
+        harness.answer(home.serverId, ENDPOINT, { body: endpointBody('https://oauth.example') });
+        focus(home.scope);
+        const screen = await renderConnect();
+        await waitForHomeGovernance(() => expect(shownAddress(screen)).toBe(address));
+        await screen.pressByTestIdAsync(`connect-assistant.${id}`);
+        expect(screen.findByTestId(`connect-assistant.${id}.create-token`)).toBeNull();
+        if (id === 'cursor') {
+            const command = screen.findAllByType(CodeBlockView)[0];
+            expect(JSON.parse(command.props.code)).toEqual({ mcpServers: { happier: { url: address } } });
+        }
+        await screen.pressByTestIdAsync(`connect-assistant.${id}.token-fallback`);
+        expect(screen.findByTestId(`connect-assistant.${id}.create-token`)).toBeTruthy();
     });
 
     it('keeps two recipes open and hands Claude the address of the Home on screen', async () => {

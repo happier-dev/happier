@@ -88,6 +88,24 @@ approve the request in Happier. Home checks the redirect URI against the client
 metadata document the connection uses.
 [ChatGPT authentication and client registration](https://developers.openai.com/plugins/build/auth#client-registration)
 
+#### Connect from Cursor, Grok Bot, Codex CLI, or Claude Code
+
+On a 0.3 development Home, open **API tokens → Connect an assistant** and copy your Home’s MCP address. For Cursor, add the address as a remote server in `mcp.json` and follow Cursor’s sign-in prompt. For Grok Bot, enter a public HTTPS address in the remote connector and choose OAuth if the connector offers it. [Cursor MCP configuration](https://cursor.com/docs/mcp) · [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp)
+
+For Codex CLI or Claude Code, use the commands for your client, then approve the connection in Happier. Replace the example address with the one you copied.
+
+```sh
+codex mcp add happier --url 'https://api.your-home.example/mcp'
+codex mcp login happier
+```
+
+```sh
+claude mcp add --transport http happier 'https://api.your-home.example/mcp'
+claude mcp login happier
+```
+
+Use the bearer-token examples below when a client needs a token.
+
 #### Other assistants
 
 Paste the address into any app that adds an MCP server by its address. If it

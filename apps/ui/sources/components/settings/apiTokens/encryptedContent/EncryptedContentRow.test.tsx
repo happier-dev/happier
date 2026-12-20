@@ -11,7 +11,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
-const { EncryptedContentRow, isEncryptedContentConsentOffered } = await import('./EncryptedContentRow');
+const { EncryptedContentRow, readEncryptedContentConsentConnection } = await import('./EncryptedContentRow');
 
 afterEach(() => { standardCleanup(); });
 
@@ -20,7 +20,7 @@ const KEY = 'settingsApiTokens.encryptedContentConsent';
 function Host(props: Readonly<{ presentation: 'consent' | 'manage'; resource: string; recorded?: boolean; onChange?: (next: boolean) => void }>) {
     const [value, setValue] = React.useState(props.recorded ?? false);
     // A consent draft follows the switch; Manage shows only what the Home recorded, so its value is not changed here.
-    return <EncryptedContentRow presentation={props.presentation} resource={props.resource} home="Mira’s Home"
+    return <EncryptedContentRow computerReach="none" presentation={props.presentation} resource={props.resource} home="Mira’s Home"
         value={value} onValueChange={(next) => { props.onChange?.(next); if (props.presentation === 'consent') setValue(next); }} />;
 }
 
@@ -50,30 +50,45 @@ describe('EncryptedContentRow', () => {
     });
 
     it('waits while a change saves, and says when it was not saved', async () => {
-        const screen = await renderScreen(<EncryptedContentRow presentation="manage" resource="https://home.example/mcp" home="h"
+        const screen = await renderScreen(<EncryptedContentRow computerReach="none" presentation="manage" resource="https://home.example/mcp" home="h"
             value onValueChange={() => {}} pending failed />);
         expect(screen.findByTestId('encrypted-content:switch')!.props.disabled).toBe(true);
         expect(screen.findByTestId('encrypted-content:failed')).toBeTruthy();
     });
 });
 
+describe('what the access level reaches on the computer', () => {
+    it.each(['consent', 'manage'] as const)('says it in %s whether the switch is on or off, and conditionally while a profile’s rules are unread', async (presentation) => {
+        const text = async (computerReach: 'reaches' | 'none' | 'unknown', value: boolean) => {
+            const screen = await renderScreen(<EncryptedContentRow presentation={presentation} resource="https://home.example/mcp" home="h"
+                value={value} onValueChange={() => {}} computerReach={computerReach} />);
+            const words = screen.getTextContent().split(' ');
+            await screen.unmount();
+            return words;
+        };
+        for (const value of [false, true]) {
+            expect(await text('reaches', value)).toContain(`${KEY}.reachesComputer`);
+            expect(await text('unknown', value)).toContain(`${KEY}.mayReachComputer`);
+            expect((await text('none', value)).join(' ')).not.toMatch(/reachComputer|reachesComputer/i);
+        }
+    });
+});
+
 describe('EncryptedContentRow announcement', () => {
     it('announces its changed statement unless the host announces the change itself', async () => {
-        const row = (announceChange?: boolean) => <EncryptedContentRow presentation="consent" resource="https://home.example/mcp"
+        const row = (announceChange?: boolean) => <EncryptedContentRow computerReach="none" presentation="consent" resource="https://home.example/mcp"
             home="h" value={false} onValueChange={() => {}} announceChange={announceChange} />;
         expect((await renderScreen(row())).findByTestId('encrypted-content')!.props.accessibilityLiveRegion).toBe('polite');
         expect((await renderScreen(row(false))).findByTestId('encrypted-content')!.props.accessibilityLiveRegion).toBe('none');
     });
 });
 
-describe('isEncryptedContentConsentOffered', () => {
+describe('readEncryptedContentConsentConnection', () => {
     const oauth = { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example/mcp', scope: 'mcp:tools' } };
     const root = { grant: oauth, parentTokenId: null, embedConfig: null };
-    it('offers it only for a root assistant connection on an encrypted Account', () => {
-        expect(isEncryptedContentConsentOffered('e2ee', root)).toBe(true);
-        expect(isEncryptedContentConsentOffered('plain', root)).toBe(false);
-        expect(isEncryptedContentConsentOffered(null, root)).toBe(false);
-        expect(isEncryptedContentConsentOffered('e2ee', { ...root, parentTokenId: 'parent' })).toBe(false);
-        expect(isEncryptedContentConsentOffered('e2ee', { ...root, grant: API_TOKEN_FULL_GRANT_V1 })).toBe(false);
+    it('returns the OAuth connection only for a root connection', () => {
+        expect(readEncryptedContentConsentConnection(root)).toEqual(root.grant.oauth);
+        expect(readEncryptedContentConsentConnection({ ...root, parentTokenId: 'parent' })).toBeUndefined();
+        expect(readEncryptedContentConsentConnection({ ...root, grant: API_TOKEN_FULL_GRANT_V1 })).toBeUndefined();
     });
 });

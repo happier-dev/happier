@@ -1,13 +1,17 @@
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
     API_TOKEN_FULL_GRANT_V1,
     ApiTokenGrantOriginV1Schema,
     ApiTokenGrantV1Schema,
     isApiTokenDeploymentGrantV1,
     isApiTokenGrantActionAllowedV1,
+    materializeApiTokenApprovalProfileGrantV1,
     type ApiTokenGrantV1,
 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+
+import type { ActionPickerSelection } from '@/components/settings/actions/picker/actionPickerSelection';
 
 /**
  * The draft a person edits in the grant editor is the protocol grant itself: every edit produces a
@@ -22,12 +26,19 @@ export const API_TOKEN_LIMITED_GRANT_START_V1 = Object.freeze({
     actions: Object.freeze({ families: [], ids: [] }),
 });
 
+/** Every read Action within the Account's settings: the built-in Read only profile and no other limit. */
+export const API_TOKEN_READ_ONLY_GRANT_V1: ApiTokenGrantV1 = Object.freeze({
+    ...API_TOKEN_FULL_GRANT_V1,
+    approvalProfile: Object.freeze({ profileId: READ_ONLY_APPROVAL_PROFILE_ID }),
+});
+
 export type ApiTokenGrantDraftIssue = 'actions_required' | 'automations_required' | 'targets_required' | 'models_required';
 
 /** What still blocks sending the grant, in editor order. Empty means the protocol accepts it. */
 export function resolveApiTokenGrantDraftIssues(grant: ApiTokenGrantV1): readonly ApiTokenGrantDraftIssue[] {
     const issues: ApiTokenGrantDraftIssue[] = [];
-    if (grant.actions && grant.actions.families.length === 0 && grant.actions.ids.length === 0) issues.push('actions_required');
+    // A saved profile may name nothing yet; its key simply runs nothing.
+    if (!grant.approvalProfile && grant.actions && grant.actions.families.length === 0 && grant.actions.ids.length === 0) issues.push('actions_required');
     if (grant.automationIds && grant.automationIds.length === 0) issues.push('automations_required');
     if (grant.targets && grant.targets.sessions.length === 0 && grant.targets.machines.length === 0 && !grant.targets.environments?.length) issues.push('targets_required');
     if (grant.models && grant.models.length === 0) issues.push('models_required');
@@ -85,6 +96,50 @@ function withoutApprovalProfile(grant: ApiTokenGrantV1): ApiTokenGrantV1 {
 export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
     if (!grant.approvalProfile && all === (grant.actions === null)) return grant;
     return { ...withoutApprovalProfile(grant), actions: all ? null : { families: [], ids: [] } };
+}
+
+/** The person's own profile decides the Actions, at the revision they see here; the key's other limits stay. */
+export function setApiTokenGrantProfile(grant: ApiTokenGrantV1, row: ReadableApprovalProfileV1): ApiTokenGrantV1 {
+    return materializeApiTokenApprovalProfileGrantV1(setApiTokenGrantAllActions(grant, true), row);
+}
+
+/** What a key's own Actions are called through: Ask first set in the picker covers both. */
+const KEY_SURFACES = ['api', 'mcp'] as const;
+
+/**
+ * The picker's answer for a key of its own. A stored row stays as long as its Action is still selected, a whole group's
+ * included, whatever made it (the API, the CLI, an agent): the picker shows no Off and no per-surface answer, so it never
+ * drops one. Only an Ask first the person changed here is written, on the two surfaces a key calls through; Allowed needs
+ * no row, since the Account's own answer still applies.
+ */
+export function setApiTokenGrantSelection(grant: ApiTokenGrantV1, selection: ActionPickerSelection): ApiTokenGrantV1 {
+    const { actionPolicy: stored, ...own } = withoutApprovalProfile(grant);
+    const actions = { families: [...selection.families], ids: [...selection.ids] };
+    const selected = { ...API_TOKEN_FULL_GRANT_V1, actions };
+    // An exact pick answers at once; only an Action a whole group may cover asks the grant owner.
+    const picked = new Set(selection.ids);
+    const stillSelected = (id: string) => picked.has(id) || isApiTokenGrantActionAllowedV1(selected, id);
+    const before = readApiTokenGrantSelection(grant).modes ?? {};
+    const rows: Record<string, NonNullable<ApiTokenGrantV1['actionPolicy']>[string]> = {};
+    for (const [id, row] of Object.entries(stored ?? {})) {
+        if (stillSelected(id)) rows[id] = row;
+    }
+    for (const [id, mode] of Object.entries(selection.modes ?? {})) {
+        if (mode === (before[id] ?? 'allowed') || !stillSelected(id)) continue;
+        const { approvalRequiredSurfaces: asks = [], ...rest } = rows[id] ?? {};
+        const others = asks.filter((surface) => !(KEY_SURFACES as readonly string[]).includes(surface));
+        const next = mode === 'ask_first' ? [...others, ...KEY_SURFACES].sort() : others;
+        const row = { ...rest, ...(next.length > 0 ? { approvalRequiredSurfaces: next } : {}) };
+        if (Object.keys(row).length > 0) rows[id] = row; else delete rows[id];
+    }
+    return { ...own, actions, ...(Object.keys(rows).length > 0 ? { actionPolicy: rows } : {}) };
+}
+
+export function readApiTokenGrantSelection(grant: ApiTokenGrantV1): ActionPickerSelection {
+    if (grant.approvalProfile) return API_TOKEN_LIMITED_GRANT_START_V1.actions;
+    const modes = Object.fromEntries(Object.entries(grant.actionPolicy ?? {}).flatMap(([id, row]) =>
+        row.approvalRequiredSurfaces?.some((surface) => (KEY_SURFACES as readonly string[]).includes(surface)) ? [[id, 'ask_first' as const]] : []));
+    return { ...(grant.actions ?? { families: [], ids: [] }), modes };
 }
 
 export function setApiTokenGrantAllTargets(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
@@ -184,6 +239,7 @@ function canonicalGrant(grant: ApiTokenGrantV1) {
     const sorted = (values: readonly string[]) => [...values].sort();
     return {
         ...grant,
+        ...(grant.actionPolicy ? { actionPolicy: Object.entries(grant.actionPolicy).sort(([left], [right]) => left.localeCompare(right)) } : {}),
         actions: grant.actions ? { families: sorted(grant.actions.families), ids: sorted(grant.actions.ids) } : null,
         targets: grant.targets ? { sessions: sorted(grant.targets.sessions), machines: sorted(grant.targets.machines), environments: sorted(grant.targets.environments ?? []) } : null,
         origins: sorted(grant.origins),

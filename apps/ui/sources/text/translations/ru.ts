@@ -30,6 +30,9 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
 import { managedMachines } from './features/managedMachines.ru';
 import { projectWorkers } from './features/projectWorkers.ru';
 import { actionPicker } from './features/actionPicker.ru';
+import { approvalProfilePage } from './features/approvalProfilePage.ru';
+import { apiTokenRecord } from './features/apiTokenRecord.ru';
+import { apiTokenActions } from './features/apiTokenActions.ru';
 import { publicIdentity } from './features/publicIdentity.ru';
 import { connectAssistant } from './features/connectAssistant.ru';
 import { themeSurfaces } from './features/themeSurfaces.ru';
@@ -22587,6 +22590,9 @@ settingsSession: {
    ...managedMachines,
    ...projectWorkers,
    ...actionPicker,
+   ...approvalProfilePage,
+   ...apiTokenRecord,
+   ...apiTokenActions,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

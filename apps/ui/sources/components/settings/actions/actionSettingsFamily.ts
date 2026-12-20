@@ -150,6 +150,7 @@ const PROTOCOL_FAMILY_PLACEMENTS = {
     collection_space_membership: { category: 'artifacts', subgroup: 'artifacts' },
     doc_collaboration: { category: 'artifacts', subgroup: 'documents' },
     media_annotation: { category: 'artifacts', subgroup: 'documents' },
+    copied_stock_media: { category: 'artifacts', subgroup: 'documents' },
     capture_viewing: { category: 'artifacts', subgroup: 'documents' },
 
     boards: { category: 'boards', subgroup: 'boards' },

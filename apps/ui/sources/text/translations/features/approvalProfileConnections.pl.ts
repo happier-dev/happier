@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "Nie może niczego uruchomić",
     sharedProfileTitle: "Ten profil udostępniono do edycji",
     sharedProfileBody: "Te połączenia niczego nie uruchomią, dopóki nie wybierzesz profilu dla każdego z nich: {names}.",
+    sessions: "Sesje: {count}",
     failure: {
         offline: "To urządzenie nie może teraz połączyć się z twoim Home.",
         profileChanged: "W międzyczasie profil zapisano ponownie. Spróbuj ponownie, aby użyć najnowszej wersji.",

@@ -1,0 +1,70 @@
+import { fillTranslation } from './fillTranslation';
+
+/** One API token's or assistant connection's record page (lab mcp-connect-1212 r4 `m-*`). */
+export type ApiTokenRecordCopy = Readonly<{
+    access: string;
+    accessDescription: string;
+    canDo: string;
+    custom: string;
+    profileNamed: string;
+    openProfile: string;
+    canAnswer: string;
+    readOnlyDetail: string;
+    everywhere: string;
+    requests: string;
+    youAnswer: string;
+    youAnswerDetail: string;
+    itAnswers: string;
+    itAnswersDetail: string;
+    more: string;
+    connection: string;
+    token: string;
+    lastsUntil: string;
+    lastsUntilDetail: string;
+    expires: string;
+    never: string;
+    app: string;
+    appDetail: string;
+    appDetailPerson: string;
+    appDetailUnknown: string;
+    how: string;
+    howValue: string;
+    howDetail: string;
+    address: string;
+    tokenDetail: string;
+    developers: string;
+    tokenId: string;
+    expiredTitle: string;
+    expiredTokenTitle: string;
+    expiredBody: string;
+    expiredTokenBody: string;
+    reconnect: string;
+    disconnect: string;
+    disconnectDetail: string;
+    revokeNamed: string;
+    ownSelection: string;
+    savedNotUsed: string;
+}>;
+
+export function createApiTokenRecordTranslations(copy: ApiTokenRecordCopy) {
+    return {
+        apiTokenRecord: {
+            ...copy,
+            ownSelection: fillTranslation<{ label: string }>(copy.ownSelection),
+            savedNotUsed: fillTranslation<{ label: string }>(copy.savedNotUsed),
+            accessDescription: fillTranslation<{ home: string }>(copy.accessDescription),
+            custom: fillTranslation<{ count: number }>(copy.custom),
+            profileNamed: fillTranslation<{ name: string }>(copy.profileNamed),
+            youAnswerDetail: fillTranslation<{ label: string }>(copy.youAnswerDetail),
+            itAnswers: fillTranslation<{ label: string }>(copy.itAnswers),
+            itAnswersDetail: fillTranslation<{ label: string }>(copy.itAnswersDetail),
+            more: fillTranslation<{ count: number }>(copy.more),
+            expiredTitle: fillTranslation<{ date: string }>(copy.expiredTitle),
+            expiredTokenTitle: fillTranslation<{ date: string }>(copy.expiredTokenTitle),
+            expiredBody: fillTranslation<{ label: string; home: string }>(copy.expiredBody),
+            expiredTokenBody: fillTranslation<{ label: string; home: string }>(copy.expiredTokenBody),
+            disconnectDetail: fillTranslation<{ label: string }>(copy.disconnectDetail),
+            revokeNamed: fillTranslation<{ label: string }>(copy.revokeNamed),
+        },
+    } as const;
+}

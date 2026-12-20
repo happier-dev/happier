@@ -7,9 +7,9 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ApprovalProfilePageHeader } from './ApprovalProfilePageHeader';
 
 vi.mock('react-native', async () => {
-  const { createReactNativeNativeMock } =
+  const { createReactNativeWebMock } =
     await import('@/dev/testkit/mocks/reactNative');
-  return createReactNativeNativeMock({ platformOS: 'web' });
+  return createReactNativeWebMock();
 });
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -60,7 +60,6 @@ async function renderHeader(access: ReadableApprovalProfileV1['access']) {
   return renderScreen(
     <ApprovalProfilePageHeader
       profileRow={row(access)}
-      machineApprovalProfiles={{}}
       write={vi.fn()}
       machineChip={null}
     />,

@@ -3,12 +3,13 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
-import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
+import { setApiTokenGrantProfile } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
 import type { McpOAuthConsentState } from '@/auth/routing/useMcpOAuthConsent';
-import { McpOAuthConsentProblemSheet, McpOAuthConsentReviewSheet, McpOAuthConsentSheet, type McpOAuthConsentContext } from './McpOAuthConsentSheet';
-import { buildMcpOAuthConsentGrant, mcpOAuthConsentReachesComputer } from './mcpOAuthConsentAccess';
+import { McpOAuthConsentProblemSheet, McpOAuthConsentReviewSheet, McpOAuthConsentSheet, MCP_OAUTH_CONSENT_INITIAL_DRAFT, type McpOAuthConsentContext, type McpOAuthConsentDraft } from './McpOAuthConsentSheet';
+import { resolveMcpOAuthConsentGrant } from './mcpOAuthConsentAccess';
 
 const windowDimensions = vi.hoisted(() => ({ width: 1440, height: 900, fontScale: 1, scale: 1 }));
 
@@ -24,11 +25,15 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key) => key });
 });
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
 
 afterEach(() => {
     Object.assign(windowDimensions, { width: 1440, height: 900 });
     standardCleanup();
 });
+
+const CHOICE = 'api-token-grant-actions-choice';
 
 const INFO = {
     clientName: 'Claude',
@@ -76,7 +81,7 @@ describe('Connect an assistant consent sheet', () => {
         expect(grant.approve).toBe(true);
     });
 
-    it('keeps Connect unavailable while Limited has no profile', async () => {
+    it('keeps Connect unavailable while Limited has nothing chosen', async () => {
         const { state, submit } = review();
         const screen = await renderScreen(<McpOAuthConsentSheet state={state} />);
         await screen.pressByTestIdAsync('mcp-oauth-consent-limited');
@@ -125,6 +130,13 @@ describe('Connect an assistant consent sheet', () => {
     });
 });
 
+/** The sheet over a draft that takes its edits, as the live one does. */
+function Sheet(props: Readonly<{ state: McpOAuthConsentState; context: McpOAuthConsentContext; draft?: Partial<McpOAuthConsentDraft>; onNotYou?: () => void }>) {
+    const [draft, setDraft] = React.useState<McpOAuthConsentDraft>({ ...MCP_OAUTH_CONSENT_INITIAL_DRAFT, ...props.draft });
+    return <McpOAuthConsentReviewSheet state={props.state as Extract<McpOAuthConsentState, { kind: 'review' }>} context={props.context}
+        draft={draft} onDraft={(patch) => setDraft((current) => ({ ...current, ...patch }))} onNotYou={props.onNotYou} />;
+}
+
 describe('consent sheet ways on', () => {
     const shared: ReadableApprovalProfileV1 = {
         id: 'release-reviews', access: 'edit', revision: { headerVersion: 1, bodyVersion: 1 },
@@ -138,47 +150,89 @@ describe('consent sheet ways on', () => {
         },
     };
 
-    it('offers Not you? under the person and a copy of a profile someone else can change', async () => {
-        const { state } = review();
+    it('offers Not you? under the person', async () => {
         const onNotYou = vi.fn();
-        const onCopyProfile = vi.fn();
-        const screen = await renderScreen(<McpOAuthConsentReviewSheet state={state as Extract<McpOAuthConsentState, { kind: 'review' }>}
-            context={context} draft={{ access: 'limited', profileId: null, approve: false, encryptedContent: false }} onDraft={vi.fn()}
-            onNotYou={onNotYou} onCopyProfile={onCopyProfile} />);
+        const screen = await renderScreen(<Sheet state={review().state} context={context} onNotYou={onNotYou} />);
         await screen.pressByTestIdAsync('mcp-oauth-consent-not-you');
         expect(onNotYou).toHaveBeenCalledTimes(1);
-        await screen.pressByTestIdAsync('mcp-oauth-consent-profile-copy:release-reviews');
-        expect(onCopyProfile).toHaveBeenCalledWith(shared);
     });
 
-    it('uses the Home’s eligibility even for an owned profile and offers a copy', async () => {
+    it('binds only a profile the Home said can decide here, and offers a copy of the others', async () => {
         const { state, submit } = review();
-        const ownerRow = { ...shared, access: 'owner' as const };
+        const mine = { ...shared, id: 'docs', access: 'owner' as const, profile: { ...shared.profile, id: 'docs', name: 'Docs bot' } };
+        const editable = { ...shared, access: 'owner' as const };
         const profiles = {
-            rows: [ownerRow], ready: true, unavailable: false,
-            eligibility: { profiles: [{ profileId: ownerRow.id, ownerExclusive: false as const, reason: 'not_owner_exclusive' as const }],
+            rows: [mine, editable], ready: true, unavailable: false,
+            eligibility: { profiles: [{ profileId: 'docs', ownerExclusive: true as const },
+                { profileId: editable.id, ownerExclusive: false as const, reason: 'not_owner_exclusive' as const }],
                 unlistedReason: 'profile_unavailable' as const },
         };
-        const copy = vi.fn();
-        const screen = await renderScreen(<McpOAuthConsentReviewSheet state={state as Extract<McpOAuthConsentState, { kind: 'review' }>}
-            context={{ ...context, profiles }} draft={{ access: 'limited', profileId: ownerRow.id, approve: false, encryptedContent: false }}
-            onDraft={vi.fn()} onCopyProfile={copy} />);
-        expect(screen.findByTestId('mcp-oauth-consent-connect')?.props.disabled).toBe(true);
+        const screen = await renderScreen(<Sheet state={state} context={{ ...context, profiles }} draft={{ access: 'limited' }} />);
+        await screen.pressByTestIdAsync('api-token-grant-actions');
         expect(screen.getTextContent()).toContain('mcpOAuthConsent.profiles.notOwnerExclusive');
-        await screen.pressByTestIdAsync('mcp-oauth-consent-profile-copy:release-reviews');
-        expect(copy).toHaveBeenCalledWith(ownerRow);
-        expect(submit).not.toHaveBeenCalled();
+        expect(screen.findByTestId(`${CHOICE}:profile:release-reviews`)?.props.accessibilityState?.disabled).toBe(true);
+        expect(screen.findByTestId(`${CHOICE}:copy:release-reviews`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${CHOICE}:profile:docs`);
+        await screen.pressByTestIdAsync('mcp-oauth-consent-step-done');
+        await screen.pressByTestIdAsync('mcp-oauth-consent-connect');
+        const grant = ApiTokenGrantV1Schema.parse((submit.mock.calls[0]![0] as { grant: unknown }).grant);
+        expect(grant.approvalProfile).toEqual({ profileId: 'docs', profileRevision: mine.revision });
+    });
+
+    it('keeps Connect unavailable once the Home refuses the chosen profile', async () => {
+        const editable = { ...shared, access: 'owner' as const };
+        const profiles = {
+            rows: [editable], ready: true, unavailable: false,
+            eligibility: { profiles: [{ profileId: editable.id, ownerExclusive: false as const, reason: 'not_owner_exclusive' as const }],
+                unlistedReason: 'profile_unavailable' as const },
+        };
+        const screen = await renderScreen(<Sheet state={review().state} context={{ ...context, profiles }}
+            draft={{ access: 'limited', limited: setApiTokenGrantProfile(API_TOKEN_FULL_GRANT_V1, editable) }} />);
+        expect(screen.findByTestId('mcp-oauth-consent-connect')?.props.disabled).toBe(true);
+    });
+
+    it('sends Actions picked for this connection with its other limits', async () => {
+        const { state, submit } = review();
+        const screen = await renderScreen(<Sheet state={state} context={context} draft={{ access: 'limited' }} />);
+        await screen.pressByTestIdAsync('api-token-grant-actions');
+        // Custom opens the shared Action list; its way back is the choice, and Done returns to the question.
+        await expect(screen.pressByTestIdAsync(`${CHOICE}:custom`)).resolves.toBeUndefined();
+        expect(screen.findByTestId('api-token-grant-actions-picker')).not.toBeNull();
+        await screen.pressByTestIdAsync('mcp-oauth-consent-step-back');
+        expect(screen.findByTestId(`${CHOICE}:custom`)).not.toBeNull();
+        standardCleanup();
+        const limited = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] }, targets: { sessions: [], machines: ['devbox'] } };
+        const chosen = await renderScreen(<Sheet state={state} context={context} draft={{ access: 'limited', limited, approve: true }} />);
+        await chosen.pressByTestIdAsync('mcp-oauth-consent-connect');
+        expect(ApiTokenGrantV1Schema.parse((submit.mock.calls[0]![0] as { grant: unknown }).grant)).toEqual({ ...limited, approve: true });
     });
 
     it('on an encrypted Account, says what reaching the computer means only when the answer reaches it', async () => {
         const { state } = review();
         const props = { state: state as Extract<McpOAuthConsentState, { kind: 'review' }>, context: { ...context, encrypted: true }, onDraft: vi.fn() };
-        const readOnly = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={{ access: 'read_only', profileId: null, approve: false, encryptedContent: false }} />);
+        const readOnly = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={MCP_OAUTH_CONSENT_INITIAL_DRAFT} />);
         expect(readOnly.getTextContent()).toContain('mcpOAuthConsent.encryptedAccount');
-        expect(readOnly.getTextContent()).not.toContain('mcpOAuthConsent.encryptedComputer');
+        expect(readOnly.getTextContent()).not.toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
         standardCleanup();
-        const full = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={{ access: 'full', profileId: null, approve: false, encryptedContent: false }} />);
-        expect(full.getTextContent()).toContain('mcpOAuthConsent.encryptedComputer');
+        const full = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={{ ...MCP_OAUTH_CONSENT_INITIAL_DRAFT, access: 'full' }} />);
+        expect(full.getTextContent()).toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
+        standardCleanup();
+        // The sentence is the row's, so it stands beside the switch it is not governed by.
+        const row = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.getTextContent();
+        const limited = (ids: string[]) => ({ ...MCP_OAUTH_CONSENT_INITIAL_DRAFT, access: 'limited' as const, limited: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } } });
+        const write = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={limited(['session.list', 'session.tags.set', 'session.stop'])} />);
+        expect(row(write)).not.toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
+        standardCleanup();
+        const files = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={limited(['daemon.filesystem.readFile'])} />);
+        expect(row(files)).toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
+        standardCleanup();
+        const filesDraft = limited(['daemon.filesystem.readFile']);
+        const noTargets = await renderScreen(<McpOAuthConsentReviewSheet {...props} draft={{
+            ...filesDraft,
+            limited: { ...filesDraft.limited, targets: { sessions: [], machines: [] } },
+        }} />);
+        expect(row(noTargets)).toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
+        expect(noTargets.findByTestId('mcp-oauth-consent-connect')?.props.disabled).toBe(true);
     });
 
     it.each([
@@ -191,7 +245,7 @@ describe('consent sheet ways on', () => {
             <McpOAuthConsentReviewSheet
                 state={state as Extract<McpOAuthConsentState, { kind: 'review' }>}
                 context={{ ...context, encrypted: true }}
-                draft={{ access: 'read_only', profileId: null, approve: false, encryptedContent: false }}
+                draft={MCP_OAUTH_CONSENT_INITIAL_DRAFT}
                 onDraft={vi.fn()}
             />,
         );
@@ -217,7 +271,7 @@ describe('consent sheet ways on', () => {
     it('sends the encrypted-content consent only from an encrypted Account whose person turned it on', async () => {
         const { state, submit } = review();
         const props = { state: state as Extract<McpOAuthConsentState, { kind: 'review' }>, onDraft: vi.fn() };
-        const on = { access: 'read_only' as const, profileId: null, approve: false, encryptedContent: true };
+        const on = { ...MCP_OAUTH_CONSENT_INITIAL_DRAFT, encryptedContent: true };
         const encrypted = await renderScreen(<McpOAuthConsentReviewSheet {...props} context={{ ...context, encrypted: true }} draft={on} />);
         expect(encrypted.getTextContent()).toContain('mcpOAuthConsent.summaryEncryptedAllowed');
         await encrypted.pressByTestIdAsync('mcp-oauth-consent-connect');
@@ -231,7 +285,7 @@ describe('consent sheet ways on', () => {
     it('shows Allow encrypted content only on an encrypted Account, off, and its switch changes the draft', async () => {
         const { state } = review();
         const onDraft = vi.fn();
-        const draft = { access: 'read_only' as const, profileId: null, approve: false, encryptedContent: false };
+        const draft = MCP_OAUTH_CONSENT_INITIAL_DRAFT;
         const plain = await renderScreen(<McpOAuthConsentReviewSheet state={state as Extract<McpOAuthConsentState, { kind: 'review' }>}
             context={context} draft={draft} onDraft={onDraft} />);
         expect(plain.findByTestId('mcp-oauth-consent-encrypted-content')).toBeNull();
@@ -242,7 +296,7 @@ describe('consent sheet ways on', () => {
         // Heard once: the summary line announces the change, not the row.
         expect(encrypted.findByTestId('mcp-oauth-consent-encrypted-content')?.props.accessibilityLiveRegion).not.toBe('polite');
         await act(async () => { encrypted.findByTestId('mcp-oauth-consent-encrypted-content:switch')?.props.onValueChange(true); });
-        expect(onDraft).toHaveBeenLastCalledWith({ ...draft, encryptedContent: true });
+        expect(onDraft).toHaveBeenLastCalledWith({ encryptedContent: true });
     });
 
     it('keeps the review open and says why when this device can’t write the proof', async () => {
@@ -258,6 +312,16 @@ describe('consent sheet ways on', () => {
         expect(screen.getTextContent()).toContain('mcpOAuthConsent.problems.otherHomeBody');
     });
 
+    it('lets the person retry when the Home could not finish reading client metadata', async () => {
+        const retry = vi.fn();
+        const screen = await renderScreen(<McpOAuthConsentProblemSheet
+            cause={{ kind: 'oauth', error: 'invalid_client', reason: 'client_metadata_timeout' }}
+            retry={retry} homeName="Home" onGoHome={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('mcpOAuthConsent.problems.clientMetadataTimeoutTitle');
+        await screen.pressByTestIdAsync('mcp-oauth-consent-retry');
+        expect(retry).toHaveBeenCalledOnce();
+    });
+
     it('blames the app only for app-side codes', async () => {
         const appFault = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'oauth', error: 'invalid_client' }}
             retry={vi.fn()} homeName="Home" onGoHome={vi.fn()} />);
@@ -271,27 +335,13 @@ describe('consent sheet ways on', () => {
 });
 
 describe('consent grant for a saved profile', () => {
-    it('counts a profile as reaching the computer unless it lists only Read only Actions with everything else off', () => {
-        const row = (unlistedDefault: 'off' | 'inherit', actions: Record<string, { enabled: boolean }>): ReadableApprovalProfileV1 => ({
-            id: 'p', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 }, profile: { id: 'p', name: 'P', unlistedDefault, actions },
-        });
-        expect(mcpOAuthConsentReachesComputer('limited', row('inherit', {}))).toBe(true);
-        expect(mcpOAuthConsentReachesComputer('limited', row('off', { 'session.list': { enabled: true } }))).toBe(false);
-        expect(mcpOAuthConsentReachesComputer('limited', row('off', { 'plugin.unknown:thing': { enabled: true } }))).toBe(true);
-        expect(mcpOAuthConsentReachesComputer('read_only', null)).toBe(false);
-        expect(mcpOAuthConsentReachesComputer('full', null)).toBe(true);
-    });
-
     it('binds the profile at the revision the person saw, with only its listed Actions when everything else is off', () => {
-        const grant = buildMcpOAuthConsentGrant({
-            access: 'limited',
-            approve: false,
-            profile: {
-                id: 'profile-docs', access: 'owner', revision: { headerVersion: 3, bodyVersion: 7 },
-                profile: { id: 'profile-docs', name: 'Docs bot', unlistedDefault: 'off',
-                    actions: { 'session.list': { enabled: true }, 'session.stop': { enabled: false } } },
-            } satisfies ReadableApprovalProfileV1,
-        });
+        const profile: ReadableApprovalProfileV1 = {
+            id: 'profile-docs', access: 'owner', revision: { headerVersion: 3, bodyVersion: 7 },
+            profile: { id: 'profile-docs', name: 'Docs bot', unlistedDefault: 'off',
+                actions: { 'session.list': { enabled: true }, 'session.stop': { enabled: false } } },
+        };
+        const { grant } = resolveMcpOAuthConsentGrant({ access: 'limited', approve: false, profile, limited: setApiTokenGrantProfile(API_TOKEN_FULL_GRANT_V1, profile) });
         const parsed = ApiTokenGrantV1Schema.parse(grant);
         expect(parsed.approvalProfile).toEqual({ profileId: 'profile-docs', profileRevision: { headerVersion: 3, bodyVersion: 7 } });
         expect(parsed.actions).toEqual({ families: [], ids: ['session.list'] });

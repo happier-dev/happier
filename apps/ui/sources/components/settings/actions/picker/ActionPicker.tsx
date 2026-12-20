@@ -1,32 +1,59 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
+import { readPressFocusReturnTarget, useInlineLevelFocusReturn } from '@/keyboard/focusReturn';
+import { ModalPaneBoundaryView, resolvePaneUnderlayAccessibilityProps } from '@/components/ui/panels/ModalPaneBoundary';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionList } from '@/components/ui/selectionList/SelectionList';
 import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import type { SelectionListFilter, SelectionListOption, SelectionListSectionDescriptor, SelectionListStep } from '@/components/ui/selectionList/_types';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { useSettingsSelector } from '@/sync/domains/state/storage';
 import { t, type TranslationKeyNoParams } from '@/text';
 
 import { ACTION_SETTINGS_FAMILY_TITLE_KEYS, actionIdFamilyTitleKey, resolveActionIdFamilySettingsFamily, type ActionSettingsFamily } from '../actionSettingsFamily';
-import type { ActionPickerCatalog, ActionPickerEffect, ActionPickerItem } from './actionPickerCatalog';
+import type { ActionPickerCatalog, ActionPickerCategory, ActionPickerCategoryId, ActionPickerEffect, ActionPickerItem } from './actionPickerCatalog';
+import { ActionPickerDetails } from './ActionPickerDetails';
+import { matchesActionSettingsSearchText } from '../buildActionSettingsEntries';
 import {
     isCoveredByFamily,
     removeActionFamily,
     resolveSelectedActionIds,
     setActionIdsSelected,
     toggleActionId,
+    type ActionPickerMode,
     type ActionPickerSelection,
 } from './actionPickerSelection';
 
 const ALL_CATEGORIES = 'all';
+/** One Show only choice at a time: what makes an Action worth a second look, or who can run it. */
+type ShowOnly = 'risky' | 'ask' | 'off' | 'person' | 'plugins';
 const FAMILY_ROW_PREFIX = 'family:';
+const RELATED_ROW_PREFIX = 'related:';
 const noop = () => {};
+const ACTIONS_SETTINGS_KEYS = ['actionsSettingsV1'] as const;
+const NO_SETTINGS_KEYS = [] as const;
+
+export type ActionPickerManage = Readonly<{
+    onOpen: (id: string) => void;
+    /** The row's own control (an enable switch), beside it. Keep it stable: rows read their own state. */
+    renderControl: (item: ActionPickerItem) => React.ReactNode;
+    /** A line under the description (what the Account answers). Keep it stable. */
+    renderStatus?: (id: string) => React.ReactNode;
+    /** The page's head, above the search; it scrolls with the rows. */
+    head?: React.ReactNode;
+}>;
+
+/** A plugin category's mark before its heading (`PluginMark`), from the host that knows the installed package. */
+export type ActionPickerCategoryMark = (pluginId: string, title: string) => React.ReactNode;
 
 export type ActionPickerProps = Readonly<{
     /** The host's eligible Actions. Keep it stable: the rows are built once from it. */
@@ -36,6 +63,24 @@ export type ActionPickerProps = Readonly<{
     disabled?: boolean;
     /** The row's answer after the host's other limits ("Ask first"), drawn only by a mounted row. */
     renderResult?: (id: string) => React.ReactNode;
+    /**
+     * Gives each selected row its Ask first / Allowed choice: what the Action does until the person chooses (`null` when
+     * that differs by caller), or `undefined` for one that has no such choice. Keep it stable.
+     */
+    resolveMode?: (id: string) => ActionPickerMode | null | undefined;
+    /** The Account's answer for an Action where this host uses it. Offers the Ask first and Off filters; read only for them. Keep it stable. */
+    resultOf?: (id: string, settings: ActionsSettingsV1) => 'off' | 'ask_first' | 'allowed' | null;
+    /** The Account's own answers for one Action, drawn in its details. */
+    renderAccountAnswers?: (id: string) => React.ReactNode;
+    /**
+     * Settings → Actions on the Account: the same list with nothing to choose. Each row shows the host's control and opens
+     * the Action's own page; the page's head scrolls with the rows, above the search.
+     */
+    manage?: ActionPickerManage;
+    /** Draws each plugin category's mark before its heading. Keep it stable. */
+    renderCategoryMark?: ActionPickerCategoryMark;
+    /** What happens to Actions added to Happier later: they stay off (a grant, a selected-only profile) or follow the Account. */
+    later?: 'stayOff' | 'followAccount';
     testID?: string;
 }>;
 
@@ -45,13 +90,20 @@ export type ActionPickerProps = Readonly<{
  * which Actions are eligible and what surrounds the list, and gives it a bounded height to fill.
  */
 export const ActionPicker = React.memo(function ActionPicker(props: ActionPickerProps) {
-    const { catalog, value, disabled = false, renderResult } = props;
+    const { catalog, value, disabled = false, manage, renderResult, resolveMode, resultOf } = props;
     const testID = props.testID ?? 'action-picker';
     const [query, setQuery] = React.useState('');
-    const [category, setCategory] = React.useState<ActionSettingsFamily | null>(null);
+    const [category, setCategory] = React.useState<ActionPickerCategoryId | null>(null);
     const [effect, setEffect] = React.useState<ActionPickerEffect | null>(null);
     const [onlySelected, setOnlySelected] = React.useState(false);
-    const [onlyRisky, setOnlyRisky] = React.useState(false);
+    const [showOnly, setShowOnly] = React.useState<ShowOnly | null>(null);
+    const [detailsOf, setDetailsOf] = React.useState<string | null>(null);
+    const detailed = detailsOf === null ? null : catalog.byId.get(detailsOf) ?? null;
+    const { originRef, attachEntry } = useInlineLevelFocusReturn(detailed !== null);
+    const openDetails = useEventCallback((id: string, event: unknown) => {
+        originRef.current = readPressFocusReturnTarget(event);
+        setDetailsOf(id);
+    });
     // What the last bulk gesture replaced, until another edit: the one step the person can take back here.
     const [undo, setUndo] = React.useState<ActionPickerSelection | null>(null);
 
@@ -62,19 +114,56 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
     });
 
     const selectedIds = React.useMemo(() => resolveSelectedActionIds(value, catalog), [catalog, value]);
-    const optionsByCategory = useActionOptions({ catalog, families: value.families, disabled, renderResult });
+    const choices = useRowChoices(value, (id, mode) => change({ ...value, modes: { ...value.modes, [id]: mode } }));
+    const renderAccessory = React.useMemo(() => (manage ? manage.renderControl : resolveMode ? (item: ActionPickerItem) => (
+        <View style={styles.accessory}>
+            <ActionPickerRowChoice item={item} choices={choices} resolveMode={resolveMode} disabled={disabled} />
+            {renderResult?.(item.id)}
+        </View>
+    ) : renderResult ? (item: ActionPickerItem) => renderResult(item.id) : () => null), [choices, disabled, manage, renderResult, resolveMode]);
+    const optionsByCategory = useActionOptions({ catalog, families: value.families, disabled, renderAccessory, openDetails,
+        managed: manage !== undefined, renderStatus: manage?.renderStatus });
 
-    // Matching never reads the selection, so a toggle keeps every list below it and its rows.
-    const matched = React.useMemo(() => catalog.categories.flatMap((group) => {
+    // Matching never reads the selection, so a toggle keeps every list below it and its rows. The cheap filters run first,
+    // then the search ranks what is left, and only the Account's-answer filters (Ask first, Off) ask the host, on the
+    // ranked rows alone.
+    const searching = query.trim().length > 0;
+    const hasPersonOnly = React.useMemo(() => [...catalog.byId.values()].some((item) => item.personOnly), [catalog]);
+    const filtered = React.useMemo(() => catalog.categories.flatMap((group) => {
         if (category !== null && group.category !== category) return [];
         const eligible = (option: SelectionListOption) => {
             const item = catalog.byId.get(option.id)!;
-            return (effect === null || item.effect === effect) && (!onlyRisky || item.risky);
+            if (effect !== null && item.effect !== effect) return false;
+            // Browsing shows what can be chosen; a search or its own filter also says which Actions only the person can run.
+            if (item.personOnly) return showOnly === 'person' || showOnly === null && searching;
+            switch (showOnly) {
+                case 'risky': return item.risky;
+                case 'plugins': return item.category.startsWith('plugin:');
+                case 'person': return false;
+                default: return true;
+            }
         };
         const all = optionsByCategory.get(group.category)!;
-        const options = rankOptionsByQuery(effect === null && !onlyRisky ? all : all.filter(eligible), query);
-        return options.length > 0 ? [{ category: group.category, options }] : [];
-    }), [catalog, category, effect, onlyRisky, optionsByCategory, query]);
+        const options = effect === null && showOnly === null && !searching && !hasPersonOnly ? all : all.filter(eligible);
+        return options.length > 0 ? [{ group, options }] : [];
+    }), [catalog, category, effect, hasPersonOnly, optionsByCategory, searching, showOnly]);
+    const ranked = React.useMemo(() => filtered.flatMap(({ group, options }) => {
+        const matches = searching ? rankWithEveryWord(options, query, catalog) : options;
+        return matches.length > 0 ? [{ category: group.category, title: categoryTitle(group), options: matches }] : [];
+    }), [catalog, filtered, query, searching]);
+    const answerFilter = showOnly === 'ask' || showOnly === 'off' ? resultOf : undefined;
+    const answerSettings = useSettingsSelector(
+        settings => answerFilter ? settings.actionsSettingsV1 : null,
+        answerFilter ? ACTIONS_SETTINGS_KEYS : NO_SETTINGS_KEYS,
+    );
+    const matched = React.useMemo(() => {
+        if (!answerFilter || answerSettings === null) return ranked;
+        const wanted = showOnly === 'ask' ? 'ask_first' : 'off';
+        return ranked.flatMap((group) => {
+            const options = group.options.filter((option) => answerFilter(option.id, answerSettings) === wanted);
+            return options.length > 0 ? [{ ...group, options }] : [];
+        });
+    }, [answerFilter, answerSettings, ranked, showOnly]);
     const groups = React.useMemo(() => (onlySelected
         ? matched.flatMap((group) => {
             const options = group.options.filter((option) => selectedIds.has(option.id));
@@ -82,43 +171,78 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
         })
         : matched), [matched, onlySelected, selectedIds]);
 
-    const narrowed = query.trim().length > 0 || effect !== null || onlyRisky || onlySelected;
+    const showRisky = React.useCallback(() => setShowOnly('risky'), []);
+    const narrowed = query.trim().length > 0 || effect !== null || showOnly !== null || onlySelected;
     const itemsOf = (options: readonly SelectionListOption[]) => options.map((option) => catalog.byId.get(option.id)!);
     const selectItems = useEventCallback((items: readonly ActionPickerItem[], selected: boolean) => {
         change(setActionIdsSelected(value, items, selected), value);
     });
 
-    const sections = React.useMemo(() => {
-        const result: SelectionListSectionDescriptor[] = groups.flatMap((group) => {
-            const count = group.options.reduce((total, option) => total + (selectedIds.has(option.id) ? 1 : 0), 0);
-            const all = count === group.options.length;
+    // What each category holds and how it parts under its smaller headings, apart from what is selected: a toggle only
+    // recounts below.
+    const { layout, categoryByVisibleId } = React.useMemo(() => {
+        const categoryByVisibleId = new Map<string, ActionPickerCategoryId>();
+        const layout = groups.map((group) => {
+            if (!manage) for (const option of group.options) categoryByVisibleId.set(option.id, group.category);
+            const selectable = group.options.filter((option) => !catalog.byId.get(option.id)!.personOnly);
             // A search ranks its matches across the whole category; browsing, smaller headings part a long one.
-            const parts = query.trim().length > 0 ? [{ subgroup: null, options: group.options }] : splitBySubgroup(group.options, catalog);
+            const parts = searching ? [{ subgroup: null, options: [...group.options] }] : splitBySubgroup(group.options, catalog);
+            // A section the Settings owner split out ends with its links to Actions of other categories (Account page only).
+            const source = catalog.categories.find((candidate) => candidate.category === group.category);
+            if (manage && !narrowed) {
+                for (const part of parts) {
+                    const meta = part.subgroup === null ? undefined : source?.parts?.[part.subgroup];
+                    for (const id of meta?.relatedIds ?? []) {
+                        part.options.push({ id: `${RELATED_ROW_PREFIX}${id}`, testID: `${testID}.related:${id}`, label: catalog.byId.get(id)?.title ?? id,
+                            ...(meta?.relatedSubtitleKey ? { subtitle: t(meta.relatedSubtitleKey as TranslationKeyNoParams) } : {}) });
+                    }
+                }
+            }
+            return { group, selectable, parts, source };
+        });
+        return { layout, categoryByVisibleId };
+    }, [catalog, groups, manage, narrowed, searching, testID]);
+
+    const sections = React.useMemo(() => {
+        const selectedByCategory = new Map<ActionPickerCategoryId, number>();
+        if (!manage) {
+            for (const id of selectedIds) {
+                const category = categoryByVisibleId.get(id);
+                if (category !== undefined) selectedByCategory.set(category, (selectedByCategory.get(category) ?? 0) + 1);
+            }
+        }
+        const result: SelectionListSectionDescriptor[] = layout.flatMap(({ group, selectable, parts, source }) => {
+            const count = selectedByCategory.get(group.category) ?? 0;
+            const all = selectable.length > 0 && count === selectable.length;
+            const partMeta = (subgroup: string | null) => subgroup === null ? undefined : source?.parts?.[subgroup];
             return parts.map((part, index): SelectionListSectionDescriptor => index > 0 ? {
                 kind: 'static',
                 id: `${group.category}:${part.subgroup}`,
-                title: t(subgroupTitleKey(group.category, part.subgroup!)),
+                title: partMeta(part.subgroup) ? t(partMeta(part.subgroup)!.titleKey as TranslationKeyNoParams) : t(subgroupTitleKey(group.category as ActionSettingsFamily, part.subgroup!)),
+                ...(partMeta(part.subgroup)?.descriptionKey ? { description: t(partMeta(part.subgroup)!.descriptionKey as TranslationKeyNoParams) } : {}),
                 options: part.options,
             } : {
                 kind: 'static',
                 id: group.category,
-                title: t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[group.category]),
-                description: t('actionPicker.countOf', { count, total: group.options.length }),
+                title: partMeta(part.subgroup) ? t(partMeta(part.subgroup)!.titleKey as TranslationKeyNoParams) : group.title,
+                ...(source?.pluginId && props.renderCategoryMark ? { titleLeading: () => props.renderCategoryMark!(source.pluginId!, group.title) } : {}),
+                description: manage ? partMeta(part.subgroup)?.descriptionKey ? t(partMeta(part.subgroup)!.descriptionKey as TranslationKeyNoParams) : undefined : selectable.length > 0 ? t('actionPicker.countOf', { count, total: selectable.length }) : undefined,
                 options: part.options,
                 // Already matched above, by the list's own ranking, so "Select 26 shown" means exactly these rows.
                 filterOptions: () => group.options,
-                ...(disabled ? {} : { action: {
-                    label: narrowed ? t('actionPicker.selectShown', { count: group.options.length }) : t('actionPicker.selectAll'),
+                ...(manage || disabled || selectable.length === 0 ? {} : { action: {
+                    label: narrowed ? t('actionPicker.selectShown', { count: selectable.length }) : t('actionPicker.selectAll'),
                     clearSelectionLabel: t('actionPicker.clear'),
                     testID: `${testID}.select:${group.category}`,
                     selectionState: all ? 'all' as const : count === 0 ? 'none' as const : 'some' as const,
-                    onPress: () => selectItems(itemsOf(group.options), !all),
+                    onPress: () => selectItems(itemsOf(selectable), !all),
                 } }),
             });
         });
         // A stored whole-family grant stands at the top: it is wider than any row below, and can only be removed here.
+        if (manage) return result;
         const families = value.families.filter((family) => category === null || resolveActionIdFamilySettingsFamily(family) === category);
-        if (families.length > 0 && query.trim().length === 0 && effect === null && !onlyRisky) {
+        if (families.length > 0 && query.trim().length === 0 && effect === null && showOnly === null) {
             result.unshift({
                 kind: 'static',
                 id: 'families',
@@ -144,7 +268,7 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
         }
         return result;
     // `itemsOf` reads only the stable catalog.
-    }, [catalog, category, disabled, effect, groups, narrowed, onlyRisky, query, selectItems, selectedIds, testID, value.families, value.ids]);
+    }, [catalog, props.renderCategoryMark, category, categoryByVisibleId, disabled, effect, layout, manage, narrowed, query, selectItems, showOnly, selectedIds, testID, value.families, value.ids]);
 
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'actions',
@@ -161,6 +285,10 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
     }), [selectedIds, value.families]);
 
     const onSelect = useEventCallback((id: string) => {
+        if (manage) {
+            manage.onOpen(id.startsWith(RELATED_ROW_PREFIX) ? id.slice(RELATED_ROW_PREFIX.length) : id);
+            return;
+        }
         if (disabled) return;
         if (id.startsWith(FAMILY_ROW_PREFIX)) {
             change(removeActionFamily(value, id.slice(FAMILY_ROW_PREFIX.length) as ActionIdFamilyV1), value);
@@ -170,6 +298,7 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
         }
     });
 
+    const hasPlugins = React.useMemo(() => catalog.categories.some((group) => group.category.startsWith('plugin:')), [catalog]);
     const filters = React.useMemo<readonly SelectionListFilter[]>(() => {
         const toggle = (id: string, label: string, selected: boolean, onToggle: () => void, count?: number): SelectionListFilter => ({
             id, label, valueLabel: label, testID: `${testID}.filter:${id}`, selected, active: selected, onToggle,
@@ -184,27 +313,44 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 selectedId: category ?? ALL_CATEGORIES,
                 options: [
                     { id: ALL_CATEGORIES, label: t('actionPicker.allCategories') },
-                    ...catalog.categories.map((group) => ({ id: group.category, label: t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[group.category]) })),
+                    ...catalog.categories.map((group) => ({ id: group.category, label: categoryTitle(group) })),
                 ],
-                onChange: (id) => setCategory(id === ALL_CATEGORIES ? null : id as ActionSettingsFamily),
+                onChange: (id) => setCategory(id === ALL_CATEGORIES ? null : id as ActionPickerCategoryId),
             },
             toggle('reads', t('actionPicker.reads'), effect === 'reads', () => setEffect((current) => current === 'reads' ? null : 'reads')),
             toggle('changes', t('actionPicker.changes'), effect === 'changes', () => setEffect((current) => current === 'changes' ? null : 'changes')),
-            toggle('risky', t('actionPicker.risky'), onlyRisky, () => setOnlyRisky((current) => !current)),
-            toggle('selected', t('actionPicker.selected'), onlySelected, () => setOnlySelected((current) => !current), selectedIds.size),
+            {
+                id: 'show-only',
+                label: t('actionPicker.showOnly'),
+                testID: `${testID}.filter:show-only`,
+                active: showOnly !== null,
+                selectedId: showOnly ?? ALL_CATEGORIES,
+                options: [
+                    { id: ALL_CATEGORIES, label: t('actionPicker.showAll') },
+                    { id: 'risky', label: t('actionPicker.risky') },
+                    ...(resultOf ? [{ id: 'ask', label: t('settingsActions.modes.askFirst') }, { id: 'off', label: t('actionPicker.accountOff') }] : []),
+                    ...(hasPersonOnly ? [{ id: 'person', label: t('actionPicker.onlyInHappier') }] : []),
+                    ...(hasPlugins ? [{ id: 'plugins', label: t('actionPicker.fromPlugins') }] : []),
+                ],
+                onChange: (id) => setShowOnly(id === ALL_CATEGORIES ? null : id as ShowOnly),
+            },
+            ...(manage ? [] : [toggle('selected', t('actionPicker.selected'), onlySelected, () => setOnlySelected((current) => !current), selectedIds.size)]),
         ];
-    }, [catalog, category, effect, onlyRisky, onlySelected, selectedIds.size, testID]);
+    }, [catalog, category, effect, hasPersonOnly, hasPlugins, manage, onlySelected, resultOf, selectedIds.size, showOnly, testID]);
 
     return (
         <View testID={testID} style={styles.fill}>
-            {/* With no rows, the state line starts at the same edge as the picker controls. */}
+            {/* The list stays mounted under an Action's details, so its search, filters and place are there on return. */}
+            <ModalPaneBoundaryView style={[styles.fill, detailed ? styles.covered : null]}
+                {...resolvePaneUnderlayAccessibilityProps(detailed !== null, Platform.OS === 'web')}>
             <HappierBodyEdgeContext.Provider value={sections.length === 0}>
                 <SelectionList
                     testID={`${testID}.list`}
                     inputTestID={`${testID}.search`}
                     rootStep={rootStep}
-                    selection={listSelection}
-                    selectionMark="checkbox"
+                    selection={manage ? undefined : listSelection}
+                    selectionMark={manage ? 'none' : 'checkbox'}
+                    {...(manage ? { inputPlacement: 'body' as const, bodyHeader: manage.head } : {})}
                     optionsHostInlineControls
                     filters={filters}
                     inputValue={query}
@@ -216,13 +362,97 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                     listAccessibilityLabel={t('actionPicker.title')}
                 />
             </HappierBodyEdgeContext.Provider>
-            <ActionPickerSummary
+            {manage ? null : <ActionPickerSummary
                 testID={`${testID}.summary`}
                 catalog={catalog}
                 selectedIds={selectedIds}
+                asks={Object.entries(value.modes ?? {}).filter(([id, mode]) => mode === 'ask_first' && selectedIds.has(id)).length}
+                later={props.later ?? 'stayOff'}
                 onUndo={undo === null ? null : () => change(undo)}
-            />
+                onShowRisky={showOnly === 'risky' ? null : showRisky}
+            />}
+            </ModalPaneBoundaryView>
+            {detailed ? (
+                <ActionPickerDetails testID={`${testID}.details`} item={detailed} category={categoryTitle(catalog.categories.find((group) => group.category === detailed.category)!)}
+                    accountAnswers={props.renderAccountAnswers?.(detailed.id)} backRef={attachEntry} onBack={() => setDetailsOf(null)} />
+            ) : null}
         </View>
+    );
+});
+
+/**
+ * The list's own ranking for the whole query, then, as Settings → Actions always matched, rows that hold each of its
+ * words somewhere ("session title"), after them.
+ */
+function rankWithEveryWord(options: readonly SelectionListOption[], query: string, catalog: ActionPickerCatalog): readonly SelectionListOption[] {
+    const ranked = rankOptionsByQuery(options, query);
+    if (!/\s/.test(query.trim())) return ranked;
+    const found = new Set(ranked);
+    const byWord = options.filter((option) => {
+        if (found.has(option)) return false;
+        const item = catalog.byId.get(option.id);
+        const text = item?.keywords ?? `${option.id} ${item?.title ?? ''} ${item?.description ?? ''}`.toLowerCase();
+        return matchesActionSettingsSearchText(text, query);
+    });
+    return byWord.length === 0 ? ranked : [...ranked, ...byWord];
+}
+
+function categoryTitle(group: ActionPickerCategory): string {
+    return group.title ?? t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[group.category as ActionSettingsFamily]);
+}
+
+type RowChoices = Readonly<{
+    /** The row's chosen mode, `unchosen` when selected without one, `null` when not selected. */
+    read: (id: string) => ActionPickerMode | 'unchosen' | null;
+    subscribe: (listener: () => void) => () => void;
+    choose: (id: string, mode: ActionPickerMode) => void;
+}>;
+
+/** One row's choice, read by that row alone, so choosing or selecting redraws it and no other row. */
+function useRowChoices(value: ActionPickerSelection, choose: RowChoices['choose']): RowChoices {
+    // A whole-group grant has one answer for its Actions, so only an Action chosen by itself has its own.
+    const ids = React.useMemo(() => new Set(value.ids), [value.ids]);
+    const current = React.useRef({ value, ids });
+    const [listeners] = React.useState(() => new Set<() => void>());
+    React.useLayoutEffect(() => {
+        current.current = { value, ids };
+        for (const listener of [...listeners]) listener();
+    }, [ids, listeners, value]);
+    const onChoose = useEventCallback(choose);
+    return React.useMemo(() => ({
+        read: (id) => current.current.ids.has(id) ? current.current.value.modes?.[id] ?? 'unchosen' : null,
+        subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        choose: onChoose,
+    }), [listeners, onChoose]);
+}
+
+const ActionPickerRowChoice = React.memo(function ActionPickerRowChoice(props: Readonly<{
+    item: ActionPickerItem;
+    choices: RowChoices;
+    resolveMode: NonNullable<ActionPickerProps['resolveMode']>;
+    disabled: boolean;
+}>) {
+    const { choices, item, resolveMode } = props;
+    const read = () => choices.read(item.id);
+    const chosen = React.useSyncExternalStore(choices.subscribe, read, read);
+    const held = React.useMemo(() => chosen === null ? undefined : resolveMode(item.id), [chosen === null, item.id, resolveMode]);
+    if (chosen === null || held === undefined) return null;
+    return (
+        <SegmentedTabBar
+            role="radiogroup"
+            compact
+            segmentSizing="content"
+            accessibilityLabel={item.title}
+            testIDPrefix={`action-picker.mode:${item.id}`}
+            tabs={[
+                { id: 'ask_first' as const, label: t('settingsActions.modes.askFirst') },
+                { id: 'allowed' as const, label: t('settingsActions.modes.allowed') },
+            ]}
+            activeTabId={chosen === 'unchosen' ? held : chosen}
+            valueSource={chosen === 'unchosen' ? 'inherited' : 'set'}
+            disabled={props.disabled}
+            onSelectTab={(mode) => choices.choose(item.id, mode)}
+        />
     );
 });
 
@@ -250,9 +480,13 @@ function useActionOptions(params: Readonly<{
     catalog: ActionPickerCatalog;
     families: readonly ActionIdFamilyV1[];
     disabled: boolean;
-    renderResult: ActionPickerProps['renderResult'];
-}>): ReadonlyMap<ActionSettingsFamily, readonly SelectionListOption[]> {
-    const { catalog, disabled, renderResult } = params;
+    renderAccessory: (item: ActionPickerItem) => React.ReactNode;
+    openDetails: (id: string, event: unknown) => void;
+    /** Settings → Actions: the row opens the Action's page, so it has no details caret of its own. */
+    managed: boolean;
+    renderStatus?: (id: string) => React.ReactNode;
+}>): ReadonlyMap<ActionPickerCategoryId, readonly SelectionListOption[]> {
+    const { catalog, disabled, managed, openDetails, renderAccessory, renderStatus } = params;
     // A host may hand over a fresh copy of the same groups on every tick: the rows follow what the list holds, not its identity.
     const familiesKey = params.families.join('\n');
     const families = React.useMemo(() => (familiesKey ? familiesKey.split('\n') : []) as readonly ActionIdFamilyV1[], [familiesKey]);
@@ -265,25 +499,35 @@ function useActionOptions(params: Readonly<{
                 testID: `action-picker.action:${item.id}`,
                 label: item.title,
                 // Matched and spoken as plain text; the drawn line leads with what running it does.
-                subtitle: item.description,
-                subtitleContent: () => <ActionPickerRowLine item={item} covered={covered} />,
-                searchText: item.id,
-                disabled: disabled || covered,
-                ...(renderResult ? { rightAccessory: () => renderResult(item.id) } : {}),
+                subtitle: item.description ?? undefined,
+                subtitleContent: () => renderStatus ? <><ActionPickerRowLine item={item} covered={covered} />{renderStatus(item.id)}</>
+                    : <ActionPickerRowLine item={item} covered={covered} />,
+                searchText: item.keywords ?? item.id,
+                disabled: !managed && (disabled || covered || item.personOnly === true),
+                rightAccessory: managed ? () => renderAccessory(item) : () => (
+                    <View style={styles.row}>
+                        {item.personOnly ? <Text style={styles.personOnly}>{t('actionPicker.doInHappier')}</Text> : renderAccessory(item)}
+                        <IconButton testID={`action-picker.details:${item.id}`} iconName="caret-right" variant="plain"
+                            accessibilityLabel={t('actionPicker.details', { name: item.title })} onPress={(event) => openDetails(item.id, event)} />
+                    </View>
+                ),
+                rightAccessoryOutsidePressable: true,
             };
         })]));
-    }, [catalog, disabled, families, renderResult]);
+    }, [catalog, disabled, families, managed, openDetails, renderAccessory, renderStatus]);
 }
 
 function ActionPickerRowLine(props: Readonly<{ item: ActionPickerItem; covered: boolean }>) {
     const { item } = props;
+    const description = props.covered && item.family
+        ? t('settingsApiTokens.grant.actions.includedByFamily', { family: t(actionIdFamilyTitleKey(item.family)) })
+        : item.description;
     return (
         <Text style={styles.line} numberOfLines={1}>
             <Text style={styles.effect}>{t(item.effect === 'reads' ? 'actionPicker.reads' : 'actionPicker.changes')}</Text>
             {item.risky ? <Text style={styles.effect}>{` · ${t('actionPicker.risky')}`}</Text> : null}
-            {` · ${props.covered && item.family
-                ? t('settingsApiTokens.grant.actions.includedByFamily', { family: t(actionIdFamilyTitleKey(item.family)) })
-                : item.description}`}
+            {item.someUsesInHappier ? <Text style={styles.effect}>{` · ${t('actionPicker.someUsesInHappier')}`}</Text> : null}
+            {description ? ` · ${description}` : null}
         </Text>
     );
 }
@@ -293,22 +537,37 @@ const ActionPickerSummary = React.memo(function ActionPickerSummary(props: Reado
     testID: string;
     catalog: ActionPickerCatalog;
     selectedIds: ReadonlySet<string>;
+    /** Selected Actions the person set to Ask first here. */
+    asks: number;
+    later: 'stayOff' | 'followAccount';
     onUndo: (() => void) | null;
+    /** Narrows the list to the risky ones; null once it shows them. */
+    onShowRisky: (() => void) | null;
 }>) {
-    const { risky } = React.useMemo(() => {
+    const { risky, categories } = React.useMemo(() => {
         let count = 0;
-        for (const id of props.selectedIds) if (props.catalog.byId.get(id)?.risky) count += 1;
-        return { risky: count };
+        const seen = new Set<string>();
+        for (const id of props.selectedIds) {
+            const item = props.catalog.byId.get(id);
+            if (item?.risky) count += 1;
+            if (item) seen.add(item.category);
+        }
+        return { risky: count, categories: seen.size };
     }, [props.catalog, props.selectedIds]);
     return (
         <View style={styles.summary} testID={props.testID} accessibilityLiveRegion="polite">
             <Text style={styles.summaryText}>
                 {[
-                    t('actionPicker.selectedCount', { count: props.selectedIds.size }),
+                    categories > 1 ? t('actionPicker.selectedInCategories', { count: props.selectedIds.size, categories })
+                        : t('actionPicker.selectedCount', { count: props.selectedIds.size }),
+                    props.asks > 0 ? t('actionPicker.askCount', { count: props.asks }) : null,
                     risky > 0 ? t('actionPicker.riskyCount', { count: risky }) : null,
-                    props.onUndo ? t('actionPicker.laterStayOff') : null,
+                    props.onUndo ? t(props.later === 'stayOff' ? 'actionPicker.laterStayOff' : 'actionPicker.laterFollowAccount') : null,
                 ].filter(Boolean).join(' · ')}
             </Text>
+            {risky > 0 && props.onShowRisky ? (
+                <TextLinkButton testID={`${props.testID}.show-risky`} presentation="inline" label={t('actionPicker.showRisky')} onPress={props.onShowRisky} />
+            ) : null}
             {props.onUndo ? (
                 <TextLinkButton testID={`${props.testID}.undo`} presentation="inline" label={t('actionPicker.undo')} onPress={props.onUndo} />
             ) : null}
@@ -318,6 +577,10 @@ const ActionPickerSummary = React.memo(function ActionPickerSummary(props: Reado
 
 const styles = StyleSheet.create((theme) => ({
     fill: { flex: 1, minHeight: 0 },
+    covered: { opacity: 0 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    personOnly: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+    accessory: { alignItems: 'flex-end', gap: theme.space.s2 },
     line: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
     effect: { ...Typography.default('medium'), color: theme.colors.text.primary },
     summary: {

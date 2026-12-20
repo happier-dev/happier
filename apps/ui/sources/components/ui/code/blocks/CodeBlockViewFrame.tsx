@@ -129,7 +129,7 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
             {header}
             {shouldOverlayCopyButton ? copyButton : null}
             {wrap ? (
-                <View {...{ dataSet: themeSurfaceDataSet('code-block', 'body', 'default') }} style={[contentPaddingStyle, besideOverlaidCopy, themeSurfaceStyles.surface({ surface: 'code-block', part: 'body', state: 'default' })]}>
+                <View testID={scrollTestID} {...{ dataSet: themeSurfaceDataSet('code-block', 'body', 'default') }} style={[contentPaddingStyle, besideOverlaidCopy, themeSurfaceStyles.surface({ surface: 'code-block', part: 'body', state: 'default' })]}>
                     {children}
                 </View>
             ) : (

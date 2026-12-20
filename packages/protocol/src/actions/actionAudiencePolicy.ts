@@ -54,17 +54,37 @@ export function setApprovalProfileActionPolicyV1(account: ActionsSettingsV1, pro
   actionId: ActionSettingsActionId, audience: ActionSurfaceKey, mode: ActionAudiencePolicyMode): ApprovalProfileV1 {
   const next = setActionAudiencePolicy(applyApprovalProfileActionRowsV1(normalizeActionsSettingsV1(account), profile),
     actionId, audience, mode);
-  const row = next.actions[actionId];
   const waived = next.approvalWaivedSurfaces?.[actionId];
   const { [actionId]: _priorWaiver, ...otherWaivers } = profile.approvalWaivedSurfaces ?? {};
   const approvalWaivedSurfaces = waived?.length ? { ...otherWaivers, [actionId]: waived } : otherWaivers;
   const { approvalWaivedSurfaces: _prior, ...rest } = profile;
   const priorSessionAttention = profile.actions?.[actionId]?.sessionAttention;
   return { ...rest, actions: { ...profile.actions, [actionId]: {
-    ...(row?.enabled === undefined ? {} : { enabled: row.enabled }),
-    disabledSurfaces: row?.disabledSurfaces ?? [], approvalRequiredSurfaces: row?.approvalRequiredSurfaces ?? [],
+    ...profileRowOf(next, actionId),
     ...(priorSessionAttention === undefined ? {} : { sessionAttention: priorSessionAttention }),
   } }, ...(Object.keys(approvalWaivedSurfaces).length > 0 ? { approvalWaivedSurfaces } : {}) };
+}
+
+/** Name Actions in the profile with the Account's current answer on every surface; one it already names stays as it is. */
+export function addApprovalProfileActionsV1(account: ActionsSettingsV1, profile: ApprovalProfileV1,
+  actionIds: readonly ActionSettingsActionId[]): ApprovalProfileV1 {
+  const settings = normalizeActionsSettingsV1(account);
+  const actions = { ...profile.actions };
+  const approvalWaivedSurfaces = { ...profile.approvalWaivedSurfaces };
+  for (const id of actionIds) {
+    if (actions[id] !== undefined || approvalWaivedSurfaces[id] !== undefined) continue;
+    actions[id] = profileRowOf(settings, id);
+    const waived = settings.approvalWaivedSurfaces?.[id];
+    if (waived?.length) approvalWaivedSurfaces[id] = waived;
+  }
+  const { approvalWaivedSurfaces: _prior, ...rest } = profile;
+  return { ...rest, actions, ...(Object.keys(approvalWaivedSurfaces).length > 0 ? { approvalWaivedSurfaces } : {}) };
+}
+
+function profileRowOf(settings: ActionsSettingsV1, actionId: ActionSettingsActionId) {
+  const row = settings.actions[actionId];
+  return { ...(row?.enabled === undefined ? {} : { enabled: row.enabled }),
+    disabledSurfaces: row?.disabledSurfaces ?? [], approvalRequiredSurfaces: row?.approvalRequiredSurfaces ?? [] };
 }
 
 /** "Use Account setting": the profile stops naming this Action. */

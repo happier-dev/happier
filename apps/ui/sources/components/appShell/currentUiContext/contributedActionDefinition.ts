@@ -1,7 +1,7 @@
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
+import { projectPluginActionSideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import { resolvePluginActionExecutionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
@@ -9,16 +9,6 @@ import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { getPreferredLanguage } from '@/text';
 import { readCurrentAppShellPluginUiTranslationRuntime } from '../plugins/committedPluginUiProjection';
-
-function actionSideEffectClass(dangerLevel: PluginProjectedActionV2['dangerLevel']): ActionDefinitionSummaryV1['sideEffectClass'] {
-    switch (dangerLevel) {
-        case 'safe': return undefined;
-        case 'writesLocal':
-        case 'writesRemote': return 'write';
-        case 'externalSideEffect': return 'external';
-        case 'destructive': return 'danger';
-    }
-}
 
 /** One declaration projector for discovery and an exact in-process invocation. */
 export function projectedActionToDefinition(action: PluginProjectedActionV2, projection: PluginUiProjectionModel | null): ActionDefinitionSummaryV1 {
@@ -29,7 +19,7 @@ export function projectedActionToDefinition(action: PluginProjectedActionV2, pro
     });
     const subjectKind = readPluginActionApprovalScopeSubjectKindV1({ declaration: action.approvalScope,
         pluginId: action.pluginId, subjectKinds: Object.values(projection?.subjectKindsById ?? {}) });
-    const sideEffectClass = projectPluginActionReadOnlySideEffectClass(action.readOnly) ?? actionSideEffectClass(action.dangerLevel);
+    const sideEffectClass = projectPluginActionSideEffectClass(action);
     const approval: NonNullable<ActionDefinitionSummaryV1['approval']> = action.dangerLevel === 'safe'
         ? { result: 'none' } : { result: 'required', flow: 'blocking' };
     return Object.freeze({

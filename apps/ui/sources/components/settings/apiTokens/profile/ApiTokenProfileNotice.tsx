@@ -27,7 +27,6 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     const { controller, token } = props;
     const scope = useActiveServerAccountScope();
     const { failure, state } = useApiTokenProfileState(token);
-    const profileName = useApiTokenGrantProfileName(token.grant);
     const [applying, setApplying] = React.useState(false);
     const [chosenFailure, setChosenFailure] = React.useState<ApprovalProfileApplyFailure | null>(null);
 
@@ -36,6 +35,7 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
         setApplying(true);
         setChosenFailure(null);
         try {
+            // Retry keeps the key on the profile it has; choosing gives it another one.
             const result = await applyApprovalProfileToApiToken({ scope, tokenId: token.tokenId, profileId, ...(retry ? { retry: true } : {}) });
             if (result.ok) {
                 await controller.adoptUpdatedTokens(scope, [result.apiToken]);
@@ -58,20 +58,7 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     // A profile someone else can edit can't be retried into use; a choice brings the key back, this profile included once
     // the Home accepts it again.
     if (state.status === 'out_of_date' && reason !== 'not_owner_exclusive') {
-        return (
-            <AttentionBanner
-                testID={TEST_ID}
-                iconName="warning-circle"
-                announce={reason ? 'alert' : undefined}
-                title={t('approvalProfileConnections.outOfDateTitle', { label: token.label })}
-                description={[
-                    profileName ? t('approvalProfileConnections.outOfDateChanged', { profile: profileName }) : null,
-                    t('approvalProfileConnections.outOfDateBody'),
-                    reasonText,
-                ].filter(Boolean).join(' ')}
-                action={{ label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: () => { void apply(state.profileId, true); } }}
-            />
-        );
+        return <OutOfDateNotice token={token} alert={reason !== null} reasonText={reasonText} onRetry={() => { void apply(state.profileId, true); }} />;
     }
     const shared = state.status === 'unavailable' ? state.reason === 'shared' : reason === 'not_owner_exclusive';
     return (
@@ -88,6 +75,25 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
         />
     );
 });
+
+/** Out of date, with Retry. Which profile changed is read only here, so a working key's page reads no profile name. */
+function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; alert: boolean; reasonText: string | null; onRetry: () => void }>) {
+    const profileName = useApiTokenGrantProfileName(props.token.grant);
+    return (
+        <AttentionBanner
+            testID={TEST_ID}
+            iconName="warning-circle"
+            announce={props.alert ? 'alert' : undefined}
+            title={t('approvalProfileConnections.outOfDateTitle', { label: props.token.label })}
+            description={[
+                profileName ? t('approvalProfileConnections.outOfDateChanged', { profile: profileName }) : null,
+                t('approvalProfileConnections.outOfDateBody'),
+                props.reasonText,
+            ].filter(Boolean).join(' ')}
+            action={{ label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: props.onRetry }}
+        />
+    );
+}
 
 /**
  * The person's own profiles, the one in use included unless it was deleted: they may have stopped sharing it. The Home has

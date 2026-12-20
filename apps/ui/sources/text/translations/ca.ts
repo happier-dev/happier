@@ -30,6 +30,9 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
 import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
 import { actionPicker } from './features/actionPicker.ca';
+import { approvalProfilePage } from './features/approvalProfilePage.ca';
+import { apiTokenRecord } from './features/apiTokenRecord.ca';
+import { apiTokenActions } from './features/apiTokenActions.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
 import { connectAssistant } from './features/connectAssistant.ca';
 import { themeSurfaces } from './features/themeSurfaces.ca';
@@ -21451,6 +21454,9 @@ La meva pregunta: `,
    ...managedMachines,
    ...projectWorkers,
    ...actionPicker,
+   ...approvalProfilePage,
+   ...apiTokenRecord,
+   ...apiTokenActions,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

@@ -8,16 +8,13 @@ import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import type { ApiTokenGrantComputerReach } from '../grant/apiTokenGrantComputerReach';
 
-/**
- * Whether a connection can carry the encrypted-content consent: a root assistant connection (OAuth) on an end-to-end
- * encrypted Account. Child, embed and ordinary tokens never hold it, so they never show the row.
- */
-export function isEncryptedContentConsentOffered(
-    accountMode: 'e2ee' | 'plain' | null,
+/** Only a root assistant connection can carry encrypted-content consent. */
+export function readEncryptedContentConsentConnection(
     token: Pick<AccountApiTokenSummaryV1, 'grant' | 'parentTokenId' | 'embedConfig'>,
-): boolean {
-    return accountMode === 'e2ee' && token.parentTokenId === null && token.embedConfig === null && token.grant.oauth !== undefined;
+) {
+    return token.parentTokenId === null && token.embedConfig === null ? token.grant.oauth : undefined;
 }
 
 /** Who runs the server the content passes through, read from the connection's own address. */
@@ -46,6 +43,11 @@ export type EncryptedContentRowProps = Readonly<{
      * explains what turning it on does: connecting with it off works.
      */
     presentation: 'consent' | 'manage';
+    /**
+     * Whether the connection's access lets it run commands or read files on the person's computer (the grant owner's
+     * fact). The row then says what that reaches there, on or off: this switch doesn't govern it (owner decision 14 December).
+     */
+    computerReach: ApiTokenGrantComputerReach;
     /** A change is being saved: the switch waits. */
     pending?: boolean;
     /** The last change was not saved; the row keeps what was recorded. */
@@ -69,7 +71,9 @@ export const EncryptedContentRow = React.memo(function EncryptedContentRow(props
     const lead = props.presentation === 'manage' && !props.value
         ? t('settingsApiTokens.encryptedContentConsent.refusedBody', { home: props.home })
         : t('settingsApiTokens.encryptedContentConsent.body', { home: props.home });
-    const description = [lead, operatorSentence(props.resource), t('settingsApiTokens.encryptedContentConsent.computer')]
+    const reach = props.computerReach === 'reaches' ? t('settingsApiTokens.encryptedContentConsent.reachesComputer')
+        : props.computerReach === 'unknown' ? t('settingsApiTokens.encryptedContentConsent.mayReachComputer') : '';
+    const description = [lead, operatorSentence(props.resource), t('settingsApiTokens.encryptedContentConsent.computer'), reach]
         .filter(Boolean).join(' ');
     return (
         <Item

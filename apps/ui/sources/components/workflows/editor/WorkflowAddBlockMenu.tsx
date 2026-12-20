@@ -28,6 +28,9 @@ import {
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { WorkflowBuiltinMark } from '@/components/workflows/presentation/WorkflowBuiltinMark';
 import { workflowEditorStyles } from './workflowEditorStyles';
+import { ACTION_SETTINGS_FAMILY_ORDER, ACTION_SETTINGS_FAMILY_TITLE_KEYS, resolveActionSettingsPlacement,
+    type ActionSettingsFamily } from '@/components/settings/actions/actionSettingsFamily';
+import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 
 /** What the Add menu asks its list to insert: a structure or Agent step by kind, a step-kind seed, or Check-first sugar. */
 export type WorkflowAddBlockRequest =
@@ -309,7 +312,8 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             </Text> } : {}),
             onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id }),
         });
-        const hostActionOptions: SelectionListOption[] = [];
+        // Host Actions stand under the same categories as Settings › Actions and the Action picker (one family owner).
+        const hostActionOptions = new Map<ActionSettingsFamily, SelectionListOption[]>();
         const pluginActionOptions: SelectionListOption[] = [];
         const allActionOptions: SelectionListOption[] = [];
         const specsById = new Map<string, (typeof catalog.specs)[number]>();
@@ -319,7 +323,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             const option = actionOption(spec);
             allActionOptions.push(option);
             if (spec.plugin) pluginActionOptions.push(option);
-            else hostActionOptions.push(option);
+            else {
+                const { category } = resolveActionSettingsPlacement(spec.id as ActionSettingsActionId);
+                const options = hostActionOptions.get(category);
+                if (options) options.push(option); else hostActionOptions.set(category, [option]);
+            }
             resolverKeyParts.push(
                 `${spec.id}\u0000${spec.title}\u0000${spec.description ?? ""}\u0000${spec.projectionError ?? ""}\u0000${spec.icon ?? ""}\u0000${spec.sourceLabel ?? ""}\u0000${spec.plugin?.title ?? ""}\u0000${spec.plugin?.icon ?? ""}`,
             );
@@ -340,8 +348,10 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     action: { testID: optionId('action-retry'), label: t('common.retry'), onPress: catalog.retry },
                     options: [],
                 }] : []),
-                { kind: 'static', id: 'host-actions', title: t('workflows.actionTitles.host'),
-                    options: hostActionOptions },
+                ...ACTION_SETTINGS_FAMILY_ORDER.flatMap((category) => {
+                    const options = hostActionOptions.get(category);
+                    return options ? [{ kind: 'static' as const, id: `host-actions:${category}`, title: t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[category]), options }] : [];
+                }),
                 ...(pluginActionOptions.length > 0 ? [{
                     kind: 'static' as const, id: 'plugin-actions', title: t('workflows.plugins.fromPlugins'),
                     options: pluginActionOptions,

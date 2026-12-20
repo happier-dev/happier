@@ -3,8 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierBodyEdgeContext, HappierMetadata, HappierRadioChoiceList, HappierValidationMessage, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type {
-    McpOAuthApprovalProfileEligibilityReasonV1,
     McpOAuthApprovalProfileEligibilityReplyV1,
     McpOAuthWebConsentRefusalV1,
 } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
@@ -17,13 +17,19 @@ import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFram
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
-import { createApprovalProfileFromStart } from '@/components/settings/actions/approvalProfileWrites';
-import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
+import { describeApprovalProfile } from '@/components/settings/actions/profile/describeApprovalProfile';
 import { EncryptedContentRow } from '@/components/settings/apiTokens/encryptedContent/EncryptedContentRow';
-import { ApiTokenGrantApproveRow } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
+import {
+    ApiTokenGrantAccessRows,
+    ApiTokenGrantApproveRow,
+    ApiTokenGrantPickerBody,
+    doesApiTokenGrantPickerFill,
+    type ApiTokenGrantPicker,
+} from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
+import { API_TOKEN_LIMITED_GRANT_START_V1 } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
+import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { FlowSurfaceActions } from '@/components/ui/flowSurface';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -39,9 +45,10 @@ import { Modal } from '@/modal';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
+
 import {
-    buildMcpOAuthConsentGrant,
-    mcpOAuthConsentReachesComputer,
+    resolveMcpOAuthConsentGrant,
+    readMcpOAuthConsentProfileId,
     type McpOAuthConsentAccess,
 } from './mcpOAuthConsentAccess';
 
@@ -51,16 +58,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     body: {
         gap: theme.space.s16,
     },
-    profiles: {
+    limited: {
         marginTop: theme.space.s8,
     },
-    profileList: {
-        gap: theme.space.s8,
-        alignItems: 'flex-start',
-    },
-    note: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
+    // The Action list scrolls itself under the step's heading.
+    filling: {
+        flex: 1,
+        minHeight: 0,
     },
     // A standing note, read from its lock: start-aligned so a two-sentence note doesn't centre around the glyph.
     encrypted: {
@@ -123,7 +127,12 @@ export type McpOAuthConsentContext = Readonly<{
 
 export type McpOAuthConsentDraft = Readonly<{
     access: McpOAuthConsentAccess;
-    profileId: string | null;
+    /** What Limited allows, edited with the API keys' own grant parts; `approve` is its own answer below. */
+    limited: ApiTokenGrantV1;
+    /** The Limited step that is open, if any. */
+    picker: ApiTokenGrantPicker | null;
+    /** The open steps, each with Limited as it stood when it opened: Back puts that back. */
+    steps: readonly Readonly<{ picker: ApiTokenGrantPicker; start: ApiTokenGrantV1 }>[];
     approve: boolean;
     /** Encrypted Accounts only: the person's "Allow encrypted content", off until they turn it on. */
     encryptedContent: boolean;
@@ -144,7 +153,9 @@ const APP_FAULT_ERRORS: ReadonlySet<string> = new Set([
     'invalid_client', 'invalid_redirect_uri', 'unauthorized_client', 'invalid_scope', 'invalid_target', 'unsupported_response_type',
 ]);
 
-const INITIAL_DRAFT: McpOAuthConsentDraft = Object.freeze({ access: 'read_only', profileId: null, approve: false, encryptedContent: false });
+export const MCP_OAUTH_CONSENT_INITIAL_DRAFT: McpOAuthConsentDraft = Object.freeze({
+    access: 'read_only', limited: API_TOKEN_LIMITED_GRANT_START_V1, picker: null, steps: [], approve: false, encryptedContent: false,
+});
 
 function useHomeLabels() {
     const active = useActiveServerSnapshot();
@@ -163,9 +174,9 @@ function McpOAuthConsentReview(props: Readonly<{ state: Extract<McpOAuthConsentS
     const accountName = useProfile(selectAccountName, ACCOUNT_NAME_KEYS);
     const accountHint = useProfile(selectAccountHint, ACCOUNT_HINT_KEYS);
     const auth = useOptionalAuth();
-    const write = useActionPolicyWriter();
     const encrypted = useAccountEncryptionMode() === 'e2ee';
-    const [draft, setDraft] = React.useState(INITIAL_DRAFT);
+    const [draft, setDraft] = React.useState(MCP_OAUTH_CONSENT_INITIAL_DRAFT);
+    const editDraft = React.useCallback((patch: Partial<McpOAuthConsentDraft>) => setDraft((current) => ({ ...current, ...patch })), []);
     const limited = draft.access === 'limited';
     // The catalog and Home's eligibility check start together only once the person opens Limited.
     const profiles = useApprovalProfiles(undefined, undefined, { demand: limited });
@@ -217,13 +228,8 @@ function McpOAuthConsentReview(props: Readonly<{ state: Extract<McpOAuthConsentS
             { confirmText: t('mcpOAuthConsent.signOut') });
         if (confirmed) await auth.logout();
     }, [auth, home.name]);
-    // Make a copy: the profile owner's own create path, then the copy is the chosen profile.
-    const copyProfile = React.useCallback(async (row: ReadableApprovalProfileV1) => {
-        const created = await createApprovalProfileFromStart(write, row.profile);
-        if (created) setDraft((current) => ({ ...current, access: 'limited', profileId: created.id }));
-    }, [write]);
-    return <McpOAuthConsentReviewSheet state={props.state} context={context} draft={draft} onDraft={setDraft}
-        onNotYou={auth ? notYou : undefined} onCopyProfile={copyProfile} />;
+    return <McpOAuthConsentReviewSheet state={props.state} context={context} draft={draft} onDraft={editDraft}
+        onNotYou={auth ? notYou : undefined} />;
 }
 
 function McpOAuthConsentProblem(props: Readonly<{ cause: McpOAuthConsentProblem; retry: () => void }>) {
@@ -247,13 +253,19 @@ function refusalMessage(refusal: McpOAuthWebConsentRefusalV1, app: string, home:
     return t('mcpOAuthConsent.refusals.other', { home });
 }
 
-function describeProfile(row: ReadableApprovalProfileV1, reason?: McpOAuthApprovalProfileEligibilityReasonV1): string {
-    if (reason === 'not_owner_exclusive') return t('mcpOAuthConsent.profiles.notOwnerExclusive');
-    if (reason === 'profile_unavailable') return t('mcpOAuthConsent.profiles.profileUnavailable');
-    const count = String(Object.keys(row.profile.actions ?? {}).length);
-    return row.profile.unlistedDefault === 'off'
-        ? t('mcpOAuthConsent.profiles.selected', { count })
-        : t('mcpOAuthConsent.profiles.inherit', { count });
+const NO_NAME = () => null;
+
+/** Limited in one line: the profile or how many Actions were picked, then the Sessions, machines and models it keeps to. */
+function describeLimited(limited: ApiTokenGrantV1, profile: ReadableApprovalProfileV1 | null): readonly string[] {
+    const limits = buildApiTokenAccessSummaryParts({
+        token: { grant: limited, expiresAt: null, hasEncryptionAccess: false }, nowMs: 0,
+        names: { familyName: NO_NAME, actionName: NO_NAME, modelName: NO_NAME, automationName: NO_NAME },
+    }).filter((part) => part.kind !== 'actions' && part.kind !== 'savedProfile' && part.kind !== 'expiry');
+    return [
+        ...(profile ? [profile.profile.name, describeApprovalProfile(profile.profile)] : [t('mcpOAuthConsent.limited.title')]),
+        ...(!profile && limited.actions ? [t('apiTokenActions.customCount', { count: limited.actions.families.length + limited.actions.ids.length })] : []),
+        ...(limits.length > 0 ? [formatApiTokenAccessSummary(limits)] : []),
+    ];
 }
 
 /** The review state's presentation: the request's facts from `state`, its surroundings from `context`, the answer in `draft`. */
@@ -261,76 +273,48 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
     state: Extract<McpOAuthConsentState, { kind: 'review' }>;
     context: McpOAuthConsentContext;
     draft: McpOAuthConsentDraft;
-    onDraft: (next: McpOAuthConsentDraft) => void;
+    onDraft: (patch: Partial<McpOAuthConsentDraft>) => void;
     /** Sign out to switch Account; absent where nobody is signed in (a specimen). */
     onNotYou?: () => void;
-    onCopyProfile?: (row: ReadableApprovalProfileV1) => void;
 }>) {
     const { info, submitting, refusal, submit } = props.state;
     const { draft, onDraft, context } = props;
-    const { access, profileId, approve } = draft;
+    const { access, approve, limited, picker } = draft;
+    // A step opens over the last, Done keeps every step's changes, and Back takes back the open step's own.
+    const openStep = (next: ApiTokenGrantPicker) => onDraft({ picker: next, steps: [...draft.steps, { picker: next, start: limited }] });
+    const finishSteps = () => onDraft({ picker: null, steps: [] });
+    const backStep = () => {
+        const open = draft.steps.at(-1);
+        const steps = draft.steps.slice(0, -1);
+        onDraft({ picker: steps.at(-1)?.picker ?? null, steps, ...(open ? { limited: open.start } : {}) });
+    };
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const phone = useDeviceType() === 'phone';
     const app = info.clientName;
     const profiles = context.profiles;
-    const eligibilityById = React.useMemo(() =>
-        new Map(profiles.eligibility?.profiles.map(row => [row.profileId, row])), [profiles.eligibility]);
-    const refusalFor = (id: string) => {
-        const row = eligibilityById.get(id);
-        return row?.ownerExclusive ? undefined : row?.reason ?? profiles.eligibility?.unlistedReason;
-    };
-    const profile = profileId && profiles.ready && eligibilityById.get(profileId)?.ownerExclusive
-        ? profiles.rows.find(row => row.id === profileId) ?? null
-        : null;
-    // Limited needs a profile before Connect can send anything; the grant itself is built once, on Connect.
-    const ready = access !== 'limited' || profile !== null;
+    const refusalOf = React.useCallback((row: ReadableApprovalProfileV1) => {
+        const answer = profiles.eligibility?.profiles.find((candidate) => candidate.profileId === row.id);
+        if (answer?.ownerExclusive) return undefined;
+        return (answer?.reason ?? profiles.eligibility?.unlistedReason) === 'not_owner_exclusive'
+            ? t('mcpOAuthConsent.profiles.notOwnerExclusive') : t('mcpOAuthConsent.profiles.profileUnavailable');
+    }, [profiles.eligibility]);
+    // Until the Home has said which profiles can decide here, none is listed and the step says they are loading or unread.
+    const profileSource = React.useMemo(() => ({ rows: profiles.ready ? profiles.rows : [], ready: profiles.ready, unavailable: profiles.unavailable, refusalOf }),
+        [profiles.ready, profiles.rows, profiles.unavailable, refusalOf]);
+    const profileId = readMcpOAuthConsentProfileId(limited);
+    const profileRow = profileId ? profileSource.rows.find((row) => row.id === profileId) ?? null : null;
+    const answer = { access, limited, profile: profileRow && refusalOf(profileRow) === undefined ? profileRow : null };
     // On an encrypted Account, what reaches the computer reaches what is stored there (owner decision 14 December).
-    const reachesComputer = context.encrypted && mcpOAuthConsentReachesComputer(access, profile);
+    const { grant, computerReach } = resolveMcpOAuthConsentGrant({ ...answer, approve });
     const connect = () => {
-        const grant = buildMcpOAuthConsentGrant({ access, profile, approve });
         if (!grant) return undefined;
         // The consent travels only from an encrypted Account whose person turned the row on; the hook writes its proof.
         return submit(context.encrypted && draft.encryptedContent ? { decision: 'approve', grant, encryptedContent: true } : { decision: 'approve', grant });
     };
-    const approveValue = React.useMemo(() => buildMcpOAuthConsentGrant({ access: 'full', profile: null, approve })!, [approve]);
-    const setAccess = (next: McpOAuthConsentAccess) => onDraft({ ...draft, access: next });
-    const setProfileId = (next: string) => onDraft({ ...draft, profileId: next });
-    const setApprove = (next: boolean) => onDraft({ ...draft, approve: next });
-
+    const approveValue = React.useMemo(() => ({ ...API_TOKEN_LIMITED_GRANT_START_V1, approve }), [approve]);
     const glyph = (name: 'eye' | 'lightning' | 'sliders-horizontal') => (
         <Icon name={name} size={16} color={theme.colors.text.secondary} />
-    );
-    const profileChoices = access !== 'limited' ? null : !profiles.ready ? (
-        <Text style={stylesheet.note}>{profiles.unavailable ? t('mcpOAuthConsent.profiles.unavailable') : t('mcpOAuthConsent.profiles.loading')}</Text>
-    ) : profiles.rows.length === 0 ? (
-        <Text style={stylesheet.note}>{t('mcpOAuthConsent.profiles.empty')}</Text>
-    ) : (
-        <View style={stylesheet.profileList}>
-        <HappierRadioChoiceList<string>
-            accessibilityLabel={t('mcpOAuthConsent.profiles.label')}
-            testIDPrefix={`${TEST_ID}-profile`}
-            value={profileId}
-            onChange={setProfileId}
-            disabled={submitting}
-            theme={pluginTheme}
-            options={profiles.rows.map((row) => ({
-                id: row.id,
-                title: row.profile.name,
-                description: describeProfile(row, refusalFor(row.id)),
-                disabled: eligibilityById.get(row.id)?.ownerExclusive !== true,
-            }))}
-        />
-        {props.onCopyProfile ? profiles.rows.filter((row) => refusalFor(row.id) !== undefined).map((row) => (
-            <TextLinkButton
-                key={row.id}
-                testID={`${TEST_ID}-profile-copy:${row.id}`}
-                label={t('mcpOAuthConsent.profiles.makeCopy', { name: row.profile.name })}
-                onPress={() => props.onCopyProfile?.(row)}
-                size="meta"
-            />
-        )) : null}
-        </View>
     );
     const options: readonly HappierRadioChoiceOption<McpOAuthConsentAccess>[] = [
         { id: 'read_only', testID: `${TEST_ID}-read-only`, title: t('mcpOAuthConsent.readOnly.title'), description: t('mcpOAuthConsent.readOnly.description'), leading: glyph('eye') },
@@ -341,7 +325,11 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             title: t('mcpOAuthConsent.limited.title'),
             description: t('mcpOAuthConsent.limited.description'),
             leading: glyph('sliders-horizontal'),
-            detail: profileChoices ? <View style={stylesheet.profiles}>{profileChoices}</View> : undefined,
+            detail: access === 'limited' ? (
+                <View style={stylesheet.limited} testID={`${TEST_ID}-limited-rows`}>
+                    <ApiTokenGrantAccessRows value={limited} disabled={submitting} onOpenPicker={openStep} />
+                </View>
+            ) : undefined,
         },
     ];
     // The request's security facts stay visible as facts, not in the picture's captions (FO caption ruling 19:43).
@@ -364,7 +352,6 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             <Icon name="lock" size={14} color={theme.colors.text.secondary} />
             <Text style={stylesheet.encryptedText}>
                 {t('mcpOAuthConsent.encryptedAccount')}
-                {reachesComputer ? ` ${t('mcpOAuthConsent.encryptedComputer')}` : ''}
             </Text>
         </View>
     ) : null;
@@ -384,12 +371,39 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
     const summary = [
         ...(access === 'read_only' ? [t('mcpOAuthConsent.readOnly.title')]
             : access === 'full' ? [t('mcpOAuthConsent.full.title')]
-                : profile ? [profile.profile.name, describeProfile(profile)]
-                    : profiles.ready && profiles.rows.length === 0 ? [t('mcpOAuthConsent.limited.title')]
-                        : [t('mcpOAuthConsent.limited.title'), t('mcpOAuthConsent.summaryChooseProfile')]),
+                : !grant ? [t('mcpOAuthConsent.limited.title'), t('mcpOAuthConsent.summaryChoose')]
+                    : describeLimited(limited, answer.profile)),
         ...(approve ? [t('mcpOAuthConsent.summaryApprove')] : []),
         ...(context.encrypted ? [draft.encryptedContent ? t('mcpOAuthConsent.summaryEncryptedAllowed') : t('mcpOAuthConsent.summaryEncryptedRefused')] : []),
     ].join(' · ');
+
+    if (access === 'limited' && picker !== null) {
+        const fills = doesApiTokenGrantPickerFill(picker, limited);
+        const actions = picker === 'actions' || picker === 'actionList';
+        return (
+            <ConnectFamilyFrame
+                signedIn
+                end="link"
+                phase="ready"
+                testID={TEST_ID}
+                step={picker}
+                body={fills ? 'fill' : undefined}
+                title={actions ? t('mcpOAuthConsent.stepTitle', { app })
+                    : t(picker === 'targets' ? 'settingsApiTokens.grant.targets.title' : picker === 'models' ? 'settingsApiTokens.grant.models.title' : 'settingsApiTokens.grant.automations.title')}
+                subtitle={picker === 'actions' ? t('mcpOAuthConsent.stepLead') : undefined}
+                primary={{ testID: `${TEST_ID}-step-done`, label: t('common.done'), onPress: finishSteps }}
+                secondary={{ testID: `${TEST_ID}-step-back`, label: t('common.back'), onPress: backStep }}
+            >
+                <CorePluginUiPresentationScope>
+                    <View style={fills ? stylesheet.filling : undefined}>
+                        <ApiTokenGrantPickerBody picker={picker} onPickerChange={openStep} audience="mcp"
+                            onReturnToChoice={() => onDraft({ picker: draft.steps.at(-2)?.picker ?? 'actions', steps: draft.steps.slice(0, -1) })}
+                            value={limited} onChange={(next) => onDraft({ limited: next })} profiles={profileSource} />
+                    </View>
+                </CorePluginUiPresentationScope>
+            </ConnectFamilyFrame>
+        );
+    }
 
     return (
         <ConnectFamilyFrame
@@ -430,7 +444,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                             testID: `${TEST_ID}-connect`,
                             label: t('mcpOAuthConsent.connect', { app }),
                             onPress: connect,
-                            disabled: !ready || submitting,
+                            disabled: !grant || submitting,
                             loading: submitting,
                         }}
                         secondary={{
@@ -450,7 +464,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         presentation="rows"
                         accessibilityLabel={t('mcpOAuthConsent.accessLabel', { app })}
                         value={access}
-                        onChange={setAccess}
+                        onChange={(next) => onDraft({ access: next })}
                         disabled={submitting}
                         theme={pluginTheme}
                         options={options}
@@ -463,7 +477,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                 <HappierBodyEdgeContext.Provider value>
                     <ApiTokenGrantApproveRow
                         value={approveValue}
-                        onChange={(next) => setApprove(next.approve)}
+                        onChange={(next) => onDraft({ approve: next.approve })}
                         disabled={submitting}
                         onDescription={t('mcpOAuthConsent.approveOn', { app })}
                         announceChange={false}
@@ -476,8 +490,9 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         <EncryptedContentRow
                             testID={`${TEST_ID}-encrypted-content`}
                             presentation="consent"
+                            computerReach={computerReach}
                             value={draft.encryptedContent}
-                            onValueChange={(next) => onDraft({ ...draft, encryptedContent: next })}
+                            onValueChange={(next) => onDraft({ encryptedContent: next })}
                             resource={info.resource}
                             home={context.homeName}
                             disabled={submitting}
@@ -536,6 +551,9 @@ export function McpOAuthConsentProblemSheet(props: Readonly<{
     if (cause.kind === 'oauth' && cause.reason === 'consent_expired') {
         // Try again resumes from the request the app still holds (the hook's retry), so an ended consent is one press away.
         return frame(t('mcpOAuthConsent.problems.expiredTitle'), t('mcpOAuthConsent.problems.expiredBody'), retry, goHome);
+    }
+    if (cause.kind === 'oauth' && cause.reason === 'client_metadata_timeout') {
+        return frame(t('mcpOAuthConsent.problems.clientMetadataTimeoutTitle'), t('mcpOAuthConsent.problems.clientMetadataTimeoutBody'), retry, goHome);
     }
     if (cause.kind === 'oauth' && APP_FAULT_ERRORS.has(cause.error)) {
         return frame(

@@ -99,12 +99,14 @@ export async function createArtifactSharedFolderInTx(tx: Tx, input: FolderActor 
 
 /** Each changed folder audience publishes using the existing Artifact recipient and notification owners. */
 async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActor & Readonly<{
-    before: readonly ArtifactAccessFacts[]; after: readonly FolderItemFacts[];
+    before: readonly FolderItemFacts[]; after: readonly FolderItemFacts[];
 }>): Promise<KeyPreparation[]> {
-    // Profiles this change opens to someone else's writes stop deciding their owner's API keys in the same transaction.
+    const old = new Map(input.before.map(row => [row.id, row]));
+    // Binding refuses profiles that already allowed foreign writes. Withdraw only at the transition into that state.
     const openedProfilesByOwner = new Map<string, string[]>();
     for (const row of input.after) {
-        if (decodeArtifactKindV1(row.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && artifactFactsAllowForeignWrites(row)) {
+        const previous = old.get(row.id);
+        if ((!previous || !artifactFactsAllowForeignWrites(previous)) && decodeArtifactKindV1(row.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && artifactFactsAllowForeignWrites(row)) {
             const ids = openedProfilesByOwner.get(row.accountId);
             if (ids) ids.push(row.id);
             else openedProfilesByOwner.set(row.accountId, [row.id]);
@@ -116,7 +118,6 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
             await withdrawBoundApiTokenGrantsForProfilesInTx(tx, { accountId, profileIds, cause: 'shared', now });
         }
     }
-    const old = new Map(input.before.map(row => [row.id, row]));
     const preparation: KeyPreparation[] = [];
     const recipientsByArtifactId = new Map<string, readonly string[]>();
     const actionIndexTargets: Array<Readonly<{

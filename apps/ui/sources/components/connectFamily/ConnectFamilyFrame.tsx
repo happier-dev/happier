@@ -47,6 +47,9 @@ export type ConnectFamilyFrameProps = Readonly<{
   onBack?: () => void;
   /** Signed in: a footer of the question's own, in place of the primary and quiet pair. */
   footer?: React.ReactNode;
+  /** Signed in: one step inside the question, and how its body scrolls (`ConnectFamilySheet`). */
+  step?: string;
+  body?: 'fill';
   children?: React.ReactNode;
 }>;
 
@@ -104,6 +107,8 @@ export function ConnectFamilyFrame(props: ConnectFamilyFrameProps) {
         titleTestID={props.titleTestID}
         subtitle={props.subtitle}
         footer={footer}
+        step={props.step}
+        body={props.body}
         onClose={props.onBack}
       >
         {props.children}

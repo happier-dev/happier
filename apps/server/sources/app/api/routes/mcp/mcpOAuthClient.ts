@@ -96,7 +96,7 @@ function readRegisteredClient(clientId: string, issuer: string): z.infer<typeof 
 
 export type McpOAuthClientResolution =
     | Readonly<{ ok: true; clientName: string; callback: McpOAuthCallback }>
-    | Readonly<{ ok: false; error: "invalid_client" | "invalid_request"; description: string }>;
+    | Readonly<{ ok: false; error: "invalid_client" | "invalid_request"; description: string; reason?: "client_metadata_timeout" }>;
 
 /** The one resolver for registered and Client ID Metadata Document clients. */
 export async function resolveMcpOAuthClient(params: Readonly<{

@@ -43,7 +43,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 const route = vi.hoisted(() => ({ tokenId: '' }));
 const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: vi.fn() }));
@@ -58,6 +58,8 @@ const { DestinationInstanceHost } = await import('@/components/appShell/workspac
 const { ApiTokenSettingsScope, useApiTokenSettingsScopeController } = await import('@/components/settings/apiTokens/collection/ApiTokenSettingsScope');
 const { useApiTokenSettingsControllerState } = await import('@/components/settings/apiTokens/useApiTokenSettingsControllerState');
 
+const { ModalProvider } = await import('@/modal');
+
 const PROFILE = 'external-assistants';
 const CLAUDE = '00000000-0000-4000-8000-000000000001';
 const ZED = '00000000-0000-4000-8000-000000000002';
@@ -67,9 +69,6 @@ const content = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_A
     actions: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { disabledSurfaces: [], approvalRequiredSurfaces: [] } },
 } });
 const usedBy = (tokenId: string) => `settings-actions:approval-profile-used-by:${tokenId}`;
-/** The row's own detail: a pressed lookup lands on the row's inner pressable, which carries no detail. */
-const usedByDetail = (screen: Awaited<ReturnType<typeof renderScreen>>, tokenId: string): unknown =>
-    screen.findAllByTestId(usedBy(tokenId))[0]?.props.detail;
 
 let account: SecretSettingsTestHarness;
 let rows: Map<string, AccountApiTokenSummaryV1>;
@@ -220,6 +219,18 @@ async function twoKeys() {
     issue(UNRELATED, 'Unrelated', API_TOKEN_FULL_GRANT_V1);
 }
 const openAction = () => renderScreen(<ActionSettingsDetailContent actionId={SESSION_MESSAGE_SEND_ACTION_ID_V1} target={{ kind: 'profile', id: PROFILE }} />);
+const SAVE = 'settings-actions:approval-profile-draft:save';
+async function editOff(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await screen.pressByTestIdAsync(mode('off'));
+    await vi.waitFor(() => {
+        expect(screen.findByTestId(SAVE)).not.toBeNull();
+        expect(screen.findByTestId(SAVE)?.props.disabled).not.toBe(true);
+    });
+}
+async function turnOff(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await editOff(screen);
+    await screen.pressByTestIdAsync(SAVE);
+}
 const openProfile = () => renderScreen(<ActionsSettingsView target={{ kind: 'profile', id: PROFILE }} />);
 async function openKey(tokenId: string) {
     route.tokenId = tokenId;
@@ -237,19 +248,61 @@ function gate() {
 }
 
 describe('saving a profile that keys use', () => {
+    it('does zero token collection reads for a Session-attention-only profile draft', async () => {
+        const { approvalProfileCredentialRulesEqualV1, toApprovalProfileContentV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+        const actionId = 'session.user_action.answer';
+        const { revision } = await readProfile();
+        await saveHere({ kind: 'update', id: PROFILE, expectedRevision: revision, profile: {
+            ...content.profile, actions: { ...content.profile.actions, [actionId]: {} },
+        } });
+        await twoKeys();
+        const screen = await openAction();
+        const { profile } = await readProfile();
+        const { holdApprovalProfileDraft, discardApprovalProfileDraft } = await import('./profile/approvalProfileDrafts');
+        const scope = account.scope;
+        onTestFinished(() => discardApprovalProfileDraft(scope, PROFILE));
+        const edited = { ...profile, actions: { ...profile.actions,
+            [actionId]: { sessionAttention: { allowedAttentionKinds: ['decision' as const] } },
+        } };
+        expect(approvalProfileCredentialRulesEqualV1(toApprovalProfileContentV1(profile), toApprovalProfileContentV1(edited))).toBe(true);
+        const before = listReads;
+        await React.act(async () => holdApprovalProfileDraft(scope, profile, edited));
+        await vi.waitFor(() => expect(screen.findByTestId(SAVE)).not.toBeNull());
+        await screen.pressByTestIdAsync(SAVE);
+        await vi.waitFor(() => expect(screen.findByTestId(SAVE)).toBeNull());
+        expect((await readProfile()).profile.actions?.[actionId]?.sessionAttention?.allowedAttentionKinds).toEqual(['decision']);
+        expect(listReads - before).toBe(0);
+        expect(updated).toEqual([]);
+    });
+
     it('says the save reached them only when it reached every one', async () => {
         await twoKeys();
         const screen = await openAction();
-        await screen.pressByTestIdAsync(mode('off'));
+        const before = account.artifacts.read(PROFILE)!.bodyVersion;
+        await turnOff(screen);
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
+        expect(account.artifacts.read(PROFILE)!.bodyVersion).toBe(before! + 1);
         expect(updated).toEqual([CLAUDE, ZED]);
         expect(screen.findByTestId(CONNECTIONS)).toBeNull();
+    });
+
+    it('says nothing about a save that ended before the page opened', async () => {
+        await twoKeys();
+        const first = await openAction();
+        await turnOff(first);
+        await vi.waitFor(() => expect(first.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
+        await first.unmount();
+        const later = await openAction();
+        // The same finished progress is still there; this page didn't see it run, so it isn't news here.
+        await React.act(async () => { await Promise.resolve(); });
+        expect(later.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
     });
 
     it('names the key a save did not reach, never says it worked, and Retry updates only that one', async () => {
         await twoKeys();
         const screen = await openAction();
         loseUpdatesOf(ZED);
+        await editOff(screen);
         let unsubscribe = () => {};
         const saveFinished = new Promise<void>((resolve) => {
             let saving = false;
@@ -261,7 +314,7 @@ describe('saving a profile that keys use', () => {
         });
         try {
             await React.act(async () => {
-                await screen.pressByTestIdAsync(mode('off'));
+                await screen.pressByTestIdAsync(SAVE);
                 await saveFinished;
             });
         } finally {
@@ -290,7 +343,7 @@ describe('saving a profile that keys use', () => {
         const screen = await openAction();
         // The save reads its keys, then the connection goes: no update arrives and no later list does either.
         for (const tokenId of [CLAUDE, ZED]) beforeUpdate.set(tokenId, () => { answerList = lost; return lost(); });
-        await screen.pressByTestIdAsync(mode('off'));
+        await turnOff(screen);
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
         expect(screen.getTextContent()).toContain(`${copy}failure.offline`);
         expect(screen.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
@@ -366,7 +419,7 @@ describe('saving a profile that keys use', () => {
         await readProfile();
         const screen = await openAction();
         answerList = lost;
-        await screen.pressByTestIdAsync(mode('off'));
+        await turnOff(screen);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}unreadTitle`));
         reconnect();
         await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
@@ -378,15 +431,28 @@ describe('saving a profile that keys use', () => {
         await saveElsewhere();
         const screen = await openProfile();
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
-        await vi.waitFor(() => expect(usedByDetail(screen, ZED)).toBe(`${copy}outOfDate`));
+        expect(screen.findByTestId(usedBy(ZED))?.props.detail).toBe(`${copy}outOfDate`);
         expect(screen.findByTestId(usedBy(UNRELATED))).toBeNull();
         const before = listReads;
         await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
         await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
-        await vi.waitFor(() => expect(usedByDetail(screen, ZED)).toBeUndefined());
+        await vi.waitFor(() => expect(screen.findByTestId(usedBy(ZED))?.props.detail).toBeUndefined());
         expect(updated).toEqual([CLAUDE, ZED]);
         // A two-key Retry reads the collection once to find both targets.
         await vi.waitFor(() => expect(listReads - before).toBe(1));
+    });
+
+    it('counts and names the Sessions that chose the profile, beside its keys', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createSessionFixture } = await import('@/dev/testkit');
+        const session = (id: string, name: string, approvalProfileId?: string) => createSessionFixture({ id, metadata: {
+            ...createSessionFixture().metadata!, name, ...(approvalProfileId ? { approvalProfileId } : {}) } });
+        await React.act(async () => storage.getState().applySessions([session('s1', 'Weekly review', PROFILE), session('s2', 'Something else')]));
+        const screen = await openProfile();
+        const row = 'settings-actions:approval-profile-used-by:sessions';
+        await vi.waitFor(() => expect(screen.findByTestId(row)?.props.title).toBe(`${copy}sessions(count=1)`));
+        expect(screen.findByTestId(row)?.props.subtitle).toBe('Weekly review');
+        expect(screen.findByTestId('settings-actions:approval-profile-used-by:none')).toBeNull();
     });
 
     it('says a profile was shared for editing instead of offering an update, and leads to a key to choose for', async () => {
@@ -398,6 +464,46 @@ describe('saving a profile that keys use', () => {
         expect(screen.getTextContent()).not.toContain(`${copy}partialTitle`);
         await screen.pressByTestIdAsync(`${CONNECTIONS}:choose`);
         expect(router.push).toHaveBeenCalledWith(`/settings/account/api-tokens/${CLAUDE}`);
+    });
+});
+
+describe('before saving a profile that keys use', () => {
+    const DRAFT = 'settings-actions:approval-profile-draft';
+    const withEmbeds = (tokenId: string, activeChildCount: number) => rows.set(tokenId, { ...rows.get(tokenId)!, activeChildCount });
+
+    it('says which keys’ embeds will stop, on the profile’s page and on an Action’s, and writes nothing until Save', async () => {
+        await twoKeys();
+        withEmbeds(ZED, 2);
+        withEmbeds(UNRELATED, 5);
+        for (const open of [openProfile, openAction]) {
+            const screen = await open();
+            const turn = open === openProfile ? `settings-actions:action:${SESSION_MESSAGE_SEND_ACTION_ID_V1}:mode:off` : mode('off');
+            await vi.waitFor(() => expect(screen.findByTestId(turn)).not.toBeNull());
+            expect(screen.getTextContent()).not.toContain('approvalProfilePage.stopsEmbeds');
+            await screen.pressByTestIdAsync(turn);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvalProfilePage.stopsEmbeds'));
+            expect(updated).toEqual([]);
+            await screen.pressByTestIdAsync(`${DRAFT}:cancel`);
+            await screen.unmount();
+        }
+        expect(rows.get(ZED)!.activeChildCount).toBe(2);
+    });
+
+    it('says nothing about embeds when none of the profile’s keys has one', async () => {
+        await twoKeys();
+        withEmbeds(UNRELATED, 5);
+        const screen = await openAction();
+        await screen.pressByTestIdAsync(mode('off'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvalProfilePage.affects'));
+        expect(screen.getTextContent()).not.toContain('approvalProfilePage.stopsEmbeds');
+    });
+
+    it('still warns when the keys can’t be read, instead of saving as if there were none', async () => {
+        await twoKeys();
+        answerList = lost;
+        const screen = await openAction();
+        await screen.pressByTestIdAsync(mode('off'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvalProfilePage.stopsEmbedsUnknown'));
     });
 });
 
@@ -469,6 +575,108 @@ describe('a key its profile stopped', () => {
         expect(updated).toEqual([]);
     });
 
+    it('saves a key’s own selection as a profile it then uses, and says first that its embeds stop', async () => {
+        issue(ZED, 'Zed', { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
+        rows.set(ZED, { ...rows.get(ZED)!, activeChildCount: 2 });
+        route.tokenId = ZED;
+        const screen = await renderScreen(<ModalProvider><ApiTokenSettingsScope><ApiTokenDetailScreen /></ApiTokenSettingsScope></ModalProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-detail-save-as-profile')).not.toBeNull());
+        let beforeReply = -1;
+        beforeUpdate.set(ZED, () => { beforeReply = listReads; });
+        await screen.pressByTestIdAsync('settings-api-token-detail-save-as-profile');
+        expect(screen.getTextContent()).toContain('approvalProfilePage.stopsEmbeds(names=Zed,count=2)');
+        await React.act(async () => { screen.changeTextByTestId('approval-profile-create.name', 'Zed only'); });
+        await screen.pressByTestIdAsync('approval-profile-create.submit');
+        await vi.waitFor(() => expect(updated).toEqual([ZED]));
+        expect(rows.get(ZED)!.grant.actions).toEqual({ families: [], ids: ['session.list'] });
+        expect(rows.get(ZED)!.grant.approvalProfile).toHaveProperty('profileRevision');
+        await vi.waitFor(() => expect(screen.findByTestId(PROFILE_ROW)).not.toBeNull());
+        expect(listReads - beforeReply).toBe(0);
+    });
+
+    it.each([
+        { answer: 'refused', switchHome: false, reconciliations: 0 },
+        { answer: 'lost', switchHome: false, reconciliations: 1 },
+        { answer: 'lost', switchHome: true, reconciliations: 0 },
+    ])('reconciles Save as profile only for an unknown result on its captured Home ($answer, switched $switchHome)', async ({
+        answer, switchHome, reconciliations,
+    }) => {
+        const { Modal } = await import('@/modal');
+        const { createApiTokenSettingsController } = await import('@/components/settings/apiTokens/apiTokenSettingsController');
+        vi.mocked(Modal.alert).mockClear();
+        issue(ZED, 'Zed', { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
+        const controller = createApiTokenSettingsController();
+        const update = gate();
+        let otherHome: SecretSettingsTestHarness | undefined;
+        let otherLists = 0;
+        let beforeReply = -1;
+        beforeUpdate.set(ZED, async () => {
+            beforeReply = listReads;
+            await update.pass();
+            if (answer === 'lost') lost();
+
+            // Give another Account edit access only once the update reaches the Home.
+            const artifact = account.artifacts.list().find(row => row.id !== PROFILE);
+            if (!artifact) throw new Error('No new profile was stored');
+            account.artifacts.seedAccountGrant(artifact.id, 'account-colleague', 'edit');
+        });
+        route.tokenId = ZED;
+        const screen = await renderScreen(<ModalProvider><ApiTokenSettingsScope controller={controller} readOnMount={false}>
+            <ApiTokenDetailScreen />
+        </ApiTokenSettingsScope></ModalProvider>);
+        try {
+            await React.act(async () => { await controller.refresh(); });
+            await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-detail-save-as-profile')).not.toBeNull());
+            await screen.pressByTestIdAsync('settings-api-token-detail-save-as-profile');
+            await React.act(async () => { screen.changeTextByTestId('approval-profile-create.name', 'Zed only'); });
+            await screen.pressByTestIdAsync('approval-profile-create.submit');
+            await update.arrived;
+            if (switchHome) {
+                await React.act(async () => {
+                    otherHome = await createSecretSettingsTestHarness({
+                        accountId: 'account-on-new-home',
+                        async handleRequest(path, init) {
+                            if (path !== ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return null;
+                            if (!JSON.parse(String(init?.body ?? '{}')).tokenId) otherLists++;
+                            return Response.json({ tokens: [] });
+                        },
+                    });
+                });
+            }
+            await React.act(async () => update.open());
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+                'apiTokenRecord.savedNotUsed(label=Zed)',
+                answer === 'refused' ? `${copy}failure.notOwnerExclusive` : `${copy}failure.offline`,
+            ));
+            expect(listReads - beforeReply).toBe(reconciliations);
+            expect(otherLists).toBe(0);
+            expect(updated).toEqual([]);
+        } finally {
+            update.open();
+            await screen.unmount();
+            controller.retire();
+            await otherHome?.dispose();
+        }
+    });
+
+    it('keeps a key’s Off Action off in the profile saved from it, so the key still refuses it', async () => {
+        const { isApiTokenGrantActionAllowedV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        issue(ZED, 'Zed', { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list', 'session.stop'] },
+            actionPolicy: { 'session.stop': { enabled: false }, 'session.list': { disabledSurfaces: ['mcp'] } } });
+        route.tokenId = ZED;
+        const screen = await renderScreen(<ModalProvider><ApiTokenSettingsScope><ApiTokenDetailScreen /></ApiTokenSettingsScope></ModalProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-detail-save-as-profile')).not.toBeNull());
+        await screen.pressByTestIdAsync('settings-api-token-detail-save-as-profile');
+        await React.act(async () => { screen.changeTextByTestId('approval-profile-create.name', 'Zed only'); });
+        await screen.pressByTestIdAsync('approval-profile-create.submit');
+        await vi.waitFor(() => expect(updated).toEqual([ZED]));
+        const grant = rows.get(ZED)!.grant;
+        expect(grant.approvalProfile).toHaveProperty('profileRevision');
+        expect(isApiTokenGrantActionAllowedV1(grant, 'session.stop')).toBe(false);
+        expect(isApiTokenGrantActionAllowedV1(grant, 'session.list', undefined, undefined, 'mcp')).toBe(false);
+        expect(isApiTokenGrantActionAllowedV1(grant, 'session.list', undefined, undefined, 'api')).toBe(true);
+    });
+
     it('can do nothing once its profile is deleted, until another is chosen', async () => {
         const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
         const actionTitle = getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).title;
@@ -482,15 +690,13 @@ describe('a key its profile stopped', () => {
         expect(screen.getTextContent()).not.toContain(actionTitle);
 
         await screen.pressByTestIdAsync(`${NOTICE}.choose`);
-        // The deleted profile's absence means nothing until the list itself is open.
-        await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.choose:${READ_ONLY_APPROVAL_PROFILE_ID}`)).not.toBeNull());
         expect(screen.findByTestId(`${NOTICE}.choose:${PROFILE}`)).toBeNull();
         await screen.pressByTestIdAsync(`${NOTICE}.choose:${READ_ONLY_APPROVAL_PROFILE_ID}`);
         await vi.waitFor(() => expect(screen.findByTestId(NOTICE)).toBeNull());
         expect(rows.get(ZED)!.grant.approvalProfile).toEqual({ profileId: READ_ONLY_APPROVAL_PROFILE_ID });
-        // The built-in has no page yet, so its row leads nowhere rather than to "not found".
+        // Read only has a page of its own.
         expect(screen.getTextContent()).toContain('settingsApiTokens.detail.readOnlyActions');
-        expect(screen.findByTestId(PROFILE_ROW)).toBeNull();
+        expect(screen.findByTestId(PROFILE_ROW)).not.toBeNull();
     });
 
     it('takes the same profile back after sharing ends, and not before', async () => {
@@ -554,7 +760,8 @@ describe('a key its profile stopped', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Desk assistants'));
         expect(drawsOf(ZED)).toBeGreaterThan(0);
         expect(drawsOf(UNRELATED)).toBe(0);
-        // A rename stops no key.
+        // A rename stops no key and does not reapply any grant.
         expect(screen.findByTestId(`settings-api-tokens-status:${ZED}`)).toBeNull();
+        expect(updated).toEqual([]);
     });
 });

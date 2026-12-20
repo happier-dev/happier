@@ -15,7 +15,7 @@ import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
-import type { ApprovalProfileActionDefaultV1 } from './actionReadOnlyProfile.js';
+import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1 } from './actionReadOnlyProfile.js';
 
 import {
   ApprovalProfileIdV1Schema,
@@ -269,6 +269,10 @@ export function resolveSessionApprovalProfileReferenceV1(
 }
 
 const actionDefaultsByProfile = new WeakMap<ApprovalProfileV1, ApprovalProfileActionDefaultV1>();
+
+export function isBuiltInReadOnlyProfileActionAllowedV1(actionId: string): boolean {
+  return isActionAllowedByProfileDefaultV1(resolveApprovalProfileActionDefaultV1(READ_ONLY_APPROVAL_PROFILE_V1), actionId);
+}
 
 export function resolveApprovalProfileActionDefaultV1(profile: ApprovalProfileV1): ApprovalProfileActionDefaultV1 {
   const cached = actionDefaultsByProfile.get(profile);

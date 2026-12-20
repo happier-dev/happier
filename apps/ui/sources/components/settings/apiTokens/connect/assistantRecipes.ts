@@ -24,8 +24,7 @@ export function isOutOfReachForHostedAssistants(reach: AssistantReach): boolean 
  * The assistants the Connect page explains, in its order. `hosted` ones call from their maker's servers. Names are
  * product names, never translated. A recipe says how to connect, never that something is connected.
  *
- * Claude and ChatGPT sign in through the Home. The others register themselves or use a changing local callback port,
- * which this Home's OAuth doesn't accept, so their recipe is the API token they do accept.
+ * The recipes use the assistant’s native OAuth when available, with token setup for compatible clients.
  */
 export const ASSISTANT_RECIPES = [
     { id: 'claude', name: 'Claude', hosted: true },
@@ -48,6 +47,19 @@ export const ASSISTANT_TOKEN_ENV = 'HAPPIER_MCP_TOKEN';
 export function claudeConnectUrl(address: string): string {
     const query = new URLSearchParams({ modal: 'add-custom-connector', connectorName: 'Happier', connectorUrl: address });
     return `https://claude.ai/customize/connectors?${query.toString()}`;
+}
+
+/** Commands for a terminal assistant that can register and sign in through Home. */
+export function assistantNativeSetup(id: 'codex' | 'claudeCode', address: string): Readonly<{ add: string; login: string }> {
+    const endpoint = safeBashSingleQuote(address);
+    return id === 'codex'
+        ? { add: `codex mcp add happier --url ${endpoint}`, login: 'codex mcp login happier' }
+        : { add: `claude mcp add --transport http happier ${endpoint}`, login: 'claude mcp login happier' };
+}
+
+/** Cursor discovers OAuth from the remote server URL. */
+export function cursorOAuthSetup(address: string): string {
+    return JSON.stringify({ mcpServers: { happier: { url: address } } }, null, 2);
 }
 
 /** What the person pastes where the assistant runs. Each assistant reads the token from the environment itself. */

@@ -31,7 +31,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal =>
     (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({
         original: await importOriginal<Record<string, unknown>>(), renderItems: true,
     }).module);
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 import {
     createMachineAdministrationTargetSelectionMock,
@@ -227,7 +227,7 @@ describe('ActionSettingsDetailView', () => {
         const actionCount = () => renderedProps(Item).filter(
             item => typeof item.testID === 'string' && item.testID.startsWith('settings-actions:action:'),
         ).length;
-        await vi.waitFor(() => expect(actionCount()).toBeGreaterThan(1_000));
+        await vi.waitFor(() => expect(actionCount()).toBeGreaterThan(300));
         const catalogSize = actionCount();
         expect(allowsAction).toHaveBeenCalled();
 
@@ -236,9 +236,10 @@ describe('ActionSettingsDetailView', () => {
             resolveDefault.mockClear();
             const search = renderedProps(CompactSearchField)[0]?.onChangeText as (text: string) => void;
             await React.act(async () => { search(query); });
-            const matched = actionCount();
+            expect(actionCount()).toBeLessThan(catalogSize);
+            // The page lists only what Read only allows, so the checks are counted against every Action the search matches.
+            const matched = listActionSpecs().filter(spec => spec.id.includes(query)).length;
             expect(matched).toBeGreaterThan(0);
-            expect(matched).toBeLessThan(catalogSize);
             console.info(`Read only search "${query}": ${matched} rows, ${allowsAction.mock.calls.length} checks, ${resolveDefault.mock.calls.length} default resolutions`);
             // A matched Action can be checked for enablement and profile attribution. Resource
             // grouping can also classify it once by the built-in profile.
@@ -249,7 +250,7 @@ describe('ActionSettingsDetailView', () => {
 
     it('reports profile helper refusals once through the real policy writer', async () => {
         const { useActionPolicyWriter } = await import('./useActionPolicyWriter');
-        const { createApprovalProfileFromStart, renameApprovalProfile, confirmDeleteApprovalProfile,
+        const { createApprovalProfile, renameApprovalProfile, confirmDeleteApprovalProfile,
             setApprovalProfileMachineDefault } = await import('./approvalProfileWrites');
         const { Modal } = await import('@/modal');
         let write!: ReturnType<typeof useActionPolicyWriter>;
@@ -258,9 +259,8 @@ describe('ActionSettingsDetailView', () => {
             return null;
         }
         const writerScreen = await renderScreen(<WriterBoundary />);
-        vi.mocked(Modal.prompt).mockResolvedValue('Profile name');
-        const outcome: { created: Awaited<ReturnType<typeof createApprovalProfileFromStart>> } = { created: null };
-        await React.act(async () => { outcome.created = await createApprovalProfileFromStart(write, null); });
+        const outcome: { created: Awaited<ReturnType<typeof createApprovalProfile>> } = { created: null };
+        await React.act(async () => { outcome.created = await createApprovalProfile(write, { name: 'Profile name' }); });
         expect(outcome.created).not.toBeNull();
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
@@ -274,7 +274,7 @@ describe('ActionSettingsDetailView', () => {
         vi.mocked(Modal.prompt).mockResolvedValue('Refused name');
         vi.mocked(Modal.confirm).mockResolvedValue(true);
         for (const change of [
-            () => createApprovalProfileFromStart(write, null),
+            () => createApprovalProfile(write, { name: 'Profile name' }),
             () => renameApprovalProfile(write, row),
             () => confirmDeleteApprovalProfile(write, row),
             () => setApprovalProfileMachineDefault(write, 'shop-prod', row.id),
@@ -467,6 +467,8 @@ describe('ActionSettingsDetailView', () => {
         const prefix = 'settings-actions:session-attention';
         const field = (name: string) => renderedProps(MultiSelectField).find(props => props.testID === `${prefix}:${name}`);
         const danger = () => renderedProps(Switch).find(props => props.testID === `${prefix}:danger`);
+        const draft = 'settings-actions:approval-profile-draft';
+        const saveDraft = () => screen.pressByTestIdAsync(`${draft}:save`);
 
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
@@ -478,12 +480,13 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:project:${projectKey}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`${prefix}:project:${projectKey}`);
         await screen.pressByTestIdAsync(`${prefix}:projects:done`);
-        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [], allowedProjectIds: [projectKey] }));
+        await vi.waitFor(() => expect(field('projects')?.selectedIds).toEqual([projectKey]));
         expect(danger()?.disabled).toBe(true);
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
-        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [attentionKind], allowedProjectIds: [projectKey] }));
         await vi.waitFor(() => expect(danger()?.disabled).toBe(false));
         await React.act(async () => { (danger()?.onValueChange as (value: boolean) => void)(true); });
+        expect(storedRule()?.sessionAttention).toBeUndefined();
+        await saveDraft();
         await vi.waitFor(() => expect(storedRule()).toEqual({
             approvalRequiredSurfaces: ['cli'], sessionAttention: {
                 allowedAttentionKinds: [attentionKind], allowedProjectIds: [projectKey], allowDanger: true,
@@ -507,15 +510,21 @@ describe('ActionSettingsDetailView', () => {
             }, account.scope.accountId));
         });
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([]); });
-        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        await saveDraft();
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledTimes(1));
         const { t } = await import('@/text');
         expect(vi.mocked(Modal.alert).mock.lastCall?.[1]).toBe(t('approvals.conflictFailure'));
         expect(storedRule()?.sessionAttention).toEqual(winner.profile.actions?.[actionId]?.sessionAttention);
+        // The edit can't be saved over the winner's rules; cancelling it shows them.
+        await vi.waitFor(() => expect(screen.findByTestId(`${draft}:save`)).toBeNull());
+        await screen.pressByTestIdAsync(`${draft}:cancel`);
         expect(field('kinds')?.selectedIds).toEqual([]);
         expect(field('projects')?.selectedIds).toEqual([]);
         expect(danger()?.value).toBe(false);
         vi.mocked(Modal.alert).mockClear();
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
+        await saveDraft();
+        await vi.waitFor(() => expect(storedRule()?.sessionAttention?.allowedAttentionKinds).toEqual([attentionKind]));
         expect(Modal.alert).not.toHaveBeenCalled();
         expect(storedRule()?.sessionAttention).toEqual({
             allowedAttentionKinds: [attentionKind], allowedProjectIds: [], allowDanger: false,

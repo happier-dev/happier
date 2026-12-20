@@ -25,7 +25,7 @@ export type ConnectAssistantCopy = Readonly<{
     }>;
     footnote: string;
     manage: string;
-    summary: Readonly<{ claude: string; chatgpt: string; grokBot: string; cursor: string; terminal: string; other: string }>;
+    summary: Readonly<{ claude: string; chatgpt: string; grokBotOAuth: string; cursorOAuth: string; terminal: string; other: string }>;
     otherName: string;
     step: Readonly<{
         openClaude: string; openClaudeBody: string;
@@ -34,9 +34,10 @@ export type ConnectAssistantCopy = Readonly<{
         addChatgpt: string; addChatgptBody: string;
         approve: string; approveBody: string;
         createToken: string; createTokenBody: string;
-        addGrokBot: string; addGrokBotBody: string;
-        addCursor: string; addCursorBody: string;
-        addTerminal: string; addTerminalBody: string;
+        addGrokBot: string; addGrokBotBody: string; addGrokBotOAuthBody: string;
+        addCursor: string; addCursorBody: string; addCursorOAuthBody: string;
+        addTerminal: string; addTerminalBody: string; addTerminalNativeBody: string; useTokenInstead: string;
+        signInTerminal: string; signInTerminalBody: string;
         pasteAddress: string; pasteAddressBody: string;
         tryIt: string; tryItBody: string;
     }>;
@@ -65,6 +66,7 @@ export function createConnectAssistantTranslations(copy: ConnectAssistantCopy) {
                 approveBody: forApp(copy.step.approveBody),
                 createTokenBody: forApp(copy.step.createTokenBody),
                 addTerminalBody: forApp(copy.step.addTerminalBody),
+                addTerminalNativeBody: forApp(copy.step.addTerminalNativeBody),
             },
         },
     } as const;

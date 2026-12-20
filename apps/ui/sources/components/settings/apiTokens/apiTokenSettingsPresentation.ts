@@ -108,6 +108,9 @@ export function resolveApiTokenOperationErrorMessageKey(error: unknown): Transla
     if (error === 'label_required') return 'settingsApiTokens.errors.labelRequired';
     if (error === 'account_changed') return 'settingsApiTokens.errors.accountChanged';
     if (error === 'present_user_required') return 'settingsApiTokens.errors.presentUserRequired';
+    if (error === 'approval_profile_changed') return 'approvalProfileConnections.failure.profileChanged';
+    if (error === 'approval_profile_unavailable') return 'approvalProfileConnections.failure.profileUnavailable';
+    if (error === 'approval_profile_not_owner_exclusive') return 'approvalProfileConnections.failure.notOwnerExclusive';
     if (error === 'grant_incomplete') return 'settingsApiTokens.errors.grantIncomplete';
     if (error === 'network_error' || error === 'unreachable') {
         return 'settingsApiTokens.errors.offline';

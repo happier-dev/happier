@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "何も実行できません",
     sharedProfileTitle: "このプロファイルは編集用に共有されました",
     sharedProfileBody: "プロファイルを選ぶまで、次のものは何も実行できません: {names}。",
+    sessions: "セッション: {count}",
     failure: {
         offline: "このデバイスは現在 Home に接続できません。",
         profileChanged: "その間にプロファイルが再び保存されました。再試行すると最新版を使います。",

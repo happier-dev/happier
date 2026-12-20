@@ -372,7 +372,7 @@ export function registerRemoteMcpOAuthRoutes(
             issuer: publicBaseUrl, fetchClientMetadata: dependencies.fetchClientMetadata,
         });
         if (!client.ok) {
-            sendOAuthError(reply, 400, client.error, client.description);
+            sendOAuthError(reply, 400, client.error, client.description, client.reason);
             return;
         }
         if (query.resource !== undefined && !isMcpOAuthResourceAllowedForHome(resource, publicBaseUrl)) {

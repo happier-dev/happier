@@ -30,6 +30,9 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.pl';
 import { managedMachines } from './features/managedMachines.pl';
 import { projectWorkers } from './features/projectWorkers.pl';
 import { actionPicker } from './features/actionPicker.pl';
+import { approvalProfilePage } from './features/approvalProfilePage.pl';
+import { apiTokenRecord } from './features/apiTokenRecord.pl';
+import { apiTokenActions } from './features/apiTokenActions.pl';
 import { publicIdentity } from './features/publicIdentity.pl';
 import { connectAssistant } from './features/connectAssistant.pl';
 import { themeSurfaces } from './features/themeSurfaces.pl';
@@ -22457,6 +22460,9 @@ settingsSession: {
    ...managedMachines,
    ...projectWorkers,
    ...actionPicker,
+   ...approvalProfilePage,
+   ...apiTokenRecord,
+   ...apiTokenActions,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

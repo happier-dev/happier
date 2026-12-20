@@ -27,6 +27,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     nothing: "Não pode executar nada",
     sharedProfileTitle: "Este perfil foi compartilhado para edição",
     sharedProfileBody: "Não podem executar nada até você escolher um perfil para eles: {names}.",
+    sessions: "Sessões: {count}",
     failure: {
         offline: "Este dispositivo não alcança o seu Home agora.",
         profileChanged: "O perfil foi salvo de novo nesse meio-tempo. Tente de novo para usar a versão mais recente.",

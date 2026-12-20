@@ -370,9 +370,9 @@ test.describe('Connect an assistant through the real web continuation', () => {
         const authorization = await test.step('reject a used consent and resume with the same sign-in',
             () => confirmReplayPreservesSignIn(page, accountId));
 
-        // The current Settings add menu only creates an inheriting profile. Prepare selected-only
-        // rules through the real Artifact HTTP transport. The grant comes from browser consent and
-        // the next rules revision comes from the mounted Settings editor below.
+        // Seed a selected-only profile with three rules through the real Artifact HTTP transport, so the test controls
+        // its exact rows. The grant comes from browser consent and the next rules revision from the mounted Settings
+        // editor below, whose edits wait in its draft until Save.
         const profileId = randomUUID();
         const initial = ApprovalProfileArtifactV1Schema.parse({
             kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
@@ -398,7 +398,10 @@ test.describe('Connect an assistant through the real web continuation', () => {
         const { client, close } = await connect(page, async () => {
             await expect(page.getByTestId('mcp-oauth-consent-encrypted-content').and(page.getByRole('switch'))).toHaveCount(0);
             await page.getByTestId('mcp-oauth-consent-limited').click();
-            await page.getByTestId(`mcp-oauth-consent-profile:${profileId}`).click();
+            // Limited's Actions step offers the saved profiles the Home says can decide here (U5).
+            await page.getByTestId('api-token-grant-actions').click();
+            await page.getByTestId(`api-token-grant-actions-choice:profile:${profileId}`).click();
+            await page.getByTestId('mcp-oauth-consent-step-done').click();
             const approve = page.getByTestId('mcp-oauth-consent-connect');
             await expect(approve).toBeEnabled();
             const decision = page.waitForRequest(request => {
@@ -430,6 +433,8 @@ test.describe('Connect an assistant through the real web continuation', () => {
             const off = assistantControl.getByTestId(`settings-actions:action:${allowAction}:target:mcp:mode:off`);
             if (await off.count()) await off.click();
             else await assistantControl.getByTestId(`settings-actions:action:${allowAction}:target:mcp:enabled`).click();
+            // A profile edit waits in its draft; Save writes it and updates the keys that use it.
+            await page.getByTestId('settings-actions:approval-profile-draft:save').click();
             expect((await narrowed).status()).toBe(200);
             expect(await call(client, allowAction)).toMatchObject({
                 isError: true, body: { errorCode: 'credential_scope_denied' },
@@ -439,6 +444,121 @@ test.describe('Connect an assistant through the real web continuation', () => {
             });
         } finally {
             await close();
+        }
+    });
+
+    test('issues the Actions picked in the consent sheet unchanged, and the bearer runs, refuses and asks on the real Machine', async ({ page }, testInfo) => {
+        if (!home || !ui) throw new Error('Missing Home or app fixture');
+        const webapp = normalizeLoopbackBaseUrl(ui.baseUrl);
+        const testDir = run.testDir('mcp-connect-assistant-limited');
+        const stop: Array<() => Promise<void>> = [];
+        try {
+            const fixture = await createTestAuth(home.baseUrl, { allowPlain: true });
+            if ('accountMachineKey' in fixture) throw new Error('Limited consent uses a plain fixture Account');
+            const auth = await createTestAccountRecoveryAuth(home.baseUrl, fixture);
+            const features = await page.request.get(new URL('/v1/features', home.baseUrl).href);
+            const identity = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
+            if (!identity) throw new Error('Missing fixture Home identity');
+
+            const serverUrl = home.baseUrl;
+            async function startAccountMachine(name: string) {
+                const cliHome = join(testDir, name);
+                const { machineId } = await seedCliAuthForTestAccount({
+                    cliHome, serverUrl, auth: fixture, mode: 'tokenOnly',
+                });
+                const daemon = await startTestDaemon({
+                    testDir: cliHome, happyHomeDir: cliHome, requireMachineControlReady: true,
+                    env: { ...process.env, CI: '1', HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: serverUrl,
+                        HAPPIER_WEBAPP_URL: webapp, HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_VARIANT: 'dev',
+                        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' },
+                });
+                stop.unshift(() => daemon.stop());
+                return machineId;
+            }
+
+            // Both are reachable Machines of this Account. Consent grants only the first.
+            const machineId = await startAccountMachine('allowed-machine');
+            const otherMachineId = await startAccountMachine('other-machine');
+
+            await seedSignedInBrowser(page, webapp, buildCredentialsAuthBootstrapStorageSnapshot({
+                serverUrl: home.baseUrl, serverIdentityId: identity, credentials: { token: auth.token }, storageScope: `e2e-${run.runId}`,
+            }));
+            const machineAction = 'machines.scheduled.list';
+            const askOnMachine = 'machines.scheduled.watch';
+            let posted: Record<string, unknown> | undefined;
+            const { client, tokenId, close } = await connect(page, async () => {
+                await page.getByTestId('mcp-oauth-consent-limited').click();
+                await expect(page.getByTestId('mcp-oauth-consent-connect')).toBeDisabled();
+                await test.step('pick two Actions, one asking first', async () => {
+                    await page.getByTestId('api-token-grant-actions').click();
+                    // Limited starts with an empty custom grant. Open that selection before adding Actions.
+                    await page.getByTestId('api-token-grant-actions-choice:open').click();
+                    const search = page.getByTestId('api-token-grant-actions-picker.search');
+                    for (const id of [machineAction, askOnMachine]) {
+                        await search.fill(id);
+                        await page.getByTestId(`action-picker.action:${id}`).click();
+                    }
+                    await search.fill(askOnMachine);
+                    await page.getByTestId(`action-picker.mode:${askOnMachine}:ask_first`).click();
+                    await page.getByTestId('mcp-oauth-consent-step-done').click();
+                });
+                await test.step('keep the connection to this Machine', async () => {
+                    await page.getByTestId('api-token-grant-targets').click();
+                    await page.getByTestId('api-token-grant-targets-scope-only').click();
+                    await page.getByTestId(`api-token-grant-machine:${machineId}`).click({ timeout: 60_000 });
+                    await page.getByTestId('mcp-oauth-consent-step-done').click();
+                });
+                // Back leaves with a different scope chosen than the one kept, so a change leaking out of the step shows in what is sent.
+                await test.step('Back takes back only the open step', async () => {
+                    await page.getByTestId('api-token-grant-targets').click();
+                    await page.getByTestId('api-token-grant-targets-scope-all').click();
+                    await page.getByTestId('mcp-oauth-consent-step-back').click();
+                    await expect(page.getByTestId('mcp-oauth-consent-step-done')).toHaveCount(0);
+                });
+                const decision = page.waitForRequest(request => new URL(request.url()).pathname === '/oauth/mcp/authorize' && request.method() === 'POST');
+                await page.getByTestId('mcp-oauth-consent-connect').click();
+                posted = (await decision).postDataJSON() as Record<string, unknown>;
+            });
+            stop.unshift(close);
+
+            // What the sheet sent is exactly the picks, the Ask and the Machine; the Home issued it unchanged apart from `oauth`.
+            expect(posted?.grant).toMatchObject({
+                actions: { families: [], ids: [machineAction, askOnMachine] },
+                actionPolicy: { [askOnMachine]: { approvalRequiredSurfaces: ['api', 'mcp'] } },
+                targets: { sessions: [], machines: [machineId] },
+            });
+            const listed = await page.request.post(new URL(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, home.baseUrl).href, {
+                headers: { authorization: `Bearer ${auth.token}` }, data: {} });
+            const issued = ((await listed.json()) as { tokens: Array<{ tokenId: string; grant: Record<string, unknown> }> })
+                .tokens.find(token => token.tokenId === tokenId);
+            const { oauth: _oauth, ...issuedGrant } = issued?.grant ?? {};
+            expect(issuedGrant).toEqual(posted?.grant);
+
+            const onMachine = async (actionId: string, target: string) => {
+                const result = await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME,
+                    arguments: { actionId, machineId: target, input: { serverId: identity, machineId: target, pageSize: 5 } } });
+                const content = Array.isArray(result.content) ? result.content[0] : undefined;
+                if (!content || content.type !== 'text') throw new Error('Expected the Home tool result');
+                return { isError: result.isError ?? false, body: JSON.parse(content.text) as Record<string, unknown> };
+            };
+            await test.step('the same bearer runs the picked Action on the Machine', async () => {
+                expect(await onMachine(machineAction, machineId)).toMatchObject({ isError: false });
+            });
+            await test.step('and refuses another Machine, an Action left out, and asks for the one set to Ask first', async () => {
+                expect.soft(await onMachine(machineAction, otherMachineId)).toMatchObject({
+                    isError: true, body: { errorCode: 'credential_scope_denied' },
+                });
+                expect.soft(await call(client, omittedAction)).toMatchObject({
+                    isError: true, body: { errorCode: 'credential_scope_denied' },
+                });
+                expect.soft(await onMachine(askOnMachine, machineId)).toMatchObject({
+                    isError: true, body: { errorCode: 'approval_required' },
+                });
+            });
+        } finally {
+            for (const close of stop) {
+                try { await close(); } catch { await testInfo.attach('limited consent fixture cleanup failed', { body: 'A test-owned process did not stop.' }); }
+            }
         }
     });
 

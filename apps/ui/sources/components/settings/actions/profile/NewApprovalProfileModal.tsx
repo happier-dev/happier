@@ -1,0 +1,150 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierRadioChoiceList, HappierTextField } from '@happier-dev/plugin-ui/presentation';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { useSetting } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+
+import { buildNewApprovalProfileContent, createApprovalProfile, type ApprovalProfileSelectedActions, type ApprovalProfileStart, type ApprovalProfileWriter } from '../approvalProfileWrites';
+import { readOnlyProfileActionIds } from './addApprovalProfileActions';
+import { useActionPolicyWriter } from '../useActionPolicyWriter';
+
+type NewApprovalProfileProps = Readonly<{
+    profileRows: readonly ReadableApprovalProfileV1[];
+    /** The Account policy writer; the sheet uses its own when the caller has none at hand. */
+    write?: ApprovalProfileWriter;
+    /** Opened on "Make a copy" of this profile. */
+    copyOf?: ApprovalProfileV1;
+    /** Opened on another start than the empty one. */
+    start?: 'readOnly';
+    /** "Save as profile": these Actions are its start, so only its name is asked. */
+    selection?: ApprovalProfileSelectedActions;
+    /** What else creating it does, said before the person does it. */
+    note?: string;
+    onCreated: (profile: ApprovalProfileV1, row: ReadableApprovalProfileV1) => void;
+}>;
+
+type NewProfileStart = Exclude<ApprovalProfileStart['kind'], 'selection'>;
+
+export function showNewApprovalProfile(props: NewApprovalProfileProps): void {
+    Modal.show({
+        component: NewApprovalProfileModal,
+        props,
+        chrome: { kind: 'card', header: 'question', title: t(props.selection ? 'approvalProfilePage.saveAsTitle' : 'approvalProfilePage.createTitle'), phonePresentation: 'sheet',
+            scrollHost: 'bounded', bodyScroll: 'auto', testID: 'approval-profile-create' },
+        closeOnBackdrop: false,
+    });
+}
+
+/** New profile: its name, and what it starts with. Everything it starts with can be changed on its page. */
+export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomModalInjectedProps) {
+    const { copyOf, onClose, onCreated, profileRows, selection } = props;
+    const ownWriter = useActionPolicyWriter();
+    const write = props.write ?? ownWriter;
+    const { theme } = useUnistyles();
+    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+    const actionsSettings = useSetting('actionsSettingsV1');
+    const sources = React.useMemo(() => copyOf && !profileRows.some((row) => row.id === copyOf.id)
+        ? [copyOf, ...profileRows.map((row) => row.profile)] : profileRows.map((row) => row.profile), [copyOf, profileRows]);
+    const [name, setName] = React.useState(copyOf ? t('workflows.triggers.guided.profile.startCopyOf', { name: copyOf.name }) : '');
+    const [start, setStart] = React.useState<NewProfileStart>(copyOf ? 'copy' : props.start ?? 'selected');
+    const [sourceId, setSourceId] = React.useState<string | null>(copyOf?.id ?? sources[0]?.id ?? null);
+    const [creating, setCreating] = React.useState(false);
+    const source = sources.find((profile) => profile.id === sourceId) ?? null;
+    const ready = name.trim().length > 0 && !creating && (start !== 'copy' || source !== null);
+
+    const create = useEventCallback(async () => {
+        if (!ready) return;
+        setCreating(true);
+        try {
+            const created = await createApprovalProfile(write, buildNewApprovalProfileContent({
+                name: name.trim(),
+                start: selection ? { kind: 'selection', ...selection }
+                    : start === 'copy' ? { kind: 'copy', source: source! } : { kind: start },
+                account: normalizeActionsSettingsV1(actionsSettings),
+            }));
+            if (!created) return;
+            onClose();
+            onCreated(created.profile, created);
+        } finally {
+            setCreating(false);
+        }
+    });
+
+    const footer = React.useMemo(() => (
+        <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'approval-profile-create.cancel', disabled: creating }}>
+            <RoundButton testID="approval-profile-create.submit" title={t('approvalProfilePage.createSubmit')} disabled={!ready} loading={creating}
+                onPress={() => { void create(); }} />
+        </ModalCardFooterActions>
+    ), [create, creating, onClose, ready]);
+    useModalCardChrome(props.setChrome, React.useMemo(() => ({
+        kind: 'card' as const,
+        header: 'question' as const,
+        title: t(selection ? 'approvalProfilePage.saveAsTitle' : 'approvalProfilePage.createTitle'),
+        subtitle: t(selection ? 'approvalProfilePage.saveAsSubtitle' : 'approvalProfilePage.createSubtitle'),
+        footer,
+    }), [footer, selection]));
+
+    return (
+        <View style={styles.body}>
+            <HappierTextField
+                testID="approval-profile-create.name"
+                theme={pluginTheme}
+                label={t('common.name')}
+                value={name}
+                onChangeText={setName}
+                placeholder={t('workflows.triggers.guided.profile.namePlaceholder')}
+            />
+            {selection?.wholeGroups ? <Text style={styles.note} testID="approval-profile-create.whole-groups">{t('approvalProfilePage.saveAsWholeGroups')}</Text> : null}
+            {props.note ? <Text style={styles.note} testID="approval-profile-create.note">{props.note}</Text> : null}
+            {selection ? null : <HappierRadioChoiceList<NewProfileStart>
+                presentation="rows"
+                theme={pluginTheme}
+                testIDPrefix="approval-profile-create.start"
+                accessibilityLabel={t('approvalProfilePage.createTitle')}
+                value={start}
+                disabled={creating}
+                onChange={setStart}
+                options={[
+                    { id: 'selected', title: t('approvalProfilePage.startSelected'), description: t('approvalProfilePage.startSelectedDescription') },
+                    { id: 'account', title: t('approvalProfilePage.startAccount'), description: t('approvalProfilePage.startAccountDescription') },
+                    { id: 'readOnly', title: t('approvalProfilePage.startReadOnly'),
+                        description: t('approvalProfilePage.startReadOnlyDescription', { count: readOnlyProfileActionIds().length }) },
+                    ...(sources.length > 0 ? [{
+                        id: 'copy' as const,
+                        title: t('approvalProfilePage.startCopy'),
+                        description: t('approvalProfilePage.startCopyDescription'),
+                        detail: start === 'copy' ? (
+                            <FlowSelectField
+                                testID="approval-profile-create.source"
+                                label={t('approvalProfilePage.copyFrom')}
+                                items={sources.map((profile) => ({ id: profile.id, title: profile.name }))}
+                                selectedId={sourceId}
+                                value={source?.name ?? ''}
+                                disabled={creating}
+                                onSelect={setSourceId}
+                            />
+                        ) : undefined,
+                    }] : []),
+                ]}
+            />}
+        </View>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    body: { gap: theme.space.s20, paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s20 },
+    note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+}));

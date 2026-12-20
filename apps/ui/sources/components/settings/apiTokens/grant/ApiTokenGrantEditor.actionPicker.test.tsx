@@ -1,16 +1,28 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { resolveActionSettingsPlacement } from '@/components/settings/actions/actionSettingsFamily';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { getPreferredLanguage, preloadTranslations, t } from '@/text';
 import { commitPreferredLanguage } from '@/text/preferredLanguage';
+// Count the render of an unchanged Account fact through the Text boundary.
+const factDraws = vi.hoisted(() => [] as string[]);
+vi.mock('@/components/ui/text/Text', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/ui/text/Text')>();
+    return { ...actual, Text: (props: React.ComponentProps<typeof actual.Text>) => {
+        if (typeof props.testID === 'string' && props.testID.startsWith('api-token-grant-action-result:')) {
+            factDraws.push(props.testID);
+        }
+        return <actual.Text {...props} />;
+    } };
+});
 
-// One count per drawn row: every row of either list is the shared `Item`.
-const drawn = vi.hoisted(() => ({ rows: 0 }));
+// Count Action items at the shared row boundary. The grant's scope controls are separate.
+const drawn = vi.hoisted(() => ({ rows: 0, ids: [] as string[] }));
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -21,7 +33,10 @@ vi.mock('@legendapp/list/react-native', async () =>
 vi.mock('@/components/ui/lists/Item', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/components/ui/lists/Item')>();
     return { ...actual, Item: React.memo(function CountedItem(props: React.ComponentProps<typeof actual.Item>) {
-        drawn.rows += 1;
+        if (typeof props.testID === 'string' && props.testID.startsWith('action-picker.action:')) {
+            drawn.rows += 1;
+            drawn.ids.push(props.testID);
+        }
         return <actual.Item {...props} />;
     }) };
 });
@@ -33,13 +48,17 @@ afterEach(() => { standardCleanup(); });
 const PICKER = 'api-token-grant-actions-picker';
 const row = (id: string) => `action-picker.action:${id}`;
 
-async function mountPicker(actions: NonNullable<ApiTokenGrantV1['actions']>,
+function mountPicker(actions: NonNullable<ApiTokenGrantV1['actions']>,
     profile?: Pick<ApiTokenGrantV1, 'approvalProfile' | 'actionPolicy' | 'approvalProfileUnavailable'>) {
-    let grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions, ...profile };
+    return mountGrant({ ...API_TOKEN_FULL_GRANT_V1, actions, ...profile });
+}
+
+async function mountGrant(initialGrant: ApiTokenGrantV1) {
+    let grant = initialGrant;
     const changes: ApiTokenGrantV1[] = [];
     function Host() {
         const [value, setValue] = React.useState(grant);
-        return <ApiTokenGrantEditor value={value} picker="actions" onPickerChange={() => {}} label="Zed" expiresAt={null}
+        return <ApiTokenGrantEditor value={value} picker="actionList" onPickerChange={() => {}} label="Zed" expiresAt={null}
             onChange={(next) => { grant = next; changes.push(next); setValue(next); }} />;
     }
     const screen = await renderScreen(<Host />);
@@ -151,16 +170,189 @@ describe('choosing a token’s Actions', () => {
 });
 
 describe('cost with the full catalog', () => {
+    it('counts full-catalog headings for one draft toggle without visiting the displayed options again', async () => {
+        const { SelectionList } = await import('@/components/ui/selectionList/SelectionList');
+        const picker = await mountPicker({ families: [], ids: [] });
+        const sections = picker.screen.findAllByType(SelectionList)[0]!.props.rootStep.sections as readonly {
+            id: string;
+            filterOptions?: () => readonly unknown[];
+        }[];
+        const displayedGroups = new Set(sections.flatMap(section => section.filterOptions ? [section.filterOptions()] : []));
+        expect([...displayedGroups].reduce((count, options) => count + options.length, 0)).toBeGreaterThan(300);
+        const reduce = Array.prototype.reduce;
+        let optionVisits = 0;
+        const spy = vi.spyOn(Array.prototype, 'reduce').mockImplementation(function (this: unknown[], ...args: unknown[]) {
+            if (displayedGroups.has(this)) optionVisits += this.length;
+            return Reflect.apply(reduce, this, args);
+        });
+        try {
+            await picker.screen.pressByTestIdAsync(row('session.list'));
+        } finally {
+            spy.mockRestore();
+        }
+        expect(picker.actions().ids).toEqual(['session.list']);
+        const category = resolveActionSettingsPlacement('session.list').category;
+        const total = sections.find((section) => section.id === category)?.filterOptions?.().length ?? 0;
+        expect(total).toBeGreaterThan(0);
+        expect(picker.screen.getTextContent()).toContain(t('actionPicker.countOf', { count: 1, total }));
+        console.log('[action-picker] displayed options revisited for one heading recount', optionVisits);
+        expect(optionVisits).toBe(0);
+    });
+
+    it('updates the affected Account answer without redrawing an unchanged mounted fact', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const before = storage.getState().settings;
+        try {
+            await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+                'session.list': { enabled: false }, 'session.status.get': { enabled: false },
+            } }) } }); });
+            const picker = await mountPicker({ families: [], ids: [] });
+            const result = (id: string) => picker.screen.findByTestId(`api-token-grant-action-result:${id}`);
+            expect(result('session.list')?.props.children).toBe(t('actionPicker.accountOff'));
+            expect(result('session.status.get')?.props.children).toBe(t('actionPicker.accountOff'));
+            factDraws.length = 0;
+            await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+                'session.status.get': { enabled: false },
+            } }) } }); });
+            expect(result('session.list')).toBeNull();
+            expect(result('session.status.get')?.props.children).toBe(t('actionPicker.accountOff'));
+            const unchanged = factDraws.filter(id => id === 'api-token-grant-action-result:session.status.get').length;
+            console.log('[action-picker] renders of the unchanged Account fact after a neighbour policy edit', unchanged);
+            expect(unchanged).toBe(0);
+        } finally {
+            await act(async () => { storage.setState({ settings: before }); });
+        }
+    });
+
     it('redraws one row for one toggle, and writes one draft change', async () => {
         const picker = await mountPicker({ families: [], ids: [] });
         const total = drawn.rows;
         drawn.rows = 0;
+        drawn.ids.length = 0;
         await act(async () => {
             const target = picker.screen.findByTestId(row('session.list')) ?? picker.screen.findByTestId('api-token-grant-action:session.list');
             target!.props.onPress();
         });
-        console.log(`[action-picker] rows drawn: open=${total} toggle=${drawn.rows}`);
+        console.log(`[action-picker] rows drawn: open=${total} toggle=${drawn.rows}`, drawn.ids);
         expect(picker.changes).toHaveLength(1);
         expect(drawn.rows).toBeLessThanOrEqual(2);
+    });
+});
+
+describe('a large selection', () => {
+    it('holds 300 selected Actions: says how many and in how many categories, shows the risky ones on request, and redraws one row per toggle', async () => {
+        const { readApiTokenGrantActionCatalog } = await import('./apiTokenGrantCatalog');
+        const items = [...readApiTokenGrantActionCatalog().byId.values()].filter((item) => !item.personOnly && !item.category.startsWith('plugin:'));
+        const risky = items.find((item) => item.risky)!;
+        const ids = [risky.id, ...items.filter((item) => item.id !== risky.id && item.id !== 'session.list').slice(0, 299).map((item) => item.id)];
+        const categories = new Set(ids.map((id) => readApiTokenGrantActionCatalog().byId.get(id)!.category)).size;
+        const picker = await mountPicker({ families: [], ids });
+        const summary = () => String(picker.screen.findByTestId(`${PICKER}.summary`) ? picker.screen.getTextContent() : '');
+        expect(summary()).toContain(t('actionPicker.selectedInCategories', { count: 300, categories }));
+        drawn.rows = 0;
+        await act(async () => { picker.screen.findByTestId(row('session.list'))!.props.onPress(); });
+        console.log(`[action-picker] 300 selected, rows drawn for one toggle: ${drawn.rows}`);
+        expect(drawn.rows).toBeLessThanOrEqual(2);
+        expect(picker.actions().ids).toHaveLength(301);
+        await picker.screen.pressByTestIdAsync(`${PICKER}.summary.show-risky`);
+        expect(picker.screen.findByTestId(row('session.list'))).toBeNull();
+        expect(picker.screen.findByTestId(row(risky.id))).not.toBeNull();
+    });
+});
+
+describe('a stored Off row', () => {
+    it('draws as Off with no Ask first or Allowed, and a tick elsewhere keeps it', async () => {
+        let grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] },
+            actionPolicy: { 'session.list': { enabled: false } } };
+        function Host() {
+            const [value, setValue] = React.useState(grant);
+            return <ApiTokenGrantEditor value={value} picker="actionList" onPickerChange={() => {}} label="Zed" expiresAt={null}
+                onChange={(next) => { grant = next; setValue(next); }} />;
+        }
+        const screen = await renderScreen(<Host />);
+        await act(async () => { await Promise.resolve(); });
+        expect(screen.findByTestId('action-picker.mode:session.list:allowed')).toBeNull();
+        expect(screen.findByTestId('api-token-grant-action-result:session.list')?.props.children).toBe(t('settingsActions.modes.off'));
+        await act(async () => { screen.findByTestId(row('session.status.get'))!.props.onPress(); });
+        expect(grant.actionPolicy).toEqual({ 'session.list': { enabled: false } });
+    });
+});
+
+describe('Ask first on a key’s own Action', () => {
+    it('is stored with the key for both ways it calls, read back on reopening, and gone with the Action', async () => {
+        const picker = await mountPicker({ families: [], ids: ['session.stop'] });
+        await picker.screen.pressByTestIdAsync('action-picker.mode:session.stop:ask_first');
+        const asks = picker.changes.at(-1)!;
+        expect(asks.actionPolicy).toEqual({ 'session.stop': { approvalRequiredSurfaces: ['api', 'mcp'] } });
+        const savedGrant = ApiTokenGrantV1Schema.parse(JSON.parse(JSON.stringify(asks)));
+        await act(async () => { picker.screen.tree.unmount(); });
+
+        const reopened = await mountGrant(savedGrant);
+        const askFirst = reopened.screen.findByTestId('action-picker.mode:session.stop:ask_first');
+        expect(askFirst?.props.accessibilityState?.checked).toBe(true);
+        expect(reopened.actions()).toEqual({ families: [], ids: ['session.stop'] });
+        await reopened.screen.pressByTestIdAsync('action-picker.mode:session.stop:allowed');
+        expect(reopened.changes.at(-1)!.actionPolicy).toBeUndefined();
+        expect(reopened.actions()).toEqual({ families: [], ids: ['session.stop'] });
+        await reopened.screen.pressByTestIdAsync('action-picker.mode:session.stop:ask_first');
+        await reopened.screen.pressByTestIdAsync(row('session.stop'));
+        expect(reopened.changes.at(-1)!.actionPolicy).toBeUndefined();
+    });
+
+    it('offers no choice on an Action a whole group covers', async () => {
+        const family = resolveActionSettingsPlacement('artifact.folders.list').protocolFamily!;
+        const picker = await mountPicker({ families: [family], ids: [] });
+        expect(picker.screen.findByTestId('action-picker.mode:artifact.folders.list:ask_first')).toBeNull();
+    });
+});
+
+describe('an Action’s details and the Show only filter', () => {
+    const showOnly = async (picker: Awaited<ReturnType<typeof mountPicker>>, id: string) => {
+        const { SelectionList } = await import('@/components/ui/selectionList/SelectionList');
+        const filters = picker.screen.findAllByType(SelectionList)[0]!.props.filters as readonly { id: string; onChange?: (id: string) => void }[];
+        await act(async () => { filters.find((filter) => filter.id === 'show-only')!.onChange!(id); });
+    };
+
+    it('opens over the list and comes back to the same search and selection', async () => {
+        const picker = await mountPicker({ families: [], ids: ['session.list'] });
+        await picker.search('session.list');
+        await picker.screen.pressByTestIdAsync('action-picker.details:session.list');
+        const details = picker.screen.findByTestId(`${PICKER}.details`)!;
+        expect(details).not.toBeNull();
+        expect(picker.screen.getTextContent()).toContain(getActionSpec('session.list').title);
+        expect(picker.screen.findByTestId('action-picker.details.account')).not.toBeNull();
+        expect(picker.changes).toHaveLength(0);
+        await picker.screen.pressByTestIdAsync(`${PICKER}.details.back`);
+        expect(picker.screen.findByTestId(`${PICKER}.details`)).toBeNull();
+        expect(picker.screen.findByTestId(`${PICKER}.search`)!.props.value).toBe('session.list');
+        expect(picker.screen.findByTestId(row('artifact.folders.list'))).toBeNull();
+    });
+
+    it('shows an Action only the person can run when looked for, and never selects it', async () => {
+        const { listActionSpecsForSurface } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { readApiTokenGrantActionCatalog } = await import('./apiTokenGrantCatalog');
+        const personOnly = listActionSpecsForSurface('api').find((spec) => readApiTokenGrantActionCatalog().byId.get(spec.id)?.personOnly)!;
+        const picker = await mountPicker({ families: [], ids: [] });
+        expect(Boolean(picker.screen.findByTestId(row(personOnly.id)))).toBe(false);
+        await showOnly(picker, 'person');
+        expect(picker.screen.findByTestId(row(personOnly.id))?.props.disabled).toBe(true);
+        const { category } = readApiTokenGrantActionCatalog().byId.get(personOnly.id)!;
+        expect(picker.screen.findByTestId(`${PICKER}.select:${category}`)).toBeNull();
+        await showOnly(picker, 'all');
+        await picker.screen.pressByTestIdAsync(`${PICKER}.select:${category}`);
+        expect(picker.actions().ids).not.toContain(personOnly.id);
+        expect(picker.actions().ids.length).toBeGreaterThan(0);
+    });
+
+    it('narrows to risky Actions, and to none when the Account has none off', async () => {
+        const picker = await mountPicker({ families: [], ids: [] });
+        await showOnly(picker, 'risky');
+        const { readApiTokenGrantActionCatalog } = await import('./apiTokenGrantCatalog');
+        const catalog = readApiTokenGrantActionCatalog();
+        const shown = new Set(picker.screen.findAll((node) => /^action-picker\.action:/.test(String(node.props?.testID ?? ''))).map((node) => String(node.props.testID).slice('action-picker.action:'.length)));
+        expect(shown.size).toBeGreaterThan(0);
+        for (const id of shown) expect(catalog.byId.get(id)?.risky, id).toBe(true);
+        await showOnly(picker, 'off');
+        expect(picker.screen.findAll((node) => /^action-picker\.action:/.test(String(node.props?.testID ?? '')))).toHaveLength(0);
     });
 });

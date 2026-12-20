@@ -453,10 +453,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   executionPlacementForInput: z.optional(z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined, surface: keyof ActionSurfaces) => ActionExecutionPlacement>((value) => typeof value === 'function')),
   /**
    * The Agent Machine limit ("start or drive work on"): `drive` covers a read that shows another Machine's screen;
-   * `outside` exempts Stop or cancel of existing work and changes to Home's own records. Without it, a Machine- or
-   * Session-placed effect drives its Machine (see `agentStartActions.ts`).
+   * `configures` saves executable configuration for later Machine admission.
+   * `outside` exempts Stop or cancel and changes to Home's own records. By default a Machine- or Session-placed
+   * effect drives its Machine (see `agentStartActions.ts`).
    */
-  agentMachineReach: z.optional(z.enum(['drive', 'outside'])),
+  agentMachineReach: z.optional(z.enum(['drive', 'outside', 'configures'])),
   /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
   machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => ActionMachineRuntimeDemandV1 | null>(
     (value) => typeof value === 'function')),

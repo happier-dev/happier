@@ -52,6 +52,9 @@ export type ApiTokenSettingsErrorCode =
     | 'credential_authentication_evidence_unavailable'
     | 'outcome_unknown'
     | 'grant_incomplete'
+    | 'approval_profile_changed'
+    | 'approval_profile_unavailable'
+    | 'approval_profile_not_owner_exclusive'
     | typeof DEMO_UNAVAILABLE
     | 'unavailable';
 
@@ -247,6 +250,9 @@ function normalizeActionErrorCode(errorCode: unknown): ApiTokenSettingsErrorCode
         case 'credential_authentication_evidence_unavailable':
         case 'outcome_unknown':
         case 'grant_incomplete':
+        case 'approval_profile_changed':
+        case 'approval_profile_unavailable':
+        case 'approval_profile_not_owner_exclusive':
         case DEMO_UNAVAILABLE:
         case 'unavailable':
             return code;
@@ -567,6 +573,12 @@ export function createApiTokenSettingsController(
         publish({ ...state, createPending: false, createError: null });
     };
 
+    const clearReveal = (): void => {
+        dismissCreation();
+        if (!state.reveal && state.createDraft === DEFAULT_DRAFT && state.createError === null) return;
+        publish({ ...state, reveal: null, createDraft: DEFAULT_DRAFT, createError: null });
+    };
+
     const publishEncryptionAvailability = (availability: ApiTokenEncryptionAvailability, issuesContentRoot = false): void => {
         const available = availability === 'ready';
         publish({
@@ -841,16 +853,11 @@ export function createApiTokenSettingsController(
             if (!state.reveal) return;
             publish({ ...state, reveal: { ...state.reveal, acknowledged: true } });
         },
-        clearReveal() {
-            dismissCreation();
-            if (!state.reveal && state.createDraft === DEFAULT_DRAFT && state.createError === null) return;
-            publish({ ...state, reveal: null, createDraft: DEFAULT_DRAFT, createError: null });
-        },
+        clearReveal,
         async requestRevealDismiss(confirm) {
             if (state.createPending) { dismissCreation(); return true; }
-            if (!state.reveal) return true;
-            if (!state.reveal.acknowledged && !(await confirm())) return false;
-            publish({ ...state, reveal: null, createDraft: DEFAULT_DRAFT, createError: null });
+            if (state.reveal && !state.reveal.acknowledged && !(await confirm())) return false;
+            clearReveal();
             return true;
         },
         captureDestructiveTarget() {

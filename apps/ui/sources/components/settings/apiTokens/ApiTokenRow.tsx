@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionStatusGlyph } from '@/components/ui/lists/collection/CollectionStatusGlyph';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 
@@ -78,7 +79,8 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
             })}
             accessibilityHint={!selection.isSelectionMode && presentation.embedBacked ? t('settingsApiTokens.embedRowHint') : undefined}
             selected={selection.isSelectionMode ? selection.isSelected : rail ? props.selected === true : undefined}
-            leftElement={selection.isSelectionMode ? <ListSelectionMark selected={selection.isSelected} /> : undefined}
+            leftElement={selection.isSelectionMode ? <ListSelectionMark selected={selection.isSelected} />
+                : <Icon name={token.grant.oauth ? 'browsers' : 'key'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
             {...(props.multiSelection ? { pressableRef: selection.pressableRef, onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
                 onLongPress: selection.onLongPress, accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}

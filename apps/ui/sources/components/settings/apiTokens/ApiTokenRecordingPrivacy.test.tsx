@@ -4,7 +4,7 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -31,6 +31,7 @@ afterEach(async () => {
 
 async function seedSessions(serverId: string) {
     const { storage } = await import('@/sync/domains/state/storageStore');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
     const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
     const hidden = createSessionFixture({ id: 'private-target', metadata: {
         ...createSessionFixture().metadata!, name: 'Confidential acquisition', path: '/secret/acquisition', machineId: 'private-machine',
@@ -42,7 +43,9 @@ async function seedSessions(serverId: string) {
         storage.getState().applyMachines([createMachineFixture({ id: 'private-machine', metadata: {
             ...createMachineFixture().metadata!, displayName: 'Confidential laptop',
         } })]);
-        storage.getState().applySessions([hidden, ordinary]);
+        storage.getState().applyServerScopedSessionListRows(serverId, [hidden, ordinary].map(session => buildSessionListRenderableFromSession(session)), { source: 'query', mode: 'append' });
+        const foreign = createSessionFixture({ id: 'foreign-target' });
+        storage.getState().applyServerScopedSessionListRows('other-home', [buildSessionListRenderableFromSession(foreign)], { source: 'query', mode: 'append' });
         storage.setState({ settings: { ...storage.getState().settings,
             sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } },
         sessionOrganizationTagAssignmentsBySessionKey: {
@@ -61,6 +64,7 @@ describe('API token target recording privacy', () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [] as string[], machines: [] } };
         const screen = await renderScreen(<ApiTokenGrantTargetsPicker value={grant}
             onChange={next => changes.push(next.targets?.sessions ?? [])} />);
+        expect(screen.findByTestId('api-token-grant-session:foreign-target')).toBeNull();
         expect(screen.getTextContent()).toContain('Confidential acquisition');
         expect(screen.getTextContent()).toContain('Confidential laptop');
         await React.act(async () => setScreenSharingPrivacyActive(true));
@@ -101,6 +105,27 @@ describe('API token target recording privacy', () => {
         await React.act(async () => setScreenSharingPrivacyActive(false));
         expect(screen.getTextContent()).toContain('Confidential acquisition');
     });
+});
+
+describe('API token consent write traffic', () => {
+    it.each([[undefined, 0, false], ['unsupported', 0, true], ['lost-response', 1, true]] as const)(
+        'reconciles an encrypted-content update with Home outcome %s', async (updateFailure, listCount, failed) => {
+            const token = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
+                createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
+                hasUnattendedTeamAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', encryptedContent: 'via_home' } },
+                parentTokenId: null, activeChildCount: 0, embedConfig: null });
+            const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token], updateFailure });
+            await harness.controller.refresh();
+            expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe('via_home');
+            const before = harness.requests.length;
+            const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
+            const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, tokenId, harness.scope));
+            await React.act(async () => { await consent.getCurrent().write(false); });
+            expect(consent.getCurrent()).toMatchObject({ pending: false, failed });
+            expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe(updateFailure === 'unsupported' ? 'via_home' : undefined);
+            expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/update')).toHaveLength(1);
+            expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(listCount);
+        });
 });
 
 describe('what a key bound to a profile is called', () => {
@@ -148,7 +173,7 @@ describe('what a key bound to a profile is called', () => {
             const screen = await renderDetail(harness);
             expect(screen.getTextContent()).not.toContain(readOnly);
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(profileName));
-            expect(screen.getTextContent()).not.toContain('settingsApiTokens.detail.everyAction');
+            expect(screen.getTextContent()).not.toContain('settingsApiTokens.summary.full');
         });
 
     it.each([['lists a write', listed], ['inherits unlisted Actions', inheriting]] as const)(
@@ -162,9 +187,35 @@ describe('what a key bound to a profile is called', () => {
             }
             const picker = await renderEditor(grant, 'actions');
             await vi.waitFor(() => expect(picker.getTextContent()).toContain(profileName));
-            expect(picker.getTextContent()).not.toContain(readOnly);
-            expect(picker.findByTestId('api-token-grant-actions-scope-all')?.props.selected).not.toBe(true);
+            const checked = (id: string) => picker.findByTestId(`api-token-grant-actions-choice:${id}`)?.props.accessibilityState?.checked;
+            expect(checked('all')).not.toBe(true);
+            expect(checked('readOnly')).not.toBe(true);
         });
+
+    it('subscribes only when a grant binds a saved profile', async () => {
+        const { grant: savedGrant } = await setup(inheriting);
+        const catalog = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const settings = await import('@/sync/ops/account/scopedAccountSettings');
+        const subscribeCatalog = vi.spyOn(catalog, 'subscribeApprovalProfileCatalog');
+        const subscribeSettings = vi.spyOn(settings, 'subscribeScopedAccountSettings');
+        const { useApiTokenGrantProfileName, useApiTokenGrantProfileNames } = await import('./grant/useApiTokenGrantCatalogs');
+        const readOnlyGrant = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } };
+        try {
+            const unused = await renderHook(() => [useApiTokenGrantProfileName(readOnlyGrant),
+                useApiTokenGrantProfileNames([API_TOKEN_FULL_GRANT_V1, readOnlyGrant])(readOnlyGrant)]);
+            expect(unused.getCurrent()).toEqual([null, null]);
+            expect(subscribeCatalog).toHaveBeenCalledTimes(0);
+            expect(subscribeSettings).toHaveBeenCalledTimes(0);
+            const bound = await renderHook(() => [useApiTokenGrantProfileName(savedGrant),
+                useApiTokenGrantProfileNames([savedGrant, readOnlyGrant])(savedGrant)]);
+            await vi.waitFor(() => expect(bound.getCurrent()).toEqual([profileName, profileName]));
+            expect(subscribeCatalog).toHaveBeenCalledTimes(2);
+            expect(subscribeSettings).toHaveBeenCalledTimes(2);
+        } finally {
+            subscribeCatalog.mockRestore();
+            subscribeSettings.mockRestore();
+        }
+    });
 
     it('says Limited when the saved profile cannot be read', async () => {
         const { harness } = await setup(inheriting, false);

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resetApprovalProfileActionV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { View } from 'react-native';
 import { Stack, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
@@ -31,9 +32,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderStateSwitch } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
-import { machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t, usePreferredLanguage } from '@/text';
@@ -55,8 +54,6 @@ import {
 } from './actionSettingsTargets';
 import {
     buildActionSettingsEntry,
-    ACTION_SETTINGS_PROJECTION_SECTIONS,
-    buildActionSettingsContributedActions,
     type ActionSettingsEntry,
     type ActionSettingsTargetEntry,
 } from './buildActionSettingsEntries';
@@ -64,8 +61,11 @@ import { listActionSettingsFacts, listActionSettingsTargetDefinitions } from './
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
 import { AgentStartRulesLink, SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
 import { useActionPolicyWriter } from './useActionPolicyWriter';
+import { useActionSettingsContributions } from './useActionSettingsContributions';
 import { ApprovalProfileSaveResult } from './ApprovalProfileConnections';
-import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileControlsAction, approvalProfileSetsAction, buildApprovalProfileActionResetChange,
+import { isApprovalProfileTargetRow } from './profile/approvalProfileActionChoice';
+import { ApprovalProfileDraftBar } from './profile/ApprovalProfileDraftBar';
+import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileControlsAction, approvalProfileSetsAction,
     useActionSettingsForTarget, type ActionSettingsTarget } from './actionSettingsTarget';
 import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -173,11 +173,6 @@ type ActionSettingsDetailContentProps = Readonly<{
     target?: ActionSettingsTarget;
 }>;
 
-/** In a profile the page edits only what a profile carries: per-surface use and approval, not placements or HTML callers. */
-function isProfileTargetRow(target: ActionSettingsTargetEntry): boolean {
-    return target.definition.kind === 'surface' && target.definition.surface !== 'foreign_session_html';
-}
-
 const ActionSettingsMachineChip = React.memo(function ActionSettingsMachineChip() {
     const selection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.actions,
@@ -241,37 +236,14 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
     const needsMachineProjection = props.actionId === 'capture.view'
         || parseQualifiedPluginActionId(props.actionId) !== null || parseQualifiedPluginResourcePolicyId(props.actionId) !== null;
-    const administrationTargetSelection = useMachineAdministrationTargetSelection(
-        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.actions,
-        { enabled: needsMachineProjection },
-    );
-    const executionTarget = React.useMemo(() => {
-        const selectedTarget = administrationTargetSelection.selectedTarget;
-        const resolvedTarget = administrationTargetSelection.resolveExecutionTarget();
-        return selectedTarget !== null
-            && resolvedTarget !== null
-            && machineAdministrationTargetsEqual(selectedTarget, resolvedTarget.target)
-            ? resolvedTarget
-            : null;
-    }, [administrationTargetSelection]);
-    const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        machineId: executionTarget?.machine.id ?? null,
-        serverId: executionTarget?.serverId ?? null,
-        enabled: executionTarget !== null,
-        sections: ACTION_SETTINGS_PROJECTION_SECTIONS,
-    });
-    const contributedActions = React.useMemo(() => (
-        executionTarget && daemonMergedProjection.inputs
-            ? buildActionSettingsContributedActions(daemonMergedProjection.inputs.pluginProjectionById)
-            : []
-    ), [daemonMergedProjection.inputs, executionTarget]);
+    const { executionTarget, inputs: contributionInputs, contributedActions } = useActionSettingsContributions(needsMachineProjection);
     const captureViewingPlugins = React.useMemo(() => (
-        !inProfile && props.actionId === 'capture.view' && executionTarget && daemonMergedProjection.inputs
-            ? Object.values(daemonMergedProjection.inputs.pluginProjectionById)
+        !inProfile && props.actionId === 'capture.view' && executionTarget && contributionInputs
+            ? Object.values(contributionInputs.pluginProjectionById)
                 .filter((plugin) => plugin.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
                 .sort((left, right) => left.title.localeCompare(right.title))
             : []
-    ), [daemonMergedProjection.inputs, executionTarget, inProfile, props.actionId, searchQuery]);
+    ), [contributionInputs, executionTarget, inProfile, props.actionId, searchQuery]);
     const voiceShareDeviceInventory = voiceSettings?.privacy?.shareDeviceInventory !== false;
     const availability = React.useMemo(() => ({
         executionRunsEnabled,
@@ -300,7 +272,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         : undefined;
     const profileControlsAction = approvalProfileControlsAction(profile, actionDefault, props.actionId, definition);
     const filteredTargets = React.useMemo(() => (
-        entry?.targets.filter((row) => targetMatchesSearch(row, searchQuery) && (!inProfile || isProfileTargetRow(row))) ?? []
+        entry?.targets.filter((row) => targetMatchesSearch(row, searchQuery) && (!inProfile || isApprovalProfileTargetRow(row))) ?? []
     ), [entry?.targets, inProfile, searchQuery]);
     const orderedTargets = React.useMemo(() => orderTargetsByCategory(filteredTargets), [filteredTargets]);
     // The contribution's own placement bindings say where "Where it appears" points; host placements have rows of their own.
@@ -407,6 +379,11 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
             />
 
             {target.kind === 'profile' ? <ApprovalProfileSaveResult profileId={target.id} /> : null}
+
+            {/* One draft for the whole profile: an edit here waits for the same Save as the ones on the profile's page. */}
+            {profileRow ? (
+                <ApprovalProfileDraftBar profileRow={profileRow} account={account} contributedActions={contributedActions} write={writePolicy} />
+            ) : null}
 
             {entry.kind === 'retained' ? (
                 <AttentionBanner
@@ -544,7 +521,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                                 size="small"
                                 display="inverted"
                                 title={t('workflows.triggers.guided.profile.useAccountSetting')}
-                                onPress={() => { void writePolicy(buildApprovalProfileActionResetChange(profileRow, entry.actionId as ActionSettingsActionId)); }}
+                                onPress={() => { void writePolicy({ edit: (current) => resetApprovalProfileActionV1(current, entry.actionId) }); }}
                             />
                         ) : undefined}
                     >
