@@ -18,6 +18,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   cliHomeDir: string;
   serverUrl: string;
   uiBaseUrl: string;
+  initialUiUrl?: string;
   createAccount?: boolean;
   accountReadyTimeoutMs?: number;
   allowStoredCredentialsWithoutReady?: boolean;
@@ -30,7 +31,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   cliLaunchSpec?: CliTestLaunchSpec;
   variant?: 'dev' | 'stable';
 }>): Promise<StartedDaemon> {
-  await gotoCommittedWithRetries(params.page, params.uiBaseUrl, params.initialUiGotoTimeoutMs);
+  await gotoCommittedWithRetries(params.page, params.initialUiUrl ?? params.uiBaseUrl, params.initialUiGotoTimeoutMs);
   await waitForInitialAppUi({
     page: params.page,
     timeoutMs: params.initialUiReadyTimeoutMs,

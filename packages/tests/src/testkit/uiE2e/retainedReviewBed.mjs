@@ -201,7 +201,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
                 const controls = await page.locator('[data-testid]').evaluateAll(nodes => [...new Set(nodes
                   .filter(node => node.getClientRects().length)
                   .map(node => node.getAttribute('data-testid'))
-                  .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub|tabbar-|session-getting-started|app-crash|web-modal)/.test(id)))]).catch(() => []);
+                  .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub$|tabbar-|session-getting-started|app-crash|web-modal|terminal-connect)/.test(id)))]).catch(() => []);
                 console.log(JSON.stringify({ journey, step, controls }));
                 throw error;
               }
@@ -253,11 +253,13 @@ export async function replayReviewJourney(journey, run, options = {}) {
         assert.equal(erased.status, 200);
         const after = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
         assert.equal(after.status, 401);
+        console.log(JSON.stringify({ journey, erasedDisposableAccount: true }));
         return;
       }
       await assertExactAccount();
       const erased = await action('account.delete', { serverId: homeId, accountId: record.accountId });
       assert.equal(erased.status, 'deleted', 'Disposable Account erasure must finish');
+      console.log(JSON.stringify({ journey, erasedDisposableAccount: true }));
     };
     await managedBrowser(`ordinary sign-up and Terminal Connect (${label})`, async page => {
       const profile = page.waitForResponse(response => {
@@ -287,13 +289,22 @@ export async function replayReviewJourney(journey, run, options = {}) {
       await Promise.all([
         confirmKnownHome(),
         authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
-          serverUrl: home, uiBaseUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
+          serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
           beforeTerminalConnect: async () => {
             await profile;
             await prepareAccount?.(page, open);
-            record.auth = await captureAuthBootstrapStorageSnapshot(page);
           } }).then(daemon => { record.daemon = daemon; }),
       ]);
+      try { record.auth = await captureAuthBootstrapStorageSnapshot(page); }
+      catch (error) {
+        const custody = await page.evaluate(() => ({
+          persistentAuth: Object.keys(localStorage).some(key => key.includes('auth_credentials')),
+          perTabAuth: Object.keys(sessionStorage).some(key => key.includes('auth_credentials')),
+          appOrigin: location.origin,
+        }));
+        console.log(JSON.stringify({ journey, step, custody }));
+        throw error;
+      }
     });
     await assertExactAccount();
     const roster = await command('machine-roster', ['machines', 'list', '--server-id', homeId]);
