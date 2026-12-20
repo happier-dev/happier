@@ -109,7 +109,7 @@ function workspaceImportOwners(workspaceSources, observedDistImports) {
       if (!distOwner) continue;
       selection.add(distOwner);
       observedDistImports.add(distOwner);
-      break;
+      return distOwner;
     }
   };
 }
@@ -214,8 +214,9 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const importsByOwner = new Map();
   const typeImportsByOwner = new Map();
   const recordWorkspaceImport = (selection, specifier, file) => {
-    noteWorkspaceImport(selection, specifier, file);
-    for (const name of selection) workspaceImports.add(name);
+    const distOwner = noteWorkspaceImport(selection.workspaceImports, specifier, file);
+    if (distOwner) (selection.observedDistImports ??= new Set()).add(distOwner);
+    for (const name of selection.workspaceImports) workspaceImports.add(name);
   };
   const original = readProject(resolve(packageDir, 'tsconfig.json'));
   const projects = names.map(name => readProject(resolve(packageDir, `tsconfig.${name}.json`)));
@@ -297,7 +298,7 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const primaryTypes = context => {
     if (!primaryTypeReferences.has(context.configPath)) {
       const references = resolveTypecheckPrimaryTypeReferences(context);
-      const selected = new Set();
+      const selected = { workspaceImports: new Set() };
       for (const [name, reference] of references) recordWorkspaceImport(selected, name, reference?.resolvedFileName);
       typeImportsByOwner.set(context.configPath, selected);
       primaryTypeReferences.set(context.configPath, references);
@@ -310,13 +311,13 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     if (!cache.has(file)) {
       const text = readSource(file);
       if (text === undefined) return;
-      const selected = new Set();
+      const selected = { workspaceImports: new Set() };
       const dependencies = readTypecheckImportEdges(file, text, {
         options: context.parsed.options, moduleCache: moduleCache(context), primary: primaryTypes(context),
         record: (specifier, path) => recordWorkspaceImport(selected, specifier, path),
         acceptsModule: resolved => isTypecheckSource(resolved, context.parsed.options.allowJs),
       });
-      if (selected.size) {
+      if (selected.workspaceImports.size) {
         if (!importsByOwner.has(context.configPath)) importsByOwner.set(context.configPath, new Map());
         importsByOwner.get(context.configPath).set(file, selected);
       }
@@ -558,11 +559,15 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     const files = [...project.files].filter(file => !missingFiles.has(file)
       && (!/[\\/]node_modules[\\/]/.test(file) || contributesAmbientTypes(file, readSource))).sort();
     const imports = importsByOwner.get(project.configPath);
-    const selected = new Set(typeImportsByOwner.get(project.configPath));
+    const primary = typeImportsByOwner.get(project.configPath);
+    const selected = new Set(primary?.workspaceImports);
+    const selectedDist = new Set(primary?.observedDistImports);
     for (const file of [...files, ...ambientInputs]) {
-      for (const name of imports?.get(file) ?? []) selected.add(name);
+      const demand = imports?.get(file);
+      for (const name of demand?.workspaceImports ?? []) selected.add(name);
+      for (const name of demand?.observedDistImports ?? []) selectedDist.add(name);
     }
-    return { ...project, files, ambientInputs, workspaceImports: selected, observedDistImports,
+    return { ...project, files, ambientInputs, workspaceImports: selected, observedDistImports: selectedDist,
       ambientDependencies: contextualImports.get(project.configPath) };
   });
   inventory.workspaceImports = workspaceImports;
