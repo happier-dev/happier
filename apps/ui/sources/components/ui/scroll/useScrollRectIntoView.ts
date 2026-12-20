@@ -158,10 +158,14 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 lastAttached = next;
                 metricsRef.current = { offsetY: 0, viewportHeight: 0, contentHeight: 0 };
                 settledActiveKeyRef.current = null;
+                revealInFlightRef.current = null;
             },
         };
     }, []);
     const settledActiveKeyRef = React.useRef<string | null>(null);
+    // A `once` reveal settles when its scroll arrives, not when it starts: rows that mount on the way can move the
+    // target (a virtual list's estimated rows measure taller), and the reveal follows them until it gets there.
+    const revealInFlightRef = React.useRef<Readonly<{ key: string; from: number; to: number }> | null>(null);
     const [viewportListenersRef] = React.useState(() => ({ current: new Set<() => void>() }));
     const viewport = React.useMemo((): ScrollViewportSource => ({
         get: () => metricsRef.current,
@@ -203,10 +207,17 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 rowStarts: rowRects.flatMap((rowRect) => rowRect ? [rowRect.y] : []),
             });
             if (nextOffset !== null) {
+                if (params.once === true) {
+                    const inFlight = revealInFlightRef.current;
+                    // Layout passes report again while the scroll is on its way; only a moved target scrolls again.
+                    if (inFlight?.key === activeKey && Math.abs(inFlight.to - nextOffset) <= 1) return;
+                    revealInFlightRef.current = { key: activeKey, from: metricsRef.current.offsetY, to: nextOffset };
+                }
                 scrollView.scrollTo({ y: nextOffset, animated: params.animated ?? true });
+            } else if (params.once === true) {
+                settledActiveKeyRef.current = activeKey;
+                revealInFlightRef.current = null;
             }
-            // Once the person scrolls on, the revealed row does not pull them back.
-            if (params.once === true) settledActiveKeyRef.current = activeKey;
         });
     }, [itemAnchors, params.alignment, params.animated, params.once, params.padding, params.snapToRowStarts, scrollRef]);
 
@@ -251,6 +262,20 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
             viewportHeight: typeof viewportHeight === 'number' ? viewportHeight : metricsRef.current.viewportHeight,
             contentHeight: typeof contentHeight === 'number' ? contentHeight : metricsRef.current.contentHeight,
         };
+        const reveal = revealInFlightRef.current;
+        if (reveal !== null && reveal.key === activeKeyRef.current) {
+            const { offsetY: y, viewportHeight: height, contentHeight: extent } = metricsRef.current;
+            const down = reveal.to >= reveal.from;
+            const arrived = down
+                ? y >= reveal.to - 1 || (extent > 0 && y >= extent - height - 1)
+                : y <= reveal.to + 1;
+            const reversed = down ? y < reveal.from - 1 : y > reveal.from + 1;
+            // Once the scroll arrives, or the person turns it around, the revealed row does not pull them back.
+            if (arrived || reversed) {
+                settledActiveKeyRef.current = reveal.key;
+                revealInFlightRef.current = null;
+            }
+        }
         notifyViewport();
     }, [notifyViewport]);
 

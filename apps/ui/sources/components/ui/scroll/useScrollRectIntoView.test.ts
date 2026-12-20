@@ -132,6 +132,45 @@ it('reveals an active row from its position inside the scroll content across nes
     await hook.unmount();
 });
 
+it('follows a once-revealed row whose content grows before the scroll arrives, then leaves the person where they scroll', async () => {
+    const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'last', once: true, padding: 0 }));
+    const offsets: number[] = [];
+    let rowTop = 700;
+    const box = (top: () => number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top: top(), width: 120, height }) });
+    const scroll = hook.getCurrent();
+    // Physical scrolling and measured geometry are the ScrollView boundary.
+    scroll.scrollRef.current = {
+        getInnerViewNode: () => box(() => 0, rowTop + 40),
+        scrollTo: ({ y }: { y: number }) => offsets.push(y),
+    } as unknown as import('react-native').ScrollView;
+    const scrolled = (y: number) => scroll.onScroll({ nativeEvent: { contentOffset: { y } } });
+
+    await act(async () => {
+        scroll.onViewportLayout({ nativeEvent: { layout: { height: 100 } } });
+        scroll.onContentSizeChange(120, 740);
+        scroll.registerItemLayout('last', { current: box(() => rowTop, 40) })({ nativeEvent: { layout: { y: 0, height: 40 } } });
+    });
+    expect(offsets).toEqual([640]);
+
+    // Rows mounted on the way down are taller than estimated: the target moved before the scroll arrived.
+    await act(async () => {
+        scrolled(300);
+        rowTop = 804;
+        scroll.onContentSizeChange(120, 844);
+    });
+    expect(offsets).toEqual([640, 744]);
+
+    // Once it arrives, the person's own scroll and later growth leave the view where they put it.
+    await act(async () => {
+        scrolled(744);
+        scrolled(500);
+        rowTop = 900;
+        scroll.onContentSizeChange(120, 940);
+    });
+    expect(offsets).toEqual([640, 744]);
+    await hook.unmount();
+});
+
 it('waits for native row geometry in scroll-content coordinates before revealing it', async () => {
     const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'worktree', once: true, animated: false }));
     const content = {};
