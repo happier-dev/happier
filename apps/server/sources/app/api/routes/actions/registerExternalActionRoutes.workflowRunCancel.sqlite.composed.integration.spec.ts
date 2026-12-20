@@ -3,6 +3,11 @@ import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -10,6 +15,9 @@ import { WorkflowRunCancelResultV1Schema } from '@happier-dev/protocol/workflows
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import type { ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -22,7 +30,7 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 let harness: LightSqliteHarness;
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-workflow-cancel-', initAuth: true,
+    harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-workflow-cancel-', initAuth: true, initEncrypt: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
 }, 120_000);
@@ -101,6 +109,95 @@ it('cancels the signed requester’s own Workflow Run and preserves cross-person
             headers: { authorization: `Bearer ${token.token}` }, payload: { operation: 'cancel', ...input } });
         expect(rawStorage.statusCode, rawStorage.body).toBe(403);
         expect(rawStorage.json()).toEqual({ error: 'present_user_required' });
+    } finally {
+        await app.close();
+    }
+});
+
+it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval owner for a named remote MCP Cancel', async (encryptionMode) => {
+    const actionId = WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
+    const toolName = getActionSpec(actionId).bindings.mcpToolName;
+    if (!toolName) throw new Error('Cancel is missing its named MCP binding');
+    const settings = JSON.stringify({ t: 'plain', v: { actionsSettingsV1: {
+        v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['mcp'] },
+    } } });
+    const [account, otherAccount] = await Promise.all([
+        db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : {}) } }),
+        db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : {}) } }),
+    ]);
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
+    const createRun = () => db.automationRun.create({ data: {
+        id: randomUUID(), accountId: account.id, originKind: 'direct', causeKind: null, state: 'queued',
+        scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending', revision: 0,
+        workflowAcceptedSnapshotEnvelope: '{}', assignments: { create: { machineId: machine.id } },
+    } });
+    const [run, heldRun] = await Promise.all([createRun(), createRun()]);
+    const signIn = (accountId: string) => auth.createToken(accountId, undefined, {
+        signIn: 'new', kind: 'account', authority: 'present_user',
+    });
+    const [token, foreignToken] = await Promise.all([signIn(account.id), signIn(otherAccount.id)]);
+    const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async () => ({ kind: 'placement_error', code: 'target_required' }));
+    const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerWorkflowRunStorageRoutes(app);
+    artifactsRoutes(app);
+    registerRemoteMcpRoutes(app, { dispatch });
+    await app.ready();
+    const call = async (bearer: string, input: { runId: string; expectedRevision: number }) => {
+        const response = await app.inject(remoteMcpTestRequest({
+            method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${bearer}` },
+            payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: input } },
+        }));
+        expect(response.statusCode).toBe(200);
+        const result = response.json().result;
+        return { isError: result.isError === true, payload: JSON.parse(result.content[0].text) };
+    };
+    const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, revision: true } });
+    try {
+        const input = { runId: run.id, expectedRevision: 0 };
+        if (encryptionMode === 'e2ee') {
+            // The MCP default is Ask. Home cannot open this Account’s settings or create a Plain approval for it.
+            expect(await call(token, input)).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required' } });
+            await expect(runState(run.id)).resolves.toEqual({ state: 'queued', revision: 0 });
+            expect(dispatch).not.toHaveBeenCalled();
+            return;
+        }
+        expect(await call(foreignToken, input)).toMatchObject({ isError: true, payload: { errorCode: 'run_not_found' } });
+        await expect(runState(run.id)).resolves.toEqual({ state: 'queued', revision: 0 });
+
+        const cancelled = await call(token, input);
+        expect(cancelled.isError, JSON.stringify(cancelled.payload)).toBe(false);
+        expect(WorkflowRunCancelResultV1Schema.parse(cancelled.payload)).toMatchObject({
+            intent: 'cancelled', run: { id: run.id, ownerAccountId: account.id, machineId: machine.id, revision: 1 },
+        });
+        await expect(runState(run.id)).resolves.toEqual({ state: 'cancelled', revision: 1 });
+
+        await db.account.update({ where: { id: account.id }, data: { settings: JSON.stringify({
+            t: 'plain', v: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } },
+        }) } });
+        const heldInput = { runId: heldRun.id, expectedRevision: 0 };
+        const held = await call(token, heldInput);
+        expect(held).toMatchObject({ isError: true, payload: { errorCode: 'approval_required',
+            details: { artifactId: expect.any(String), status: 'open' } } });
+        await expect(runState(heldRun.id)).resolves.toEqual({ state: 'queued', revision: 0 });
+        const artifactId = held.payload.details.artifactId;
+        const read = await app.inject({
+            method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: { authorization: `Bearer ${token}` },
+        });
+        expect(read.statusCode).toBe(200);
+        const stored = ArtifactBodyEnvelopeV1StoredSchema.parse(
+            decodePlainArtifactStoredContent(ArtifactHttpReadV1Schema.parse(read.json()).body),
+        );
+        if (typeof stored.body !== 'string') throw new Error('The saved approval body is missing');
+        const approval = StoredApprovalRequestSchema.parse(JSON.parse(stored.body));
+        expect(approval).toMatchObject({
+            status: 'open', actionId, actionArgs: heldInput, createdBy: { surface: 'mcp' },
+            executionOriginV1: { surface: 'mcp', accountId: account.id, actionId },
+        });
+        expect(approval.executionOriginV1).not.toHaveProperty('runId');
+        expect(dispatch).not.toHaveBeenCalled();
     } finally {
         await app.close();
     }

@@ -14,7 +14,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
     findActionSpec,
@@ -46,7 +46,7 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protoco
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { executeAdmittedHomeDomainAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
+import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStateGuards";
@@ -392,6 +392,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const homeDomain = accountPlaced && !accountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
     const inputTarget = chosenMachineId !== undefined ? { kind: "machine" as const, machineId: chosenMachineId }
         : accountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
+    const workflowRunCancel = accountPlaced && !inputTarget && actionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
     const grant = request.apiTokenPrincipal?.grant;
     const consented = grant !== undefined && hasApiTokenEncryptedContentConsentV1(grant);
     const grantedMachineIds = grant?.targets?.machines;
@@ -399,7 +400,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // online Machines answers; a token limited to exactly one Machine runs there. Never guess.
     let ownMachineId: string | undefined;
     let accountState: HeadlessActionAccountState | null | undefined;
-    if (accountPlaced && !homeDomain && !inputTarget && accountRead?.content !== "catalog"
+    if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "catalog"
         && (consented || (machineSelectable && grantedMachineIds?.length === 1))) {
         accountState = await readHeadlessActionAccountState(principal.accountId);
         const mode = accountState ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountState) : null;
@@ -420,8 +421,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         ...ownMachineRequired,
         ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
     });
-    // Home owns approval for Account Actions with a Home transport. Machine receivers own the rest.
-    const receiverOwned = !tryHome || (!homeAccountRead && spec.serverTransport === undefined);
+    // Home owns approval for Account Actions it can execute. Machine receivers own the rest.
+    const receiverOwned = !tryHome || (!homeAccountRead && !workflowRunCancel && spec.serverTransport === undefined);
     if (request.apiTokenPrincipal && !receiverOwned) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,
@@ -527,6 +528,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         // Keep the read owner's typed refusal and say how to run it on a Machine instead.
         return formatMcpActionFailure(result,
             result.errorCode === "e2ee_machine_required" && machineSelectable ? { retryWith: "machineId" } : undefined);
+    }
+    if (workflowRunCancel) {
+        const result = await executeAdmittedWorkflowRunCancelAction(app, request, admittedInput);
+        return result.ok ? formatMcpToolSuccess(result.result) : formatMcpActionFailure(result);
     }
     // OAuth/API tokens use the same Home-readable request transport as HTTP
     // Actions. Private Account origination still requires a sealed envelope.
