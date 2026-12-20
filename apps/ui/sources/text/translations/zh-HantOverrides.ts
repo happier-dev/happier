@@ -15171,6 +15171,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: '代理程式驗證已復原',
         connectedServiceRuntimeAuthRecoveryCancelled: '代理程式驗證復原已取消',
         connectedServiceRuntimeAuthRecoveryStopped: '供應商復原已停止；不會自動重試',
+        eventActionOpenLink: '開啟連結',
+        eventActionVerifyAccount: '驗證帳號',
         unknownTime: '未知時間',
     },
 

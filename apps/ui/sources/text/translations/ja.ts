@@ -18660,6 +18660,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "エージェント認証が復旧しました",
     connectedServiceRuntimeAuthRecoveryCancelled: "エージェント認証の復旧がキャンセルされました",
     connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
+    eventActionOpenLink: "リンクを開く",
+    eventActionVerifyAccount: "アカウントを確認",
     unknownTime: "不明な時間",
   },
 

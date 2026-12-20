@@ -4,6 +4,12 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import {
+    readSessionEventOpenUrlActionV1,
+    SESSION_EVENT_ACTION_SIDECAR_KEY,
+    SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+    type SessionOpenUrlActionV1,
+} from '@happier-dev/protocol/sessions/messages/sessionEventActionV1';
 import { isConnectedServiceRuntimeAuthRecoveryCancellation } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
@@ -11,6 +17,7 @@ import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
 import { Text } from '@/components/ui/text/Text';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
@@ -178,6 +185,38 @@ function CapabilityNoticeLink(props: Readonly<{ notice: CapabilityNoticePresenta
             <Text style={[styles.detailText, { color: theme.colors.text.secondary }]}>{props.notice.linkLabel}</Text>
             <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         </HappierPressable>
+    );
+}
+
+/** A notice names its link in prose for readers without the action; the action replaces it here. */
+function stripTrailingActionUrl(message: string, url: string): string {
+    const trimmed = message.trimEnd();
+    if (!trimmed.endsWith(url)) return message;
+    return trimmed.slice(0, -url.length).replace(/[\s:]+$/u, '');
+}
+
+/** The labelled control for a notice's or a failure's open-url action (one control for both carriers). */
+function TranscriptOpenUrlAction(props: Readonly<{ action: SessionOpenUrlActionV1 }>) {
+    const { theme } = useUnistyles();
+    const verifiesAccount = props.action.labelKey === SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount;
+    const label = verifiesAccount ? t('message.eventActionVerifyAccount') : t('message.eventActionOpenLink');
+    return (
+        <Pressable
+            testID="transcriptEvent.openUrlAction"
+            accessibilityRole="link"
+            accessibilityLabel={label}
+            onPress={() => { void requestOpenExternalUrl(props.action.url); }}
+            style={({ pressed }) => ([
+                styles.action,
+                {
+                    backgroundColor: pressed ? theme.colors.surface.pressedOverlay : theme.colors.surface.base,
+                    borderColor: theme.colors.border.default,
+                },
+            ])}
+        >
+            <Icon name={verifiesAccount ? 'shield-check' : 'link'} size={14} color={theme.colors.text.secondary} />
+            <Text style={[styles.actionText, { color: theme.colors.text.secondary }]}>{label}</Text>
+        </Pressable>
     );
 }
 
@@ -488,6 +527,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     let detailText: string | undefined;
     let testID: string | undefined;
     let capabilityNotice: CapabilityNoticePresentation | null = null;
+    let openUrlAction: SessionOpenUrlActionV1 | null = null;
     /** Background work nobody asked for: its glyph and words take tertiary ink. */
     let quiet = false;
     const stopRecord = readSessionStopTranscriptRecordV1(props.event);
@@ -553,9 +593,10 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         // event content so every host recognises it; the reader localizes it the
         // same way it localizes the blocked-draft notice. The stored marker stays
         // untranslated and is shown verbatim on a host without the key.
+        openUrlAction = readSessionEventOpenUrlActionV1(props.event);
         text = props.event.message === SESSION_FOLLOW_WAKE_EVENT_MESSAGE
             ? t('session.follow.wakeEventExplanation')
-            : props.event.message;
+            : openUrlAction ? stripTrailingActionUrl(props.event.message, openUrlAction.url) : props.event.message;
         if (capabilityNotice) {
             testID = 'transcript-event-capability-notice';
             iconName = 'warning';
@@ -722,6 +763,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                             {detailText}
                         </Text>
                     ) : null}
+                    {openUrlAction ? <TranscriptOpenUrlAction action={openUrlAction} /> : null}
                     {capabilityNotice && props.navigationEnabled !== false ? <CapabilityNoticeLink notice={capabilityNotice} /> : null}
                     {capabilityNotice?.technicalDetails.length && props.navigationEnabled !== false ? (
                         <TechnicalDetailsDisclosure
@@ -767,6 +809,10 @@ export function TranscriptFailureNotice(props: Readonly<{
     recovery?: React.ReactNode;
 }>) {
     const technicalLines = props.issue ? presentSessionRuntimeIssue(props.issue).technicalLines : [];
+    const action = props.issue?.usageLimit?.action;
+    const openUrlAction = action
+        ? readSessionEventOpenUrlActionV1({ [SESSION_EVENT_ACTION_SIDECAR_KEY]: action })
+        : null;
     return (
         <View style={styles.container}>
             <HappierBodyEdgeContext.Provider value>
@@ -782,6 +828,7 @@ export function TranscriptFailureNotice(props: Readonly<{
             {technicalLines.length ? <View style={styles.failureRecovery}><TechnicalDetailsDisclosure
                 testID="transcript-event-runtime-issue-details-toggle"
                 title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
+            {openUrlAction ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction action={openUrlAction} /></View> : null}
             {props.recovery ? <View style={styles.failureRecovery}>{props.recovery}</View> : null}
         </View>
     );

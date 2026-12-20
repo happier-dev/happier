@@ -369,6 +369,22 @@ describe('TranscriptEventRow', () => {
         }
     });
 
+    it('offers a notice\'s link as a labelled action instead of the raw URL', async () => {
+        executeDefaultAction.mockReset().mockResolvedValue({ ok: true, result: { status: 'opened' } });
+        const url = 'https://accounts.google.com/signin/continue?plt=abc';
+        const prose = 'Google needs to verify this Antigravity account before it can be used. Verify it, then resend your message.';
+        const event = { type: 'message', message: `${prose} ${url}`,
+            actionV1: { kind: 'open_url', labelKey: 'verify_account', url } } as AgentEvent;
+        const screen = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        expect(screen.getTextContent()).not.toContain(url);
+        expect(screen.getTextContent()).toContain(prose);
+        expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe(t('message.eventActionVerifyAccount'));
+        await screen.pressByTestIdAsync('transcriptEvent.openUrlAction');
+        // Explicit UI links go through the links.openExternal Action policy.
+        await vi.waitFor(() => expect(JSON.stringify(executeDefaultAction.mock.calls)).toContain(JSON.stringify(url)));
+        expect(JSON.stringify(executeDefaultAction.mock.calls)).toContain('links.openExternal');
+    });
+
     it('does not offer terminal composer clearing when the transcript row has no session id', async () => {
         const screen = await renderScreen(
             <TranscriptEventRow

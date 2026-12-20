@@ -18490,6 +18490,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Autenticação do agente recuperada",
     connectedServiceRuntimeAuthRecoveryCancelled: "Recuperação de autenticação do agente cancelada",
     connectedServiceRuntimeAuthRecoveryStopped: "Recuperação do provedor interrompida; não haverá nova tentativa automática",
+    eventActionOpenLink: "Abrir link",
+    eventActionVerifyAccount: "Verificar conta",
     unknownTime: "horário desconhecido",
   },
 

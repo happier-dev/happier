@@ -1,6 +1,6 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { View } from 'react-native';
+import { Linking, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
@@ -8,6 +8,7 @@ import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource as renderScreen } from '@/dev/testkit/sessionTranscriptSource';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -60,6 +61,20 @@ function projectPersistedRows(rows: readonly Readonly<{ id: string; data: Record
 }
 
 const runtimeMeta = { source: 'runtime', runtimeIssueCode: 'acp_turn_failed', runtimeIssueSource: 'agent_session_error' };
+const cursorDashboard = 'https://cursor.com/dashboard';
+const cursorFailureCode = 'cursor_payment_method_required';
+const cursorFailureText = 'Add a payment method in the Cursor dashboard.';
+
+function cursorFailureRow(action: unknown): Message {
+    return projectPersistedRows([{ id: 'cursor-failure', data: { type: 'message', message: cursorFailureText },
+        meta: { source: 'runtime', runtimeIssueCode: cursorFailureCode, runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', code: cursorFailureCode, source: 'agent_status_error',
+            occurredAt: 1_000, sanitizedPreview: cursorFailureText,
+            failureCause: { phase: 'turn', failureReason: 'unknown' },
+            usageLimit: { v: 1, quotaScope: 'account', recoverability: 'manual', limitCategory: 'plan_invalid',
+                resetAtMs: null, retryAfterMs: null, action },
+        } } }])[0]!;
+}
 
 describe('MessageView runtime failure rows', () => {
     it.each([
@@ -271,6 +286,40 @@ describe('MessageView runtime failure rows', () => {
         const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" />);
         expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
         expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe('message.eventActionVerifyAccount');
+    });
+
+    it('opens the exact typed Cursor repair and keeps the failure Details dismissible', async () => {
+        const { MessageView } = await import('./MessageView');
+        const restoreAuth = installSignedOutAuthForTest();
+        const opened = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        try {
+            const failure = cursorFailureRow({ kind: 'open_url', url: cursorDashboard });
+            const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" />);
+            expect(screen.findHostByTestId('transcriptEvent.openUrlAction')?.props.accessibilityRole).toBe('link');
+            expect(opened).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('transcriptEvent.openUrlAction');
+            await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith(cursorDashboard));
+            const details = 'transcript-event-runtime-issue-details-toggle';
+            await screen.pressByTestIdAsync(details);
+            expect(screen.findHostByTestId(`${details}.body`)).not.toBeNull();
+            await screen.pressByTestIdAsync(details);
+            expect(screen.findHostByTestId(`${details}.body`)).toBeNull();
+            expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        } finally {
+            opened.mockRestore();
+            restoreAuth();
+        }
+    });
+
+    it.each([
+        { kind: 'open_url', url: 'javascript:alert(1)' },
+        { kind: 'open_url', url: 'invalid' },
+        { url: cursorDashboard },
+    ])('keeps the failure readable without a control for %j', async (action) => {
+        const { MessageView } = await import('./MessageView');
+        const screen = await renderScreen(<MessageView message={cursorFailureRow(action)} metadata={null} sessionId="s1" />);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        expect(screen.findByTestId('transcriptEvent.openUrlAction')).toBeNull();
     });
 
     it('renders a persisted turn failure as an error event row, not as assistant prose', async () => {

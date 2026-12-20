@@ -18301,6 +18301,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Аутентификация агента восстановлена",
     connectedServiceRuntimeAuthRecoveryCancelled: "Восстановление аутентификации агента отменено",
     connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
+    eventActionOpenLink: "Открыть ссылку",
+    eventActionVerifyAccount: "Подтвердить аккаунт",
     unknownTime: "неизвестное время",
   },
 

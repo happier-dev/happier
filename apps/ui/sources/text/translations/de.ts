@@ -18535,6 +18535,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Agent-Authentifizierung wiederhergestellt',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Wiederherstellung der Agent-Authentifizierung abgebrochen',
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
+        eventActionOpenLink: "Link öffnen",
+        eventActionVerifyAccount: "Konto bestätigen",
         unknownTime: 'unbekannte Zeit',
     },
 

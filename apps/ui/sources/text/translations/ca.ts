@@ -17307,6 +17307,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Autenticació de l’agent recuperada',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Recuperació d\'autenticació de l’agent cancel·lada',
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
+        eventActionOpenLink: "Obre l’enllaç",
+        eventActionVerifyAccount: "Verifica el compte",
         unknownTime: 'temps desconegut',
     },
 

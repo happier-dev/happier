@@ -21149,6 +21149,8 @@ const enMessage = {
   connectedServiceRuntimeAuthRecoveryCancelled:
     'Agent authentication recovery cancelled',
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
+  eventActionOpenLink: 'Open link',
+  eventActionVerifyAccount: 'Verify account',
   unknownTime: 'unknown time',
 };
 
