@@ -404,6 +404,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
           version: versionTitle,
           versionNote,
           license: state.license,
+          catalogTemplateLicense: summary.appMetadata?.catalogTemplateLicense,
           sourceTitle: catalogFacts.sourceTitle,
           links: {
             ...(catalogFacts.repository

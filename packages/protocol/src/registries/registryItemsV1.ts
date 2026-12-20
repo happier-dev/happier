@@ -105,6 +105,7 @@ export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   flags: z.optional(z.strictObject({ deprecated: z.optional(z.literal(true)), pick: z.optional(z.literal(true)) })),
   problem: z.optional(RegistryItemProblemV1Schema),
   appMetadata: z.optional(z.strictObject({ category: z.optional(z.string()), tags: z.optional(z.array(z.string())),
+    catalogTemplateLicense: z.optional(z.string().check(z.minLength(1))),
     upstreamIcon: z.optional(z.string()), upstreamMinimumVersion: z.optional(z.string()),
     containerPort: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65535))),
     architectures: z.optional(z.array(z.enum(['amd64', 'arm64']))) })),

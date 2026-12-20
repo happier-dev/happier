@@ -81,9 +81,13 @@ function isConfirmedEmptyPicksPage(page: RegistryListPageV1): boolean {
 function applyRegistryAppTemplateHintsV1(item: RegistryItemV1, hints: ReturnType<typeof readBuiltInRegistryAppTemplateHintsV1>): RegistryItemV1 {
   if (item.payload.kind !== 'app' || item.payload.state !== 'ready') return item;
   if (!hints) return item;
-  const { domainHealthChecks: _domainHealthChecks, ...descriptorHints } = hints;
+  const { domainHealthChecks: _domainHealthChecks, attribution, ...descriptorHints } = hints;
+  const summary = attribution ? { ...item.summary,
+    license: attribution.upstreamProjectLicense,
+    appMetadata: { ...item.summary.appMetadata, catalogTemplateLicense: attribution.catalogTemplateLicense },
+  } : item.summary;
   const parsed = DeploymentTemplateV1Schema.safeParse({ ...item.payload.app, ...descriptorHints });
-  if (parsed.success) return { ...item, payload: { ...item.payload, app: parsed.data } };
+  if (parsed.success) return { ...item, summary, payload: { ...item.payload, app: parsed.data } };
   const diagnostics = parsed.error.issues.map(issue => ({ field: issue.path.map(String).join('.') || 'app', reason: issue.code }));
   return { ...item, summary: { ...item.summary, problem: { code: 'needs_review', diagnostics } },
     payload: { kind: 'app', state: 'needs_review', ref: item.payload.ref, diagnostics } };

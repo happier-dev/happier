@@ -733,6 +733,40 @@ it.each([null, 'MIT'])('supplies the exact catalog pin, literal image tag and op
   }
 });
 
+it('shows the selected Coolify recipe licence separately from the upstream project licence', async () => {
+  const { StoreAppListing } = await import('./StoreAppListing');
+  const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+  const fixture = await createFixture();
+  const revision = 'c8fcfc5cb405fae365adeaa89f5955916aa64118';
+  const catalogRoot = `https://raw.githubusercontent.com/coollabsio/coolify/${revision}/templates`;
+  setRuntimeFetch((input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === `${catalogRoot}/service-templates.json`) return Promise.resolve(Response.json({ 'uptime-kuma': {
+      name: 'Uptime Kuma', category: 'monitoring', documentation: 'https://github.com/louislam/uptime-kuma',
+    } }));
+    if (url === `${catalogRoot}/compose/uptime-kuma.yaml`) return Promise.resolve(new Response([
+      'services:', '  uptime-kuma:', '    image: louislam/uptime-kuma:2',
+      '    environment:', '      - SERVICE_URL_UPTIMEKUMA_3001',
+    ].join('\n')));
+    return homes.request(input, init);
+  });
+  function Listing() {
+    const state = useStoreAppListing({ selection: { sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma', version: revision },
+      lifetime: fixture.lifetime, demand: { presented: true } });
+    return state.kind === 'ready' ? <StoreAppListing state={state} lifetime={fixture.lifetime} pushed={false} onClose={() => {}} /> : null;
+  }
+  const screen = await renderScreen(<Listing />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.listing.source.link')).toBeTruthy());
+    const text = screen.getTextContent();
+    expect(text).toContain(`Service templates Apache-2.0 · ${t('capabilities.detail.listing.sourceNote')}`);
+    expect(text).toContain(`github.com/louislam/uptime-kuma MIT · ${t('capabilities.detail.listing.projectNote')}`);
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
 it('uses the editorial category title for the selected Store App', async () => {
   const fixture = await createFixture([], { editorialCategory: true });
   const screen = await renderScreen(<StoreListingBody presentation="page" onClose={() => {}}

@@ -260,6 +260,7 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
 /** Host-authored descriptor metadata and probes for existing catalog Domain keys. */
 export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'> & Readonly<{
   domainHealthChecks?: Readonly<Record<string, DeploymentTemplateV1['domains'][number]['healthCheck']>>;
+  attribution?: Readonly<{ catalogTemplateLicense: string; upstreamProjectLicense: string }>;
 }>;
 const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<string, RegistryAppTemplateHintsV1>>>> = {
   'builtin:compose-catalog': {
@@ -279,10 +280,16 @@ const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<st
       // https://github.com/decolua/9router/blob/v0.5.65/src/app/api/health/route.js
       domainHealthChecks: { SERVICE_URL_9ROUTER_20128: { path: '/api/health', expectStatus: 200 } },
     },
-    'uptime-kuma': { firstRunSetup: true,
-    // Uptime Kuma 2.0.0 server/routers/api-router.js: public JSON entry-page endpoint.
-    domainHealthChecks: { SERVICE_URL_UPTIMEKUMA_3001: { path: '/api/entry-page', expectStatus: 200 } },
-  } },
+    'uptime-kuma': {
+      firstRunSetup: true,
+      // Uptime Kuma 2.0.0 server/routers/api-router.js: public JSON entry-page endpoint.
+      domainHealthChecks: { SERVICE_URL_UPTIMEKUMA_3001: { path: '/api/entry-page', expectStatus: 200 } },
+      // The Compose recipe is from Coolify. The app it runs has its own licence.
+      // https://github.com/coollabsio/coolify/blob/c8fcfc5cb405fae365adeaa89f5955916aa64118/LICENSE
+      // https://github.com/louislam/uptime-kuma/blob/master/LICENSE
+      attribution: { catalogTemplateLicense: 'Apache-2.0', upstreamProjectLicense: 'MIT' },
+    },
+  },
   'builtin:dokploy-templates': {
     'uptime-kuma': { firstRunSetup: true,
       domainHealthChecks: { main_domain: { path: '/api/entry-page', expectStatus: 200 } },

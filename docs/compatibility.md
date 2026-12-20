@@ -13222,6 +13222,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed Registry V1 item summary's App metadata may
+include `catalogTemplateLicense` for a selected template with verified source
+attribution. The existing summary `license` describes the upstream App in this
+listing. UI and daemon Registry V1 readers use matching development builds.
+Readers accept summaries that omit the optional fact, with no change to stored
+sources, install inputs, or released 0.2 contracts.
+
 In unreleased 0.3, Home's signed Action HTTP refusal can carry the existing
 Provider error `provider_authorization_changed` for a forced refresh on a
 shared Machine. The 409 refusal carries the existing request ID and typed
