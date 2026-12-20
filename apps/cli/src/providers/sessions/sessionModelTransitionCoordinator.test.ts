@@ -3522,8 +3522,8 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).not.toHaveBeenCalled();
   });
 
-  it.each(['confirmed', 'publisher withdrawn'] as const)(
-    'refreshes restart-only Provider catalog facts without restarting its first Turn: %s',
+  it.each(['confirmed by readback', 'already confirmed', 'publisher withdrawn'] as const)(
+    'refreshes restart-only Provider catalog facts without restarting the runtime: %s',
     async (readback) => {
       const connectionId = ProviderConnectionIdSchema.parse('pc_restart_only');
       const selection = { ...provider(connectionId, 'current-model'), providerConnectionId: connectionId };
@@ -3538,14 +3538,18 @@ describe('createSessionModelTransitionCoordinator', () => {
       const refreshedModel = { ...metadata.model, name: 'Updated model name' };
       const refreshedMetadata = { ...metadata, model: refreshedModel };
       let publisherCurrent = true;
+      let nativeModelId: string | null = selection.modelId;
+      const readRuntimeModelId = vi.fn(() => {
+        if (readback === 'publisher withdrawn') {
+          publisherCurrent = false;
+          return null;
+        }
+        return nativeModelId;
+      });
       const harness = createHarness({
         initialTarget, initialActiveTargetConfirmed: false,
         checkCurrentPublisherAuthority: async () => publisherCurrent,
-        readRuntimeModelId: () => {
-          if (readback === 'confirmed') return selection.modelId;
-          publisherCurrent = false;
-          return null;
-        },
+        readRuntimeModelId,
       });
       const authorize = createSessionModelTransitionAuthorizer({
         sessionId: 'session-restart-only', machineId: 'machine-a', agentId: 'claude',
@@ -3560,22 +3564,31 @@ describe('createSessionModelTransitionCoordinator', () => {
       const reopen = vi.fn(async () => {});
       const dispatch = vi.fn(async () => {});
       try {
+        if (readback === 'already confirmed') {
+          await harness.coordinator.reconcileRuntimeModel();
+          expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied' });
+          harness.publishActive.mockClear();
+          readRuntimeModelId.mockClear();
+          nativeModelId = null;
+        }
         const result = await harness.coordinator.submit(selection, {
           source: 'prompt',
-          restartRuntime: { run: reopen },
+          restartRuntime: { required: false, run: reopen },
           runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); },
         });
-        if (readback === 'confirmed') {
+        if (readback !== 'publisher withdrawn') {
           expect(result).toMatchObject({ ok: true, activeSelection: selection });
           expect(dispatch).toHaveBeenCalledTimes(1);
           expect(harness.publishActive).toHaveBeenCalledWith(
-            expect.objectContaining({ sessionBindingMetadata: refreshedMetadata }), 'runtime_readback',
+            expect.objectContaining({ sessionBindingMetadata: refreshedMetadata }),
+            readback === 'already confirmed' ? 'retained' : 'runtime_readback',
           );
         } else {
           expect(result).toMatchObject({ ok: false, status: 'owner_unavailable' });
           expect(dispatch).not.toHaveBeenCalled();
           expect(harness.publishActive).not.toHaveBeenCalled();
         }
+        if (readback === 'already confirmed') expect(readRuntimeModelId).not.toHaveBeenCalled();
         expect(reopen).not.toHaveBeenCalled();
         expect(harness.applyRuntime).not.toHaveBeenCalled();
       } finally { await harness.coordinator.dispose(); }

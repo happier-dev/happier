@@ -3949,8 +3949,9 @@ async function runHostedSessionRuntime(
       );
     },
     publishActive: async (target, evidence = 'runtime_apply') => {
-      const activeSelectionV1 = evidence === null
-        ? null : createActiveSelectionFact(target, evidence);
+      const activeSelectionV1 = evidence === 'retained'
+        ? latestExactActiveSelectionFact
+        : evidence === null ? null : createActiveSelectionFact(target, evidence);
       const publishActive = () => writeActiveModelFacts(target, activeSelectionV1);
       try {
         if (runtimeModelsPublisher) {
@@ -3973,7 +3974,7 @@ async function runHostedSessionRuntime(
         }
         throw error;
       }
-      if (evidence !== 'runtime_readback') {
+      if (evidence !== 'runtime_readback' && evidence !== 'retained') {
         const retainedTypedIntent = readSessionModelSelectionV2FromMetadata(modelTransitionMetadataSession.getMetadataSnapshot());
         const ref = retainedTypedIntent?.ref;
         const matchesAppliedSource = ref?.source === 'connected_account' || target.connectedAccountSelection
