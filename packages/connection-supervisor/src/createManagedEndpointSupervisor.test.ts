@@ -17,6 +17,29 @@ function createDeferred<T = void>() {
 }
 
 describe('createManagedEndpointSupervisor', () => {
+  it('keeps a recoverable refusal visible to status while an online waiter survives until repair', async () => {
+    vi.useFakeTimers();
+    let repaired = false;
+    const failure = { code: 'client_certificate_unavailable', reason: 'missing', retryable: true } as const;
+    const supervisor = createManagedEndpointSupervisor({
+      ...DEFAULT_MANAGED_CONNECTION_POLICY,
+      probeReadiness: async () => repaired ? { status: 'ready' } : { status: 'server_unreachable', failure },
+    });
+    try {
+      await supervisor.start();
+      expect(supervisor.getState()).toMatchObject({ phase: 'offline', nextRetryAt: expect.any(Number), failure });
+      const online = supervisor.waitUntilOnline();
+      repaired = true;
+      await vi.runOnlyPendingTimersAsync();
+      await expect(online).resolves.toBeUndefined();
+      expect(supervisor.getState()).toMatchObject({ phase: 'online' });
+      expect(supervisor.getState()).not.toHaveProperty('failure');
+    } finally {
+      await supervisor.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('settles an endpoint waiter on a closed refusal without re-polling and recovers on explicit start', async () => {
     vi.useFakeTimers();
     let refused = true;

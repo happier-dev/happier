@@ -439,17 +439,18 @@ export function createManagedConnectionSupervisor(
     if (readAnnouncedRetryDelayMs(probe) !== null) waitingOnAnnouncedRetry = true;
     const now = Date.now();
     const failure = probe?.status === 'server_unreachable' ? probe.failure : undefined;
+    const terminal = failure?.retryable === false;
     publish({
       phase: 'offline',
       reason: deriveManagedConnectionReason({ probe }),
       attempt,
-      nextRetryAt: failure ? null : now + delayMs,
+      nextRetryAt: terminal ? null : now + delayMs,
       lastConnectedAt: state.lastConnectedAt,
       lastDisconnectedAt: state.lastDisconnectedAt,
       lastErrorMessage: readProbeErrorMessage(probe, state.lastErrorMessage),
       ...(failure ? { failure } : {}),
     });
-    if (failure) {
+    if (terminal) {
       void cleanupTransport({ intentional: true });
       return;
     }
@@ -461,7 +462,7 @@ export function createManagedConnectionSupervisor(
 
   async function handleDisconnect(event: TransportDisconnectEvent): Promise<void> {
     cancelVerification?.();
-    if (state.failure) return;
+    if (state.failure?.retryable === false) return;
     const disconnectGeneration = generation;
     const attempt = reconnectAttempt + 1;
     reconnectAttempt = attempt;

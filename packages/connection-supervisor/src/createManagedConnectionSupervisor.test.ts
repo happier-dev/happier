@@ -83,6 +83,32 @@ async function flushAsyncCleanup(): Promise<void> {
 }
 
 describe('createManagedConnectionSupervisor', () => {
+  it('waits for a recoverable refusal to clear before opening its transport', async () => {
+    vi.useFakeTimers();
+    const { transport } = createTransportHarness();
+    let repaired = false;
+    const failure = { code: 'client_certificate_unavailable', reason: 'missing', retryable: true } as const;
+    const supervisor = createManagedConnectionSupervisor({
+      ...DEFAULT_MANAGED_CONNECTION_POLICY,
+      probeBeforeInitialConnect: true,
+      probeReadiness: async () => repaired ? { status: 'ready' } : { status: 'server_unreachable', failure },
+      createTransport: () => transport,
+    });
+    try {
+      await supervisor.start();
+      expect(supervisor.getState()).toMatchObject({ phase: 'offline', nextRetryAt: expect.any(Number), failure });
+      expect(transport.isConnected()).toBe(false);
+      repaired = true;
+      await vi.runOnlyPendingTimersAsync();
+      expect(supervisor.getState().phase).toBe('online');
+      expect(transport.isConnected()).toBe(true);
+      expect(supervisor.getState()).not.toHaveProperty('failure');
+    } finally {
+      await supervisor.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['initial', 'retry'] as const)('settles a non-retryable %s probe failure without another poll and permits explicit recovery', async (phase) => {
     vi.useFakeTimers();
     const harness = createTransportHarness();

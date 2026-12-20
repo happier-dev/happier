@@ -20,10 +20,11 @@ export type ManagedConnectionReason =
 
 export type ReadinessRetryLaterReason = Extract<ManagedConnectionReason, 'server_restarting' | 'probe_failed'>;
 
-/** Safe producer metadata for a refusal that automatic reconnect cannot repair. */
+/** Safe producer metadata retained while an endpoint is unavailable. */
 export type ManagedConnectionFailure = Readonly<{
   code: string;
-  retryable: false;
+  reason?: string;
+  retryable: boolean;
   status?: number;
 }>;
 
