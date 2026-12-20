@@ -649,7 +649,7 @@ const FEATURES_HUB: Route = {
     locales: ['en'],
     title: `All ${FEATURE_COUNT} features: the open-source coding agent workspace`,
     description:
-        `Browse every capability in Happier 0.3: ${NAMED_AGENTS.length} coding agents, Bots, Boards & widgets, Software Factory, sandboxes, remote workspaces, and MIT self-hosting.`,
+        `Browse every capability in Happier 0.3: ${NAMED_AGENTS.length} coding agents, Bots, Boards & widgets, Software Factory, sandboxes, remote workspaces, and free self-hosting.`,
     ogTitle: 'Every capability in Happier 0.3, on machines you control',
     ogDescription:
         `Explore all ${FEATURE_COUNT} feature pages covering agents, bots, boards & widgets, workflows, collaboration, compute, models, secrets, deployments, and self-hosting.`,
@@ -659,7 +659,7 @@ const FEATURES_HUB: Route = {
     render: () => <FeaturesHubPage />,
 };
 
-// /plans, /open, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
+// /plans, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
 const PLANS: Route = {
     path: '/plans',
     title: 'Plans & Supporter',
@@ -697,7 +697,7 @@ const CHANGELOG: Route = {
         'Follow every Happier release: 0.3 preview Bots, Software Factory, bundled plugins, remote worker pools, and 0.2 multi-agent E2EE milestones.',
     ogTitle: 'Happier Changelog — What shipped and what is in 0.3 preview',
     ogDescription:
-        'Release notes and milestones for Happier desktop, mobile, CLI, and MIT self-hosted server.',
+        'Release notes and milestones for the Happier apps, CLI, and self-hosted server.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/changelog', 'webpage', 'Happier changelog')],
@@ -708,10 +708,10 @@ const OPEN: Route = {
     path: '/open',
     title: 'How Happier stays free',
     description:
-        'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',
+        'Read what Happier promises about open-source software, how it funds development and how you can help keep it free.',
     ogTitle: 'How Happier stays free',
     ogDescription:
-        'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',
+        'Read what Happier promises about open-source software, how it funds development and how you can help keep it free.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/open', 'webpage', 'How Happier stays free')],

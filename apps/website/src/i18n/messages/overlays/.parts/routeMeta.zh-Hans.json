@@ -147,10 +147,10 @@
     "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
   },
   "/open": {
-    "title": "开源理念与财务透明 — Happier",
-    "description": "了解 Happier 为何全栈采用 MIT 许可证、如何在不设功能付费墙的前提下维持长期开发，以及我们每月公开收支明细的开源财务承诺与支持方式。",
+    "title": "开源理念 — Happier",
+    "description": "了解 Happier 为何采用 MIT 许可证、项目如何筹集资金持续开发，以及你可以通过哪些方式支持项目，让软件继续免费向所有人开放。",
     "ogTitle": "Happier 如何保持免费 — 开源理念",
-    "ogDescription": "没有企业版功能阉割的五项开源承诺、每月公开的成本与收入账目，以及通过托管服务、Supporter Pack 与 GitHub Sponsors 支持 Happier 的三种方式。",
+    "ogDescription": "了解 Happier 的五项开源承诺，以及通过托管服务、Supporter Pack 和 GitHub Sponsors 支持项目的三种方式。",
     "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
   }
 }

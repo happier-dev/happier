@@ -147,10 +147,10 @@
     "ogImageAlt": "Happier-Wortmarke mit dem englischen Slogan über einen Client für jeden KI-Coding-Agenten."
   },
   "/open": {
-    "title": "Open-Source-Philosophie & Finanzen — Happier",
-    "description": "Warum Happier vollständig unter der MIT-Lizenz steht, wie sich das Projekt ohne Paywall finanziert und wohin das Geld jeden Monat fließt.",
+    "title": "Open-Source-Philosophie — Happier",
+    "description": "Warum Happier unter der MIT-Lizenz steht, wie das Projekt seine Entwicklung finanziert und wie du dazu beitragen kannst, dass es kostenlos bleibt.",
     "ogTitle": "Wie Happier kostenlos bleibt — Open Source",
-    "ogDescription": "Fünf Versprechen für offene Software ohne Enterprise-Paywall, monatlich offene Finanzen und drei Wege, Happier unabhängig zu unterstützen.",
+    "ogDescription": "Fünf Versprechen für offene Software und drei Wege, Happier zu unterstützen.",
     "ogImageAlt": "Happier-Wortmarke mit dem englischen Slogan über einen Client für jeden KI-Coding-Agenten."
   }
 }

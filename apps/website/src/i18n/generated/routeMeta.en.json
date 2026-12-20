@@ -1,16 +1,30 @@
 {
   "/": {
-    "title": "Happier — open-source app for Claude Code, Codex & 18 more",
-    "description": "Run Claude Code, Codex and 18 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions.",
+    "title": "Happier — open-source app for Claude Code, Codex & 17 more",
+    "description": "Run Claude Code, Codex and 17 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions.",
     "ogTitle": "Happier — One client for every AI coding agent.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor and 16 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor and 15 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable.",
+    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Antigravity and Copilot."
+  },
+  "/plans": {
+    "title": "Plans & Supporter",
+    "description": "Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.",
+    "ogTitle": "Plans & Supporter",
+    "ogDescription": "Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.",
+    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+  },
+  "/open": {
+    "title": "How Happier stays free",
+    "description": "Read what Happier promises about open-source software, how it funds development and how you can help keep it free.",
+    "ogTitle": "How Happier stays free",
+    "ogDescription": "Read what Happier promises about open-source software, how it funds development and how you can help keep it free.",
+    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/agents": {
-    "title": "Every AI coding agent Happier runs — 20 and counting",
-    "description": "One open-source app for 20 command-line coding agents, including Claude Code, Codex, OpenCode and Pi. Run them on your own computers and accounts.",
+    "title": "Every AI coding agent Happier runs — 19 and counting",
+    "description": "One open-source app for 19 command-line coding agents, including Claude Code, Codex, OpenCode and Pi. Run them on your own computers and accounts.",
     "ogTitle": "Every AI coding agent Happier runs",
-    "ogDescription": "20 command-line coding agents, one app on your phone, browser and desktop. Each runs on your own computer, under your own subscription or API key.",
+    "ogDescription": "19 command-line coding agents, one app on your phone, browser and desktop. Each runs on your own computer, under your own subscription or API key.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/agents/claude-code": {
@@ -66,7 +80,7 @@
     "title": "Kilo CLI on your phone, laptop and browser",
     "description": "One open-source app for Kilo CLI and 18 other command-line coding agents, on your own computers with your own accounts. The app is free.",
     "ogTitle": "Kilo CLI on your phone, laptop and browser",
-    "ogDescription": "One open-source app for Kilo and the twelve other command-line coding agents you might have installed.",
+    "ogDescription": "One open-source app for Kilo and 18 other command-line coding agents.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/agents/kiro": {
@@ -101,7 +115,7 @@
     "title": "Claude Code Remote Control vs Happier: what each covers",
     "description": "Remote Control is free and good. It is also unavailable for API keys, gateways, Bedrock, Foundry and ZDR orgs. What each one covers, side by side.",
     "ogTitle": "Claude Code Remote Control vs Happier",
-    "ogDescription": "What Anthropic’s own remote does well, the five situations it turns itself off in, and what one client for thirteen agents does instead.",
+    "ogDescription": "What Anthropic’s own remote does well, the five situations it turns itself off in, and what one client for every coding agent does instead.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/vs/codex-remote": {
@@ -113,9 +127,9 @@
   },
   "/features/usage-limits": {
     "title": "Claude Code and Codex usage limits without losing work",
-    "description": "Hit a Claude Code or Codex usage limit and the session waits out the reset, then carries on — automatically, if you like. Or pool accounts and fall back.",
+    "description": "Pool your Claude Code and Codex accounts: Happier moves a running session to a fresh account before the limit hits, so the turn keeps going.",
     "ogTitle": "A usage limit should not end your session.",
-    "ogDescription": "The session holds its place through a usage limit, waits out the reset and picks the work back up — on one account, or across the accounts you pool.",
+    "ogDescription": "Happier moves a running Claude Code or Codex session to a fresh account in your pool before the limit hits, in the middle of the turn. On one account, it holds its place through the reset.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/features/terminal": {
@@ -127,30 +141,16 @@
   },
   "/security": {
     "title": "End-to-end encryption in Happier — what the relay sees",
-    "description": "Session content is sealed on the device that wrote it. The keys, the columns a relay can still read, and what changes under a plaintext storage policy.",
-    "ogTitle": "End-to-end encryption, with the keys on your own devices",
-    "ogDescription": "Your session is encrypted under a per-session key on the device that made it, and the relay is handed a sealed copy it has nothing to open. Here is what it can still see — named, not glossed.",
+    "description": "See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.",
+    "ogTitle": "End-to-end encryption in Happier",
+    "ogDescription": "Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/enterprise": {
-    "title": "Self-hosted Happier for teams — SSO, mTLS, your data",
-    "description": "Run the Happier relay yourself: GitHub org and OIDC group gating, forwarded mTLS, offboarding re-checks, storage policy, retention, Docker with Postgres.",
-    "ogTitle": "Self-host the Happier relay behind your own SSO",
-    "ogDescription": "A relay you host, locked to your GitHub org or OIDC groups, with client certificates, offboarding re-checks and a storage policy you choose. Free to self-host.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
-  },
-  "/plans": {
-    "title": "Plans & Supporter",
-    "description": "Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.",
-    "ogTitle": "Plans & Supporter",
-    "ogDescription": "Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
-  },
-  "/open": {
-    "title": "How Happier stays free",
-    "description": "Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.",
-    "ogTitle": "How Happier stays free",
-    "ogDescription": "Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.",
+    "title": "Happier for companies: your team and its agents together",
+    "description": "Use SSO and directory sync with Happier Cloud or your own Home. Encrypted Accounts protect supported Session content end to end.",
+    "ogTitle": "One workspace for your team and its agents",
+    "ogDescription": "Share live Sessions and Machines and sign in with your identity provider. Encrypted Accounts protect supported Session content end to end.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   }
 }

@@ -3,8 +3,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as catalog } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
-import { PLANS_COPY } from '../../data/plansCopy';
-
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -36,15 +34,10 @@ async function openPlansPage(answer: () => Promise<Response>) {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
     () => inert() as CanvasRenderingContext2D,
   );
-  const { HTML } = await import('./html/plans');
-  // The page mounts this markup inside #main, which carries the localized copy plans.js reads (PlansPage.tsx).
-  const main = document.createElement('div');
-  main.id = 'main';
-  main.dataset.pageCopy = JSON.stringify(PLANS_COPY);
-  main.innerHTML = HTML;
+  const { render } = await import('../../entry-server');
   // The built page carries <html lang>; plans.js formats numbers and plurals in that locale.
   document.documentElement.lang = 'en';
-  document.body.replaceChildren(main);
+  document.body.innerHTML = render('/plans');
   document
     .querySelectorAll('canvas, [data-stage]')
     .forEach((node) => node.remove());
@@ -57,6 +50,33 @@ async function openPlansPage(answer: () => Promise<Response>) {
 const cta = (id: string) =>
   document.querySelector<HTMLElement>(`[data-plan-cta="${id}"]`)!;
 const capacityNote = () => document.querySelector('[data-plans-capacity-note]');
+
+it('shows a complete seat estimate when stepping from Team Free to paid', async () => {
+  await openPlansPage(async () => Response.json({ v: 1, plans: [] }));
+
+  const fewer = document.querySelector<HTMLButtonElement>('[data-seat-less]')!;
+  const more = document.querySelector<HTMLButtonElement>('[data-seat-more]')!;
+  const bill = document.querySelector('[data-seat-bill]')!;
+  const note = document.querySelector('[data-seat-note]')!;
+  const { freeMaxMembers, seatPriceMinor, maxFreeGuestsPerPaidSeat } = catalog.team;
+  const paidSeats = freeMaxMembers + 1;
+  const formatter = new Intl.NumberFormat('en', {
+    style: 'currency',
+    currency: catalog.currency,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+
+  fewer.click();
+  fewer.click();
+  expect(bill.textContent).toBe(formatter.format(0));
+  more.click();
+
+  expect(bill.textContent).toBe(formatter.format(paidSeats * seatPriceMinor / 100));
+  expect(note.textContent).toContain(`${paidSeats} seats`);
+  expect(note.textContent).toContain(`${paidSeats * maxFreeGuestsPerPaidSeat} free guests`);
+  expect(note.textContent).not.toMatch(/\{\w+\}/);
+});
 
 it('reads live availability once, uncached, and says Beta full instead of offering a full plan (U3)', async () => {
   const fetchSpy = await openPlansPage(async () =>

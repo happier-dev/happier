@@ -147,10 +147,10 @@
     "ogImageAlt": "帶有關於「用一個用戶端連接所有 AI 程式設計代理」英文標語的 Happier 文字標誌。"
   },
   "/open": {
-    "title": "開源理念與財務透明 — Happier",
-    "description": "了解 Happier 為何全端採用 MIT 授權、如何在不設功能付費牆的前提下維持長期開發，以及我們每月公開收支明細的開源財務承諾與支持方式。",
+    "title": "開源理念 — Happier",
+    "description": "了解 Happier 為何採用 MIT 授權、專案如何籌募資金以持續開發，以及你可以透過哪些方式支持專案，讓軟體繼續免費開放給所有人使用。",
     "ogTitle": "Happier 如何保持免費 — 開源理念",
-    "ogDescription": "沒有企業版功能保留的五項開源承諾、每月公開的成本與收入帳目，以及透過託管服務、Supporter Pack 與 GitHub Sponsors 支持 Happier 的三種方式。",
+    "ogDescription": "了解 Happier 的五項開源承諾，以及透過託管服務、Supporter Pack 和 GitHub Sponsors 支持專案的三種方式。",
     "ogImageAlt": "帶有關於「用一個用戶端連接所有 AI 程式設計代理」英文標語的 Happier 文字標誌。"
   }
 }

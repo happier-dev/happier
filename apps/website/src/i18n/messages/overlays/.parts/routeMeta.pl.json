@@ -147,10 +147,10 @@
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."
   },
   "/open": {
-    "title": "Filozofia open source i finanse — Happier",
-    "description": "Dlaczego cały Happier działa na licencji MIT, jak finansujemy rozwój bez paywalla i na co co miesiąc trafiają środki.",
+    "title": "Filozofia otwartego oprogramowania — Happier",
+    "description": "Sprawdź, dlaczego Happier korzysta z licencji MIT, jak finansuje rozwój i jak możesz pomóc utrzymać bezpłatny dostęp do oprogramowania.",
     "ogTitle": "Jak Happier pozostaje darmowy — Open source",
-    "ogDescription": "Pięć obietnic chroniących otwarty kod bez edycji Enterprise, jawne miesięczne finanse oraz trzy sposoby wspierania Happier.",
+    "ogDescription": "Pięć zobowiązań dotyczących otwartego kodu i trzy sposoby wspierania Happier.",
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."
   }
 }

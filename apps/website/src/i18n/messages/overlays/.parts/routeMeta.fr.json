@@ -147,10 +147,10 @@
     "ogImageAlt": "Logotype Happier accompagné du slogan en anglais sur un client unique pour chaque agent de code IA."
   },
   "/open": {
-    "title": "Philosophie open source et finances — Happier",
-    "description": "Pourquoi Happier est entièrement sous licence MIT, comment le projet se finance sans paywall et où va l’argent chaque mois, en toute transparence.",
+    "title": "Philosophie du logiciel libre — Happier",
+    "description": "Découvrez pourquoi Happier utilise la licence MIT, comment son développement est financé et comment vous pouvez l’aider à rester gratuit.",
     "ogTitle": "Comment Happier reste gratuit — Open source",
-    "ogDescription": "Cinq promesses pour un logiciel libre sans édition Enterprise, des finances publiées chaque mois et trois façons de soutenir Happier.",
+    "ogDescription": "Cinq engagements pour le logiciel libre et trois façons de soutenir Happier.",
     "ogImageAlt": "Logotype Happier accompagné du slogan en anglais sur un client unique pour chaque agent de code IA."
   }
 }
