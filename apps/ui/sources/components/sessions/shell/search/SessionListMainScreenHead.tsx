@@ -96,10 +96,11 @@ export const SessionListMainScreenHead = React.memo(
         </Text>
       </HappierPressable>
     ) : null;
+    const filterTokens = spaceChrome ? props.filterTokens : null;
     const band = spaceChrome ? (
       <>
         {props.spacesStrip == null ? null : <MainScreenHeaderStrip>{props.spacesStrip}</MainScreenHeaderStrip>}
-        {props.filterTokens}
+        {filterTokens}
       </>
     ) : props.filterSummary || (props.filterChips?.length ?? 0) > 0 ? (
       <>
@@ -205,6 +206,7 @@ export const SessionListMainScreenHead = React.memo(
         ref={props.anchorRef}
         collapsable={false}
         testID="session-list-search-chrome"
+        style={filterTokens != null ? styles.mainScreenFilterBandGap : undefined}
       >
         <CollectionSpaceSwipeZone
           testID="session-list-space-swipe-zone"

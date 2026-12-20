@@ -140,16 +140,17 @@ describe('SessionListSearchChrome (DOM)', () => {
         expect(document.activeElement).toBe(byTestId('session-list-search-input:toggle') ?? toggle);
     });
 
-    it('starts the phone list one group pause below the kind tabs', async () => {
+    it('starts the phone list one group pause below the kind tabs and flush with Organize', async () => {
         const { Text, View } = await import('react-native');
         const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
         const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
         installWebLayoutBridge();
         const viewport = { width: 390, height: 844 };
-        await act(async () => root.render(
+        const renderPhone = (organizeBar?: React.ReactNode) => act(async () => root.render(
             <View style={viewport}>
                 <PhoneTabNavRowProvider leading={<Text>Personal Home</Text>} trailing={null}>
                     <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
+                        organizeBar={organizeBar}
                         spacesStrip={null}
                         filterTokens={<View testID="kind-tabs"><Text>All · Sessions</Text></View>}
                         searchQuery="" onSearchQueryChange={() => {}}
@@ -159,9 +160,15 @@ describe('SessionListSearchChrome (DOM)', () => {
                 </PhoneTabNavRowProvider>
             </View>,
         ));
+        await renderPhone();
         const layout = await measureWebLayout(container, { viewport, settle: act });
         expect(layout.rect('rows').top - layout.rect('kind-tabs').bottom)
             .toBe(HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop);
         expect(layout.rect('rows').width).toBe(viewport.width);
+
+        await renderPhone(<View testID="organize-bar"><Text>Organize</Text></View>);
+        const organizedLayout = await measureWebLayout(container, { viewport, settle: act });
+        expect(byTestId('kind-tabs')).toBeNull();
+        expect(organizedLayout.rect('rows').top).toBe(organizedLayout.rect('organize-bar').bottom);
     });
 });

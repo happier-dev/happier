@@ -81,8 +81,7 @@ export const SessionListSearchChrome = React.memo(function SessionListSearchChro
     // While a touch list organizes, its Organize bar stands in for the phone's head, or under a column's title row.
     // One child of the list's row-laid frame, so the head stands over the rows and never beside them.
     if (phoneMainScreen) {
-        const hasFilterBand = props.organizeBar == null && props.spacesStrip !== undefined && props.filterTokens != null;
-        return <View style={[sessionListStyles.mainScreenStack, hasFilterBand && sessionListStyles.mainScreenFilterBandGap]}>
+        return <View style={sessionListStyles.mainScreenStack}>
             {props.organizeBar ?? <SessionListMainScreenHead {...props} />}
             {props.children}
         </View>;
