@@ -114,7 +114,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
         const count = 32_768;
         const observedAt = new Date(1_000);
         await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
-        const subject = { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        const subject = { kind: 'native' as const, machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
             sourceRootKey, nativeSessionKey: randomUUID() };
         await db.$executeRaw`
             INSERT INTO "UsageEvent" ("id", "accountId", "machineId", "observedAt", "updatedAt", "agentId", "source", "scope", "metadata")
