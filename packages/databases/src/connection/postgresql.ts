@@ -336,8 +336,10 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                     let committing = false;
                     try {
                         const [create, ...grants] = plan.statements;
-                        await control(credential.statement(create!));
-                        for (const statement of grants) await control(statement);
+                        await nativeQuery({
+                            text: [credential.statement(create!), ...grants].join(';\n'),
+                            values: [], simpleProtocol: true,
+                        });
                         const proof = await verify(plan.role, schemas, nativeQuery);
                         if (!proof.ok) throw new DatabaseReadRoleError(proof);
                         operationSignal?.throwIfAborted();

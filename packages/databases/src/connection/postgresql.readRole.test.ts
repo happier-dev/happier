@@ -54,4 +54,33 @@ describe('PostgreSQL read-role review', () => {
             expect(driver.roundTrip).toHaveBeenCalledTimes(1);
         } finally { await connection.close(); }
     });
+
+    it('sends the reviewed PostgreSQL setup in one native request regardless of schema count', async () => {
+        const schemas = ['app"data', ...Array.from({ length: 19 }, (_, index) => `report_${index}`)];
+        const nativeRequests: string[] = [];
+        driver.roundTrip.mockReset().mockImplementation(sql => {
+            if (sql.includes('has_database_privilege')) {
+                nativeRequests.push('proof');
+                return frame(['verified'], [['t']]);
+            }
+            if (sql.includes('pg_catalog.pg_namespace')) {
+                nativeRequests.push('scope');
+                return frame(['database', 'nspname'], schemas.map(schema => [database, schema]));
+            }
+            if (/^(CREATE ROLE|GRANT|ALTER ROLE)\b/u.test(sql)) {
+                nativeRequests.push('ddl');
+                return frame([], []);
+            }
+            nativeRequests.push(sql);
+            return frame([], []);
+        });
+        const connection = await openPostgresqlConnection('postgresql://admin@unreachable.invalid/proxy_alias');
+        try {
+            const reviewed = await connection.prepareReadRole(role);
+            nativeRequests.length = 0;
+            const setup = await connection.setupReadRole(reviewed);
+            expect(setup.ok).toBe(true);
+            expect(nativeRequests).toEqual(['scope', 'BEGIN', 'ddl', 'proof', 'COMMIT']);
+        } finally { await connection.close(); }
+    });
 });
