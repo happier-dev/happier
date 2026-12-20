@@ -113,11 +113,31 @@ it('opens an exact listing while browse is pending and restores Discover with th
         await vi.waitFor(() => expect(pageStage?.textContent).toContain('Confirm release'), { timeout: 25_000 });
         expect(pageStage?.closest('[aria-hidden="true"]')).toBeNull();
         expect(transitions).toHaveBeenCalled();
-        finishInitialCatalog(catalog([{ summary }]));
+        const pageIndexFacts = () => ({
+            source: document.querySelector('[data-page] .lp__meta a[href="' + HAPPIER_COMMUNITY_CATALOG_URL + '"]')?.textContent,
+            previous: document.querySelector('[data-page] a.lp__step--prev')?.getAttribute('href'),
+            next: document.querySelector('[data-page] a.lp__step--next')?.getAttribute('href'),
+            related: Array.from(document.querySelectorAll('[data-page] .lp__related h3'), title => title.textContent).sort(),
+        });
+        expect(pageIndexFacts().source).toBeUndefined();
+        const neighbor = (itemId: string, title: string) => ({ summary: { ...summary, itemId, title } });
+        finishInitialCatalog(catalog([neighbor('aurora', 'Aurora'), { summary }, neighbor('twilight', 'Twilight')]));
+        const indexedFacts = { source: 'Happier Community', previous: '#page-community-aurora',
+            next: '#page-community-twilight', related: ['Aurora', 'Twilight'] };
+        await vi.waitFor(() => expect(pageIndexFacts()).toEqual(indexedFacts));
+        expect(document.querySelector('[data-page] [data-stage]')).toBe(pageStage);
+        expect(pageStage?.textContent).toContain('Confirm release');
+
         navigateTo('#store');
         await vi.waitFor(() => expect(document.querySelector('a[href="#item-community-starlight"]')).not.toBeNull());
         const allFilter = document.querySelector('[data-kinds] [data-kind="all"]');
-        expect(allFilter?.querySelector('.n')?.textContent).toBe('1');
+        expect(allFilter?.querySelector('.n')?.textContent).toBe('3');
+        navigateTo('#page-community-starlight');
+        await vi.waitFor(() => {
+            expect(pageIndexFacts()).toEqual(indexedFacts);
+            expect(document.querySelector('[data-page] [data-stage]')).not.toBe(pageStage);
+        });
+        navigateTo('#store');
 
         listingState = 'restricted';
         navigateTo('#item-community-starlight');

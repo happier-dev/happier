@@ -754,7 +754,7 @@ function showListingRefusal(refusal, slug, page, signal) {
   const description = refusal.status === 'restricted' ? refusal.reason : 'This listing is no longer available.';
   if (page) {
     closeSheet();
-    showPage({ title, slug }, `<div class="empty"><h1 id="lp-title" tabindex="-1">${title}</h1>
+    showPage({ title, slug }, () => `<div class="empty"><h1 id="lp-title" tabindex="-1">${title}</h1>
       <p>${esc(description)}</p><a class="btn btn--ghost" href="#store">Back to Store</a></div>`, signal);
   } else {
     showStore();
@@ -763,9 +763,29 @@ function showListingRefusal(refusal, slug, page, signal) {
   }
 }
 
-let detailNavigation;
+function reconcileListingIndex(surface, stageSelector, renderListing) {
+  const stage = surface.querySelector(stageSelector);
+  if (!stage) return;
+  const active = document.activeElement;
+  const focused = surface.contains(active);
+  const template = document.createElement('template');
+  template.innerHTML = renderListing();
+  const replacementStage = template.content.querySelector(stageSelector);
+  const children = [...replacementStage.parentNode.childNodes];
+  const stageIndex = children.indexOf(replacementStage);
+  // Keep the mounted stage and its viewer connected while its surrounding facts change.
+  for (const child of [...stage.parentNode.childNodes]) if (child !== stage) child.remove();
+  stage.before(...children.slice(0, stageIndex));
+  stage.after(...children.slice(stageIndex + 1));
+  armCopy(surface);
+  if (focused && !active.isConnected) surface.querySelector('h1, h2')?.focus({ preventScroll: true });
+  quietField();
+}
+
+let detailNavigation, reconcileColdListing;
 async function route() {
   detailNavigation?.abort();
+  reconcileColdListing = undefined;
   const hash = location.hash;
   const h = hash.slice(1);
   const kind = KINDS.find((item) => storeKindAnchor(item.id) === h);
@@ -787,12 +807,18 @@ async function route() {
     if (it?.status) { showListingRefusal(it, slug, page, navigation.signal); return; }
     if (!it || !KIND[it.kind]) { closeSheet(); showStore(); return; }
     BY_SLUG.set(it.slug, it);
+    const renderListing = () => page ? pageHTML(it) : itemHTML(it);
+    if (!DATA) reconcileColdListing = () => {
+      if (navigation.signal.aborted || location.hash !== hash) return;
+      BY_SLUG.set(it.slug, it);
+      reconcileListingIndex(page ? pageEl : sheetBody, page ? '[data-stage]' : '[data-sheet-stage]', renderListing);
+    };
     if (page) {
       closeSheet();
-      showPage(it, pageHTML(it), navigation.signal);
+      showPage(it, renderListing, navigation.signal);
       return;
     }
-    showStore(); openSheet(itemHTML(it), KIND[it.kind].label, pageHref(it));
+    showStore(); openSheet(renderListing(), KIND[it.kind].label, pageHref(it));
     mountLiveCommunityPreview(sheetBody.querySelector('[data-sheet-stage]'), it, false);
   } else if (h.startsWith('job-')) {
     if (!DATA) return;
@@ -856,7 +882,7 @@ function showStore() {
   const swap = () => { storeEl.removeAttribute('data-mode'); pageEl.hidden = true; pageEl.innerHTML = ''; document.title = baseTitle; scrollTo(0, storeScroll); stageArt?.destroy(); stageArt = null; quietField(); };
   return transition(swap);
 }
-function showPage(item, html, signal) {
+function showPage(item, renderListing, signal) {
   const { title, slug } = item;
   if (mode === 'store') storeScroll = scrollY;
   mode = 'page';
@@ -864,7 +890,7 @@ function showPage(item, html, signal) {
     if (signal?.aborted) return;
     storeEl.setAttribute('data-mode', 'page');
     pageEl.hidden = false;
-    pageEl.innerHTML = html;
+    pageEl.innerHTML = renderListing();
     document.title = `${title} · Happier Store`;
     scrollTo(0, 0);
     stageArt?.destroy();
@@ -1072,6 +1098,8 @@ load().then(() => {
   const d = fmtDate(DATA.snapshotAt);
   $('[data-snapshot]').textContent = `Listings from the public catalogue${d ? `, captured ${d}` : ''}.`;
   if (isBrowseRoute(location.hash) || location.hash.startsWith('#job-')) route();
+  else reconcileColdListing?.();
+  reconcileColdListing = undefined;
 }).catch(() => {
   view.setAttribute('aria-busy', 'false');
   view.innerHTML = `<div class="empty"><h2>The Store couldn’t load</h2><p>The listing snapshot didn’t arrive. Reload to try again.</p><button class="btn btn--ghost" type="button" onclick="location.reload()">Reload</button></div>`;
