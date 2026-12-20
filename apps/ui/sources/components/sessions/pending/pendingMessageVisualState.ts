@@ -298,7 +298,7 @@ const sessionInputFailureLabelKeys = {
     session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
     model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
     permission_mode_not_granted: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
-    session_model_transition_apply_failed: 'modelTransitionFailure.title',
+    session_model_transition_apply_failed: 'session.modelTransitionFailure.title',
     team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',
