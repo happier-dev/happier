@@ -239,7 +239,7 @@ export async function listReportSurfaces(repo = repoRoot) {
 }
 
 function laneReportVerdict(line) {
-  return /^(DONE|IMPLEMENTED_NOT_VERIFIED|BLOCKED|IN PROGRESS)\b/u
+  return /^(DONE|PARKED|IMPLEMENTED_NOT_VERIFIED|BLOCKED|IN PROGRESS)\b/u
     .exec(line.replace(/^\uFEFF/u, '').replace(/^#+\s*/u, '').replace(/^status:?\s*/iu, ''))?.[1];
 }
 
@@ -270,7 +270,8 @@ export async function liveBoardArchives(board, cutoff, { covered = false } = {})
  * surfaces above, plan brief names, board senders (the board posted to and the archive), and
  * CHARTER leads. Action routing uses recent authorship or the active roster. */
 async function inspectNames(board, headings, entries, actions) {
-  const exactNames = new Set(entries.map(item => actionAddressee(item) ? item.base : item.raw));
+  const exactNames = new Set(entries.map(item => liveNameKey(actionAddressee(item) ? item.base : item.raw)));
+  const actionNames = new Set(actions.map(item => liveNameKey(item.base)));
   const known = new Set();
   const suggestions = new Set();
   const ended = new Map();
@@ -280,13 +281,16 @@ async function inspectNames(board, headings, entries, actions) {
     const lane = path.basename(file, '.md');
     known.add(nameKey(lane));
     suggestions.add(lane);
-    if (!exactNames.has(lane)) continue;
+    const key = liveNameKey(lane);
+    if (!exactNames.has(key)) continue;
     let handle;
     try {
       handle = await fs.open(file);
       for await (const line of handle.readLines()) {
         const verdict = laneReportVerdict(line);
-        if (verdict && verdict !== 'IN PROGRESS') ended.set(lane, { file, line });
+        if (verdict && verdict !== 'IN PROGRESS' && (verdict !== 'PARKED' || actionNames.has(key))) {
+          ended.set(key, { file, line, verdict });
+        }
         break;
       }
     } catch (error) {
@@ -298,6 +302,23 @@ async function inspectNames(board, headings, entries, actions) {
   const read = async (file) => {
     try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
   };
+  const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
+  const charter = [...(await read(CHARTER_PATH)).matchAll(tables)].map(([, lead]) => lead);
+  const roster = await read(ACTIVE_LEADS_PATH);
+  const orchByLane = new Map();
+  const orchestrators = new Set(charter.map(liveNameKey));
+  const rosterNames = [];
+  let orchestrator;
+  for (const [, section, member] of roster.matchAll(/^##[ \t]+(.+?)\s*$|^[-*][ \t]+(.+?)\s*$/gmu)) {
+    if (section) {
+      orchestrator = section;
+      orchestrators.add(liveNameKey(section));
+    } else {
+      const lane = member.replace(/^\*\*(.+)\*\*$/u, '$1');
+      rosterNames.push(lane);
+      if (orchestrator) orchByLane.set(liveNameKey(lane), orchestrator);
+    }
+  }
   const claims = [];
   const live = new Map();
   const now = Date.now();
@@ -308,16 +329,27 @@ async function inspectNames(board, headings, entries, actions) {
     if (!isAllLeads(item)) for (const name of item.names) missing.add(nameKey(name));
   }
   for (const name of missing) if (known.has(name)) missing.delete(name);
-  const missingLive = new Set(actions.map(item => liveNameKey(item.base)));
+  const missingLive = new Set(actionNames);
+  const latest = new Map();
+  const boardOwners = new Map();
   // Rotation moves only posts older than its cutoff, so once the live board holds a post from
   // before the lookback, every archive is older still: archives are read only when it does not.
   let covered = false;
   const files = async function* () {
     yield board;
-    if (actions.length && (!covered || missingLive.size)) {
-      yield* await liveBoardArchives(board, cutoff, { covered });
+    const recent = actions.length && (!covered || missingLive.size)
+      ? await liveBoardArchives(board, cutoff, { covered }) : [];
+    yield* recent;
+    // An outdated roster entry can otherwise revive a lane after its final post rotates.
+    const needsRosterStatus = () => [...actionNames].some(key =>
+      orchByLane.has(key) && !ended.has(key) && !latest.has(key));
+    if (needsRosterStatus()) {
+      for (const archive of (await liveBoardArchives(board, 0)).sort().reverse()) {
+        if (!recent.includes(archive)) yield archive;
+        if (!needsRosterStatus()) break;
+      }
     }
-    yield ARCHIVED_BOARD_PATH;
+    if (ended.size || missing.size) yield ARCHIVED_BOARD_PATH;
   };
   history: for await (const file of files()) {
     // The main board precedes the rotation archive for successor suggestions.
@@ -337,29 +369,41 @@ async function inspectNames(board, headings, entries, actions) {
         const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
         const key = liveNameKey(parsed.sender);
         if (file === board && when < cutoff) covered = true;
+        if (file !== ARCHIVED_BOARD_PATH && actionNames.has(key) && when <= now) {
+          if (!latest.has(key) || when > latest.get(key).when) latest.set(key, { parsed, when, file });
+          const owner = parsed.entries.map(item => item.role ? item.base : item.raw)
+            .find(name => orchestrators.has(liveNameKey(name)) || /\borch(?:estrator)?\b/iu.test(name));
+          if (owner && (!boardOwners.has(key) || when > boardOwners.get(key).when)) {
+            boardOwners.set(key, { owner, when });
+          }
+        }
         if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) {
           live.set(key, parsed.sender);
           missingLive.delete(key);
         }
-        if (!ended.size && !missing.size && !missingLive.size) break history;
+        if (!actions.length && !ended.size && !missing.size && !missingLive.size) break history;
       }
     } finally {
       await handle.close();
     }
   }
-  const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
-  const charter = [...(await read(CHARTER_PATH)).matchAll(tables)].map(([, lead]) => lead);
-  const roster = await read(ACTIVE_LEADS_PATH);
-  const names = [...charter, ...[...roster.matchAll(tables)].map(([, lead]) => lead),
-    ...[...roster.matchAll(/^[-*]\s+(.+?)\s*$/gmu)].map(([, lead]) => lead.replace(/^\*\*(.+)\*\*$/u, '$1'))];
+  for (const [key, { parsed, file }] of latest) {
+    const verdict = laneReportVerdict(parsed.kind) ?? laneReportVerdict(parsed.subject);
+    if (verdict === 'DONE' || verdict === 'PARKED') ended.set(key, { file, line: verdict, verdict });
+  }
+  const names = [...charter, ...[...roster.matchAll(tables)].map(([, lead]) => lead), ...rosterNames];
   for (const lead of names) {
     known.add(nameKey(lead));
     suggestions.add(lead);
     live.set(liveNameKey(lead), lead);
   }
-  for (const lane of ended.keys()) live.delete(liveNameKey(lane));
+  for (const key of ended.keys()) live.delete(key);
   const successor = (lane) => claims.find((sender) => sender.toLowerCase() === `${lane} (fresh)`.toLowerCase());
-  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, live };
+  const orchestratorFor = lane => {
+    const key = liveNameKey(lane);
+    return orchByLane.get(key) ?? boardOwners.get(key)?.owner;
+  };
+  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, orchestratorFor, live };
 }
 
 function validateEntry(entry) {
@@ -409,15 +453,22 @@ async function screenEntry(board, entry) {
     const { heading, sender, kind, subject } = parsed;
     let { entries } = parsed;
     if (names) {
-      const endedEntries = entries.filter(item => names.ended.has(actionAddressee(item) ? item.base : item.raw));
+      const endedEntries = entries.filter(item => names.ended.has(liveNameKey(actionAddressee(item) ? item.base : item.raw)));
       const describe = item => {
         const name = actionAddressee(item) ? item.base : item.raw;
-        const report = names.ended.get(name);
+        const report = names.ended.get(liveNameKey(name));
         const successor = names.successor(name);
         return `${name} has ended (${report.file}: ${report.line})${successor ? `; its successor is ${successor}` : ''}`;
       };
       for (const item of entries.filter(actionAddressee)) {
-        if (!endedEntries.includes(item) && names.live.has(liveNameKey(item.base))) continue;
+        const key = liveNameKey(item.base);
+        const status = names.ended.get(key)?.verdict;
+        if (status === 'DONE' || status === 'PARKED') {
+          const orchestrator = names.orchestratorFor(item.base);
+          const redirect = orchestrator ? `${orchestrator} (act)` : 'P03 ORCH (act) for orchestrator routing';
+          throw new Error(`Refusing (act) for ${item.base}: ${status}. Address ${redirect} instead.`);
+        }
+        if (!endedEntries.includes(item) && names.live.has(key)) continue;
         const live = [...names.live.values()];
         const closest = closestNames(item.base, live, false);
         const suggestions = closest.length ? ` Closest live names: ${closest.join(', ')}.` : '';

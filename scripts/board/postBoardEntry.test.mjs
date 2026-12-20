@@ -633,6 +633,29 @@ test('action addressees need a recent post or a roster entry and receive live su
 const utcHeading = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
 const DAY = 24 * 60 * 60_000;
 
+test('action addressees with ended status are refused with their orchestrator', async t => {
+  const now = Date.now();
+  const heading = (minutesAgo, sender, subject) =>
+    `### ${utcHeading(now - minutesAgo * 60_000)} UTC — ${sender} → Voice ORCH (info) — CLAIM — ${subject}\n\n`;
+  const f = await fixture(t, header
+    + heading(10, 'VOICE-DONE', 'Working on it')
+    + heading(2, 'VOICE-RESUMED', 'Back in progress')
+    + heading(1, 'VOICE-DONE', 'DONE: verified')
+    + heading(5, 'VOICE-RESUMED', 'PARKED: waiting')
+    + heading(3, 'VOICE-PARKED', 'PARKED: handed back')
+    + heading(4, 'Voice ORCH', 'Ready to route'));
+  await seed(f.directory, {
+    '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md':
+      '# Active lanes\n\n## Voice ORCH\n\n- VOICE-DONE\n- VOICE-RESUMED\n- VOICE-REPORT\n',
+    '.project/plans/program/lanes/VOICE-REPORT.md': 'STATUS: PARKED — see Voice ORCH\n',
+  });
+  await refused(f, 'Writer → VOICE-DONE (act) — ASK — refresh', /VOICE-DONE.*DONE.*Voice ORCH \(act\)/u);
+  await refused(f, 'Writer → VOICE-PARKED (act), VOICE-RESUMED (act) — ASK — refresh',
+    /VOICE-PARKED.*PARKED.*Voice ORCH \(act\)/u);
+  await refused(f, 'Writer → VOICE-REPORT (act) — ASK — refresh', /VOICE-REPORT.*PARKED.*Voice ORCH \(act\)/u);
+  await post(f, 'Writer → VOICE-RESUMED (act), VOICE-DONE (info), Voice ORCH (act) — ASK — refresh');
+});
+
 test('the first post after a UTC day boundary archives posts before the previous UTC day, once', async t => {
   const now = Date.now();
   const today = Math.floor(now / DAY) * DAY;
