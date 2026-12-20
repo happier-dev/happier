@@ -8379,6 +8379,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             requestId: string;
             requestEnvelopeDigest: string;
             target: ActionDtoShape_ba5bc80d5d1aef28;
+            patSurface?: "api" | "mcp" | undefined;
             browserSessionPolicy?: ActionDtoShape_290fec3a2bd70ed0;
             admittedMachineRole?: "manage" | "use" | undefined;
             workspaceSyncAdmission?: ActionDtoShape_4e2d919fc19e480c;
