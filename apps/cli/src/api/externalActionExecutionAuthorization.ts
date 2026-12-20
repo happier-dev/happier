@@ -96,7 +96,8 @@ import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Sch
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
-  projectConnectedServiceSessionGrantContentV1, publishRestrictedSpawnSessionV1, readRestrictedSpawnConnectedServiceSelectionV1,
+  projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
+  readRestrictedSpawnConnectedServiceSelectionV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
   type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -2354,8 +2355,7 @@ async function prepareOriginalAccountAction(
             });
           } catch (error) {
             signal?.throwIfAborted();
-            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', requestId: root.requestId,
-              failureCause: projectActionFailureCauseV1(error, 'external_action.session_birth.publish') };
+            return { ...projectRestrictedSpawnPublicationFailureV1(error, sessionId), requestId: root.requestId };
           }
           // A caller that asked for the receipt itself (the composer, a Workflow startup) joins it; for every other
           // caller the receipt only let this side publish, so join the start's operation and return its final result.

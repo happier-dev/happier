@@ -17,7 +17,7 @@ import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { projectConnectedServiceSessionGrantContentV1, publishRestrictedSpawnSessionV1,
+import { projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -1244,8 +1244,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         } catch (error) {
             if (isActionAccountScopeChangedError(error)) return failure('action_account_scope_changed');
             signal?.throwIfAborted();
-            return withActionFailureDiagnostic({ ...failure('outcome_unknown'),
-                failureCause: projectActionFailureCauseV1(error, 'external_action.session_birth.publish') },
+            const publicationFailure = projectRestrictedSpawnPublicationFailureV1(error, sessionId);
+            if (!isActionOutcomeUnknownErrorCodeV1(publicationFailure.errorCode)) return publicationFailure;
+            return withActionFailureDiagnostic(publicationFailure,
                 { phase: 'external_action.session_birth.publish', causeKind: 'incomplete', error });
         }
     }

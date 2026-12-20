@@ -25,7 +25,8 @@ import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect
 import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { readTeamCredentialRefusalCodeV1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 
 /** Logical GET purpose signed by the placed Session socket. */
 export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): string {
@@ -342,6 +343,16 @@ export async function publishRestrictedSpawnSessionV1(input: Readonly<{
       installationId: binding.installationId, teamCredentialBindings });
   }
   await publishGrants(grants ?? await sealSelected());
+}
+
+/** Publication follows the committed birth. A typed Home refusal leaves that Session in place. */
+export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessionId: string): ActionExecuteFailure {
+  const failureCause = projectActionFailureCauseV1(error, 'external_action.session_birth.publish');
+  const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
+  if (errorCode && readTeamCredentialRefusalCodeV1(errorCode) !== null) {
+    return { ok: false, errorCode, error: errorCode, effectAttempted: true, details: { sessionId }, failureCause };
+  }
+  return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', failureCause };
 }
 
 /** The admitted root reserves one Prepare child, retaining signed callers' existing creation namespaces. */

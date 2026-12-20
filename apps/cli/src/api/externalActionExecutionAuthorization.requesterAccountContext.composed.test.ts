@@ -31,6 +31,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1338,6 +1339,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   omitMachineAccessClass?: boolean;
   /** The accepted start then failed on the receiving Machine. */
   operationRefused?: boolean;
+  teamPick?: Readonly<{ bindings: SessionTeamCredentialBindingIntentListV1; response: 'refused' | 'lost' }>;
   finiteWake?: boolean; accountOwnedFiniteWake?: boolean; finiteAction?: boolean;
   controllerCustodianAccountId?: string; controllerInventoryAbsent?: boolean;
   originalOwnAction?: ActionId; ownExecution?: ActionExecuteResult; onInventoryRead?: () => void; localDaemon?: boolean;
@@ -1605,6 +1607,17 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       if (request.url === '/v1/sessions/created-session/machine-secret-grants') {
         expect(request.headers.authorization).toBe(`Bearer ${token()}`);
         expect(request.headers['x-happier-restricted-spawn-publication-proof']).toBe('exact-home-root');
+        if (options.teamPick) {
+          expect(body).toEqual({ operation: 'pick', machineId: machine.id, installationId: machine.installationId,
+            sessionId: 'created-session', teamCredentialBindings: options.teamPick.bindings });
+          events.push('requester-team-pick');
+          if (options.teamPick.response === 'lost') {
+            response.statusCode = 502;
+            return respond({ error: 'bad_gateway' });
+          }
+          response.statusCode = 400;
+          return respond({ ok: false, error: 'grant_invalid', reason: 'access_removed' });
+        }
         expect(body).toEqual({ operation: 'set', machineId: machine.id, installationId: machine.installationId,
           sessionId: 'created-session', grants: [] });
         events.push('requester-selected-grants');
@@ -1720,6 +1733,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(managedAdmission ? { managedAdmission } : {}),
         ...(options.encryptedBirth ? { restrictedSessionSpawnCodec: true as const,
           restrictedSpawnBeforeActionSelection: prepared.restrictedSpawnBeforeActionSelection } : {}),
+        ...(options.teamPick ? { sessionCredentialGrants: true as const } : {}),
       } };
       if (options.finiteWake) authorization.managedFiniteWake = {
         target: ManagedWakeTargetV1Schema.parse({ homeId: homeIdentityId, managedId: 'managed-guest',
@@ -2538,10 +2552,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(delivered.executionAuthorization?.sessionSpawnInstallation).toBeUndefined();
   });
 
+  const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };
   it.each([
-    { selection: 'exact', triggerSelection: [{ automationId: 'automation', triggerId: 'before', triggerRevision: 7 }] },
-    { selection: 'empty', triggerSelection: [] },
-  ])('publishes the accepted Restricted E2EE Session with an evaluated $selection Before-Action selection', async ({ triggerSelection }) => {
+    { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },
+    { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
+    { selection: 'refused Team pick', triggerSelection: [beforeAction], teamPick: 'refused' },
+    { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost' },
+  ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ triggerSelection, teamPick }) => {
     const { randomBytes } = await import('node:crypto');
     const { ACCOUNT_SCOPED_BLOB_V2_PREFIX } = await import('@happier-dev/protocol/crypto/accountScopedCipherEnvelope');
     const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -2580,7 +2597,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
     const requestPaths: string[] = [];
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const selected = { source: 'team_resource' as const, resourceId: 'team-resource', deliveryMode: 'direct' as const,
+      disclosedMember: { service, accountId: 'team-account' } };
+    const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' };
+    const teamCredentialBindings = [{ v: 1, teamId: 'team', resourceId: selected.resourceId, expectedResourceRevision: 5,
+      deliveryMode: 'direct', slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose: 'model-inference' } },
+    }] satisfies SessionTeamCredentialBindingIntentListV1;
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
+      ...(teamPick ? { teamPick: { bindings: teamCredentialBindings, response: teamPick } } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
       encryptedBirth: { installationXWing: { recipient: installedXWing, kem: await loadXWingDraft11() }, beforeActionSelection: triggerSelection, requesterFingerprint, installation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
         custodianRecipient: { recipientEd25519Pk: accountBinding.ed25519Pk, signedXWingRecipient: { binding: accountBinding,
@@ -2607,7 +2632,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const input = { creationKey: 'foreign-placed-session', executionTarget: placement,
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
-      permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+      permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
+        teamCredentialBindings } : {}) };
     const credentials: StoredCredentials = { token: token(),
       encryption: { type: 'legacy', secret: requesterSecret }, credentialProvenance: 'stored_session' };
     const result = triggerSelection.length === 0
@@ -2618,6 +2645,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       : await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', input, target: { kind: 'machine', machineId },
         credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
         restrictedSpawnBeforeActionSelection: triggerSelection });
+    if (teamPick) {
+      expect(result, JSON.stringify({ result, requestPaths })).toMatchObject(teamPick === 'refused'
+        ? { ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
+          effectAttempted: true, details: { sessionId: 'created-session' },
+          failureCause: { phase: 'external_action.session_birth.publish', errorCode: 'team_credential_access_removed' } }
+        : { ok: false, errorCode: 'outcome_unknown' });
+      expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-team-pick']);
+      return;
+    }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
     expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants',
       'requester-operation-authorized', 'requester-operation-read']);

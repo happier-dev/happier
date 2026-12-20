@@ -664,8 +664,8 @@ describe('captured Account Action response decoding', () => {
         expect(asked()).toEqual([`/v1/actions/${onMachine[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
     });
 
-    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
-        const teamPick = caller === 'Team pick' || caller === 'refused Team pick';
+    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+        const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
@@ -795,8 +795,9 @@ describe('captured Account Action response decoding', () => {
             published.push(grantRequest.operation);
             if (grantRequest.operation === 'pick') {
                 expect(grantRequest).toEqual({ operation: 'pick', machineId, installationId, sessionId, teamCredentialBindings });
-                return caller === 'refused Team pick' ? { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'access_removed' } }
-                    : { body: { ok: true, grants: [] } };
+                if (caller === 'refused Team pick') return { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'access_removed' } };
+                if (caller === 'lost Team pick reply') return { status: 502, body: { error: 'bad_gateway' } };
+                return { body: { ok: true, grants: [] } };
             }
             if (!teamPick) {
                 expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
@@ -836,15 +837,17 @@ describe('captured Account Action response decoding', () => {
                     ...(teamPick ? { connectedServices, teamCredentialBindings } : {}),
                 })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
             if (caller === 'refused Team pick') {
-
                 const refusal = await result;
-                // The person reads the Team's own reason, and nothing was opened or delivered.
-                expect(refusal).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause: { errorCode: 'team_credential_access_removed' } });
+                expect(refusal).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
+                    error: 'team_credential_access_removed', effectAttempted: true, details: { sessionId },
+                    failureCause: { phase: 'external_action.session_birth.publish', errorCode: 'team_credential_access_removed' } });
                 const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
                 if (!refusal || refusal.ok) throw new Error('Expected the refused pick');
                 // Home had already accepted the start, so the message says the Session exists.
                 expect(resolveSessionSpawnNewActionFailureMessage(refusal)).toBe([t('session.startFailure.teamCredentialSessionCreated'),
                     t('session.startFailure.teamCredentialBinding.access_removed')].join(' '));
+            } else if (caller === 'lost Team pick reply') {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
             } else if (cancelsCaller) {
                 await expect(result).rejects.toMatchObject({ name: 'AbortError' });
             } else {
@@ -853,7 +856,7 @@ describe('captured Account Action response decoding', () => {
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
             expect(published).toEqual(retiresAccount || cancelsCaller ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
-                : caller === 'refused Team pick' ? ['pick'] : ['set']);
+                : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
 
