@@ -1,7 +1,6 @@
 /**
- * The Account Keywords library as a mounted page: reads lists and sites through the SEO Actions, sends Search & add
- * with AI to an agent Session that saves through `seo/keywords/save`, and undoes exactly that add through the same
- * Action. A list's attachments are read from each site's own record.
+ * The Account Keywords library reads lists through SEO Actions and attachments from the shared Site inventory.
+ * Search & add with AI starts an agent Session that saves through `seo/keywords/save`. Undo uses the same Action.
  */
 import * as React from 'react';
 import {
@@ -29,7 +28,8 @@ import {
   siteKeywordRows,
   type SeoKeywordList,
 } from './keywordModel.js';
-import { useSeoRead } from './useSeoRead.js';
+import { useSeoSites } from './siteReads.js';
+import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
@@ -72,15 +72,10 @@ export function SeoKeywordLibrarySurface(
   const [addition, setAddition] = React.useState<{ listId: string; id: string } | null>(null);
   const [undoing, setUndoing] = React.useState(false);
   const [read, retry] = useSeoRead(
-    async (signal) => {
-      const [lists, sites] = await Promise.all([
-        readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
-        readAll<Site>(exec(SEO_ACTION_IDS.sitesList), signal),
-      ]);
-      return { lists, sites };
-    },
+    (signal) => readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
     [exec],
   );
+  const { value: siteInventory, refresh: refreshSites } = useSeoSites();
   const wasActive = React.useRef(active);
   React.useEffect(() => {
     if (active && !wasActive.current && addition) retry();
@@ -97,20 +92,27 @@ export function SeoKeywordLibrarySurface(
     ? { kind: 'ready', estimate: null }
     : discovery.kind === 'loading' ? { kind: 'checking' } : { kind: 'missing' };
 
-  if (read.kind === 'loading')
-    return <LoadingState title="Reading keyword lists" rows={4} />;
-  if (read.kind === 'failed') {
+  const siteError = siteInventory.value === undefined ? siteInventory.error : undefined;
+  const failure = read.kind === 'failed' ? read : siteError
+    ? { code: errorCode(siteError), message: errorMessage(siteError) }
+    : null;
+  if (failure) {
     return (
       <ErrorState
         title="Keyword lists could not be read"
-        description={read.message}
-        details={read.code}
+        description={failure.message}
+        details={failure.code}
         retryLabel="Retry"
-        onRetry={retry}
+        onRetry={() => {
+          if (read.kind === 'failed') retry();
+          if (siteError) void refreshSites();
+        }}
       />
     );
   }
-  const rows = libraryRows(read.value.lists, read.value.sites);
+  if (read.kind !== 'ready' || siteInventory.value === undefined)
+    return <LoadingState title="Reading keyword lists" rows={4} />;
+  const rows = libraryRows(read.value, siteInventory.value);
   const selected =
     rows.find((row) => row.list.id === selectedId)?.list ??
     rows[0]?.list ??

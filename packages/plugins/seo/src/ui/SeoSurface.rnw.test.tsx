@@ -1720,43 +1720,66 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     } finally { await owner.dispose(); }
   });
 
-  it('reads the keyword library again on returning from its research Session', async () => {
+  it('keeps one shared Site inventory while refreshing the keyword library after its research Session', async () => {
     const sessions: Array<{ prompt?: string }> = [];
     const boundary = handlers(false, sessions);
     let active = true;
     let terms: Array<{ id: string; keyword: string; priority: number; source: 'agent' }> = [];
     const readLibrary = vi.fn(async () => json({ items: [{ id: 'core', name: 'Core product', terms }], nextCursor: null }));
-    const readSites = vi.fn(boundary.executeAction);
-    mounted = await mountSeoSurface((context) => renderSeoSurface({ ...context, activity: { active } }), {
-      ...boundary,
-      executeAction: async (call) => {
-        if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
-        return (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList ? readLibrary() : readSites(call);
-      },
-    }, { view: 'keywords' });
-    await settle(mounted, 'Search & add keywords with AI');
-    await act(async () => {
-      const field = document.querySelector<HTMLInputElement>('input[aria-label="What to look for"]');
-      expect(field).not.toBeNull();
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Find terms for /pricing');
-      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    const directSiteRead = vi.fn(boundary.executeAction);
+    const inventory = vi.fn(async () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: SITES }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
     });
-    await mounted.pressByName('Search & add');
-    expect(sessions).toEqual([expect.objectContaining({ prompt: expect.stringContaining('Find terms for /pricing') })]);
-    expect(readLibrary).toHaveBeenCalledTimes(1);
-    expect(readSites).toHaveBeenCalledTimes(1);
-    const surface = mounted.kit.context.surface;
-    active = false;
-    await act(async () => mounted!.kit.updateSurface(surface));
-    expect(readLibrary).toHaveBeenCalledTimes(1);
-    const addition = /"kind":"append","id":"([^"]+)"/.exec(sessions[0]!.prompt!)?.[1];
-    expect(addition).toBeDefined();
-    terms = [{ id: `${keywordAdditionTermPrefix(addition!)}1`, keyword: 'pricing optimization', priority: 1, source: 'agent' }];
-    active = true;
-    await act(async () => mounted!.kit.updateSurface(surface));
-    await vi.waitFor(() => expect(readLibrary).toHaveBeenCalledTimes(2));
-    expect(readSites).toHaveBeenCalledTimes(2);
-    expect(mounted.text()).toContain('pricing optimization');
+    const store = createPluginUiResourceStore({ client: { readResource: inventory } });
+    const sitesRef = { pluginId: 'happier.seo', localId: 'site-list' } as const;
+    const readSitesResource = async () => {
+      const entry = store.getEntry(sitesRef);
+      return entry.getSnapshot().value ?? (await entry.refresh()).value!;
+    };
+    const rail = await mountSeoSurface(renderGrowthColumn, { ...boundary, readSitesResource }, { view: 'keywords' });
+    try {
+      await settle(rail, 'docs.fathom.dev');
+      expect(rail.text()).toContain('docs.fathom.dev');
+      mounted = await mountSeoSurface((context) => renderSeoSurface({ ...context, activity: { active } }), {
+        ...boundary,
+        readSitesResource,
+        executeAction: async (call) => {
+          if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
+          return (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList ? readLibrary() : directSiteRead(call);
+        },
+      }, { view: 'keywords' });
+      await settle(mounted, 'Search & add keywords with AI');
+      await act(async () => {
+        const field = document.querySelector<HTMLInputElement>('input[aria-label="What to look for"]');
+        expect(field).not.toBeNull();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Find terms for /pricing');
+        field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      });
+      await mounted.pressByName('Search & add');
+      expect(sessions).toEqual([expect.objectContaining({ prompt: expect.stringContaining('Find terms for /pricing') })]);
+      expect(readLibrary).toHaveBeenCalledTimes(1);
+      expect.soft(directSiteRead).not.toHaveBeenCalled();
+      expect.soft(inventory).toHaveBeenCalledTimes(1);
+      const surface = mounted.kit.context.surface;
+      active = false;
+      await act(async () => mounted!.kit.updateSurface(surface));
+      expect(readLibrary).toHaveBeenCalledTimes(1);
+      const addition = /"kind":"append","id":"([^"]+)"/.exec(sessions[0]!.prompt!)?.[1];
+      expect(addition).toBeDefined();
+      terms = [{ id: `${keywordAdditionTermPrefix(addition!)}1`, keyword: 'pricing optimization', priority: 1, source: 'agent' }];
+      active = true;
+      await act(async () => mounted!.kit.updateSurface(surface));
+      await vi.waitFor(() => expect(readLibrary).toHaveBeenCalledTimes(2));
+      expect.soft(directSiteRead).not.toHaveBeenCalled();
+      expect.soft(inventory).toHaveBeenCalledTimes(1);
+      expect(mounted.text()).toContain('pricing optimization');
+    } finally {
+      await mounted?.dispose();
+      mounted = undefined;
+      await rail.dispose();
+      store.dispose();
+    }
   });
 
   it('opens a Desktop lab run started while viewing Mobile, using single-run copy', async () => {
