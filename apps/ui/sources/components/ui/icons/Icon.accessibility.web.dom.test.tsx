@@ -30,7 +30,8 @@ vi.mock('react-native-svg', async () => {
     const ReactModule = await import('react');
     const Svg = (props: Record<string, unknown>) => {
         renderedSvgState.props = props;
-        const { testID, children, ...svgProps } = props;
+        // React Native SVG's style arrays are native inputs. This stand-in renders the accessibility props only.
+        const { testID, children, style: _style, ...svgProps } = props;
         return ReactModule.createElement('svg', {
             ...svgProps,
             'data-testid': testID,
