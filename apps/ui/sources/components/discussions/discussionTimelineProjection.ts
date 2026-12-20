@@ -7,6 +7,7 @@ import {
   readDiscussionMessagePartsV1,
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type { RegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { formatExpressionFallbackV1, type ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -305,9 +306,8 @@ export function readDiscussionMessagePreview(
   }> = {},
 ): string | null {
   if (!content) return null;
-  const text = projectDiscussionMessageReferences(content, labels, 'preview')
-    .readableText.replace(/\s+/g, ' ')
-    .trim();
+  const { readableText } = projectDiscussionMessageReferences(content, labels, 'preview');
+  const text = stripMarkdown(readableText);
   if (isDiscussionDocEditProposalContentV1(content)) {
     const title = t('artifacts.browser.proposal.title');
     return text ? `${title} · ${text}` : title;

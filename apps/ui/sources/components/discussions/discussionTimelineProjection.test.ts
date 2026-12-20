@@ -14,6 +14,15 @@ import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 describe('readDiscussionMessagePreview', () => {
+    it('shows the latest Markdown message as one plain line while retaining resolved mentions', () => {
+        const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+            { t: 'text', text: '## Release checklist\n\nReview `status` and check [Release notes](https://example.com/) with ' },
+            { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } },
+        ] });
+        expect(readDiscussionMessagePreview(content, { session: () => 'Reviewer' }))
+            .toBe('Release checklist Review status and check Release notes with @Reviewer');
+    });
+
     it('projects an identity-only entry without disclosing the raw identity', () => {
         const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('private-task-id', 'other-account') };
         const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'triage_entry', entry }] });

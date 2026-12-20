@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
-import { readDiscussionMessagePreview, resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
+import { projectDiscussionMessageReferences, readDiscussionMessagePreview, resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import type { DiscussionListAttention } from '@/activity/attention/buildDiscussionListAttention';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
@@ -159,7 +159,7 @@ function readLatestMentionedSessionIds(discussion: DiscussionOpenedSummaryV1): s
     const content = discussion.latestMessage.content;
     if (!content) return [];
     const ids = new Set<string>();
-    readDiscussionMessagePreview(content, { session: (sessionId) => { ids.add(sessionId); return null; } });
+    projectDiscussionMessageReferences(content, { session: (sessionId) => { ids.add(sessionId); return null; } }, 'preview');
     return [...ids];
 }
 
