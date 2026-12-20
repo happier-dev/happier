@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { HappierDataValuesMenuContext, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
+import { createCommittedFiberRenderCounter } from '@/dev/testkit/performance/committedFiberCounts';
 
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
@@ -424,9 +425,12 @@ it('watches the cell only while a body reads spare room, and lends that body the
         rooms.push(useWidgetFrameBodySpareRoom(true));
         return <>Bars that grow into the band</>;
     }
-    const render = (reading: boolean) => <WidgetFrame testID="daily" frameStyle="card" placement="home" title="Daily usage"
-        widgetPresentation={homeCard} fill
-        body={{ kind: 'content', children: reading ? <FillingBody /> : <>Waiting for its first read</> }} />;
+    const renders = createCommittedFiberRenderCounter();
+    const render = (reading: boolean) => <React.Profiler id="daily-frame" onRender={() => renders.onCommit(container)}>
+        <WidgetFrame testID="daily" frameStyle="card" placement="home" title="Daily usage"
+            widgetPresentation={homeCard} fill
+            body={{ kind: 'content', children: reading ? <FillingBody /> : <>Waiting for its first read</> }} />
+    </React.Profiler>;
     const node = (testID: string) => container.querySelector(`[data-testid="${testID}"]`)!;
     const box = (element: Element, height: number) => {
         Object.defineProperty(element, 'offsetHeight', { configurable: true, value: height });
@@ -445,6 +449,22 @@ it('watches the cell only while a body reads spare room, and lends that body the
             await new Promise(resolve => setTimeout(resolve, 0));
         });
         expect(rooms.at(-1)).toBe(120);
+        const body = node('daily.viewportBody');
+        async function resizeBody(height: number) {
+            box(body, height);
+            await act(async () => {
+                layoutObserver.deliver?.([{ target: body }]);
+                await new Promise(resolve => setTimeout(resolve, 0));
+            });
+        }
+        await resizeBody(425);
+        expect(rooms.at(-1)).toBe(0);
+        renders.start();
+        await resizeBody(430);
+        renders.stop();
+        expect(renders.read().rendersFor(WidgetFrame)).toBe(0);
+        await resizeBody(360);
+        expect(rooms.at(-1)).toBe(60);
         // The reader leaves (its read failed into a state body): the cell is no longer watched.
         await act(async () => root.render(render(false)));
         expect(layoutObserver.observed.has(node('daily.viewport'))).toBe(false);

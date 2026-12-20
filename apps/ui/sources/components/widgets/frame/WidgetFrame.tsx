@@ -298,12 +298,15 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     measuresSpareRoomRef.current = measuresSpareRoom;
     const bodyFlowHeightRef = React.useRef<number | undefined>(undefined);
     const cellRef = React.useRef<View | null>(null);
-    const [band, setBand] = React.useState<Readonly<{ cell?: number; body?: number }>>({});
+    const band = React.useRef<{ cell?: number; body?: number }>({});
+    const [measuredSpareRoom, setMeasuredSpareRoom] = React.useState(0);
     const setBandEdge = React.useCallback((edge: 'cell' | 'body', value: number) => {
-        if (Number.isFinite(value)) setBand(previous => previous[edge] === value ? previous : { ...previous, [edge]: value });
+        if (!Number.isFinite(value) || band.current[edge] === value) return;
+        band.current[edge] = value;
+        const { cell, body } = band.current;
+        if (cell !== undefined && body !== undefined) setMeasuredSpareRoom(Math.max(0, Math.floor(cell - body)));
     }, []);
-    const spareRoom = measuresSpareRoom && band.cell !== undefined && band.body !== undefined
-        ? Math.max(0, Math.floor(band.cell - band.body)) : 0;
+    const spareRoom = measuresSpareRoom ? measuredSpareRoom : 0;
     const onCellLayout = React.useCallback((event: HappierLayoutChangeEvent) => setBandEdge('cell', event.nativeEvent.layout.height), [setBandEdge]);
     const onBodyLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
         updateViewportLayout(event.nativeEvent.layout);
