@@ -27,7 +27,7 @@ import {
 } from './configuration/serverSelection'
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
+import { loadCliOrganizationPolicy } from './configuration/organizationPolicy';
 import { SessionRuntimeConfiguration } from './configuration/sessionRuntimeConfiguration';
 import { readHostedSessionScope } from './agent/runtime/lifecycle/hostedSessionScope';
 
@@ -111,7 +111,7 @@ class Configuration extends SessionRuntimeConfiguration {
   // Daemon-local memory embedding requests; transcript window policy is Session-scoped.
   public readonly memoryEmbeddingsRemoteRequestTimeoutMs: number
 
-  constructor(organizationPolicy: OrganizationPolicyLoadResult = loadOrganizationPolicy()) {
+  constructor(organizationPolicy: OrganizationPolicyLoadResult = loadCliOrganizationPolicy()) {
     super(process.env);
     this.organizationPolicy = organizationPolicy;
     // Check if we're running as daemon based on process args

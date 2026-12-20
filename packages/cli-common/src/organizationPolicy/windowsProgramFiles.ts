@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { resolveProcessCustodySupportExecutable } from '../process/processCustodySupportExecutable.js';
+import { resolveProcessCustodySupportExecutable, type RuntimeAssetPath } from '../process/processCustodySupportExecutable.js';
 
 type NativeLibrary = Readonly<{ symbols: Record<string, (...args: number[]) => number>; close(): void }>;
 type WindowsFfi = Readonly<{
@@ -10,9 +10,9 @@ type WindowsFfi = Readonly<{
 }>;
 
 /** Native machine path: ambient ProgramFiles variables never select policy authority. */
-export function resolveWindowsProgramFiles(): string {
+export function resolveWindowsProgramFiles(resolveRuntimeAssetPath?: RuntimeAssetPath): string {
   if (!process.versions.bun) {
-    const helper = resolveProcessCustodySupportExecutable('win32');
+    const helper = resolveProcessCustodySupportExecutable('win32', resolveRuntimeAssetPath);
     if (!helper) throw new Error('known_folder_unavailable');
     const result: unknown = JSON.parse(execFileSync(helper, ['windows-program-files'], {
       encoding: 'utf8', windowsHide: true,
