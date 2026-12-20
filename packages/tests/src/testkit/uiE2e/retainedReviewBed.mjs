@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +18,21 @@ export { expect };
 export const visible = (page, id) => page.getByTestId(id).filter({ visible: true }).last();
 const browserTimeout = 120_000;
 const execFileAsync = promisify(execFile);
+
+// This directory belongs to a completed disposable replay. Some daemon caches
+// seal their directories while in use. Reclaim them without following links.
+export async function removeRetiredReviewFixture(testDir) {
+  async function allowRemoval(directory) {
+    const stat = await lstat(directory);
+    if (!stat.isDirectory()) return;
+    if ((stat.mode & 0o700) !== 0o700) await chmod(directory, (stat.mode & 0o777) | 0o700);
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) await allowRemoval(join(directory, entry.name));
+    }
+  }
+  await allowRemoval(testDir);
+  await rm(testDir, { recursive: true, force: true });
+}
 
 function origin(raw, name) {
   const url = new URL(raw);
@@ -356,11 +371,11 @@ export async function replayReviewJourney(journey, run, options = {}) {
       }
     }
     if (!failure && !cleanup.length) {
-      try { await rm(testDir, { recursive: true, force: true }); }
+      try { await removeRetiredReviewFixture(testDir); }
       catch (error) { cleanup.push(error); }
     }
     if (failure || cleanup.length) console.log(JSON.stringify({ journey, testDir,
-      cleanup: cleanup.map(error => error.name) }));
+      cleanup: cleanup.map(error => ({ name: error.name, code: error.code ?? null })) }));
   }
   if (!failure) console.log(JSON.stringify({ journey, result: 'PASS', homeId }));
   if (failure || cleanup.length) process.exitCode = 1;
