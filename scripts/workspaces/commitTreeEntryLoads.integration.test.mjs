@@ -799,6 +799,7 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
     return last;
   };
   assert.deepEqual((await replay('apps/cli/src/session.ts', 'export const session = true;')).entries, entries);
+  assert.deepEqual((await replay('apps/stack/scripts/utils/proc/admission_client.mjs', 'export const admission = true;')).entries, entries);
   assert.equal(fs.readFileSync(runs, 'utf8'), 'run\n');
   assert.deepEqual((await replay('apps/cli/package.json', '{"name":"@happier-dev/cli"}')).entries, entries);
   assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\n');

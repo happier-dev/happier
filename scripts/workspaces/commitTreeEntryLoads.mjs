@@ -2025,7 +2025,8 @@ function generatedOutputInputs(git, tree, { website, api, toolchain, dto, metada
     // The inline auto-approval writer reads Protocol, not the SDK type map.
     ...(metadata ? [CATALOG_METADATA_ENTRY, SDK_ROOT + '/package.json'] : []),
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
-    ...(api || dto || protocolExports ? ['apps/stack/scripts/utils/proc'] : []),
+    // Protocol export checks and writes never enter the authoring watch command.
+    ...(api || dto ? ['apps/stack/scripts/utils/proc'] : []),
     // The Protocol writer imports just the two build locks. Capturing the
     // whole directory made changing the typecheck runner invalidate exports.
     ...(api || dto ? ['scripts/workspaces'] : protocolExports
