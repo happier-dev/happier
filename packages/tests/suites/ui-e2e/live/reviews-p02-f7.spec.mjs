@@ -12,7 +12,15 @@ await replayReviewJourney('P02-F7', async owner => {
   const control = await finishDetachedReview({ action, cwd });
   async function openReviews(page) {
     await open(page, '/');
-    await visible(page, 'tabbar-tab-reviews').click();
+    const tab = visible(page, 'tabbar-tab-reviews');
+    const more = visible(page, 'phone-launcher-button');
+    await tab.or(more).first().waitFor();
+    if (await tab.isVisible()) {
+      await tab.click();
+    } else {
+      await more.click();
+      await visible(page, 'compact-app-destination:reviews').click();
+    }
     await page.waitForURL(url => url.pathname === '/reviews');
   }
   async function chooseRowAction(page, label) {
