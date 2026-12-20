@@ -19,6 +19,13 @@ const AVAILABILITY_DESCRIPTIONS = Object.freeze({
   policy_denied: 'Not allowed for this agent',
 } as const);
 
+const INVALID_HOME_PAGE: ActionExecuteFailure = Object.freeze({
+  ok: false, errorCode: 'invalid_response', error: 'invalid_response',
+});
+const INVALID_MODEL_PROJECTION: ActionExecuteFailure = Object.freeze({
+  ok: false, errorCode: 'provider_rpc_response_invalid', error: 'provider_rpc_response_invalid',
+});
+
 /**
  * `teams.credential_models.available`: the Team credential models an Agent can
  * run on the Machine that runs it. Same pipeline as the Session authoring
@@ -35,7 +42,7 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
   agentTargetKey: string | undefined;
   executeOwnerAction?: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
   readFailure: (result: unknown) => ActionExecuteFailure | null;
-}>): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: readonly InputOption[] }>> {
+}>): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: readonly InputOption[]; catalogIncomplete?: true }>> {
   const { deps, ctx, machineId, agentTargetKey } = params;
   if (!agentTargetKey) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',
     details: { requiredDraftPath: 'backendTargetKeys' } };
@@ -55,30 +62,48 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
     return deps.homeDomainAction!({ actionId, input, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
   };
   const teamIds: string[] = [];
+  let firstFailure: ActionExecuteFailure | null = null;
   let cursor: string | null = null;
   do {
-    const page = TeamsPageV1Schema.safeParse(await home('teams.list', { v: 1, scope: 'member', archived: 'active', ...(cursor ? { cursor } : {}) }));
-    if (!page.success) break;
+    const result = await home('teams.list', { v: 1, scope: 'member', archived: 'active', ...(cursor ? { cursor } : {}) });
+    ctx.signal?.throwIfAborted();
+    const page = TeamsPageV1Schema.safeParse(result);
+    if (!page.success) {
+      const refusal = params.readFailure(result) ?? INVALID_HOME_PAGE;
+      if (refusal.errorCode === 'cancelled') return refusal;
+      firstFailure ??= refusal;
+      break;
+    }
     for (const team of page.data.items) teamIds.push(team.id);
     cursor = page.data.nextCursor;
   } while (cursor);
-  if (teamIds.length === 0) return { ok: true, result: [] };
+  if (teamIds.length === 0) return firstFailure ?? { ok: true, result: [] };
 
   const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
   for (const application of demand.applications) {
     let pageCursor: string | null = null;
     do {
-      const page = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(await home('teams.credentials.entitled.list', {
-        teamIds, application, executionMachineId: machineId, ...(pageCursor ? { cursor: pageCursor } : {}) }));
-      if (!page.success) break;
+      const result = await home('teams.credentials.entitled.list', {
+        teamIds, application, executionMachineId: machineId, ...(pageCursor ? { cursor: pageCursor } : {}),
+      });
+      ctx.signal?.throwIfAborted();
+      const page = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(result);
+      if (!page.success) {
+        const refusal = params.readFailure(result) ?? INVALID_HOME_PAGE;
+        if (refusal.errorCode === 'cancelled') return refusal;
+        firstFailure ??= refusal;
+        break;
+      }
       pages.push(page.data.resources);
+      const failureCode = page.data.failures[0]?.error;
+      if (failureCode) firstFailure ??= { ok: false, errorCode: failureCode, error: failureCode };
       pageCursor = page.data.nextCursor;
     } while (pageCursor);
   }
   const resources = [...mergeTeamCredentialCatalogResourcesV1(pages, demand.connectedServiceKeys,
     { requireProviderModels: true, providerApplications: demand.applications }).values()]
     .filter(resource => resource.providerModels.length > 0);
-  if (resources.length === 0) return { ok: true, result: [] };
+  if (resources.length === 0) return firstFailure ?? { ok: true, result: [] };
 
   const projectionInput = { machineId, agentTargetKey, mode: 'picker' as const, teamCredentialResources: resources };
   const described = params.executeOwnerAction
@@ -86,13 +111,20 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
     : deps.providerActionExecute
       ? await deps.providerActionExecute({ actionId: 'providers.models.projection', input: projectionInput } as Parameters<NonNullable<ActionExecutorDeps['providerActionExecute']>>[0], ctx)
       : null;
+  ctx.signal?.throwIfAborted();
   if (!described) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:providers.models.projection' };
   const failure = params.readFailure(described);
   if (failure) return failure;
   const response = DaemonProviderModelProjectionResponseV1Schema.safeParse(described.ok ? described.result : null);
-  if (!response.success || response.data.status !== 'success') return { ok: true, result: [] };
+  if (!response.success) return INVALID_MODEL_PROJECTION;
+  if (response.data.status === 'error') {
+    const { code, requestId, failureCause } = response.data.error;
+    return { ok: false, errorCode: code, error: code, ...(requestId ? { requestId } : {}),
+      ...(failureCause ? { failureCause } : {}) };
+  }
+  if (response.data.teamCredentialResources === undefined) return INVALID_MODEL_PROJECTION;
 
-  const openedResources = await Promise.all((response.data.teamCredentialResources ?? []).map(async resource => ({
+  const openedResources = await Promise.all(response.data.teamCredentialResources.map(async resource => ({
     resource,
     displayName: await deps.privateLabelOpen?.({
       binding: { entity: 'team_credential_resource', field: 'displayName', id: resource.id },
@@ -100,7 +132,7 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     }, ctx) ?? null,
   })));
-  return { ok: true, result: openedResources.flatMap(({ resource, displayName }) => resource.providerModels
+  const options = openedResources.flatMap(({ resource, displayName }) => resource.providerModels
     .filter(model => model.selection.agentTargetKey === agentTargetKey)
     .map((model): InputOption => {
       // Spawn admission attaches the Machine's current native delivery witness.
@@ -111,5 +143,8 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
         label: model.descriptor.name,
         ...(description === null ? {} : { description }),
         ...(model.availability === 'available' ? {} : { disabled: true }) };
-    })) };
+    }));
+  ctx.signal?.throwIfAborted();
+  if (firstFailure && !options.some(option => !option.disabled)) return firstFailure;
+  return { ok: true, result: options, ...(firstFailure ? { catalogIncomplete: true } : {}) };
 }

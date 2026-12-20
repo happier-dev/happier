@@ -532,8 +532,11 @@ export function redactVoiceToolResultForProvider(
     // Direct delivery uses errorMessage and wrapped Actions use error. Both
     // carry the same failure code and details; neither error string is allowed out.
     if (result.ok === false && (errorCode === 'provider_model_ambiguous' || errorCode === 'provider_model_not_found')) {
+      const details = readResultRecord(result.details);
       return { ok: false, errorCode, error: errorCode, details: {
-        candidates: projectModelChoices(readResultRecord(result.details).candidates, prefs),
+        candidates: projectModelChoices(details.candidates, prefs),
+        ...(errorCode === 'provider_model_not_found' && prefs?.shareDeviceInventory === true && details.teamCatalogReason === 'unavailable'
+          ? { teamCatalogReason: 'unavailable' } : {}),
       } };
     }
     if (optionsLookup) {

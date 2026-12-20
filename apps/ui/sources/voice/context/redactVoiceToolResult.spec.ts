@@ -1,9 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
+import { describe, expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import { projectSessionActivityCompatibilityV1 } from '@happier-dev/protocol/sessions/awareness/action';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
+import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
+import { resolveMachineAgentTeamCredentialDemandV1, resolveTeamAdmissionProjectionV1,
+  TeamCredentialResourceDiscoveryPageV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 import {
   redactVoiceToolResultForProvider,
@@ -12,6 +22,81 @@ import {
 } from './redactVoiceToolResult';
 
 const SHARE_ALL = { shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: true } as const;
+
+function makeVoiceTeamLookupFixture(mode: 'returned' | 'thrown' | 'partial', includeOrdinary = true, beforeHome?: () => Promise<void>) {
+  const agent = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
+  if (!agent) throw new Error('Missing built-in Codex declaration');
+  const provider = Object.values(BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS).find(
+    row => row.contributionKey === 'happier.provider.cliproxyapi/cliproxyapi',
+  );
+  if (!provider) throw new Error('Missing built-in CLIProxyAPI declaration');
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+    agentsById: { codex: { id: 'codex', identity: agent.identity, providerRequirements: agent.providerRequirements } },
+    familiesById: { providers: { family: 'providers', entriesById: {
+      [provider.contributionKey]: { id: provider.contributionKey, pluginId: 'happier.provider.cliproxyapi',
+        sourceKind: 'path', provenance: provider.provenance, definition: provider.definition },
+    } } },
+  });
+  const application = resolveMachineAgentTeamCredentialDemandV1(projection, agentTargetKey).applications[0];
+  if (!application) throw new Error('Missing built-in Codex broker application');
+  const personal = { agentTargetKey, providerConnectionId: 'pc_a', modelId: 'personal-model' };
+  const providerProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: includeOrdinary
+    ? [createProviderModelProjectionGroupFixture({ rows: [{ ref: personal, descriptor: { id: personal.modelId, name: 'Personal Model' },
+      sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
+      compatibility: { result: { status: 'verified', selectedProtocol: 'openai-responses',
+        evidence: { sourceUrls: ['https://provider.test/evidence'], verifiedAt: '2026-12-14' } },
+      compatibilityFingerprint: 'compatibility:v1:voice-test', confirmed: true },
+      endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
+    }] })] : [] });
+  const teamId = 'team-1';
+  const resourceId = 'resource-1';
+  const modelId = 'team-model';
+  const resourcePage = TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [{
+    id: resourceId, teamId, displayName: { content: { t: 'plain', v: 'Team account' }, recipientEnvelope: null }, resourceRevision: 1,
+    sourceOwnerDisplayName: 'Ada', readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
+    sourcePresentation: { kind: 'provider', provider: { identity: application.implementationIdentity, definitionRevision: 1 } },
+    providerModels: [{ selection: { kind: 'team_credential_provider_model', teamId, resourceId, expectedResourceRevision: 1,
+      deliveryMode: 'brokered', agentTargetKey, modelId }, descriptor: { id: modelId, name: 'Team Model' },
+      application, sourceRevision: 'source-1', availability: 'available' }],
+  }], nextCursor: null, failures: [] });
+  const teamPage = TeamsPageV1Schema.parse({ items: [{ id: teamId, name: 'Team', description: null, logo: null,
+    archivedAt: null, recovery: null, viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1,
+    counts: null, admission: resolveTeamAdmissionProjectionV1(),
+    policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+      defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
+  }], nextCursor: null });
+  const homeDomainAction = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async ({ actionId, input }) => {
+    await beforeHome?.();
+    if (mode === 'thrown') throw createActionExecuteFailureError(TEAM_LOOKUP_REFUSAL);
+    if (actionId === 'teams.list') return teamPage;
+    if (mode !== 'partial') return resourcePage;
+    return input && typeof input === 'object' && 'cursor' in input
+      ? TEAM_LOOKUP_REFUSAL : { ...resourcePage, nextCursor: 'next-team-page' };
+  });
+  const providerActionExecute = vi.fn<NonNullable<ActionExecutorDeps['providerActionExecute']>>(async ({ input }) => {
+    if (mode !== 'partial') return TEAM_LOOKUP_REFUSAL;
+    const qualifiedResources = input && 'teamCredentialResources' in input ? input.teamCredentialResources : undefined;
+    return { ok: true, result: { status: 'success', agentTargetKey, groups: [], teamCredentialResources: qualifiedResources } };
+  });
+  const spawn = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+    type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+  }));
+  const executor = createActionExecutor({ sessionSpawnNew: spawn,
+    resolveSessionSpawnAgentInventorySelection: async () => ({ agentId: 'codex', backendTargetKey: agentTargetKey }),
+    agentsModelsList: async () => ({ items: includeOrdinary ? [{ id: 'native-model', label: 'Native Model' }] : [],
+      source: 'dynamic', providerProjection }),
+    machinePluginProjectionRead: async () => projection, homeDomainAction, providerActionExecute,
+  });
+  const input = { agentTarget: { kind: 'agent', identity: agent.identity }, executionTarget: { serverId: 'home', machineId: 'machine' },
+    directory: { kind: 'managed' }, initialInput: { text: 'Write the requested file.' } } as const;
+  const context = { surface: 'voice', authority: 'present_user', serverId: 'home', actionRequestId: 'voice-team-model' } as const;
+  return { executor, spawn, input, context, agentTargetKey, personal, homeDomainAction, providerActionExecute };
+}
+
+const TEAM_LOOKUP_REFUSAL = { ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE, error: 'PRIVATE TEAM DIAGNOSTIC',
+  details: { teamId: 'private-team' } } as const;
 
 describe('redactVoiceToolResultValue', () => {
   it('delivers only the closed Voice attempt failure and recovery kinds to the provider', () => {
@@ -181,6 +266,104 @@ describe('redactVoiceToolResultValue', () => {
       }
     },
   );
+
+  it.each(['returned', 'thrown'] as const)('carries only the Team catalog limitation on an actual Voice name miss (%s)', async (mode) => {
+    const { executor, spawn, input, context, agentTargetKey, personal, homeDomainAction, providerActionExecute } = makeVoiceTeamLookupFixture(mode);
+    const listed = await executor.execute('action.options.resolve', {
+      actionId: 'session.spawn_new', fieldPath: 'modelSelection', draftInput: input,
+    }, context);
+    expect(listed).toMatchObject({ ok: true, result: { options: [
+      { label: 'Native Model', value: 'native-model' }, { label: 'Personal Model', value: personal },
+    ] } });
+    expect(listed).not.toHaveProperty('result.teamCatalogReason');
+    const lookupBoundary = mode === 'returned' ? providerActionExecute : homeDomainAction;
+    expect(lookupBoundary).toHaveBeenCalledTimes(1);
+
+    for (const [spokenModelName, ref] of [
+      ['Native Model', { agentTargetKey, providerConnectionId: null, modelId: 'native-model' }],
+      ['Personal Model', personal],
+    ] as const) {
+      expect(await executor.execute('session.spawn_new', { ...input, spokenModelName },
+        { ...context, actionRequestId: `voice-selection-${ref.modelId}` })).toMatchObject({ ok: true });
+      expect(spawn.mock.lastCall?.[0].admittedInput).toMatchObject({ modelSelection: { ref } });
+    }
+    const miss = await executor.execute('session.spawn_new', { ...input, spokenModelName: 'Unresolved Team model' }, context);
+    expect(miss).toMatchObject({ ok: false, errorCode: 'provider_model_not_found', details: { teamCatalogReason: 'unavailable' } });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(lookupBoundary).toHaveBeenCalledTimes(4);
+    expect(await executor.execute('action.options.resolve', { actionId: 'session.spawn_new', fieldPath: 'modelSelection',
+      draftInput: input, query: 'Unresolved Team model' }, context)).toMatchObject({
+      ok: false, errorCode: 'provider_model_not_found', details: { teamCatalogReason: 'unavailable' },
+    });
+    for (const canonicalResult of [false, true]) {
+      const redact = canonicalResult ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider;
+      const result: unknown = JSON.parse(serializeVoiceActionExecuteResult('session.spawn_new', miss, { canonicalResult }));
+      const visible = redact('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: true });
+      expect(visible).toEqual({ ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found', details: {
+        candidates: [{ label: 'Native Model' }, { label: 'Personal Model' }], teamCatalogReason: 'unavailable',
+      } });
+      expect(redact('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: false })).toEqual({
+        ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found', details: { candidates: [] },
+      });
+      if (!miss.ok) {
+        const unknownReason = { ...miss, details: { candidates: [{ label: 'Native Model' }], teamCatalogReason: 'private-diagnostic' } };
+        const invalid: unknown = JSON.parse(serializeVoiceActionExecuteResult('session.spawn_new', unknownReason, { canonicalResult }));
+        expect(redact('spawnSession', invalid, { ...SHARE_ALL, shareDeviceInventory: true }))
+          .not.toHaveProperty('details.teamCatalogReason');
+      }
+    }
+  });
+
+  it('keeps the qualified first Team page and discloses an incomplete catalog on a Voice name miss', async () => {
+    const { executor, spawn, input, context } = makeVoiceTeamLookupFixture('partial', false);
+    const options = { actionId: 'session.spawn_new', fieldPath: 'modelSelection', draftInput: input };
+    const miss = await executor.execute('session.spawn_new', { ...input, spokenModelName: 'Missing Model' }, context);
+    expect(miss).toMatchObject({ ok: false, errorCode: 'provider_model_not_found', details: { teamCatalogReason: 'unavailable' } });
+    expect(spawn).not.toHaveBeenCalled();
+    const result: unknown = JSON.parse(serializeVoiceActionExecuteResult('session.spawn_new', miss, { canonicalResult: true }));
+    expect(redactVoiceActionExecutionResultForProvider('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: true }))
+      .toEqual({ ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found',
+        details: { candidates: [{ label: 'Team Model' }], teamCatalogReason: 'unavailable' } });
+    expect(redactVoiceActionExecutionResultForProvider('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: false }))
+      .toMatchObject({ details: { candidates: [] } });
+    expect(redactVoiceActionExecutionResultForProvider('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: false }))
+      .not.toHaveProperty('details.teamCatalogReason');
+    expect(await executor.execute('action.options.resolve', { ...options, query: 'Missing Model' }, context))
+      .toMatchObject({ ok: false, errorCode: 'provider_model_not_found', details: { teamCatalogReason: 'unavailable' } });
+    expect(await executor.execute('session.spawn_new', { ...input, spokenModelName: 'Team Model' },
+      { ...context, actionRequestId: 'voice-available-team-model' })).toMatchObject({ ok: true });
+    expect(spawn.mock.lastCall?.[0].admittedInput).toMatchObject({
+      modelSelection: { ref: { source: 'team_resource', resourceId: 'resource-1', modelId: 'team-model' } },
+    });
+  });
+
+  it('retains the typed Team refusal without ordinary models and for explicit Team options', async () => {
+    const { executor, spawn, input, context, agentTargetKey } = makeVoiceTeamLookupFixture('returned', false);
+    expect(await executor.execute('session.spawn_new', { ...input, spokenModelName: 'Unresolved Team model' }, context))
+      .toMatchObject({ ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    expect(await executor.execute('action.options.resolve', { optionsSourceId: 'teams.credential_models.available',
+      draftInput: { machineId: 'machine', backendTargetKey: agentTargetKey } }, context))
+      .toMatchObject({ ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('settles caller cancellation during Team lookup without spawning an available ordinary model', async () => {
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const controller = new AbortController();
+    const { executor, spawn, input, context } = makeVoiceTeamLookupFixture('thrown', true, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const pending = executor.execute('session.spawn_new', { ...input, spokenModelName: 'Native Model' }, { ...context, signal: controller.signal });
+    try {
+      expect(await Promise.race([entered.promise.then(() => 'entered'), pending])).toBe('entered');
+      controller.abort();
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { release.resolve(); }
+  });
 
   it('preserves slash-separated prose and dates in ordinary tool results with private paths', () => {
     const sample = { message: 'Use and/or in the update due 11/20.' };

@@ -4,6 +4,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/execu
 import { resolveReviewEngineInventoryTarget } from '../actions/executor/reviewEngineInventoryTarget.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
+import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
 import { isSessionSpawnNewActionIdV1, REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema, findActionSpec } from '../actions/actionSpecs.js';
@@ -404,6 +405,7 @@ export async function resolveInputOptions(params: Readonly<{
   nextCursor?: string;
   emptyAction?: InputOptionsEmptyAction;
   modelCatalog?: NonNullable<PublicActionResultById['action.options.resolve']['modelCatalog']>;
+  teamCatalogUnavailable?: true;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
@@ -993,16 +995,26 @@ export async function resolveInputOptions(params: Readonly<{
       const providerOptions = providerProjection?.groups.flatMap(group => group.rows
         .filter(row => row.visibility === 'visible')
         .map(row => ({ value: row.ref, label: row.descriptor.name, description: group.connectionName }))) ?? [];
+      const ordinaryOptions = [...options, ...providerOptions];
       // The Team catalog belongs to the admitted Home. Never query it for a
       // Machine with the same local id on another Home.
-      const teamOptions = machineId && selectionArgs.backendTargetKey && deps.machinePluginProjectionRead
-        && deps.homeDomainAction && (!serverId || !ctx.serverId || sameHome(serverId, ctx.serverId))
-        ? await resolveTeamCredentialModelOptionsV1({ deps, ctx, actionId,
-          machineId, agentTargetKey: selectionArgs.backendTargetKey,
-          executeOwnerAction: params.executeOwnerAction, readFailure: params.readFailure })
-        : null;
-      if (teamOptions?.ok === false) return teamOptions;
-      return { ok: true, result: [...options, ...providerOptions, ...(teamOptions?.result ?? [])] };
+      if (!machineId || !selectionArgs.backendTargetKey || !deps.machinePluginProjectionRead || !deps.homeDomainAction
+        || (serverId && ctx.serverId && !sameHome(serverId, ctx.serverId))) {
+        return { ok: true, result: ordinaryOptions };
+      }
+      const teamOptions = await resolveTeamCredentialModelOptionsV1({ deps, ctx, actionId,
+        machineId, agentTargetKey: selectionArgs.backendTargetKey,
+        executeOwnerAction: params.executeOwnerAction, readFailure: params.readFailure })
+        .catch((error: unknown): ActionExecuteFailure => ({ ok: false, ...normalizeActionExecutorThrownError(error, 'action.options.resolve') }));
+      if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+      if (teamOptions.ok) return {
+        ok: true, result: [...ordinaryOptions, ...teamOptions.result],
+        ...(teamOptions.catalogIncomplete ? { teamCatalogUnavailable: true } : {}),
+      };
+      if (teamOptions.errorCode === 'cancelled' || (providerOptions.length === 0 && !options.some(option => !option.disabled))) {
+        return teamOptions;
+      }
+      return { ok: true, result: ordinaryOptions, teamCatalogUnavailable: true };
     }
     return {
       ok: true,
