@@ -31,17 +31,25 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
   if (!isAbsolute(repoRoot) || dirname(resolve(repoRoot)) !== dirname(resolve(executorRepoRoot))) {
     throw new Error('[dev-targets] --repo must identify an absolute sibling checkout');
   }
-  const defaults = ['nl3', 'windows2-linux'].filter(name => normalized.targets.some(target => target.name === name && target.platform === 'posix'));
-  // Automatic commands use workers; service placement keeps its host while
-  // every sibling source gets its own directory in that host's mirror parent.
-  const requested = commandExecution ?? (defaults.length ? { mode: 'auto', targets: defaults, fallback: 'local' } : { mode: 'local' });
-  const commands = requested.mode === 'auto'
-    ? { ...requested, targets: requested.targets.filter(target => target !== 'mac-host') }
-    : requested.mode === 'prefer-target' && requested.target === 'mac-host'
-      ? { mode: 'local' }
-      : requested;
-  if (commands.mode === 'auto' && commands.targets.length === 0) {
-    throw new Error('[dev-targets] sibling command routing requires a worker target; mac-host command mirrors were withdrawn');
+  const targets = new Map(normalized.targets.filter(target => target.platform === 'posix' && target.name !== 'mac-host')
+    .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
+      repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform) }]));
+  // Narrow the inherited command policy before adding the sibling's separate service hosts.
+  const inheritsCommands = commandExecution == null;
+  const requested = commandExecution ?? resolveDevTargetExecutionPolicy(normalized).commands;
+  let commands = requested;
+  if (requested.mode === 'auto') {
+    const eligible = requested.targets.filter(name => inheritsCommands ? targets.has(name) : name !== 'mac-host');
+    if (eligible.length > 0) {
+      commands = { ...requested, targets: eligible };
+    } else if (inheritsCommands && (requested.includeLocal || requested.fallback === 'local')) {
+      commands = { mode: 'local' };
+    } else {
+      throw new Error('[dev-targets] sibling command routing requires a worker target');
+    }
+  } else if (requested.mode === 'prefer-target'
+    && (inheritsCommands ? !targets.has(requested.target) : requested.target === 'mac-host')) {
+    commands = { mode: 'local' };
   }
   const runtime = parseDevTargetsConfig(runtimeConfig ?? { version: 3, targets: [] });
   const runtimePolicy = resolveDevTargetExecutionPolicy(runtime);
@@ -49,9 +57,6 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
     targets: runtime.targets, policy: { ...runtimePolicy, commands: { mode: 'local' } },
     requested: { server: true, expo: true, daemon: true },
   }).targets;
-  const targets = new Map(normalized.targets.filter(target => target.platform === 'posix' && target.name !== 'mac-host')
-    .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
-      repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform) }]));
   for (const { target } of services) {
     const commandTarget = targets.get(target.name);
     targets.set(target.name, { ...target,

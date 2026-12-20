@@ -257,26 +257,51 @@ test('native sync readiness artifact executes the same canonical first-cycle and
   }
 });
 
-test('sibling checkout projection isolates mirror roots and defaults to the small command pool', () => {
+test('sibling checkout projection isolates mirror roots and inherits eligible executor commands', () => {
   const config = {
     version: 3,
-    targets: ['nl3', 'windows2-linux', 'other', 'mac2-linux'].map(name => ({
-      name, platform: 'posix', ssh: name, repoDir: '/workspace-mirror/0.3', cliHomeDir: '/home/worker',
-    })),
+    targets: [
+      ...['nl3', 'windows2-linux', 'other', 'mac2-linux', 'mac-host'].map(name => ({
+        name, platform: 'posix', ssh: name, repoDir: '/workspace-mirror/0.3', cliHomeDir: '/home/worker',
+      })),
+      { name: 'windows', platform: 'windows', ssh: 'windows', repoDir: 'C:/mirror/0.3', cliHomeDir: 'C:/home/worker' },
+    ],
     runtimePlacement: { server: { mode: 'local' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
-    commandExecution: { mode: 'auto', targets: ['mac2-linux', 'windows2-linux', 'other'], fallback: 'local' },
+    commandExecution: {
+      mode: 'auto', targets: ['mac2-linux', 'windows', 'mac-host', 'other'], fallback: 'error',
+      includeLocal: true, loadProbeTtlMs: 20000, unavailableProbeTtlMs: 45000,
+    },
   };
   const before = JSON.stringify(config);
   const output = renderNativeExecutionProjection(config, { repoRoot: '/workspace/0.2', executorRepoRoot: '/workspace/0.3' });
   assert.match(output, /^target_1_repo_dir='\/workspace-mirror\/0.2'$/m);
   assert.match(output, /^target_1_executor_repo_dir='\/workspace-mirror\/0.3'$/m);
-  assert.match(output, /^target_1_automatic='1'$/m);
-  assert.match(output, /^target_2_automatic='1'$/m);
-  assert.match(output, /^target_3_automatic='0'$/m);
-  assert.match(output, /^target_4_automatic='0'$/m);
-  assert.deepEqual(resolveCommandRepositoryConfig(config, { repoRoot: '/workspace/other-sibling', executorRepoRoot: '/workspace/0.3' }).commandExecution.targets, ['nl3', 'windows2-linux']);
+  assert.match(output, /^target_1_automatic='0'$/m);
+  assert.match(output, /^target_2_automatic='0'$/m);
+  assert.match(output, /^target_3_automatic='1'$/m);
+  assert.match(output, /^target_4_automatic='1'$/m);
+  assert.match(output, /^fallback_mode='error'$/m);
+  assert.match(output, /^include_local='1'$/m);
+  assert.deepEqual(resolveCommandRepositoryConfig(config, { repoRoot: '/workspace/other-sibling', executorRepoRoot: '/workspace/0.3' }).commandExecution,
+    { ...config.commandExecution, targets: ['mac2-linux', 'other'] });
   assert.match(renderNativeExecutionProjection(config, { repoRoot: '/workspace/other-sibling', executorRepoRoot: '/workspace/0.3' }), /^target_1_repo_dir='\/workspace-mirror\/other-sibling'$/m);
   assert.equal(JSON.stringify(config), before);
+});
+
+test('sibling command projection honors executor fallback when all configured workers are incompatible', () => {
+  const config = {
+    version: 3,
+    targets: [
+      { name: 'windows', platform: 'windows', ssh: 'windows', repoDir: 'C:/mirror/0.3', cliHomeDir: 'C:/home/worker' },
+      { name: 'other', platform: 'posix', ssh: 'other', repoDir: '/mirror/0.3', cliHomeDir: '/home/worker' },
+    ],
+    commandExecution: { mode: 'auto', targets: ['windows'], fallback: 'error' },
+  };
+  const options = { repoRoot: '/source/0.2', executorRepoRoot: '/source/0.3' };
+  assert.throws(() => resolveCommandRepositoryConfig(config, options), /sibling command routing requires a worker target/);
+  assert.deepEqual(resolveCommandRepositoryConfig({
+    ...config, commandExecution: { ...config.commandExecution, fallback: 'local' },
+  }, options).commandExecution, { mode: 'local' });
 });
 
 test('sibling command preparation refreshes derived pools and preserves explicit placement', async t => {
@@ -295,14 +320,15 @@ test('sibling command preparation refreshes derived pools and preserves explicit
       name, platform: 'posix', ssh: name, repoDir: '/mirror/0.3', cliHomeDir: '/home/worker',
     })),
     runtimePlacement: { server: { mode: 'prefer-target', target: 'mac2-linux' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
-    commandExecution: { mode: 'auto', targets: ['other'], fallback: 'error' },
+    commandExecution: { mode: 'auto', targets: ['other', 'mac2-linux'], fallback: 'error' },
   };
   await writeFile(configPath, JSON.stringify(config));
   const prepared = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
-  assert.deepEqual(prepared.config.commandExecution.targets, ['nl3', 'windows2-linux']);
+  assert.deepEqual(prepared.config.commandExecution.targets, ['other', 'mac2-linux']);
+  assert.equal(prepared.config.commandExecution.fallback, 'error');
   const targets = prepared.config.targets.filter(target => prepared.config.commandExecution.targets.includes(target.name));
   const project = renderMutagenProject({ sourceDir: repoRoot, targets, config: prepared.config });
-  assert.doesNotMatch(project, /portable|pollingInterval|happier-other/);
+  assert.doesNotMatch(project, /portable|pollingInterval/);
   assert.equal((project.match(/mode: "no-watch"/g) ?? []).length, 4);
   for (const ignore of DEV_TARGET_MUTAGEN_IGNORE_PATHS) assert.ok(project.includes(JSON.stringify(ignore)));
   // Repeated sibling dispatch must not need a write to existing stack storage.
@@ -311,14 +337,19 @@ test('sibling command preparation refreshes derived pools and preserves explicit
   const before = await stat(prepared.outputPath);
   await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
   assert.equal((await stat(prepared.outputPath)).mtimeMs, before.mtimeMs);
-  // The previous generated default must not freeze membership after a default changes.
+  // Unmarked sibling settings are rebuilt from the current executor settings.
   await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecution: { mode: 'auto', targets: ['windows2-linux'], fallback: 'local' } }));
+  const updatedExecutor = { ...config, commandExecution: { mode: 'auto', targets: ['mac2-linux'], fallback: 'local' } };
+  await writeFile(configPath, JSON.stringify(updatedExecutor));
   const refreshed = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
-  assert.deepEqual(refreshed.config.commandExecution.targets, ['nl3', 'windows2-linux']);
-  assert.match(await readFile(refreshed.outputPath, 'utf8'), /^target_1_automatic='1'$/m);
-  // A withdrawn target in an old generated pool is also replaced by current defaults.
+  assert.deepEqual(refreshed.config.commandExecution.targets, ['mac2-linux']);
+  const projection = await readFile(refreshed.outputPath, 'utf8');
+  assert.match(projection, /^target_4_automatic='1'$/m);
+  assert.match(projection, /^target_2_automatic='0'$/m);
+  assert.match(projection, /^fallback_mode='local'$/m);
+  assert.deepEqual(JSON.parse(await readFile(refreshed.path, 'utf8')).commandExecution, refreshed.config.commandExecution);
   await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecution: { mode: 'auto', targets: ['removed-worker'], fallback: 'local' } }));
-  assert.deepEqual((await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false })).config.commandExecution.targets, ['nl3', 'windows2-linux']);
+  assert.deepEqual((await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false })).config.commandExecution.targets, ['mac2-linux']);
 
   // Exercise the real explicit writer from an OS-temp checkout, with real utilities.
   const scripts = join(executorRepoRoot, 'apps/stack/scripts');
@@ -334,6 +365,7 @@ test('sibling command preparation refreshes derived pools and preserves explicit
   const explicit = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
   assert.equal(explicit.config.commandExecution.mode, 'prefer-target');
   assert.equal(explicit.config.commandExecution.target, 'other');
+  assert.equal(JSON.parse(await readFile(explicit.path, 'utf8')).commandExecutionExplicit, true);
   assert.equal((await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false })).config.commandExecution.target, 'other');
   await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecutionExplicit: true, commandExecution: { mode: 'auto', targets: ['other'], fallback: 'error' } }));
   const next = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });

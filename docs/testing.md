@@ -1523,11 +1523,13 @@ override, which test Home isolation preserves. A cached executable skips the
 installer. A download failure emits `HSTACK_PLAYWRIGHT_BROWSER_INSTALL_FAILED`
 and leaves the command's exit status to the runner.
 
-In current 0.3 development, each preparation recomputes the default sibling command
-pool. Only `dev-targets placement set commands --repo=ABSOLUTE_SIBLING` marks a
-persisted policy as explicit (`commandExecutionExplicit: true`); an unmarked
-generated policy is replaced on the next preparation. A removed target in an
-explicit policy reports an unknown-target error rather than silently rerouting.
+In current 0.3 development, each preparation inherits the executor checkout's
+current command policy and fallback for sibling commands. The inherited pool uses
+eligible POSIX command workers. The sibling's service placement is configured
+separately. Only `dev-targets placement set commands --repo=ABSOLUTE_SIBLING`
+marks a saved sibling policy as explicit (`commandExecutionExplicit: true`).
+Preparation refreshes unmarked policies. A removed target in an explicit policy
+reports an unknown-target error rather than silently rerouting.
 
 In current 0.3 development, sibling commands prepare only their selected target's replica root and retain existing producer-owned mirrors, including service watchers. Extending the project restores previously active peers without probing or bootstrapping them. Placement observes worker tools and resources through the established executor checkout; the selected source barrier then admits the replica root, seeds a new session, and flushes current source before starting the payload from the sibling's working directory. AUTO reports each selected replica-root bootstrap failure and tries another eligible target, including when a previous load probe was healthy. Root failures retain `DEV_TARGET_REPLICA_BOOTSTRAP_FAILED`; cold creation below the target's configured disk floor carries the worker's typed `WORKER_DISK_FLOOR_NOT_MET` reason, floor and free bytes through that failure. Existing ready replicas skip the creation check. Exhausted placement reports every attempted target. A failed selected-target flush excludes that worker with `reason=sync` and AUTO tries the next eligible worker. Explicit pins stay on their requested target. An unrelated unreachable peer receives no replica-root probe and does not block a healthy selection.
 
