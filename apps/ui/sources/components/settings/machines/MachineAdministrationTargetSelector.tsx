@@ -679,10 +679,9 @@ function MachineTargetChipList(props: Readonly<{
         [activeSelection, props.onSelect],
     );
     const resolveMachineAvailability = React.useCallback(
-        (machine: MachineAdministrationPickerMachine): MachineSelectionAvailability => {
-            const availability = resolveCandidateAvailability?.(machine.candidate) ?? resolvePickerAvailability(machine, selectionPolicy);
-            return { selectable: availability.selectable, detail: availability.detail || undefined };
-        },
+        (machine: MachineAdministrationPickerMachine): MachineSelectionAvailability => (
+            resolveCandidateAvailability?.(machine.candidate) ?? resolvePickerAvailability(machine, selectionPolicy)
+        ),
         [resolveCandidateAvailability, selectionPolicy],
     );
     const resolveMachinePresentation = React.useMemo(() => (resolveCandidatePresentation
