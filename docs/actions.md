@@ -878,8 +878,10 @@ introduced.
 
 In unreleased 0.3 source, a present-user App can discover and address other
 connected Apps through the same Machine-scoped `answering-client.v1/` carrier
-and target selector. The carrier must belong to its Account; it retains the
-existing Machine-key encryption and does not require daemon execution. Discovery
+and target selector. The carrier must belong to its Account and can connect the
+Apps without daemon execution. A Plain Machine carrier is available only when
+the receiving socket has admitted Plain Account mode. Encrypted carriers use
+the existing Machine key. Discovery
 includes the calling App and its nullable device label. An explicit `clientId`
 may select that App or another eligible App. Theme Actions map a disconnected
 selection to the typed `client_not_connected` result without fallback or a queue.

@@ -11,10 +11,15 @@ import {
     uiBrowserAutomationDispatchMethod} from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { encodeBase64 } from '@/encryption/base64';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createBrowserAutomationControlService } from '@/sync/domains/browser/automation/controlService';
 import { registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { apiSocket } from './apiSocket';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { MachineEncryption } from '@/sync/encryption/machineEncryption';
@@ -52,6 +57,7 @@ function createMachineEncryption() {
     return new MachineEncryption('machine-1', new SecretBoxEncryption(new Uint8Array(32).fill(17)), new EncryptionCache());
 }
 const callId = '0123456789abcdef0123456789abcdef';
+const endpoint = 'https://api.example.test';
 const callerContent = { mode: 'e2ee' as const, cipher: createMachineEncryption() };
 async function invokeMachineRpc(handler: SocketEventHandler, method: string, data: unknown, requestId?: string) {
     const params = await socketRpcCodec.encodeParams(callerContent, data, { method, callId });
@@ -78,10 +84,12 @@ async function bootApiSocket(params: Readonly<{
     socket: SocketStub;
     getMachineEncryption: (machineId: string) => unknown;
     token?: string;
+    credentials?: AuthCredentials;
 }>) {
     rpcBoundary.socket = params.socket;
     apiSocket.initialize(
-        { endpoint: 'https://api.example.test', token: params.token ?? 'token-a' },
+        { endpoint, token: params.credentials?.token ?? params.token ?? 'token-a',
+            ...(params.credentials ? { credentials: params.credentials } : {}) },
         {
             getSessionEncryption: () => null,
             getMachineEncryption: params.getMachineEncryption,
@@ -96,6 +104,22 @@ async function bootApiSocket(params: Readonly<{
     return apiSocket;
 }
 
+async function bootWithAccountMode(boundary: ReturnType<typeof createSocketStub>, mode: 'plain' | 'e2ee',
+    getMachineEncryption: (machineId: string) => unknown = () => null) {
+    await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
+    const accountId = 'reverse-rpc-account';
+    const token = createAccountTokenForTests(accountId);
+    const credentials: AuthCredentials = mode === 'plain' ? { token }
+        : { token, secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+    await bootApiSocket({ socket: boundary.socket, credentials, getMachineEncryption });
+    await vi.waitFor(() => expect(boundary.socket.connected).toBe(true));
+    const witness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+    boundary.trigger('update', { id: 'connect-currentness', seq: witness.version, createdAt: witness.updatedAt,
+        body: { t: 'update-account', id: accountId, encryptionCurrentness: witness } });
+    const binding = apiSocket.getAccountEncryptionObservationBinding(credentials);
+    expect(binding?.peek()?.mode).toBe(mode);
+}
+
 afterEach(() => {
     apiSocket.disconnect();
     vi.useRealTimers();
@@ -103,6 +127,27 @@ afterEach(() => {
 });
 
 describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
+    it('reports the reverse Action unavailable when an encrypted Account has a Plain Machine carrier', async () => {
+        const boundary = createSocketStub();
+        const machineId = 'unavailable-plain-carrier';
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: 'plain' })], true);
+        await bootWithAccountMode(boundary, 'e2ee');
+        const action = vi.fn(async () => ({ v: 1, execution: { ok: true, result: { themes: [] } } }));
+        const dispose = apiSocket.registerMachineScopedRpcHandler(machineId, RPC_METHODS.UI_ACTION_EXECUTE, action);
+        try {
+            const receive = getRegisteredHandler(boundary.socket, SOCKET_RPC_EVENTS.REQUEST)!;
+            const request: UiActionDispatchRequestV1 = {
+                v: 1, actionId: THEME_ACTION_IDS.list, input: {}, context: { surface: 'ui', authority: 'present_user' },
+            };
+            const ack = await new Promise<unknown>(resolve => receive({
+                method: `${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`, params: request,
+            }, resolve));
+            expect(ack).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+            expect(action).not.toHaveBeenCalled();
+        } finally { dispose(); }
+    });
+
     it('sends the encoded reply before an accepted effect retires the receiving socket', async () => {
         const { socket } = createSocketStub();
         const machineEncryption = createMachineEncryption();
@@ -130,12 +175,13 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('dispatches an addressed client Action through the existing %s Machine carrier with labelled candidates', async mode => {
-        const { socket } = createSocketStub();
+        const boundary = createSocketStub();
+        const { socket } = boundary;
         const machineId = mode === 'plain' ? 'client-action-plain-machine' : 'machine-1';
         const machineEncryption = createMachineEncryption();
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: mode })], true);
-        await bootApiSocket({ socket, getMachineEncryption: () => mode === 'plain' ? null : machineEncryption });
+        await bootWithAccountMode(boundary, mode, () => mode === 'plain' ? null : machineEncryption);
         const request: UiActionDispatchRequestV1 = {
             v: 1, actionId: THEME_ACTION_IDS.list, input: {}, context: { surface: 'ui', authority: 'present_user' },
         };
@@ -181,12 +227,13 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('redacts thrown RPC messages and preserves producer causes in %s replies', async mode => {
-        const { socket } = createSocketStub();
+        const boundary = createSocketStub();
+        const { socket } = boundary;
         const machineId = mode === 'plain' ? 'catch-plain-machine' : 'machine-1';
         const machineEncryption = createMachineEncryption();
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: mode })], true);
-        await bootApiSocket({ socket, getMachineEncryption: () => mode === 'plain' ? null : machineEncryption });
+        await bootWithAccountMode(boundary, mode, () => mode === 'plain' ? null : machineEncryption);
         const content = mode === 'plain' ? { mode: 'plain' as const } : callerContent;
         const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
         const producerCause = ActionFailureCauseV1Schema.parse({ phase: 'machine.setup.apply', errorClass: 'Error', errorCode: 'ENOSPC', httpStatus: null });
@@ -209,12 +256,13 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('settles a retired automation handler through the %s codec as known unavailable', async mode => {
-        const { socket } = createSocketStub();
+        const boundary = createSocketStub();
+        const { socket } = boundary;
         const machineId = mode === 'plain' ? 'retired-plain-machine' : 'machine-1';
         const machineEncryption = createMachineEncryption();
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: mode })], true);
-        await bootApiSocket({ socket, getMachineEncryption: () => mode === 'plain' ? null : machineEncryption });
+        await bootWithAccountMode(boundary, mode, () => mode === 'plain' ? null : machineEncryption);
         const view = { browserSessionId: 'retired-browser', viewId: 'retired-view', sessionId: 'retired-session' };
         const dispose = apiSocket.installBrowserAutomationReverseDispatch(machineId, view);
         const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
@@ -416,19 +464,18 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
     });
 
     it('round-trips forward and reverse machine RPC in plaintext mode without a machine key', async () => {
-        const { socket } = createSocketStub();
+        const boundary = createSocketStub();
+        const { socket } = boundary;
+        const emitWithAck = socket.emitWithAck.getMockImplementation()!;
         socket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
-            expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+            if (event !== SOCKET_RPC_EVENTS.CALL) return await emitWithAck(event, payload);
             expect(payload).toMatchObject({
                 method: 'machine-plain:demo.forward',
                 params: { hello: 'daemon' },
             });
             return { ok: true, result: { hello: 'ui' } };
         });
-        const apiSocket = await bootApiSocket({
-            socket,
-            getMachineEncryption: () => null,
-        });
+        await bootWithAccountMode(boundary, 'plain');
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().applyMachines([{
             id: 'machine-plain',

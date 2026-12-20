@@ -2452,6 +2452,13 @@ class ApiSocket {
             projected = this.captureProjectedMachineContent(machineId);
         }
         const { usePlaintextParams, machineEncryption, isMachineCurrent } = projected;
+        if (handler && usePlaintextParams) {
+            // The Machine projection selects the codec. The authenticated Account transport admits Plain replies.
+            const accountMode = await this.accountEncryptionObservation?.binding.read(context?.signal).catch(() => null);
+            if (accountMode?.mode !== 'plain') {
+                return { error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+        }
         if (!usePlaintextParams && !machineEncryption) {
             // Cannot speak the machine-scoped e2ee envelope — fail closed. The daemon cannot decrypt
             // this non-encrypted body and treats it as an unavailable UI.
