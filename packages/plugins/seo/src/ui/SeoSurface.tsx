@@ -737,6 +737,7 @@ export function SeoSiteSurface(
 function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }> = {}) {
   const hostApi = usePluginHostApi();
   const [adding, setAdding] = React.useState(false);
+  const [selectedId, setSelectedId] = React.useState<string>();
   const { value: sites, refresh } = useSeoSites();
   if (!sites.value && !sites.error) {
     return <LoadingState title="Reading sites" rows={4} />;
@@ -754,7 +755,9 @@ function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }
   }
   const addSheet = adding ? <SeoSiteForm onCancel={() => setAdding(false)} onSave={(site) =>
     void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: site.id })} /> : null;
-  const selected = sites.value.find(site => site.id !== removedSiteId);
+  const selected = sites.value.find(site => site.id === selectedId && site.id !== removedSiteId)
+    ?? sites.value.find(site => site.id !== removedSiteId);
+  if (selected?.id !== selectedId) setSelectedId(selected?.id);
   if (selected) return <SeoSiteSurface key={selected.id} siteId={selected.id} initialSite={selected} />;
   return (
     <>

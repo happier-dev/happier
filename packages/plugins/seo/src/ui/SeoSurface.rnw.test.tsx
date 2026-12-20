@@ -13,6 +13,7 @@ import {
 } from './SeoSurface.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
+import { SEO_SITES_RESOURCE } from './siteReads.js';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
@@ -105,6 +106,38 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
+  it('keeps the open Growth Site and its edit through inventory reorder, then falls back on removal', async () => {
+    const [first, second] = SITES;
+    function snapshot(items: typeof SITES) {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    }
+    let inventory = snapshot([first!, second!]);
+    const boundary = handlers(false, []);
+    const readSitesResource = vi.fn(async () => inventory);
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, readSitesResource,
+      watchResource: ({ resource }) => ({ digest: typeof resource === 'object' && 'localId' in resource &&
+        resource.localId === SEO_SITES_RESOURCE.localId ? inventory.digest : history.digest }),
+    }, {});
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Edit site');
+    const nameField = () => document.querySelector<HTMLInputElement>('input[aria-label="Site name"]');
+    expect(nameField()?.value).toBe(first!.displayName);
+    await act(async () => changeResearchField('Site name', 'Unsaved Growth edit'));
+    expect(nameField()?.value).toBe('Unsaved Growth edit');
+
+    inventory = snapshot([second!, first!]);
+    await act(async () => mounted!.kit.invalidateResource(SEO_SITES_RESOURCE, inventory.digest));
+    await vi.waitFor(() => expect(readSitesResource).toHaveBeenCalledTimes(2));
+    expect.soft(nameField()?.value).toBe('Unsaved Growth edit');
+
+    inventory = snapshot([second!]);
+    await act(async () => mounted!.kit.invalidateResource(SEO_SITES_RESOURCE, inventory.digest));
+    await settle(mounted, second!.displayName);
+    expect(mounted.text()).toContain(second!.displayName);
+    expect(nameField()).toBeNull();
+  });
+
   it('uses one Account Site read when the desktop rail directly opens the selected site', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(boundary.executeAction);
