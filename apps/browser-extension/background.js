@@ -1158,6 +1158,7 @@ export function createExtensionController(chromeApi) {
         const record = attachedTabs.get(source.tabId);
         if (!record) return;
 
+        // A tab URL can change while this document's isolated world is still live.
         if (method === 'Runtime.executionContextsCleared') pointer.forget(source.tabId);
         if (method === 'Runtime.executionContextCreated') pointer.created(source.tabId, params?.context);
         if (method === 'Runtime.consoleAPICalled' && params?.type === 'error') {
@@ -1207,7 +1208,6 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.tabs?.onUpdated) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
-          pointer.forget(tabId);
           clearNavigationConsoleErrors(tabId);
         }
         const wasSkipped = ('url' in changeInfo || 'groupId' in changeInfo) && unskipTab(tabId);

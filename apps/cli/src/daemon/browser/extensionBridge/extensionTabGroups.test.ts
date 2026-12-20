@@ -387,6 +387,29 @@ describe('agent pointer in the page', () => {
     } finally { drawn.controller.disconnect(); }
   });
 
+  it('clears the pointer from the surviving document after a fragment change and group exit', async () => {
+    const drawn = await draw(false);
+    try {
+      const tabId = 10;
+      expect(drawn.window).toHaveProperty('__happierAgentPointerState');
+      const tab = drawn.mock.tabs.get(tabId)!;
+      tab.url = 'https://example.test/#details';
+      drawn.mock.emitTabUpdated(tabId, { url: tab.url });
+      tab.groupId = -1;
+      drawn.mock.emitTabUpdated(tabId, { groupId: -1 });
+
+      await vi.waitFor(() => expect(drawn.mock.chrome.debugger.detach).toHaveBeenCalledWith({ tabId }));
+      expect(drawn.mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+        kind: 'tab_lifecycle', event: 'detached', reason: 'group_exit',
+      }));
+      expect(drawn.mock.tabs.has(tabId)).toBe(true);
+      const cleanup = drawn.expressions.find(({ expression }) => expression.includes('removeHappierAgentPointerInPage'));
+      expect(cleanup?.uniqueContextId, 'group exit clears the pointer in the same live document').toBe('pointer-world-71');
+      drawn.evaluate(cleanup!);
+      expect(drawn.window).not.toHaveProperty('__happierAgentPointerState');
+    } finally { drawn.controller.disconnect(); }
+  });
+
   it('ripples once per click, draws no ripple under reduced motion, and names what was clicked either way', async () => {
     const full = await draw(false);
     expect(full.nodes.filter(node => node.className === 'ripple')).toHaveLength(1);
