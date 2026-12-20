@@ -95,6 +95,7 @@ export async function waitForReviewRun(action, runId, sessionId = null) {
     sessionId, runId,
   }, { machine: true }));
   assert.equal(finished.status, 'succeeded');
+  assert.equal(finished.result.run.runId, runId);
   return finished;
 }
 

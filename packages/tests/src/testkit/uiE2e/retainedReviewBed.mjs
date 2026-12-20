@@ -51,7 +51,7 @@ async function connectManagedTeamIssuer({ stackName, homeId, targetName, identit
     assert.ok(envelope, 'Managed Team issuer returned no signed CLI result');
     const result = JSON.parse(envelope);
     assert.equal(result.ok, true, 'Managed Team issuer refused the signed command');
-    return result.data?.result ?? result.data;
+    return result.data;
   };
   const profile = await run(['account', 'profile', 'get']);
   assert.equal(profile.profile?.id ?? profile.id, accountId);
@@ -75,8 +75,8 @@ export async function replayReviewJourney(journey, run, options = {}) {
   const [
     { resolveControlledQaBrowserTarget }, { runQaBrowserSession }, { readStackEnvObject },
     { authenticateAndStartDaemon }, { runCliJson }, { resolveCliTestLaunchSpec },
-    { captureAuthBootstrapStorageSnapshot, installAuthBootstrapStorageSnapshot },
     { fakeClaudeFixturePath }, { createGitRepoWithChanges },
+    { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 },
   ] = await Promise.all([
     fromRepo('apps/stack/scripts/utils/dev_targets/service_placement.mjs'),
     fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
@@ -84,9 +84,9 @@ export async function replayReviewJourney(journey, run, options = {}) {
     fromRepo('packages/tests/src/testkit/uiE2e/authenticateAndStartDaemon.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/cliJson.ts'),
     fromRepo('packages/tests/src/testkit/process/cliLaunchSpec.ts'),
-    fromRepo('packages/tests/src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage.ts'),
     fromRepo('packages/tests/src/testkit/fakeClaude.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/gitRepoFixtures.ts'),
+    fromRepo('packages/protocol/src/auth/accountErasure.ts'),
   ]);
   const features = await fetch(new URL('/v1/features', home), { redirect: 'error' });
   assert.equal(features.status, 200);
@@ -132,7 +132,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
     const envelope = await runCliJson({ testDir, cliHomeDir, serverUrl: home, webappUrl: app,
       env: cliEnv, cliLaunchSpec, label: `${++cliStep}-${label}`, timeoutMs: null,
       args: [...args, '--json'], acceptedExitCodes: [1] });
-    const data = envelope.data?.result ?? envelope.data;
+    const data = envelope.data;
     if (!envelope.ok || data?.ok === false) {
       const error = envelope.error ?? data;
       const cause = error?.failureCause ?? error?.details?.failureCause;
@@ -170,7 +170,8 @@ export async function replayReviewJourney(journey, run, options = {}) {
           body = (async () => {
             const client = await chromium.connectOverCDP(seat.cdpHttpUrl);
             try {
-              const page = await client.contexts()[0].newPage();
+              const context = auth ? await client.newContext({ storageState: auth.storageState }) : client.contexts()[0];
+              const page = await context.newPage();
               await page.setViewportSize({ width: 414, height: 900 });
               page.setDefaultTimeout(browserTimeout);
               page.on('pageerror', error => console.error(JSON.stringify({ journey, step, browserError: error.name })));
@@ -195,8 +196,18 @@ export async function replayReviewJourney(journey, run, options = {}) {
                 console.log(JSON.stringify({ journey, step, appBundle: url.pathname,
                   revision: headers['x-metro-delta-id'] ?? headers.etag ?? null }));
               });
-              if (auth) await installAuthBootstrapStorageSnapshot(page, auth);
-              try { return await fn(page); }
+              const profile = auth && page.waitForResponse(response => {
+                const url = new URL(response.url());
+                return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
+              }).then(async response => {
+                assert.equal((await response.json()).id, auth.accountId, 'Cold browser must open the paired Account');
+              });
+              void profile?.catch(() => {});
+              try {
+                const result = await fn(page);
+                await profile;
+                return result;
+              }
               catch (error) {
                 const controls = await page.locator('[data-testid]').evaluateAll(nodes => [...new Set(nodes
                   .filter(node => node.getClientRects().length)
@@ -240,25 +251,17 @@ export async function replayReviewJourney(journey, run, options = {}) {
         ...(directory ? ['--project-directory', directory] : []),
         '--yes', '--input-json', JSON.stringify(input)], expectRefusal);
     record.erase = async () => {
-      if (!record.daemon) {
-        // Terminal Connect can fail after sign-up. The new Account's own
-        // authenticated Profile request still scopes its normal erasure API.
-        assert.ok(record.authorization, 'Sign-up did not expose a scoped cleanup credential');
-        const headers = { Authorization: record.authorization, 'Content-Type': 'application/json' };
-        const profile = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
-        assert.equal(profile.status, 200);
-        assert.equal((await profile.json()).id, record.accountId);
-        const erased = await fetch(new URL('/v1/auth/account/delete', home), { method: 'POST',
-          headers, body: JSON.stringify({ confirmation: 'DELETE' }), redirect: 'error' });
-        assert.equal(erased.status, 200);
-        const after = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
-        assert.equal(after.status, 401);
-        console.log(JSON.stringify({ journey, erasedDisposableAccount: true }));
-        return;
-      }
-      await assertExactAccount();
-      const erased = await action('account.delete', { serverId: homeId, accountId: record.accountId });
-      assert.equal(erased.status, 'deleted', 'Disposable Account erasure must finish');
+      // The signed browser Profile proves which disposable Account can be erased.
+      assert.ok(record.authorization, 'Sign-up did not expose a scoped cleanup credential');
+      const headers = { Authorization: record.authorization, 'Content-Type': 'application/json' };
+      const profile = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
+      assert.equal(profile.status, 200);
+      assert.equal((await profile.json()).id, record.accountId);
+      const erased = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, home), { method: 'POST',
+        headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), redirect: 'error' });
+      assert.equal(erased.status, 200);
+      const after = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
+      assert.equal(after.status, 401);
       console.log(JSON.stringify({ journey, erasedDisposableAccount: true }));
     };
     await managedBrowser(`ordinary sign-up and Terminal Connect (${label})`, async page => {
@@ -295,16 +298,13 @@ export async function replayReviewJourney(journey, run, options = {}) {
             await prepareAccount?.(page, open);
           } }).then(daemon => { record.daemon = daemon; }),
       ]);
-      try { record.auth = await captureAuthBootstrapStorageSnapshot(page); }
-      catch (error) {
-        const custody = await page.evaluate(() => ({
-          persistentAuth: Object.keys(localStorage).some(key => key.includes('auth_credentials')),
-          perTabAuth: Object.keys(sessionStorage).some(key => key.includes('auth_credentials')),
-          appOrigin: location.origin,
-        }));
-        console.log(JSON.stringify({ journey, step, custody }));
-        throw error;
-      }
+      // Keep Playwright's browser state in memory and scoped to the real App.
+      // The next managed step creates a fresh browser context with that same sign-in.
+      const storageState = await page.context().storageState();
+      storageState.origins = storageState.origins.filter(({ origin }) => origin === app);
+      assert.ok(storageState.origins.some(({ localStorage }) => localStorage.length > 0),
+        'Signed sign-up must persist browser state on the App origin');
+      record.auth = { storageState, accountId: record.accountId };
     });
     await assertExactAccount();
     const roster = await command('machine-roster', ['machines', 'list', '--server-id', homeId]);
@@ -336,7 +336,8 @@ export async function replayReviewJourney(journey, run, options = {}) {
             : undefined,
       owner: error.stack?.split('\n').find(line =>
         line.includes('/packages/tests/src/testkit/uiE2e/') && line.includes('.ts:'))?.trim(),
-      code: error.code ?? null, check: error.stack?.split('\n').find(line =>
+      code: error.code ?? null, issues: error.issues?.map(issue => ({ code: issue.code, path: issue.path })),
+      check: error.stack?.split('\n').find(line =>
         line.includes('/packages/tests/') && line.includes('.mjs:'))?.trim() }));
   } finally {
     for (const dispose of disposers.reverse()) {
@@ -354,14 +355,13 @@ export async function replayReviewJourney(journey, run, options = {}) {
         }
       }
     }
+    if (!failure && !cleanup.length) {
+      try { await rm(testDir, { recursive: true, force: true }); }
+      catch (error) { cleanup.push(error); }
+    }
     if (failure || cleanup.length) console.log(JSON.stringify({ journey, testDir,
       cleanup: cleanup.map(error => error.name) }));
-    else await rm(testDir, { recursive: true, force: true });
   }
-  if (failure) {
-    process.exitCode = 1;
-    return;
-  }
-  if (cleanup.length) throw new AggregateError(cleanup, 'Disposable fixture cleanup failed');
-  console.log(JSON.stringify({ journey, result: 'PASS', homeId }));
+  if (!failure) console.log(JSON.stringify({ journey, result: 'PASS', homeId }));
+  if (failure || cleanup.length) process.exitCode = 1;
 }
