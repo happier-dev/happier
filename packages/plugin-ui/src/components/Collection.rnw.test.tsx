@@ -574,6 +574,7 @@ function mount(
     surfaceNotice?: React.ContextType<typeof PluginUiSurfaceNoticeContext>;
     renderDestinationRow?: PluginUiPresentationHost['renderDestinationRow'];
     renderPopover?: PluginUiPresentationHost['renderPopover'];
+    renderPassiveControlTooltip?: PluginUiPresentationHost['renderPassiveControlTooltip'];
     motion?: HappierCollectionMotionDriver;
     reducedMotion?: boolean;
     /** The reader's text size (1 = normal). */
@@ -607,6 +608,7 @@ function mount(
   const openChanges: Array<string | null> = [];
   const host = {
     ...presentationHost(options.motion, options.pane?.binding),
+    ...(options.renderPassiveControlTooltip ? { renderPassiveControlTooltip: options.renderPassiveControlTooltip } : {}),
     ...(options.renderPageScroller === undefined ? {} : { renderPageScroller: options.renderPageScroller }),
     ...(options.createScrollActivityTracker === undefined ? {}
       : { createScrollActivityTracker: options.createScrollActivityTracker }),
@@ -3197,6 +3199,29 @@ describe('Collection table', () => {
     view.unmount();
   });
 
+  // Lab session-resources r3b `tab-linked`: a group that heads its own part of the surface reads its explanation whole
+  // under its title, never cut beside a count (AUDIT-SR-1219 SR-A3).
+  it('draws a section-heading group as its title over its whole description, with no count', () => {
+    const description = 'Shown separately from this Session’s resources, and excluded from its totals.';
+    const grouping = {
+      axis: [
+        { key: 'needs', title: 'Needs you', description: 'You act next' },
+        { key: 'rest', title: 'Linked processes', description, heading: 'section' as const },
+      ],
+      groupOf: (entry: Entry) => entry.group,
+    };
+    for (const [presentation, width] of [['list', 300], ['list', 390], ['table', 1440]] as const) {
+      const view = mount({ grouping, presentation, detail: 'none' });
+      view.measure(width);
+      const text = view.query('virtualizer')?.textContent ?? '';
+      expect(text).toContain(`Linked processes${description}`);
+      expect(text).not.toContain(`· ${description}`);
+      // The banded group keeps its count and its shared phrase.
+      expect(text).toMatch(/Needs you2/u);
+      view.unmount();
+    }
+  });
+
   // Owner 2026-11-19 (COMPETITOR-1118, BOARD 14:17Z; it reverses WAVE-ACCEPT-1117C's bare, ruled index table): a table on
   // its page, page-scrolled or not, sits in one bordered sheet, and its groups are filled bands inside it.
   const chromeBetween = (from: HTMLElement, stage: HTMLElement) => {
@@ -5569,6 +5594,32 @@ describe('the title suffix', () => {
 });
 
 describe('the title controls', () => {
+  it('can place a process control on its name line while leaving the second line for facts', () => {
+    const openPort = vi.fn();
+    const view = mount({
+      presentation: 'list',
+      detail: 'none',
+      anatomy: {
+        ...anatomy,
+        listTitle: () => 'Web process',
+        byline: () => <Text testID="process-facts">Running locally</Text>,
+        titleControlsOnTitleLine: true,
+        titleControls: () => <Button testID="process-port" title=":5173" onPress={openPort} />,
+      },
+    });
+    try {
+      view.measure(300);
+      const port = view.query('process-port')!;
+      const facts = view.query('process-facts')!;
+      expect(port).not.toBeNull();
+      expect(facts).not.toBeNull();
+      expect(port.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      act(() => port.click());
+      expect(openPort).toHaveBeenCalledOnce();
+      expect(view.openChanges).toEqual([]);
+    } finally { view.unmount(); }
+  });
+
   it("draw a row's own controls beside its press target, never inside it, in the table and the phone list", () => {
     const pressed: string[] = [];
     const view = mount({
@@ -8228,6 +8279,41 @@ describe('grid', () => {
     expect(document.activeElement).toBe(view.query('row:c'));
     view.unmount();
   });
+});
+
+it('describes a sortable field from its existing pointer and keyboard control', async () => {
+  const help = 'Sorted using available readings. Sort again to update the order.';
+  const field = { key: 'cpu', title: 'CPU', sortable: true, sortHelp: help, minWidth: 80, priority: 10, render: () => '0%' };
+  const changes = vi.fn();
+  const view = mount({
+    grouped: false,
+    anatomy: { ...anatomy, fields: [field] },
+    sort: { key: 'cpu', direction: 'descending', onChange: changes },
+    renderPassiveControlTooltip: input => <Text testID="sort-tooltip">{input.label}</Text>,
+  });
+  try {
+    view.measure(1440);
+    const header = view.query('collection:sort:cpu')!;
+    expect(header).not.toBeNull();
+    expect(view.query('sort-tooltip')).toBeNull();
+    expect.soft(document.getElementById(header.getAttribute('aria-describedby') ?? '')?.textContent).toBe(help);
+    const dispatchPointer = (type: string) => {
+      const event = new MouseEvent(type, { bubbles: type === 'pointerover' || type === 'pointerout', relatedTarget: document.body });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      header.dispatchEvent(event);
+    };
+    await act(async () => { for (const type of ['pointerover', 'pointerenter']) dispatchPointer(type); });
+    expect.soft(view.query('sort-tooltip')?.textContent).toBe(help);
+    await act(async () => { for (const type of ['pointerout', 'pointerleave']) dispatchPointer(type); });
+    expect(view.query('sort-tooltip')).toBeNull();
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      header.focus();
+    });
+    expect.soft(view.query('sort-tooltip')?.textContent).toBe(help);
+    act(() => header.click());
+    expect(changes).toHaveBeenCalledWith('cpu');
+  } finally { view.unmount(); }
 });
 
 describe('named table orders', () => {

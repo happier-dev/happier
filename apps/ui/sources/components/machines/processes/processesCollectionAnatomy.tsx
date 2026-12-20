@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -18,6 +19,7 @@ import type {
   OwnerRowV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
+import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatVitalsPercent } from '@/components/machines/vitals/vitalsFormat';
@@ -37,6 +39,7 @@ import { ProcessPortChip } from './ProcessPortMenu';
 import {
   describeEndedOwner,
   describeProcessIdentity,
+  describeProcessListIdentity,
   describeProcessTitle,
   processGlyphName,
   ProcessOwnerMark,
@@ -89,6 +92,16 @@ export type ProcessesAnatomyInput = Readonly<{
   history?: MachineProcessesAnswerV1['history'];
   /** A phone row: CPU and the status under the name, memory at the right (lab `rp` Hp). */
   compact: boolean;
+  /** Session Resources responds to Collection's measured stage width. */
+  measuredStage?: boolean;
+  /** The presented Session's Agent (Session Resources): its Agent process wears that Agent's catalog mark. */
+  sessionAgentId?: string | null;
+  /**
+   * Session Resources: how the rows say CPU, decided once by the view with its meters. `held`: the answer is last-known
+   * (reconnecting, offline), so no row shows a rate. `settled`: the CPU total has been read once; before it, a warming
+   * row says nothing and the meter says "Measuring…" for all of them (owner D1).
+   */
+  rowCpu?: Readonly<{ held: boolean; settled: boolean }>;
   /**
    * With `compact`: the memory stands at the end of the name's own line (a widget's rows, lab `rw` C), not at the end
    * of the line beneath it as on the phone's tab.
@@ -123,12 +136,14 @@ export function formatProcessMemory(value: number | null, ceiling?: OwnerRowV1['
 export function describeProcessesItemTitle(
   item: ProcessesItem,
   titles: ReadonlyMap<string, string>,
+  /** Rows with no command line of their own (Session Resources) are named by {@link describeProcessListIdentity}. */
+  listIdentity = false,
 ): string {
   switch (item.kind) {
     case 'owner':
       return titles.get(item.owner.rowId) ?? item.owner.rowId;
     case 'process':
-      return describeProcessTitle(item.row);
+      return listIdentity ? describeProcessListIdentity(item.row).title : describeProcessTitle(item.row);
     case 'leftBehind':
       return describeProcessTitle(item.row);
     case 'fold':
@@ -318,11 +333,14 @@ const ProcessRowWhere = React.memo(function ProcessRowWhere(
     case 'owner':
       return <OwnerWhere item={item} input={input} />;
     case 'process': {
-      const identity = describeProcessIdentity(item.row);
+      // The wide row prints the command in mono after it, so the identity leaves the command out there.
+      const showsCommand = !!(item.row.driverLabel || item.row.command && !input.compact);
+      const { command: _printed, ...uncommanded } = item.row;
+      const identity = describeProcessIdentity(showsCommand ? uncommanded : item.row);
       return (
         <View style={styles.where}>
           {identity ? <Text numberOfLines={1} style={styles.quiet}>{identity}</Text> : null}
-          {item.row.driverLabel || item.row.command && !input.compact ? (
+          {showsCommand ? (
             <Text numberOfLines={1} style={styles.command}>
               {item.row.driverLabel ?? item.row.command}
             </Text>
@@ -543,6 +561,11 @@ function ProcessGlyph(
   if (item.kind === 'otherPeople')
     return <Icon name="lock" size={16} color={theme.colors.text.tertiary} />;
   if (item.kind === 'fold') return null;
+  // A Session's Agent process carries that Session's Agent mark, as its owner row does.
+  if (item.kind === 'process' && item.row.role === 'agent' && item.owner.owner.kind === 'session')
+    return input.sessionAgentId
+      ? <MachineAgentMark agentId={input.sessionAgentId} machineId={input.machineId} serverId={input.serverId} size={16} />
+      : <ProcessOwnerMark owner={item.owner.owner} serverId={input.serverId} machineId={input.machineId} />;
   const glyph =
     item.kind === 'appMember' ? null : processGlyphName(item.row.role);
   return glyph ? (
@@ -550,6 +573,49 @@ function ProcessGlyph(
   ) : (
     <StatusDot color={theme.colors.text.tertiary} size={5} />
   );
+}
+
+/**
+ * A row's second line where the stage is too narrow for columns (Session Resources, lab r3 `tab-w300`): what it uses
+ * now and what it is, as one quiet phrase ("11.6% CPU · vitest"), its ownership word only where it is not proven.
+ * With the scoped readings a CPU still warming says "Measuring…", a process with no reading says so, and a linked
+ * owner says it stands outside the Session's total (lab r3b).
+ */
+function ProcessListByline({ item, input }: Readonly<{ item: ProcessesItem; input: ProcessesAnatomyInput }>) {
+  const layout = useHappierCollectionLayout();
+  const list = input.compact || layout?.composition === 'list';
+  if (item.kind === 'owner' && item.group === 'linked') {
+    return (
+      <Text numberOfLines={2} style={styles.quiet}>
+        {[t('machineProcesses.owners.processCount', { count: item.processCount }), t('session.rightPanel.resources.linkedWord'),
+          t('session.rightPanel.resources.excludedFromTotal')].join(' · ')}
+      </Text>
+    );
+  }
+  if (item.kind !== 'process') return <ProcessRowWhere item={item} input={input} />;
+  const cpuWord = list ? describeProcessListCpu(item, input.rowCpu) : null;
+  // The title already names it; the line says what it is ("Couldn't be measured", "12% CPU · Test runner").
+  const line = [cpuWord, describeProcessListIdentity(item.row).identity].filter(Boolean).join(' · ');
+  return (
+    <View style={[styles.where, styles.clip]}>
+      {line ? <Text testID={`machine-processes-cpu-byline-${item.key}`} numberOfLines={1} style={styles.quiet}>{line}</Text> : null}
+      <ProcessOwnershipPill level={item.row.level} testID={`machine-processes-label-${item.key}`} />
+    </View>
+  );
+}
+
+/**
+ * What a list row says about its CPU (lab r3b): a measured rate ("0% CPU", zero included), "Measuring…" for a process
+ * warming after the view's first total, "Couldn't be measured" when nothing could be read, and nothing for a held
+ * answer or a warming row before the first total (the meter says it once, owner D1).
+ */
+export function describeProcessListCpu(item: Pick<Extract<ProcessesItem, { kind: 'process' }>, 'reading' | 'cpuPercent'>,
+  rowCpu: ProcessesAnatomyInput['rowCpu']): string | null {
+  const reading = item.reading;
+  if (reading?.cpu.state === 'missing' && reading.memory.state === 'missing') return t('session.rightPanel.resources.couldntBeMeasured');
+  if (rowCpu?.held === true) return null;
+  if (reading?.cpu.state === 'warming') return rowCpu?.settled === false ? null : t('session.rightPanel.resources.measuring');
+  return item.cpuPercent === null ? null : `${formatProcessCpu(item.cpuPercent)} ${t('machineProcesses.columns.cpu')}`;
 }
 
 /**
@@ -563,10 +629,10 @@ export function useProcessesCollectionAnatomy(
   const language = usePreferredLanguage();
   return React.useMemo((): CollectionAnatomy<ProcessesItem> => {
     const title = (item: ProcessesItem) =>
-      describeProcessesItemTitle(item, input.titles);
+      describeProcessesItemTitle(item, input.titles, input.measuredStage);
     const cpu = (item: ProcessesItem) => (
       <ProcessFigure
-        text={formatProcessCpu(item.cpuPercent)}
+        text={formatProcessCpu(input.rowCpu?.held === true ? null : item.cpuPercent)}
         strong={figureStrong(item, input.cpuCapacityCores)}
       />
     );
@@ -624,7 +690,7 @@ export function useProcessesCollectionAnatomy(
             sortable: true,
             render: cpu,
           },
-          memoryField,
+          ...(input.measuredStage ? [] : [memoryField]),
         ];
     return {
       glyph: (item) => <ProcessGlyph item={item} input={input} />,
@@ -658,9 +724,12 @@ export function useProcessesCollectionAnatomy(
             titleSuffix: (item: ProcessesItem) => (
               <ProcessRowWhere item={item} input={input} />
             ),
-            byline: (item: ProcessesItem) => (
-              <ProcessRowWhere item={item} input={input} />
-            ),
+            byline: (item: ProcessesItem) => input.measuredStage
+              ? <ProcessListByline item={item} input={input} /> : <ProcessRowWhere item={item} input={input} />,
+            // The list row's memory stands at its end, centred on both lines (lab r3 `tab-w300`); the wide table shows
+            // the same figure as that end column, so it declares no second Memory field (see `fields`).
+            ...(input.measuredStage ? { titleMeta: memory, titleMetaAlign: 'row' as const, titleTruncates: true,
+              titleControlsOnTitleLine: true } : {}),
           }),
       ...(input.readOnly
         ? {}
@@ -670,11 +739,12 @@ export function useProcessesCollectionAnatomy(
         t('machineProcesses.a11y.row', {
           name: title(item),
           detail: describeRowDetail(item),
-          cpu: formatProcessCpu(item.cpuPercent),
+          cpu: formatProcessCpu(input.rowCpu?.held === true ? null : item.cpuPercent),
           memory: formatProcessMemory(item.memoryBytes),
         }),
       testID: (item) => `machine-processes-row-${item.key}`,
-      columnTitles: { title: t('machineProcesses.columns.happier') },
+      columnTitles: { title: t('machineProcesses.columns.happier'),
+        ...(input.measuredStage ? { titleMeta: t('machineProcesses.columns.memory') } : {}) },
       ...(input.wrapItem && !input.readOnly
         ? { wrapItem: input.wrapItem }
         : {}),

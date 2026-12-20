@@ -80,6 +80,48 @@ A process carrying only a shared Happier daemon marker can be Proven work under
 spawner ended, and does not authorize an automatic sweep of similarly tagged
 processes.
 
+## See what one session is using
+
+In 0.3 development builds, a session that runs on one of your machines has a
+**Resources** tab in its side panel, beside **Terminal**. On a phone, open the
+session's **Info**, choose **Show more** under **About**, then tap **Resources**.
+
+The tab lists the session's own processes: its agent, the MCP servers and tools it
+started, and their children. **Memory** and **CPU** at the top are the totals for
+those rows. Open a row for its details. **Stop session** and **Kill tree…** act
+on the whole session with the same checks as below, and **Open in Processes** takes
+you to the session on its machine's page.
+
+Terminals, runs and services the session started appear under **Linked processes**.
+They show their own memory and are left out of the session's total, so a dev server
+in a terminal is not counted as the agent's work.
+
+**About** shows the same reading next to **Usage**. Usage shows the tokens
+recorded for the session so far and any available cost. Resources shows what its
+processes use on the machine now. See how to
+[compare sessions in the table](/sessions/continuing-a-session#compare-resource-use-across-sessions).
+
+What the readings mean:
+
+- **0%** is a real measurement.
+- **Measuring…** means CPU still needs a second observation of the same process.
+  Memory can appear first.
+- **Partial** means some processes couldn't be measured. The tab says how many, and
+  the figure covers the rest.
+- **As of** a time means the connection or the machine stopped answering. The last
+  rows and their memory stay; CPU is hidden and the actions wait until the session's
+  readings are live again. Use **Retry** when it is offered.
+- **Not applicable** means the session runs in a vendor's cloud, where Happier
+  can't see its processes. Its tokens and cost are still in Usage.
+
+If the machine runs an older Happier, the tab asks you to update it there. If
+monitoring is off for the machine, the tab says so, and only the machine's custodian
+can turn it back on. Readings refresh at the machine's monitoring interval while
+you look at them, and stop when you leave.
+
+When a machine is shared, you see the work you are allowed to see on it. Other
+people's processes are not listed in a session's Resources or added to its total.
+
 ## Stop, kill or clean up
 
 In 0.3 development builds, **Guard → Idle sessions** is on by default.
@@ -178,6 +220,7 @@ refresh before acting. Linux reads its process facts without that native helper.
 
 ## Related
 
+- [Continuing a session](/sessions/continuing-a-session)
 - [Machines in the app](/apps/app#machines)
 - [CLI process guide](/apps/cli)
 - [Background service](/apps/daemon)

@@ -2161,7 +2161,10 @@ line instead. While the columns show, a row-aligned `titleMeta`
 field too. Groups that share one page section (`section` on each group) sit on one
 sheet under sub-headings that keep their end: "customer-portal · Production"
 shortens the shared start first. On a phone a sub-heading recomposes: its name
-keeps line 1, and what its rows share and its action move to line 2. When a title
+keeps line 1, and what its rows share and its action move to line 2. A group that
+heads its own part of the surface rather than tallying rows (processes shown apart
+from a total) sets `heading: 'section'`: it draws a section title with its whole
+`description` on its own line beneath and no count. When a title
 is an identifier (a host name, a path), set the anatomy's `titleIdentifier: true`.
 The list and the table's title cell then draw it on one line in the host's mono
 face, ending in an ellipsis, instead of wrapping it like a name; keep the whole
@@ -2343,6 +2346,12 @@ Put an interactive control beside a row's primary press target with
 byline in the list. Each control has its own press and focus target; activating
 it does not open the row. Keep passive facts in `titleSuffix` or `byline`.
 Never put a button inside the row's button.
+
+In 0.3 development, set `titleControlsOnTitleLine: true` to place the control by
+the name of an ordinary list row and keep the byline free for facts. For a
+sortable field, set `sortHelp` to a localized explanation of the sort.
+On the web, the existing sort button offers the explanation on hover and
+keyboard focus and exposes it as an accessible description.
 
 For a row that cannot report its figures, `CollectionField.spanRest` lets one
 field explain why across its own and the following field columns, suppressing

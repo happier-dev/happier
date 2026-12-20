@@ -110,6 +110,11 @@ export type HappierCollectionGroup = Readonly<{
    */
   count?: number;
   description?: string;
+  /**
+   * `section`: the group heads its own part of the surface instead of banding a tally of rows (lab session-resources
+   * r3b `tab-linked`, "Linked processes"): a section title, its description whole on its own line beneath, no count.
+   */
+  heading?: 'section';
   /** Derived by default; assignable Board columns reuse a declared DnD target and its existing Action. */
   membership?: Readonly<{ kind: 'derived' }> | Readonly<{
     kind: 'assignable';

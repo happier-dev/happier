@@ -1248,6 +1248,12 @@ Ordinary Collection list rows can draw `listDetail` below the byline.
 Three-line Workflow rows use it for details such as the step count. Run rows
 use it for details such as who started the Run and how long it took.
 
+In 0.3 development, `CollectionAnatomy.titleControlsOnTitleLine` places the
+existing controls after the name of an ordinary list row. The Collection keeps
+each control beside the row's press target. A sortable `CollectionField` can set
+`sortHelp`. The same header consumes the hint in the fitted table and its
+compact sort bar. The presentation host draws the passive tooltip.
+
 In unreleased 0.3 development source, `resolveHappierCollectionRowRole` selects
 `catalogRow` for described collection anatomy and preserves explicit `item` or
 `menu` choices. The Collection chooses once for described/missing-description

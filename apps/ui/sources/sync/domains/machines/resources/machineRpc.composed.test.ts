@@ -6,9 +6,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, readRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import type { DataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { MachineGuardViewV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
@@ -41,7 +44,7 @@ const { DestinationInstanceHost } = await import('@/components/appShell/workspac
 const { useMachineStorageSummary } = await import('../storage/useMachineStorageSummary');
 const { machineStorageStore } = await import('../storage/machineStorageStore');
 const { useMachineProcesses } = await import('../processes/useMachineProcesses');
-const { machineProcessesStore } = await import('../processes/machineProcessesStore');
+const { machineProcessesStore, scopedMachineProcessesStore } = await import('../processes/machineProcessesStore');
 const { useMachineGuardView, useMachineGuardActivity, useMachinesGuardActivity } = await import('../guard/useMachineGuardView');
 const { machineGuardStore } = await import('../guard/machineGuardStore');
 const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
@@ -59,7 +62,10 @@ type MachineCall = Readonly<{ method: string; requestId: string; params: unknown
 async function withMachineHome(run: (home: Readonly<{
     serverId: string; serverUrl: string; socketServer: Server; calls: MachineCall[]; cancellations: string[];
     setAnswer(answer: (call: MachineCall) => Promise<void>): void;
-}>) => Promise<void>) {
+}>) => Promise<void>, options: Readonly<{
+    serverIdentityId?: string;
+    encrypted?: Readonly<{ credentials: DataKeyAuthCredentials; cipher: NonNullable<ReturnType<import('@/sync/encryption/encryption').Encryption['getMachineEncryption']>> }>;
+}> = {}) {
     await loadSyncSingletonForTests();
     let serverUrl = '';
     const http = createServer(async (request, response) => {
@@ -85,7 +91,9 @@ async function withMachineHome(run: (home: Readonly<{
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing loopback Home');
     serverUrl = `http://127.0.0.1:${address.port}`;
-    const serverId = await homes.addHome({ name: 'Resources seam', serverUrl, accountId: 'owner', currentAccount: true });
+    const serverId = await homes.addHome({ name: 'Resources seam', serverUrl, accountId: 'owner', currentAccount: true,
+        ...(options.encrypted ? { credentials: options.encrypted.credentials, accountEncryptionMode: 'e2ee' as const } : {}),
+        ...(options.serverIdentityId ? { serverIdentityId: options.serverIdentityId } : {}) });
     const machine = createPlainMachineRowFixture({ id: 'shared-machine', accountId: 'owner' });
     homes.answer(serverId, '/v1/machines/shared-machine', { body: { machine } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
@@ -94,10 +102,11 @@ async function withMachineHome(run: (home: Readonly<{
     const calls: MachineCall[] = [];
     const cancellations: string[] = [];
     let answer: (call: MachineCall) => Promise<void> = async () => {};
+    const content = options.encrypted ? { mode: 'e2ee' as const, cipher: options.encrypted.cipher } : { mode: 'plain' as const };
     server.on('connection', socket => {
         socket.on(SOCKET_RPC_EVENTS.CANCEL, (raw: { requestId: string }) => { cancellations.push(raw.requestId); });
         socket.on(SOCKET_RPC_EVENTS.CALL, async (raw: { method: string; params: unknown; requestId: string }, acknowledge: (reply: unknown) => void) => {
-            const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
+            const request = await socketRpcCodec.decodeRequestParams(content, raw.params, raw.method);
             if (raw.method.endsWith(`:${RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT}`)) {
                 // A daemon without the pushed Vitals stream refuses its source admission; live demand then uses the legacy watch.
                 acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
@@ -105,7 +114,7 @@ async function withMachineHome(run: (home: Readonly<{
                 return;
             }
             const call: MachineCall = { method: raw.method.split(':').slice(1).join(':'), requestId: raw.requestId, params: request.params,
-                reply: async value => { acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, value, request.callId) }); },
+                reply: async value => { acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse(content, value, request.callId) }); },
                 push: async value => {
                     const callId = globalThis.crypto.randomUUID().replaceAll('-', '');
                     const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, value, { method: raw.method, callId });
@@ -335,6 +344,254 @@ it('keeps SCM workspace observation parked, delivers changes and native failure 
             await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: RPC_ERROR_CODES.METHOD_NOT_FOUND })));
         } finally { olderMachine.dispose(); }
     });
+});
+
+it('scoped detail snapshots and parks through the bound Machine route', async () => {
+    await withMachineHome(async home => {
+        const key = { serverId: home.serverId, accountId: 'owner', machineId: 'shared-machine', scope: 'happier' as const, view: 'tree' as const };
+        const detail = { kind: 'detail' as const, sessionId: 'selected-session' };
+        const answer = { changed: true, cursor: 'selected-checkpoint', answer: { ...detail, state: 'empty', platform: 'linux', evidenceModel: 'fenced' } };
+        const method = 'daemon.processes.watchScoped.v1';
+        home.setAnswer(async call => { await call.reply(answer); });
+        const scope = { ...key, selector: detail };
+        const snapshot = await watchMachineProcessesViaMachineRpc(scope);
+        expect(home.calls[0]).toMatchObject({ method, params: { machineId: key.machineId, ...detail } });
+        expect(home.calls[0]?.params).not.toHaveProperty('scope');
+        expect(snapshot).toEqual({ ok: true, value: answer });
+
+        const controller = new AbortController();
+        home.setAnswer(async () => {});
+        const rearm = { ...scope, cursor: answer.cursor, signal: controller.signal };
+        const pending = watchMachineProcessesViaMachineRpc(rearm);
+        try {
+            await vi.waitFor(() => expect(home.calls).toHaveLength(2));
+            expect(home.calls[1]).toMatchObject({ method, params: { ...detail, cursor: answer.cursor } });
+            expect(home.cancellations).toHaveLength(0);
+        } finally {
+            controller.abort();
+            await pending;
+        }
+        await vi.waitFor(() => expect(home.cancellations).toHaveLength(1));
+    });
+});
+
+it('opens a scoped read from a presented Session with a signed Home and its Machine target', async () => {
+    const { useSessionMachineTarget } = await import('@/components/sessions/model/useSessionMachineTarget');
+    const { SessionResourcesBody, SessionResourcesView } = await import('@/components/sessions/panes/resources/SessionResourcesView');
+    const { PaneHeaderSlotProvider, PaneHeaderSlotScope } = await import('@/components/appShell/panes/paneHeaderSlot');
+    const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const serverIdentityId = 'srv_resource_session_home';
+    await withMachineHome(async home => {
+        const machineId = 'shared-machine';
+        const address = { serverId: serverIdentityId, sessionId: 'scoped-session' };
+        // The paired daemon publishes host facts before the browser opens Resources.
+        await publishMachineInventoryForTest({ serverId: home.serverId, accountId: 'owner' }, [createMachineFixture({
+            id: machineId, active: true, activeAt: Date.now(), storageMode: 'plain', daemonState: { resources: {
+                v: 1, vitals: { state: 'reporting' }, attention: { level: 'calm', reasons: [] },
+                host: { logicalCores: 4, memoryTotalBytes: 4096, bootedAt: 1 },
+            } },
+        })]);
+        const session = createSessionFixture({ id: address.sessionId, serverId: address.serverId, active: true,
+            metadata: { machineId, path: '/workspace' } });
+        storage.setState({ sessions: { [session.id]: session }, sessionListRowsByServerId: {
+            [address.serverId]: { [session.id]: buildSessionListRenderableFromSession(session) },
+        } });
+        const selector = { kind: 'detail' as const, sessionId: session.id };
+        const reply = { changed: true, cursor: 'session-position',
+            answer: { ...selector, state: 'empty', platform: 'linux', evidenceModel: 'fenced' } };
+        const method = RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1;
+        const reads = () => home.calls.filter(call => call.method === method);
+        home.setAnswer(async call => { if (call.method === method && reads().length === 1) await call.reply(reply); });
+        const navigation = { push() {}, replace() {}, back() {} };
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.serverUrl);
+        if (!credentials) throw new Error('Expected the signed Account for this Home');
+        const wrapper = ({ children }: React.PropsWithChildren) => React.createElement(InjectedAuthProvider, { credentials, children });
+
+        function OpenSession({ open }: { open: boolean }) {
+            const target = useSessionMachineTarget(address);
+            return React.createElement(DestinationInstanceHost, { tabId: 'session-tab', pathname: '/session/scoped-session',
+                ref: { kind: 'session', params: { id: address.sessionId, serverId: address.serverId } }, navigation, visible: true, focused: true,
+                children: React.createElement(PaneHeaderSlotProvider, { children: React.createElement(PaneHeaderSlotScope, {
+                    slotKey: 'resources', children: React.createElement(RetainedPanelSurface, {
+                        isActive: open, hiddenMode: 'activity', mode: 'absolute-overlay',
+                        children: target && React.createElement(React.Fragment, null,
+                            React.createElement(ResourceProbeForSession, { machineId: target.machineId }),
+                            React.createElement(SessionResourcesView, { ...address, machineId: target.machineId, active: open })),
+                    }),
+                }) }),
+            });
+        }
+        function ResourceProbeForSession({ machineId: targetMachineId }: { machineId: string }) {
+            const target = useMachineDaemonReadTarget({ serverId: address.serverId, machineId: targetMachineId });
+            return React.createElement('session-resources-target', { target });
+        }
+        const view = await renderScreen(React.createElement(OpenSession, { open: false }), { wrapper });
+        try {
+            expect(reads()).toEqual([]);
+            await view.update(React.createElement(OpenSession, { open: true }));
+            await waitForHomeGovernance(() => expect(view.findByType('session-resources-target').props.target).toMatchObject({
+                key: { machineId, expectedAccountId: 'owner' }, credentialResolution: 'bound', offline: false, enabled: true,
+            }));
+            await waitForHomeGovernance(() => expect(reads()[0]).toMatchObject({ params: { serverId: serverIdentityId, machineId, ...selector } }));
+            await waitForHomeGovernance(() => expect(reads()[1]).toMatchObject({ params: { ...selector, cursor: reply.cursor } }));
+            expect(reads()).toHaveLength(2);
+            expect(view.findByType(SessionResourcesBody).props.detail).toEqual(reply.answer);
+            await view.update(React.createElement(OpenSession, { open: false }));
+            await vi.waitFor(() => expect(home.cancellations).toContain(reads()[1].requestId));
+        } finally { await view.unmount(); scopedMachineProcessesStore.reset(); }
+    }, { serverIdentityId });
+});
+
+it.each(['with', 'without'] as const)('opens the pinned Resources pane %s a locally observed Machine row', async observation => {
+    const { useSessionMachineControlTargetState, useSessionMachineTarget } = await import('@/components/sessions/model/useSessionMachineTarget');
+    const { SessionResourcesBody, SessionResourcesView } = await import('@/components/sessions/panes/resources/SessionResourcesView');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { AppPaneScopeHost } = await import('@/components/appShell/panes/AppPaneScopeHost');
+    const { RIGHT_SIDEBAR_BUILTIN_TABS } = await import('@/components/appShell/rightSidebar/rightSidebarBuiltinTabs');
+    const { SessionRightPanel, SessionActionRail, SessionRightSidebarProvider } = await import('@/components/sessions/panes/SessionRightPanel');
+    const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { getActiveServerSnapshot, setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const serverIdentityId = 'srv_resource_session_home';
+    const machineId = '4ff1ce70-af18-4cab-beb7-ab588f0d7b05';
+    const coldMachine = observation === 'without';
+    const keyPair = (await import('tweetnacl')).default.box.keyPair();
+    const encryption = await Encryption.createFromContentKeyPair({ publicKey: keyPair.publicKey, machineKey: keyPair.secretKey });
+    const machineDataKey = new Uint8Array(32).fill(17);
+    await encryption.initializeMachines(new Map([[machineId, machineDataKey]]));
+    const cipher = encryption.getMachineEncryption(machineId);
+    if (!cipher) throw new Error('Expected the signed Machine key');
+    const dataKeyCredentials = { token: createAccountTokenForTests('owner', { currentAccount: true }), encryption: {
+        publicKey: Buffer.from(keyPair.publicKey).toString('base64'), machineKey: Buffer.from(keyPair.secretKey).toString('base64'),
+    } };
+    const envelope = Buffer.from(await encryption.encryptEncryptionKey(machineDataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64');
+    await withMachineHome(async home => {
+        const address = { serverId: serverIdentityId, sessionId: '2b101e0e-8ae4-43c0-aee9-87ddf22c2bd0' };
+        const now = Date.now();
+        await setActiveServer({ serverId: home.serverId, scope: 'tab' });
+        const snapshot = getActiveServerSnapshot();
+        publishAppliedActiveServerSnapshot(snapshot);
+        // Home has an online Machine even when the browser has no local observation yet.
+        const metadata = { host: 'runner', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/runner', happyHomeDir: '/home/runner/.happier' };
+        const daemonState = { status: 'running', resources: {
+            v: 1, vitals: { state: 'reporting' }, attention: { level: 'calm', reasons: [] },
+            host: { logicalCores: 4, memoryTotalBytes: 4096, bootedAt: 1 },
+        } };
+        const machine = createMachineFixture({
+            id: machineId, active: true, activeAt: now, presenceProtocolVersion: 1,
+            metadata, daemonState, storageMode: 'e2ee', dataEncryptionKey: envelope,
+        });
+        const plainMachine = createPlainMachineRowFixture({ id: machineId, accountId: 'owner', machine });
+        const wireMachine = { ...plainMachine, dataEncryptionKey: envelope,
+            metadata: await cipher.encryptMetadata(metadata), daemonState: await cipher.encryptDaemonState(daemonState),
+            access: { ...plainMachine.access, resourceMode: 'e2ee' as const },
+        };
+        homes.answer(home.serverId, `/v1/machines/${machineId}`, { body: { machine: wireMachine } });
+        homes.answer(home.serverId, '/v1/machines', { body: [wireMachine] });
+        homes.answer(home.serverId, 'POST /v1/machines/read-batch', { select: async body => ({ body:
+            await createMachineReadBatchResponseFixture(body, id => id === machineId ? wireMachine : null).json() }) });
+        await publishMachineInventoryForTest({ serverId: home.serverId, accountId: 'owner' },
+            coldMachine ? [] : [{ ...machine, access: wireMachine.access }]);
+        const ownerMetadata = { machineId, path: '/workspace/resources', homeDir: '/home/runner', host: 'runner', flavor: 'claude' };
+        const session = createSessionFixture({ id: address.sessionId, serverId: address.serverId, active: true, activeAt: now,
+            metadataLayoutVersion: 1, encryptionMode: 'e2ee',
+            metadata: { flavor: ownerMetadata.flavor }, ownerMetadataView: ownerMetadata });
+        storage.setState({ sessions: { [session.id]: session }, sessionListRowsByServerId: {
+            [address.serverId]: { [session.id]: buildSessionListRenderableFromSession(session) },
+        } });
+        const selector = { kind: 'detail' as const, sessionId: session.id };
+        const reply = { changed: true, cursor: 'session-position',
+            answer: { ...selector, state: 'empty', platform: 'linux', evidenceModel: 'fenced' } };
+        const method = RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1;
+        const reads = () => home.calls.filter(call => call.method === method);
+        home.setAnswer(async call => {
+            if (call.method === method && typeof call.params === 'object' && call.params !== null && !('cursor' in call.params)) {
+                await call.reply(reply);
+            }
+        });
+        const navigation = { push() {}, replace() {}, back() {} };
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.serverUrl);
+        if (!credentials) throw new Error('Expected the signed Account for this Home');
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        });
+        apiSocket.initialize({ endpoint: home.serverUrl, serverId: home.serverId, token: credentials.token,
+            generation: snapshot.generation, credentials, request: homes.request }, encryption);
+        expect(apiSocket.getMachineRequestScope()).toEqual({ serverId: serverIdentityId, accountId: 'owner' });
+        const wrapper = ({ children }: React.PropsWithChildren) => React.createElement(InjectedAuthProvider, { credentials, children });
+        const scopeId = createSessionPaneScopeId(address.sessionId, address.serverId, 'session-tab');
+        const sidebarProps = { scopeId, sessionId: address.sessionId };
+        const rightSidebarAdapter = {
+            render: () => React.createElement(SessionRightPanel, sidebarProps),
+            renderActionRail: () => React.createElement(SessionActionRail),
+        };
+        const rightPaneBuiltinAdapter = {
+            destinationIds: RIGHT_SIDEBAR_BUILTIN_TABS.filter(tab => tab.scopes.includes('session')).map(tab => tab.id),
+            defaultDestinationId: 'files',
+            render: rightSidebarAdapter.render,
+        };
+        const wrapScopeContent = (children: React.ReactElement) =>
+            React.createElement(SessionRightSidebarProvider, { ...sidebarProps, children });
+
+        function OpenSession() {
+            const target = useSessionMachineTarget(address);
+            const controlTarget = useSessionMachineControlTargetState(address.sessionId, address.serverId);
+            const addressedMachineId = controlTarget.status === 'ready' ? controlTarget.machineId : null;
+            return React.createElement(DestinationInstanceHost, { tabId: 'session-tab', pathname: `/session/${address.sessionId}`,
+                ref: { kind: 'session', params: { id: address.sessionId, serverId: address.serverId } }, navigation, visible: true, focused: true,
+                children: React.createElement(AppPaneProvider, {
+                    children: React.createElement(AppPaneScopeHost, {
+                        scopeId, arrangement: 'honour', wrapScopeContent, rightSidebarAdapter, rightPaneBuiltinAdapter,
+                        main: addressedMachineId && React.createElement(ResourceProbeForSession, {
+                            machineId: addressedMachineId, reachableMachineId: target?.machineId ?? null,
+                        }),
+                    }),
+                }),
+            });
+        }
+        function ResourceProbeForSession({ machineId: targetMachineId, reachableMachineId }: { machineId: string; reachableMachineId: string | null }) {
+            const target = useMachineDaemonReadTarget({ serverId: address.serverId, machineId: targetMachineId });
+            return React.createElement('session-resources-target', { target, reachableMachineId });
+        }
+        const view = await renderScreen(React.createElement(OpenSession), { wrapper });
+        try {
+            expect(reads()).toEqual([]);
+            await vi.waitFor(() => expect(view.findByType('session-resources-target').props).toMatchObject({
+                reachableMachineId: coldMachine ? null : machineId,
+                target: { key: { machineId, expectedAccountId: 'owner' }, credentialResolution: 'bound', offline: false, enabled: !coldMachine },
+            }), { timeout: 5000 });
+            const pressResources = async () => {
+                const button = view.findHostByTestId('session-action-rail:resources');
+                if (!button) throw new Error('Expected the pinned Session Resources rail button');
+                await act(async () => { void button.props.onPress(); });
+            };
+            await pressResources();
+            await vi.waitFor(() => {
+                expect(view.findAllByType(SessionResourcesView).map(pane => pane.props)).toContainEqual(
+                    expect.objectContaining({ machineId, sessionId: session.id, active: true }));
+                expect(view.findByType(SessionResourcesBody).props).toMatchObject({ active: true, binding: { accountId: 'owner' } });
+            }, { timeout: 5000 });
+            await vi.waitFor(() => expect(reads()[0]).toMatchObject({ params: { serverId: serverIdentityId, machineId, ...selector } }), { timeout: 5000 });
+            const parked = () => reads().find(call => typeof call.params === 'object' && call.params !== null
+                && 'cursor' in call.params && call.params.cursor === reply.cursor);
+            await vi.waitFor(() => expect(parked()).toBeDefined(), { timeout: 5000 });
+            expect(view.findByType(SessionResourcesBody).props.detail).toEqual(reply.answer);
+            await pressResources();
+            await vi.waitFor(() => expect(home.cancellations).toContain(parked()?.requestId));
+        } finally {
+            await view.unmount();
+            scopedMachineProcessesStore.reset();
+            apiSocket.disconnect();
+        }
+    }, { serverIdentityId, encrypted: { credentials: dataKeyCredentials, cipher } });
 });
 
 it('lets all parked machine watches follow the remote reply and caller cancellation beyond the former client deadline', async () => {

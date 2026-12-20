@@ -1,0 +1,87 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { renderHook } from '@/dev/testkit';
+import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+await loadSyncSingletonForTests();
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { SESSION_RESOURCES_SPECIMEN_SCENES, SPECIMEN_SESSION_ID, withSpecimenProcess } = await import('@/components/dev/sessionResources/sessionResourcesSpecimenFixtures');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { PaneHeaderSlotProvider, PaneHeaderSlotScope } = await import('@/components/appShell/panes/paneHeaderSlot');
+const { useProcessesController } = await import('@/components/machines/processes/useProcessesController');
+const { buildMachineProcessesView } = await import('@/components/machines/processes/processesPresentation');
+const { createProcessesAnswer, processRow } = await import('@/components/machines/processes/testkit/processesAnswerFixture');
+const { SessionResourcesBody } = await import('./SessionResourcesView');
+// The hosted Session's viewer scope is selected by a lazy import in the real destination.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
+
+afterEach(standardCleanup);
+
+const navigation = { push() {}, replace() {}, back() {} };
+// The pane's host, as the Session's right panel mounts it.
+const hosted = (children: React.ReactNode) => <InjectedAuthProvider credentials={null}><DestinationInstanceHost
+    tabId="session-tab" pathname={`/session/${SPECIMEN_SESSION_ID}`} visible focused navigation={navigation}
+    ref={{ kind: 'session', params: { id: SPECIMEN_SESSION_ID, serverId: 'home' } }}>
+    <PaneHeaderSlotProvider><PaneHeaderSlotScope slotKey="resources">{children}</PaneHeaderSlotScope></PaneHeaderSlotProvider>
+</DestinationInstanceHost></InjectedAuthProvider>;
+
+it('withdraws the CPU rate from an open Process Detail once the connection drops', async () => {
+  const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
+  const row = live?.state === 'live' ? live.sessionOwner?.members.find(member => member.name === 'vitest') : undefined;
+  if (!row) throw new Error('Expected the live scene to run vitest');
+  const body = (connection: 'live' | 'reconnecting') => hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      memoryTotal={64 * 1024 ** 3} cores={32} detail={withSpecimenProcess(live, row.ref)} connection={connection} active binding={null}
+      onRetry={() => {}} processRef={row.ref} onProcessRefChange={() => {}} />);
+  const screen = await renderScreenWithHappierUi(body('live'));
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId(`machine-processes-detail-${row.ref}`)).not.toBeNull());
+    expect(screen.getTextContent()).toContain('12%');
+    await screen.update(body('reconnecting'));
+    expect(screen.findByTestId(`machine-processes-detail-${row.ref}`)).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain('12%');
+  } finally { await screen.unmount(); }
+});
+
+it('shows the cause, not loading, for a process opened while the connection is stale', async () => {
+  const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
+  const body = (connection: 'live' | 'stale') => hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      memoryTotal={64 * 1024 ** 3} cores={32} detail={live} connection={connection} active binding={null} processPending
+      onRetry={() => {}} processRef="opened" onProcessRefChange={() => {}} />);
+  const screen = await renderScreenWithHappierUi(body('live'));
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-loading')).not.toBeNull());
+    await screen.update(body('stale'));
+    expect(screen.findByTestId('machine-processes-loading')).toBeNull();
+    expect(screen.findByTestId('machine-processes-error')).not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it('names a process in its menu and confirmations as its Session row does', async () => {
+  const answer = createProcessesAnswer({ owners: [{ rowId: 'session:s1', owner: { kind: 'session', sessionId: 's1' }, state: 'running',
+    totals: { memoryBytes: 1, cpuPercent: 0, processCount: 1 },
+    members: [processRow('seed', 'session:s1', { name: 'node', command: 'node scripts/seed.js' })] }] });
+  const item = buildMachineProcessesView({ answer, scope: 'happier', sessionId: 's1',
+    sort: { key: 'memory', direction: 'descending' } }).items.find(candidate => candidate.kind === 'process');
+  if (!item) throw new Error('Expected the Session process row');
+  const named = async (listIdentity: boolean) => {
+    const hook = await renderHook(() => useProcessesController({ serverId: 'home', machineId: 'm1', machineName: 'build-box', answer,
+      titles: new Map(), listIdentity, binding: null, unavailableReason: null, focusAfter: () => {} }),
+    { wrapper: ({ children }: React.PropsWithChildren) => hosted(children) });
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent()).toBeDefined());
+      return hook.getCurrent().titleOf(item);
+    } finally {
+      await hook.unmount();
+    }
+  };
+  expect(await named(true)).toBe('node scripts/seed.js');
+  expect(await named(false)).toBe('node');
+});

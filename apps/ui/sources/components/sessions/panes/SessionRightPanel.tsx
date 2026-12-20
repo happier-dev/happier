@@ -68,6 +68,8 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { SessionPaneErrorBoundary, SessionPaneLazyLoader } from './SessionPaneLazyLoader';
 import { SessionWorkView } from '@/components/sessions/work/SessionWorkView';
 import { SessionInfoBody } from '@/components/sessions/info/SessionInfoBody';
+import { useSessionMachineControlTargetState } from '@/components/sessions/model/useSessionMachineTarget';
+import { SessionResourcesView } from './resources/SessionResourcesView';
 import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { readWorkSummaryPresentation } from '@/components/sessions/work/workProjection';
 import { SessionBoardPane } from '@/components/sessions/board/SessionBoardPane';
@@ -284,6 +286,8 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         ?? null;
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(boardFeatureServerId);
     const { sessionAddress, pluginRuntime } = props;
+    const resourcesTarget = useSessionMachineControlTargetState(props.sessionId, sessionAddress?.serverId);
+    const resourcesMachineId = sessionAddress && resourcesTarget.status === 'ready' ? resourcesTarget.machineId : null;
     const countMachineId = useSessionViewerMachineId(props.sessionId, sessionAddress?.serverId ?? null);
     const hasRunningServices = useLocalServiceInventoryHasRunningServices({
         sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? '', machineId: countMachineId,
@@ -334,6 +338,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         sessionAutomationsAvailable: collaborationAddress !== null && automations.enabled,
         sourceControlTabAvailable,
         sessionProjectCheckoutAvailable: projectCheckout !== null,
+        sessionResourcesAvailable: resourcesMachineId !== null,
         terminalTabAvailable: placementContext.presentation === 'mobile' ? terminalTabAvailable : terminal.available,
         computerAvailable: computer !== null,
         computerDisabledReason: computer?.disabledReason ?? undefined,
@@ -582,6 +587,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         boardHasItems,
         countServerId: sessionAddress?.serverId ?? null,
         countMachineId,
+        resourcesMachineId,
         boardCountEnabled: boardFeatureEnabled && sessionAddress !== null,
         pluginRuntime,
         activePaneLaunch,
@@ -711,12 +717,15 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
     const selectTab = (tabId: string) => model.selectTab(tabId, inSessionColumn ? 'main' : 'side');
     const openConnections = React.useCallback(() => model.selectTab('connections', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
     const openAutomations = React.useCallback(() => model.selectTab('automations', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
+    const openResources = React.useCallback(() => model.selectTab('resources', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
     // Info is presented only while its pane is actually on screen: open, and not covered by Details.
     const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
     // Presented inside the session column (Editor first, lab AR1 EFv): a sub-page of the session, with
     // Back to its transcript and the session's own mark and name in the band it covers.
     const presentation = useSessionRightSidebarPresentation();
-    const infoPresented = activeTab === 'info' && (inSessionColumn || scopeState?.right.isOpen !== false && !rightPaneHiddenByDetails);
+    const panePresented = inSessionColumn || scopeState?.right.isOpen !== false && !rightPaneHiddenByDetails;
+    const infoPresented = activeTab === 'info' && panePresented;
+    const resourcesPresented = activeTab === 'resources' && panePresented;
     const pageStrip = useSessionPageStrip(inSessionColumn ? model : null);
     const companionPaneProps = React.useMemo(() => collaborationAddress ? {
         sessionId: props.sessionId, address: collaborationAddress,
@@ -769,9 +778,10 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                 scopeId={props.scopeId}
                 tabs={presentableTabs}
                 activeTabId={activeTab}
-                // Info's header is its name and Close only (lab csinfo I2); every other pane keeps its ⋯.
+                // Info's header is its name and Close only (lab csinfo I2); every other pane keeps its ⋯, and
+                // Resources closes as Info does (lab session-resources r3 `tab-live`: ⋯ then ×).
                 menuActions={activeTab === 'info' ? undefined : paneCompanionActions}
-                onClose={activeTab === 'info' ? closeNavigationPane : undefined}
+                onClose={activeTab === 'info' || activeTab === 'resources' ? closeNavigationPane : undefined}
                 // The Session header and its page tabs stay above a page in the column (plan T U1): Chat
                 // is the way back when the strip is drawn; without it, Back returns to the transcript.
                 onBack={inSessionColumn && !pageStrip ? presentation.backToTranscript : undefined}
@@ -798,7 +808,15 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                                 testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-surface-info')}
                             >
                                 <SessionInfoBody address={collaborationAddress} presentation="pane" onRequestClose={closeNavigationPane}
-                                    onOpenAutomations={availableTabIds.has('automations') ? openAutomations : undefined} />
+                                    onOpenAutomations={availableTabIds.has('automations') ? openAutomations : undefined}
+                                    onOpenResources={deviceType !== 'phone' && availableTabIds.has('resources') ? openResources : undefined} />
+                            </SessionRetainedPane>
+                        ) : null}
+                        {availableTabIds.has('resources') && model.countServerId && model.resourcesMachineId ? (
+                            <SessionRetainedPane key={JSON.stringify([model.countServerId, model.resourcesMachineId, model.sessionId])}
+                                tabId="resources" isActive={resourcesPresented} hiddenMode="activity" mode="absolute-overlay">
+                                <SessionResourcesView serverId={model.countServerId} machineId={model.resourcesMachineId}
+                                    sessionId={model.sessionId} active={resourcesPresented} />
                             </SessionRetainedPane>
                         ) : null}
                         {availableTabIds.has('automations') && collaborationAddress ? (

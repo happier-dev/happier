@@ -1,0 +1,406 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import { createDeferred, renderScreenWithHappierUi } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createHydratedPlainMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+
+// The authenticated Machine RPC is the network boundary; the Session target, store and summary union stay real.
+const network = vi.hoisted(() => ({ execute: vi.fn() }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    return createServerScopedMachineRpcBoundaryMock(network.execute);
+});
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+const { scopedMachineProcessesStore } = await import('@/sync/domains/machines/processes/machineProcessesStore');
+const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+const { SessionAboutResources } = await import('@/components/sessions/info/SessionAboutResources');
+const { compareSessionsLibraryResource, SessionsLibraryResource, SessionsLibraryResourceViewport, useSessionsLibraryResourceSort } = await import('./SessionsLibraryResources');
+const beforeState = storage.getState();
+const MB = 1024 * 1024;
+
+beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
+afterEach(async () => {
+    standardCleanup();
+    scopedMachineProcessesStore.reset();
+    network.execute.mockReset();
+    storage.setState(beforeState);
+    await homes.reset();
+});
+
+const row = (key: string, type = 'session') => ({ key, item: { type } });
+const newestFirst = (left: { key: string }, right: { key: string }) => left.key.localeCompare(right.key);
+
+it('sorts on the readings delivered at the sort, with measured zero as a number and unknowns last both ways', () => {
+    const snapshot = new Map([['a', { value: 0 }], ['b', { value: 12 }], ['e', { value: 12 }]]);
+    const rows = [row('c'), row('a'), row('d'), row('b'), row('e'), row('h', 'header')];
+    const order = (direction: 'ascending' | 'descending') =>
+        [...rows].sort(compareSessionsLibraryResource({ key: 'cpu', direction, snapshot }, (left, right) =>
+            left.item.type === 'header' ? -1 : right.item.type === 'header' ? 1 : newestFirst(left, right))).map(entry => entry.key);
+    expect(order('descending')).toEqual(['h', 'b', 'e', 'a', 'c', 'd']);
+    expect(order('ascending')).toEqual(['h', 'a', 'b', 'e', 'c', 'd']);
+    // A reading that arrives after the sort does not move a row until the person sorts again.
+    snapshot.set('d', { value: 99 });
+    const copy = new Map(snapshot);
+    snapshot.set('d', { value: 1 });
+    expect([...rows].sort(compareSessionsLibraryResource({ key: 'cpu', direction: 'descending', snapshot: copy }, newestFirst))[0]?.key)
+        .toBe('d');
+});
+
+it('retires a Home’s captured reading on Account change and preserves another Home’s rank', async () => {
+    const changedHome = await homes.addHome({ name: 'Changing Home', serverUrl: 'https://changing-home.test',
+        serverIdentityId: 'srv_changing_home', accountId: 'first', currentAccount: true });
+    const steadyHome = await homes.addHome({ name: 'Steady Home', serverUrl: 'https://steady-home.test',
+        serverIdentityId: 'srv_steady_home', accountId: 'steady', currentAccount: true });
+    const first = await resolveServerCredentialAccountScope(changedHome);
+    const steady = await resolveServerCredentialAccountScope(steadyHome);
+    if (first.kind !== 'bound' || steady.kind !== 'bound') throw new Error('Expected both Homes to bind');
+    const rows = [row('a'), row('b'), row('c')];
+    let accounts: ReadonlyMap<string, string> = new Map([[changedHome, 'first'], [steadyHome, 'steady']]);
+    const hook = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst));
+    const keys = () => [...rows].sort(hook.getCurrent().order).map(entry => entry.key);
+    const delivered = hook.getCurrent().readings.delivered;
+    delivered.set('b', { cpu: { rowKey: 'b', metric: 'cpu', value: 50, machineId: 'machine', serverId: changedHome,
+        sessionId: 'b', binding: captureServerCredentialAccountScopeLifetime(first), machineIsKnown: false,
+        summaryKey: { machineId: 'machine', serverId: changedHome, accountId: 'first', selector: { kind: 'summary', sessionIds: ['b'] } } } });
+    delivered.set('c', { cpu: { rowKey: 'c', metric: 'cpu', value: 1, machineId: 'machine', serverId: steadyHome,
+        sessionId: 'c', binding: captureServerCredentialAccountScopeLifetime(steady), machineIsKnown: false,
+        summaryKey: { machineId: 'machine', serverId: steadyHome, accountId: 'steady', selector: { kind: 'summary', sessionIds: ['c'] } } } });
+    try {
+        await act(async () => { hook.getCurrent().sort.onChange('cpu'); });
+        expect(keys()).toEqual(['b', 'c', 'a']);
+        accounts = new Map([[changedHome, 'second'], [steadyHome, 'steady']]);
+        await hook.rerender();
+        expect(hook.getCurrent().sort).toMatchObject({ key: 'cpu', direction: 'descending' });
+        expect(keys()).toEqual(['c', 'a', 'b']);
+        accounts = new Map([[changedHome, 'first'], [steadyHome, 'steady']]);
+        await hook.rerender();
+        expect(keys()).toEqual(['c', 'a', 'b']);
+    } finally { await hook.unmount(); }
+});
+
+it('commits only the changed CPU cell and dates held About from the latest equal observation', async () => {
+    const serverId = await homes.addHome({ name: 'Resource updates', serverUrl: 'https://resource-updates.test',
+        serverIdentityId: 'srv_resource_updates', accountId: 'owner', currentAccount: true });
+    await setActiveServer({ serverId, scope: 'tab' });
+    storage.setState({ profileScope: { serverId, accountId: 'owner' } });
+    storage.getState().setSocketStatus('connected');
+    const scope = { serverId, accountId: 'owner' };
+    const machine = createHydratedPlainMachineFixture({ id: 'm1', accountId: scope.accountId,
+        machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+    await publishMachineInventoryForTest(scope, [machine]);
+    const sessionIds = ['changes', 'unchanged'] as const;
+    storage.getState().applySessions(sessionIds.map(id => createSessionFixture({ id, serverId, active: true,
+        metadata: { machineId: machine.id, path: '/repo', host: 'build-box' } })));
+
+    const latestAtMs = Date.now();
+    const observedAtMs = latestAtMs - 60 * 60 * 1000;
+    const summary = (sessionId: string, value: number, at: number) => ({ sessionId,
+        result: { state: 'live', observedAtMs: at, total: { state: 'measured', processCount: 1,
+            cpuPercent: { state: 'known', value, warmingCount: 0, missingCount: 0 },
+            memoryBytes: { state: 'known', value: 64 * MB, missingCount: 0 } } } });
+    const batch = (ids: readonly string[], cursor: string, cpu: number, at: number) => ({ changed: true, cursor,
+        answer: { kind: 'summary', sessions: ids.map(id => summary(id, id === 'changes' ? cpu : 12, at)) } });
+    const nextSample = createDeferred<ReturnType<typeof batch>>();
+    let snapshot = { cursor: 'initial', cpu: 0, observedAtMs };
+    network.execute.mockImplementation(async (input: { method: string;
+        payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
+        expect(input.method).toBe(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1);
+        if (!input.payload.cursor) return batch(input.payload.sessionIds, snapshot.cursor, snapshot.cpu, snapshot.observedAtMs);
+        if (input.payload.cursor === 'initial') return nextSample.promise;
+        return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+    });
+
+    const commits: string[] = [];
+    const accounts = new Map([[serverId, 'owner']]);
+    const sortOwner = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst));
+    const readings = sortOwner.getCurrent().readings;
+    const screen = await renderScreenWithHappierUi(<>
+        <SessionsLibraryResourceViewport sessions={sessionIds.map(sessionId => ({ rowKey: sessionId, serverId, sessionId }))} />
+        {sessionIds.flatMap(sessionId => (['cpu', 'memory'] as const).map(metric => {
+            const id = `${sessionId}:${metric}`;
+            return <React.Profiler key={id} id={id} onRender={id => commits.push(id)}>
+                <SessionsLibraryResource rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric={metric} readings={readings} />
+            </React.Profiler>;
+        }))}
+        <React.Profiler id="about" onRender={id => commits.push(id)}>
+            <SessionAboutResources serverId={serverId} sessionId="unchanged" />
+        </React.Profiler>
+    </>);
+    try {
+        await vi.waitFor(() => {
+            expect(readings.delivered.get('changes')?.cpu?.value).toBe(0);
+            expect(readings.delivered.get('changes')?.memory?.value).toBe(64 * MB);
+            expect(readings.delivered.get('unchanged')?.cpu?.value).toBe(12);
+            expect(readings.delivered.get('unchanged')?.memory?.value).toBe(64 * MB);
+            expect(screen.getTextContent()).toContain('12% · 64 MiB');
+        });
+        commits.length = 0;
+        await act(async () => {
+            snapshot = { cursor: 'updated', cpu: 16, observedAtMs: latestAtMs };
+            nextSample.resolve(batch(sessionIds, snapshot.cursor, snapshot.cpu, snapshot.observedAtMs));
+        });
+        expect(readings.delivered.get('changes')?.cpu?.value).toBe(16);
+        expect(readings.delivered.get('changes')?.memory?.value).toBe(64 * MB);
+        expect.soft(commits).toEqual(['changes:cpu']);
+
+        await act(async () => storage.getState().setSocketStatus('disconnected'));
+        const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+        const { t } = await import('@/text');
+        const held = t('surfaceState.asOf', { time: formatAsOfTime(latestAtMs) });
+        expect(screen.getTextContent()).toContain(`64 MiB · ${held}`);
+    } finally {
+        await screen.unmount();
+        await sortOwner.unmount();
+    }
+});
+
+it('reads one summary per Machine for the visible cells and About together, and says a cloud Session has no reading', async () => {
+    const serverId = await homes.addHome({ name: 'Library Resources', serverUrl: 'https://library-resources.test',
+        serverIdentityId: 'srv_library_resources', accountId: 'owner', currentAccount: true });
+    await setActiveServer({ serverId, scope: 'tab' });
+    storage.setState({ profileScope: { serverId, accountId: 'owner' } });
+    storage.getState().setSocketStatus('connected');
+    const scope = { serverId, accountId: 'owner' };
+    const machines = ['m1', 'm2'].map(id => createHydratedPlainMachineFixture({ id, accountId: 'owner',
+        machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } }));
+    await publishMachineInventoryForTest(scope, machines);
+    const sessions = [['a1', 'm1'], ['a2', 'm1'], ['b1', 'm2'], ['cloud', null]].map(([id, machineId]) => createSessionFixture({
+        id: id!, serverId, active: true, metadata: { ...(machineId ? { machineId } : {}), path: '/repo', host: machineId ?? 'cloud' } }));
+    storage.getState().applySessions(sessions);
+    const totals: Record<string, unknown> = {
+        a1: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 3,
+            cpuPercent: { state: 'known', value: 0, warmingCount: 0, missingCount: 0 },
+            memoryBytes: { state: 'known', value: 420 * MB, missingCount: 2 } } },
+        a2: { state: 'unavailable', reason: 'read_failed' },
+        b1: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 1,
+            cpuPercent: { state: 'known', value: 12, warmingCount: 0, missingCount: 0 },
+            memoryBytes: { state: 'known', value: 64 * MB, missingCount: 0 } } },
+    };
+    const snapshots: Array<{ machineId: string; sessionIds: readonly string[] }> = [];
+    network.execute.mockImplementation(async (input: { method: string; machineId: string;
+        payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
+        expect(input.method).toBe(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1);
+        if (input.payload.cursor) {
+            return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+        }
+        snapshots.push({ machineId: input.machineId, sessionIds: input.payload.sessionIds });
+        return { changed: true, cursor: `summary-${snapshots.length}`, answer: { kind: 'summary',
+            sessions: input.payload.sessionIds.map(sessionId => ({ sessionId, result: totals[sessionId] })) } };
+    });
+    const accounts = new Map([[serverId, 'owner']]);
+    const sortOwner = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst));
+    const readings = sortOwner.getCurrent().readings;
+    const cell = (sessionId: string, metric: 'cpu' | 'memory') =>
+        <SessionsLibraryResource key={`${sessionId}:${metric}`} rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric={metric} readings={readings} />;
+    const viewport = ['a1', 'a2', 'b1', 'cloud'].map(sessionId => ({ rowKey: sessionId, serverId, sessionId }));
+    const tree = (cells: readonly React.ReactElement[], reverse = false) => <>
+        <SessionsLibraryResourceViewport sessions={reverse ? [...viewport].reverse() : viewport} />
+        {cells}<SessionAboutResources serverId={serverId} sessionId="a1" />
+    </>;
+    const visible = [cell('a1', 'cpu'), cell('a1', 'memory'), cell('a2', 'cpu'), cell('b1', 'cpu'), cell('cloud', 'cpu')];
+    const screen = await renderScreenWithHappierUi(tree(visible));
+    try {
+        await vi.waitFor(() => expect(readings.delivered.get('b1')?.cpu?.value).toBe(12));
+        expect(snapshots.map(read => [read.machineId, [...read.sessionIds].sort()]).sort())
+            .toEqual([['m1', ['a1', 'a2']], ['m2', ['b1']]]);
+        const texts = screen.root.findAll(node => typeof node.props.testID === 'string' && /^sessions-library:(cpu|memory)$/u.test(node.props.testID)
+            && typeof node.type === 'string').map(node => [node.props.testID, node.props.accessibilityLabel]);
+        expect(texts).toEqual(expect.arrayContaining([
+            ['sessions-library:cpu', '0%'],
+            ['sessions-library:memory', '420 MiB · Partial'],
+            ['sessions-library:cpu', expect.stringContaining('Couldn’t be measured')],
+            ['sessions-library:cpu', '12%'],
+            ['sessions-library:cpu', 'Not applicable'],
+        ]));
+        const cpuTexts = screen.root.findAll(node => node.props.testID === 'sessions-library:cpu' && typeof node.type === 'string')
+            .map(node => node.props.children);
+        // A cell with no reading reads an em dash, never 0: a pinned column stays visible when every row is empty.
+        expect(cpuTexts).toEqual(expect.arrayContaining(['0%', '12%', '—']));
+        expect(texts).toEqual(expect.arrayContaining([['sessions-library:cpu', '—, Couldn’t be measured']]));
+        expect(readings.delivered.get('a1')?.cpu?.value).toBe(0);
+        expect(readings.delivered.get('a1')?.memory?.value).toBe(420 * MB);
+        expect(readings.delivered.has('a2')).toBe(false);
+        // First move the existing cells, then recycle them, keeping the interested Session set unchanged.
+        const initialReads = snapshots.slice();
+        await screen.update(tree([...visible].reverse(), true));
+        expect.soft(snapshots, 'stable-key reorder').toEqual(initialReads);
+        await screen.update(tree([...visible].reverse().map(element => React.cloneElement(element, { key: `${String(element.key)}:again` })), true));
+        await vi.waitFor(() => expect(readings.delivered.get('b1')?.cpu?.value).toBe(12));
+        expect(snapshots, 'recycled cells with unchanged interests').toEqual(initialReads);
+    } finally {
+        await screen.unmount();
+        await sortOwner.unmount();
+    }
+});
+
+
+it('publishes the whole committed viewport in one replacement when two rows cross its edge', async () => {
+    const serverId = await homes.addHome({ name: 'Resources viewport', serverUrl: 'https://resources-viewport.test',
+        serverIdentityId: 'srv_resources_viewport', accountId: 'owner', currentAccount: true });
+    const scope = { serverId, accountId: 'owner' };
+    await setActiveServer({ serverId, scope: 'tab' });
+    storage.setState({ profileScope: scope });
+    storage.getState().setSocketStatus('connected');
+    const machineId = 'm1';
+    await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: machineId, accountId: 'owner',
+        machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } })]);
+    storage.getState().applySessions(['a1', 'a2', 'a3'].map(id => createSessionFixture({
+        id, serverId, active: true, metadata: { machineId, path: '/repo', host: machineId },
+    })));
+
+    const snapshots: string[][] = [];
+    const parks: string[][] = [];
+    network.execute.mockImplementation(async (input: { payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
+        expect(input.payload.sessionIds).not.toHaveLength(0);
+        if (input.payload.cursor) {
+            parks.push(input.payload.sessionIds);
+            return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+        }
+        snapshots.push(input.payload.sessionIds);
+        return { changed: true, cursor: `viewport-${snapshots.length}`, answer: { kind: 'summary',
+            sessions: input.payload.sessionIds.map(sessionId => ({ sessionId, result: { state: 'empty' } })) } };
+    });
+    const { useMachineSessionSummary } = await import('@/sync/domains/machines/processes/useMachineProcesses');
+    function Viewport({ second }: Readonly<{ second: string }>) {
+        // About's regular summary hook keeps A1 demanded while the viewport changes.
+        useMachineSessionSummary({ serverId, sessionId: 'a1', machineId });
+        return <SessionsLibraryResourceViewport sessions={['a1', second].map(sessionId => ({ rowKey: sessionId, serverId, sessionId }))} />;
+    }
+    const screen = await renderScreenWithHappierUi(<Viewport second="a2" />);
+    try {
+        await vi.waitFor(() => expect(parks).toContainEqual(['a1', 'a2']));
+        const initialReadCount = snapshots.length;
+        await screen.update(<Viewport second="a3" />);
+        await vi.waitFor(() => expect(parks).toContainEqual(['a1', 'a3']));
+        expect(snapshots.slice(initialReadCount), 'whole viewport replacement').toEqual([['a1', 'a3']]);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off'] as const)('retires a captured Memory sort reading after %s', async mode => {
+    const serverId = await homes.addHome({ name: 'Library Resources', serverUrl: 'https://library-resources.test',
+        serverIdentityId: 'srv_library_resources', accountId: 'owner', currentAccount: true });
+    await setActiveServer({ serverId, scope: 'tab' });
+    const scope = { serverId, accountId: 'owner' };
+    storage.setState({ profileScope: scope });
+    storage.getState().setSocketStatus('connected');
+    let lastActivityAt = Date.now();
+    const machine = (id: string, active = true) => createHydratedPlainMachineFixture({ id, accountId: 'owner',
+        machine: { active, activeAt: ++lastActivityAt, presenceProtocolVersion: 1, metadata: createMachineMetadataFixture({ host: id }) } });
+    await publishMachineInventoryForTest(scope, [machine('m1'), machine('m2')]);
+    const session = (id: string, machineId: string, version: number) => createSessionFixture({
+        id, serverId, active: true, updatedAt: version, metadataVersion: version,
+        metadata: { machineId, path: '/repo', host: machineId },
+    });
+    const offscreenOff = mode === 'offscreen monitoring Off';
+    const aboutSession = offscreenOff ? 'c' : 'a';
+    storage.getState().applySessions([session('a', 'm1', 1), session('b', 'm2', 1),
+        ...(offscreenOff ? [session('c', 'm1', 1)] : [])]);
+    const snapshots: string[] = [];
+    const parkedOff = createDeferred<unknown>();
+    const watches: string[] = [];
+    network.execute.mockImplementation(async (input: { machineId: string;
+        payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
+        if (input.payload.cursor) {
+            const selector = `${input.machineId}:${input.payload.sessionIds.join(',')}`;
+            watches.push(selector);
+            if (offscreenOff && selector === 'm1:c' && input.payload.cursor !== 'off') return parkedOff.promise;
+            return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+        }
+        snapshots.push(input.machineId);
+        return { changed: true, cursor: `summary-${snapshots.length}`, answer: { kind: 'summary',
+            sessions: input.payload.sessionIds.map(sessionId => ({ sessionId,
+                result: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 1,
+                    cpuPercent: { state: 'known', value: 0, warmingCount: 0, missingCount: 0 },
+                    memoryBytes: { state: 'known', value: (input.machineId === 'm1' ? 420 : sessionId === 'a' ? 256 : 64) * MB, missingCount: 0 },
+                } } })) } };
+    });
+    const rows = [row('a'), row('b')];
+    const accounts = new Map([[serverId, 'owner']]);
+    let changeSort: ((key: string) => void) | undefined;
+    let rowOrder: readonly string[] = [];
+    function Table({ hideA = false }: Readonly<{ hideA?: boolean }>) {
+        const { order, readings, sort, capturedTargets } = useSessionsLibraryResourceSort(accounts, newestFirst);
+        changeSort = sort.onChange;
+        rowOrder = [...rows].sort(order).map(({ key }) => key);
+        const visible = rowOrder.filter(key => !hideA || key !== 'a');
+        return <>{capturedTargets}
+            <SessionsLibraryResourceViewport sessions={visible.map(sessionId => ({ rowKey: sessionId, serverId, sessionId }))} />
+            {visible.map(key => <SessionsLibraryResource key={key} rowKey={key} serverId={serverId} sessionId={key} metric="memory" readings={readings} />)}
+            <SessionAboutResources serverId={serverId} sessionId={aboutSession} />
+        </>;
+    }
+    const screen = await renderScreenWithHappierUi(<Table />);
+    const cells = () => screen.root.findAll(node => node.props.testID === 'sessions-library:memory' && typeof node.type === 'string')
+        .map(node => node.props.children);
+    try {
+        await vi.waitFor(() => expect(cells()).toEqual(['420 MiB', '64 MiB']));
+        expect(snapshots.sort()).toEqual(['m1', 'm2']);
+        await act(async () => { changeSort?.('memory'); });
+        expect(cells()).toEqual(['420 MiB', '64 MiB']);
+        expect(snapshots).toHaveLength(2);
+        if (mode === 'offline') {
+            await act(async () => { await publishMachineInventoryForTest(scope, [machine('m1', false), machine('m2')]); });
+            await vi.waitFor(() => expect(rowOrder).toEqual(['b', 'a']));
+            expect(cells()).toEqual(['64 MiB', '—']);
+            expect(snapshots).toHaveLength(2);
+        } else if (mode === 'offscreen monitoring Off') {
+            await screen.update(<Table hideA />);
+            expect(cells()).toEqual(['64 MiB']);
+            expect(rowOrder).toEqual(['a', 'b']);
+            await vi.waitFor(() => expect(watches).toContain('m1:c'));
+            // The one replacement removes A after scrolling. Only About's C is still demanded on M1.
+            expect(snapshots).toHaveLength(3);
+            const callsBeforeOff = network.execute.mock.calls.length;
+            await act(async () => parkedOff.resolve({ changed: true, cursor: 'off', answer: { kind: 'summary',
+                sessions: [{ sessionId: aboutSession, result: { state: 'unavailable', reason: 'monitoring_off' } }],
+            } }));
+            const { t } = await import('@/text');
+            expect(screen.root.findAll(node => node.props.testID === 'session-info-resources'
+                && node.props.subtitle === t('session.rightPanel.resources.monitoringOffTitle', { machine: 'm1' }))).not.toHaveLength(0);
+            expect(rowOrder).toEqual(['b', 'a']);
+            expect(network.execute.mock.calls.slice(callsBeforeOff).map(([input]) => [input.machineId, input.payload.cursor]))
+                .toEqual([['m1', 'off']]);
+            return;
+        } else {
+            if (mode === 'offscreen handoff') {
+                await screen.update(<Table hideA />);
+                expect(cells()).toEqual(['64 MiB']);
+                expect(rowOrder).toEqual(['a', 'b']);
+                expect(snapshots).toHaveLength(2);
+            }
+            await act(async () => { storage.getState().applySessions([session('a', 'm2', 2)]); });
+            if (mode === 'offscreen handoff') {
+                // About stays mounted, so its replacement reading proves the new target settled without the cell.
+                await vi.waitFor(() => expect(screen.root.findAll(node => node.props.testID === 'session-info-resources'
+                    && typeof node.props.detail === 'string' && node.props.detail.includes('256 MiB'))).not.toHaveLength(0));
+                expect(rowOrder).toEqual(['b', 'a']);
+                await screen.update(<Table />);
+            }
+            await vi.waitFor(() => expect(cells()).toContain('256 MiB'));
+            expect(cells()).toEqual(['64 MiB', '256 MiB']);
+        }
+        // The next deliberate sort captures current figures and still toggles from descending to ascending.
+        const readsBeforeSort = snapshots.length;
+        await act(async () => { changeSort?.('memory'); });
+        expect(cells()).toEqual(mode === 'offline' ? ['64 MiB', '—'] : ['64 MiB', '256 MiB']);
+        await act(async () => { changeSort?.('memory'); });
+        expect(cells()).toEqual(mode === 'offline' ? ['64 MiB', '—'] : ['256 MiB', '64 MiB']);
+        expect(snapshots).toHaveLength(readsBeforeSort);
+    } finally { await screen.unmount(); }
+});

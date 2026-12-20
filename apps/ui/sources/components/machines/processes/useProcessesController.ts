@@ -96,6 +96,8 @@ type ControllerInput = Readonly<{
   machineName: string;
   answer: MachineProcessesAnswerV1 | null;
   titles: ReadonlyMap<string, string>;
+  /** The rows are named by their list identity; a confirmation names the same process the same way. */
+  listIdentity?: boolean;
   binding: ServerCredentialAccountScopeBinding | null | undefined;
   unavailableReason: string | null;
   /** Move keyboard focus to the row after the one that left (never to the page body). */
@@ -161,6 +163,8 @@ export function useProcessesController(
   });
   const latest = React.useRef(input);
   latest.current = input;
+  const titleOf = React.useCallback((item: ProcessesItem) =>
+    describeProcessesItemTitle(item, latest.current.titles, latest.current.listIdentity), []);
 
   // A newer answer measures what was freed: the meter stops borrowing the optimistic amount.
   const capturedAt = input.answer?.capturedAtMs ?? null;
@@ -277,7 +281,7 @@ export function useProcessesController(
       const captured = captureTarget();
       if (!item.rootRef || !captured || latest.current.unavailableReason) return;
       const { machineId, actionScope, isCurrent } = captured;
-      const name = describeProcessesItemTitle(item, latest.current.titles);
+      const name = titleOf(item);
       const optimistic = item.memoryBytes ?? 0;
       setMeterNote(null);
       setNotes((current) => {
@@ -332,7 +336,7 @@ export function useProcessesController(
         { tag: 'MachineProcesses.stop' },
       );
     },
-    [captureTarget, comeBack, leave, startAgain],
+    [captureTarget, comeBack, leave, startAgain, titleOf],
   );
 
   /**
@@ -346,7 +350,7 @@ export function useProcessesController(
         runStop(item, confirmation);
         return;
       }
-      const name = describeProcessesItemTitle(item, latest.current.titles);
+      const name = titleOf(item);
       runStop(item, async () => (await showProcessConfirmDialog({
           testID: 'machine-processes-stop-guest',
           title: t('machineProcesses.stopGuest.title', { name }),
@@ -355,7 +359,7 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
         })) === 'confirm');
     },
-    [runStop],
+    [runStop, titleOf],
   );
 
   const recheck = React.useCallback(
@@ -495,7 +499,7 @@ export function useProcessesController(
     ) => {
       if (latest.current.unavailableReason) return;
       const { titles, answer } = latest.current;
-      const name = describeProcessesItemTitle(item, titles);
+      const name = titleOf(item);
       const using: ProcessConfirmFact = {
         label: t('machineProcesses.kill.facts.using'),
         value: t('machineProcesses.kill.usingValue', {
@@ -600,13 +604,13 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.kill.confirmProcess'),
       });
     },
-    [recheck, runKill],
+    [recheck, runKill, titleOf],
   );
 
   const killTree = React.useCallback(
     (item: ProcessesOwnerItem) => {
       if (!item.rootRef || latest.current.unavailableReason) return;
-      const name = describeProcessesItemTitle(item, latest.current.titles);
+      const name = titleOf(item);
       const session = item.owner.owner.kind === 'session';
       runKill(item.key, name, { ref: item.rootRef, expect: { level: item.rootLevel, owner: item.owner.owner } }, true, item.processCount, {
           testID: 'machine-processes-kill-tree',
@@ -650,7 +654,7 @@ export function useProcessesController(
           }),
       }, () => stop(item));
     },
-    [recheck, runKill, stop],
+    [recheck, runKill, stop, titleOf],
   );
 
   const cleanUp = React.useCallback(
@@ -761,7 +765,6 @@ export function useProcessesController(
     );
   }, [writeClipboard]);
 
-  const titleOf = React.useCallback((item: ProcessesItem) => describeProcessesItemTitle(item, latest.current.titles), []);
 
   return React.useMemo(
     () => ({

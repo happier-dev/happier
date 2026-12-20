@@ -19448,6 +19448,20 @@ user's original message keeps its existing field and exact contents. Use
 matching 0.3 development Action readers and executors because previous Action
 schemas reject unknown fields.
 
+## Session Resources scoped Processes watch (unreleased 0.3)
+
+`daemon.processes.watchScoped.v1` is a separate strict Machine RPC method beside
+`daemon.processes.watch`. It selects one Session's `detail` or a `summary` for a set of
+Session ids, through the existing Machine Use admission. Totals carry typed CPU and
+memory readings with warming and missing counts. The broad watch keeps its V1 wire,
+including the numeric and null meaning of its totals.
+
+A daemon without the method answers method-not-found. The UI shows the update card for
+that Machine and does not fall back to filtering a broad answer. `machines.processes.list`
+accepts `view: 'session-summary'` with a `sessionId`; an older daemon's strict input
+schema refuses that view. Matching 0.3 Protocol, daemon and UI reload together. This adds
+no capability flag, migration, persisted field or settings key.
+
 ## Step failure references (unreleased 0.3)
 
 A step-owned error branch can reference the exact failed invocation’s error

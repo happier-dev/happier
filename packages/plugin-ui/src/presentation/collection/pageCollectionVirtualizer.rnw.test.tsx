@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { Text } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,55 @@ import type { CollectionVirtualizerHandle, CollectionVirtualizerRequest } from '
 import { PageCollectionVirtualizer } from './pageCollectionVirtualizer.js';
 
 describe('page collection initial geometry', () => {
+  it('publishes the intersecting row set once without including retained or prebuilt rows', async () => {
+    const listeners = new Set<() => void>();
+    let visible = { top: 0, bottom: 80 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe: () => () => {},
+      getWindow: () => ({ top: 0, bottom: 240 }),
+      subscribeVisibleWindow(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getVisibleWindow: () => visible,
+      getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }),
+      invalidateLayout() {},
+    };
+    const scroll = (top: number, bottom: number) => act(async () => {
+      visible = { top, bottom };
+      for (const listener of listeners) listener();
+    });
+    const report = vi.fn<(keys: readonly string[]) => void>();
+    function RecordVisibleRows({ keys }: Readonly<{ keys: readonly string[] }>) {
+      useLayoutEffect(() => { report(keys); }, [keys]);
+      useLayoutEffect(() => () => { report([]); }, []);
+      return null;
+    }
+    const row = vi.fn((item: string) => <Text testID={item}>{item}</Text>);
+    const widget = (active: boolean) => <PageCollectionVirtualizer tracker={tracker}
+      geometry={{ rowHeight: () => 40, headerHeight: 0, width: 390, defaultRowHeight: 40 }}
+      active={active} tabStopKey="row-12"
+      visibleRows={{ keyForItem: item => item, render: keys => <RecordVisibleRows keys={keys} /> }}
+      request={{ kind: 'flat', items: Array.from({ length: 16 }, (_, index) => `row-${index}`),
+        keyForItem: item => item, renderItem: row, role: 'list', onHandle() {} }} />;
+    const mount = mountThroughReactNativeWeb(widget(true));
+    try {
+      await act(async () => {});
+      expect(mount.container.querySelector('[data-testid="row-12"]')).not.toBeNull();
+      expect(mount.container.querySelector('[data-testid="row-2"]')).not.toBeNull();
+      expect(report.mock.lastCall?.[0]).toEqual(['row-0', 'row-1']);
+      report.mockClear();
+      row.mockClear();
+      await scroll(40, 120);
+      expect(report.mock.calls).toEqual([[['row-1', 'row-2']]]);
+      await scroll(41, 119);
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(row).not.toHaveBeenCalled();
+      await mount.render(widget(false));
+      expect(report.mock.lastCall?.[0]).toEqual([]);
+      expect(listeners.size).toBe(0);
+    } finally { mount.unmount(); }
+  });
+
   it('remeasures an invalidated block without rendering its rows when their placement holds', async () => {
     let revision = 0;
     let top = 0;

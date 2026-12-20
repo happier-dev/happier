@@ -2,11 +2,12 @@ import * as React from 'react';
 
 import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBindingState, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfilesGeneration, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storage } from '@/sync/domains/state/storageStore';
-import { useMachinePresenceSummary, useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachinePresenceSummary, useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 export type MachineDaemonReadKey = Readonly<{ machineId: string; serverId: string | null; expectedAccountId: string | null }>;
@@ -19,6 +20,8 @@ export type MachineDaemonReadTargetInput = Readonly<{
     observeDaemonStateVersion?: boolean;
     enabled?: boolean;
     online?: boolean | null;
+    /** The exact authenticated request can establish reachability before the roster has answered. */
+    readWhilePresenceUnknown?: boolean;
 }>;
 
 type MachineDaemonReadIdentity = Readonly<{
@@ -152,6 +155,10 @@ export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonRea
     }, [states, targets, viewed]);
 }
 
+export function isMachineDaemonReadUnreachable(reachability: MachinePresenceSummary['reachability']): boolean {
+    return reachability === 'unreachable';
+}
+
 /**
  * Who a daemon read for one machine is made as, and whether it may run now: the exact Home/Account
  * identity from the existing credential owner (including other Homes), the machine's presence, and
@@ -162,11 +169,16 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     key: MachineDaemonReadKey;
     enabled: boolean;
     offline: boolean;
+    presenceOffline: boolean;
+    machineIsKnown: boolean;
+    machineName: string | null;
     accountBinding: ServerCredentialAccountScopeBinding | null;
     credentialResolution: ServerCredentialAccountScopeResolution['kind'];
     /** Settled identity may retain content during a profile recheck, never across credential mutation. */
     accountMatches: boolean;
     daemonStateVersion: number | null | undefined;
+    /** A person's Retry while this target admits no read. A running read is renewed at its own store. */
+    retry: () => void;
 }> {
     const identity = useMachineDaemonReadIdentities([input])[0]!;
     const { key, accountBinding: binding } = identity;
@@ -184,11 +196,25 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
             : undefined
     ), [input.machineId, observeDaemonStateVersion, serverId]);
     const reportedVersion = React.useSyncExternalStore(subscribeVersion, readVersion, readVersion);
-    const online = input.online !== false && input.online !== null && presence.reachability === 'reachable';
-    const enabled = identity.enabled && online;
-    return { key, enabled, offline: presence.reachability === 'unreachable', accountBinding: binding,
-        credentialResolution: identity.credentialResolution, accountMatches: identity.accountMatches,
-        daemonStateVersion: input.daemonStateVersion ?? reportedVersion };
+    // A failed request stops every reader until the Machine answers again. A person's Retry lets this target ask once more:
+    // the answer restores the Machine for all of them, and another failure leaves its cause on the read that asked.
+    const unreachable = isMachineDaemonReadUnreachable(presence.reachability);
+    const unanswered = unreachable && presence.presenceOnline !== false;
+    const [asked, setAsked] = React.useState<MachineDaemonReadKey | null>(null);
+    React.useEffect(() => { if (!unanswered) setAsked(null); }, [unanswered]);
+    const asking = unanswered && asked === key;
+    const { credentialResolution } = identity;
+    const retry = React.useCallback(() => {
+        if (credentialResolution === 'unavailable') { if (serverId) retryServerCredentialAccountScope(serverId); }
+        else if (unanswered) setAsked(key);
+    }, [credentialResolution, key, serverId, unanswered]);
+    const offline = unreachable && !asking;
+    const canRead = asking || presence.reachability === 'reachable' || (!offline && input.readWhilePresenceUnknown === true);
+    const enabled = identity.enabled && input.online !== false && input.online !== null && canRead;
+    return { key, enabled, machineIsKnown: presence.machineIsKnown === true, machineName: presence.name,
+        offline, presenceOffline: presence.presenceOnline === false, accountBinding: binding,
+        credentialResolution, accountMatches: identity.accountMatches,
+        daemonStateVersion: input.daemonStateVersion ?? reportedVersion, retry };
 }
 
 export type MachineDaemonReadTargetEntry = Readonly<{ key: MachineDaemonReadKey; enabled: boolean; offline: boolean }>;

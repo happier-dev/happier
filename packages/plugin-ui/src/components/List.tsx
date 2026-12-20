@@ -327,6 +327,8 @@ export type ListSectionData<Item> = Readonly<{
   count?: number;
   /** What the group's rows share ("You act next"), quiet at the header's end. */
   description?: string;
+  /** `section`: a section heading, its description on its own line beneath (`HappierCollectionGroup.heading`). */
+  heading?: 'section';
   /** Content at the far end of the band when the collection has no group action there. */
   trailing?: ReactNode;
   /** Names the rows' end column at the end of the band's name line, over that column (`HappierListSection.columnCaption`). */
@@ -350,6 +352,7 @@ type VirtualizedListSectionMetadata = Readonly<{
   /** A count, or a shared section's quiet fact ("3 environments"). */
   count?: number | string;
   description?: string;
+  heading?: 'section';
   trailing?: ReactNode;
   columnCaption?: ReactNode;
   section?: ListSectionData<unknown>['section'];
@@ -2066,7 +2069,8 @@ function VirtualizedList<Item>(
           {...(sectionHeaderStyle === undefined
             ? {}
             : { style: sectionHeaderStyle })}
-          {...(collectionControl?.sectionHeaderTitleRole === undefined
+          {...(section.heading === 'section' ? { titleRole: 'section' as const }
+            : collectionControl?.sectionHeaderTitleRole === undefined
             ? {}
             : { titleRole: collectionControl.sectionHeaderTitleRole })}
           {...(endContent === undefined ? {} : { action: endContent })}
@@ -2164,7 +2168,7 @@ function VirtualizedList<Item>(
       {/* Its title and how many rows it holds, on its rows' edge: a section title, never a filled band (owner rule
           11-15 "no card chrome on lists", lab monitoring-1115 `.msec`; MONITOR-ACCEPT F3). */}
       {section.title === '' || pageSheet === undefined ? null : (
-        <HappierListSection title={section.title} titleRole="group" titleEllipsizeMode="middle"
+        <HappierListSection title={section.title} titleRole={section.heading === 'section' ? 'section' : 'group'} titleEllipsizeMode="middle"
           {...(pageSheet.stackedHeadings === true ? { stacked: true } : {})}
           {...(section.count === undefined ? {} : { count: section.count })}
           style={[indexInPart === 0 ? sheetGroupFirstHeadingStyle : sheetGroupHeadingStyle,
@@ -2300,6 +2304,9 @@ function VirtualizedList<Item>(
               : encodeHappierSectionRowCellKey(rows[tabStopIndex]?.key ?? '')
         }
         retainedKeys={retainedVirtualizerKeys}
+        {...(collectionControl?.renderVisibleRows === undefined ? {} : {
+          visibleRows: { keyForItem, render: collectionControl.renderVisibleRows },
+        })}
       />
     ) : pageScroll ? (
       <CollectionRowsElement

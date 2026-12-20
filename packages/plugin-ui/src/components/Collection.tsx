@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,6 +15,7 @@ import {
 } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { CollectionRowVisibility } from './collectionRowVisibility.js';
+import type { RenderVisiblePageRows } from '../presentation/collection/pageCollectionVirtualizer.js';
 import { SurfaceState } from './State.js';
 import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 
@@ -183,6 +185,8 @@ export type CollectionField<Item> = Readonly<{
   leading?: boolean;
   /** The column title is a sort button (`CollectionProps.sort`); the caller orders the items. */
   sortable?: boolean;
+  /** A sortable field's explanation, exposed by the header button on focus and hover. */
+  sortHelp?: string;
   /** The declared Account Collection index used by the plugin UI table connector. */
   collectionIndex?: string;
   /**
@@ -313,6 +317,11 @@ export type CollectionAnatomy<Item> = Readonly<{
    * pressing it never opens the item. Keep non-interactive content in `titleSuffix`/`byline`.
    */
   titleControls?: (item: Item) => ReactNode;
+  /**
+   * The list row draws its `titleControls` right after its name on the title line, not at its byline's end, so a
+   * narrow row's second line keeps its words (a process's port chip, lab session-resources r3 `tab-w300`).
+   */
+  titleControlsOnTitleLine?: boolean;
   /**
    * A control in the glyph's place, at the row's start (a checklist's checkbox: tick it without opening the item).
    * Like `titleControls` it is drawn beside the row's press target as its own press and focus target, so pressing
@@ -892,6 +901,7 @@ type ResolvedColumn<Item> = HappierCollectionTableColumn & Readonly<{
   /** The field key a sortable column sorts by, and the key its summary cell is read under. */
   fieldKey: string | null;
   sortable: boolean;
+  sortHelp?: string;
   /** A field's `spanRest`: the cell takes the width of every following column for that item. */
   spanRest?: (item: Item) => boolean;
   /** A field's `control`: the cell takes its own presses beside the row's press target. */
@@ -1231,6 +1241,7 @@ function fitColumns<Item>(
     visibleOnly: field.visibleOnly,
     fieldKey: field.key,
     sortable: field.sortable === true,
+    ...(field.sortHelp === undefined ? {} : { sortHelp: field.sortHelp }),
     ...(field.spanRest === undefined ? {} : { spanRest: field.spanRest }),
     ...(field.control === true ? { control: true as const } : {}),
   });
@@ -1922,6 +1933,9 @@ const titleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems:
 /** A narrow row's accessory under its title: at the text column's start, at its own width. */
 const beneathStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start' };
 const controlsStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 };
+// A name with its controls after it keeps its natural width and gives way first; the controls end where it does.
+const titleBesideControlsStyle: HappierPortableStyle = { flexGrow: 0, flexShrink: 1, minWidth: 0 };
+const titleControlsStyle: HappierPortableStyle = { ...controlsStyle, marginRight: 'auto' };
 /** A second line's facts and its end, sized from their natural widths so neither one takes the whole line. */
 const sharedLineFactsStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 };
 // The reason chip keeps its words whole; the facts beside it truncate first. A long sentence is held to most of the line.
@@ -2069,6 +2083,7 @@ function ListCells<Item>(props: Readonly<{
   // A control under the title lies over the press target like the row's other controls.
   const layer = props.beneath === null && props.leading?.content == null ? rowLayerPointerEvents(anatomy) : ROW_LAYER_POINTER_EVENTS;
   const controls = anatomy.titleControls?.(item) ?? null;
+  const controlsOnTitle = anatomy.titleControlsOnTitleLine === true && !catalog;
   // A page row with nothing to say under its name this time (an empty byline, no line end, controls or meta beneath)
   // draws its name alone, on one centre line with its mark and columns, instead of an empty second line that lifts the
   // name and pads the row's foot (Services → Apps, UI refinements 11-16).
@@ -2086,7 +2101,7 @@ function ListCells<Item>(props: Readonly<{
       <View pointerEvents={hasControls ? layer.content : layer.leaf} style={whereWithControlsStyle}>
         <SlotContent value={value} textStyle={secondLine} />
       </View>
-      {controls === null || controls === false || (described && status !== null) ? null : (
+      {controls === null || controls === false || (described && status !== null) || controlsOnTitle ? null : (
         <View pointerEvents={layer.control} style={controlsStyle}>{controls}</View>
       )}
     </>
@@ -2162,11 +2177,14 @@ function ListCells<Item>(props: Readonly<{
             </View>
           ) : anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
           <HappierText variant="label" tone="neutral" {...((catalog || props.wrapTitle) && !titleIdentifier && !titleTruncates ? {} : { numberOfLines: 1 })}
-            style={[titleTextStyle, catalog ? null : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
+            style={[titleTextStyle, catalog ? null : controlsOnTitle ? titleBesideControlsStyle : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
               titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
             <CollectionTitleText item={item} anatomy={anatomy} list />
             {kindWord}
           </HappierText>)}
+          {controlsOnTitle && controls !== null && controls !== false && layer !== null ? (
+            <View pointerEvents={layer.control} style={titleControlsStyle}>{controls}</View>
+          ) : null}
           {/* A catalog name keeps its natural width, so its meta grows to stand at the line's end; any other title fills
               the line and the meta keeps its own width (a growing meta took half of a phone row's title line). */}
           {metaPlacement === 'inline' && metaCell !== null && !metaOnRow ? (catalog ? <View style={catalogMetaInlineStyle}>{metaCell}</View> : metaCell) : null}
@@ -2705,6 +2723,8 @@ export type HostCollectionProps<Item> = CollectionProps<Item> & Readonly<{
   responsiveBranches?: boolean;
   /** Keep host interaction anchors mounted beyond the visible page window. */
   retainedRowKeys?: readonly string[];
+  /** Host content driven by the page List/Table's exact, committed row keys. */
+  renderVisibleRows?: RenderVisiblePageRows;
 }>;
 
 /** The public Collection uses the same renderer as the host Collection. */
@@ -3242,11 +3262,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         // A group still waiting for its first window holds an unknown count, never zero: it says no number until it loads.
         // A directory section whose title row ends in its "All N ›" says its number there once, never again beside the
         // title (DESIGN.md Catalogs §7; DESIGN-ACCEPT-STORE-S10-1218 fix 2).
-        ...(catalogList || (group?.count === undefined && loadingGroups && section.items.length === 0)
+        ...(catalogList || group?.heading === 'section' || (group?.count === undefined && loadingGroups && section.items.length === 0)
           || (catalogDirectory && group !== null && groupAction?.(group.key) != null) ? {}
           : { count: group?.count !== undefined ? group.count : tree === null ? (model.sections[index]?.items.length ?? section.items.length)
           : (model.sections[index]?.items ?? []).filter((member) => tree.get(model.keyOf(member))?.context !== true).length }),
         ...(group?.description === undefined ? {} : { description: group.description }),
+        ...(group?.heading === undefined ? {} : { heading: group.heading }),
         ...(titleMetaCaption === null || titleMetaCaption === undefined || titleMetaCaption === false ? {} : { columnCaption: titleMetaCaption }),
         // Groups that are parts of one page section share its heading and sheet (page sections only).
         ...(group?.section === undefined || !pageSections || (sheetTable && !keepSharedPageSection) ? {} : { section: group.section }),
@@ -3331,7 +3352,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       <HappierText variant="meta" tone="muted" numberOfLines={1} style={flexTextStyle}>{anatomy.columnTitles.title}</HappierText>
       <CollectionSortHeader
         column={{ key: `field:${sortedField.key}`, title: sortedField.title, minWidth: 0, priority: 0, align: 'end',
-          render: null, fieldKey: sortedField.key, sortable: true }}
+          render: null, fieldKey: sortedField.key, sortable: true,
+          ...(sortedField.sortHelp === undefined ? {} : { sortHelp: sortedField.sortHelp }) }}
         fieldKey={sortedField.key}
         sort={sort}
         cellStyle={sheetSortCellStyle}
@@ -3579,6 +3601,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // edge, where its headings stand (monitoring-1115 B1). Its totals row starts there too.
   const pageRowInsetPx = enclosingPageSheet === null && !sheetTable
     ? HAPPIER_PAGE_METRICS.headingOpticalInsetPx : HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+  const renderVisibleRows = props.renderVisibleRows;
+  const visibleRowKeys = useMemo(() => renderVisibleRows === undefined ? null : new Set(model.keys), [model.keys, renderVisibleRows]);
+  const renderPresentedRows = useCallback<RenderVisiblePageRows>(keys =>
+    visibleRowKeys === null ? null : renderVisibleRows?.(keys.filter(key => visibleRowKeys.has(key))), [renderVisibleRows, visibleRowKeys]);
   const control = useMemo<ListCollectionControl>(() => ({
     ownsSelectionRows: true,
     hideChrome: true,
@@ -3664,6 +3690,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       ),
     }),
     ...(listOnPage ? { pageScroll: true } : {}),
+    ...(pageWindows && listOnPage && renderVisibleRows !== undefined ? { renderVisibleRows: renderPresentedRows } : {}),
     ...(pageWindows && listOnPage ? { pageVirtualization: pageGeometry, ...(props.retainedRowKeys === undefined ? {} : { retainedRowKeys: props.retainedRowKeys }) } : {}),
     ...(nestedRows ? { collectionRole: 'treegrid' as const } : {}),
     wrapSectionHeader: (sectionKey, header) => (
@@ -3676,7 +3703,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, listOnPage, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, listOnPage, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, renderVisibleRows, renderPresentedRows, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
@@ -4592,11 +4619,23 @@ function CollectionSortHeader(props: Readonly<{
   const theme = useHappierUiTheme();
   const onChange = props.sort.onChange;
   const fieldKey = props.fieldKey;
+  const help = props.column.sortHelp;
+  const renderTooltip = useOptionalPluginUiPresentationHost()?.renderPassiveControlTooltip;
+  const id = useId();
+  const descriptionId = help && Platform.OS === 'web' ? id : undefined;
   return (
-    <View ref={cellRef} style={[props.cellStyle ?? cellStyle(props.column), visibleOverflowStyle]} aria-sort={active ? props.sort.direction : 'none'}>
+    <View ref={cellRef} collapsable={help ? false : undefined}
+      style={[props.cellStyle ?? cellStyle(props.column), visibleOverflowStyle]} aria-sort={active ? props.sort.direction : 'none'}>
       <HappierPressable
         accessibilityRole="button"
         accessibilityLabel={props.column.title}
+        accessibilityHint={help}
+        describedById={descriptionId}
+        overlay={!help || !renderTooltip ? undefined : (state) =>
+          state.pressed || (!state.hovered && !state.focused) ? null : renderTooltip({
+            anchorRef: cellRef, label: help, activationKey: `${state.hovered}:${state.focused}`,
+            hovered: state.hovered, focused: state.focused,
+          })}
         onPress={() => { onChange(fieldKey); }}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
         style={({ focused }) => [
@@ -4612,6 +4651,7 @@ function CollectionSortHeader(props: Readonly<{
         </View>
         <ColumnSubtitle column={props.column} />
       </HappierPressable>
+      {descriptionId ? <HappierText nativeID={descriptionId} style={{ display: 'none' }}>{help}</HappierText> : null}
       {props.resizeHandle}
     </View>
   );

@@ -15,6 +15,14 @@ import { resolveNavigationPlacements } from '@/sync/domains/settings/navigationP
 import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 
 describe('right-sidebar catalog defaults', () => {
+  it('pins Resources after Terminal for a Session with a controlling Machine', () => {
+    const tabs = resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true, sessionResourcesAvailable: true });
+    const machineTabs = tabs.filter(tab => tab.railGroup === 'machine');
+    expect(resolveNavigationPlacements(machineTabs).pinned.map(tab => tab.id)).toEqual(['terminal', 'resources']);
+    expect(resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);
+    expect(resolveRightSidebarTabs({ scope: 'project', sessionResourcesAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);
+  });
+
   it('keeps Skills in More while hidden placement still permits opening the same destination', () => {
     const tabs = resolveRightSidebarTabs({ scope: 'session', browserFeatureEnabled: true });
     expect(tabs.find(tab => tab.id === 'skills')).toMatchObject({ defaultPlacement: 'overflow', railGroup: 'session' });

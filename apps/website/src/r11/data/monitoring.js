@@ -165,7 +165,7 @@ export default {
         { icon: 'issue', title: 'Native backend & browser exceptions', text: 'Route OTel exceptions and same-origin JS browser errors straight to PRs & Issues, zero leaked tokens.', href: '#ops-tabs' },
         { icon: 'review', title: 'Sentry & PostHog built in', text: 'Inspect stack traces, occurrences, and affected sessions beside native exceptions.', href: '#ops-tabs' },
         { icon: 'bell', title: '9 off-app alert channels & Quiet Hours', text: 'Slack, Discord, Email, Telegram, ntfy, Teams, Mattermost, Gotify, Pushover, webhooks, and push.', href: '#ops-tabs' },
-        { icon: 'machines', title: 'Machine Vitals & 7-day local history', text: 'OS memory pressure, per-core CPU, disk/inodes, cgroup throttling, and offline alerts.', href: '#ops-tabs' },
+        { icon: 'machines', title: 'Machine Vitals & 7-day local history', text: 'OS memory pressure, per-core CPU, disk/inodes, cgroup throttling, and offline alerts. Live session CPU and memory are available in 0.3 development builds.', href: '#ops-tabs' },
         { icon: 'lock', title: 'Opt-in Memory Guard', text: 'Stops idle browsers, unused dev servers, and idle sessions on sustained OS memory pressure, fully reversible.', href: '#ops-tabs' },
         { icon: 'apps', title: 'Widgets & inline sparkline columns', text: 'Pin App vitals, Slowest routes, and 10 Machine widgets, or toggle 24 h sparklines on tables.', href: '#ops-tabs' },
         { icon: 'homes', title: 'Self-hosted Home Prometheus & Grafana', text: 'Prometheus metrics, 4 prebuilt Grafana dashboards, 10 Alertmanager rules, and happier doctor.', href: '#under-the-hood' },
@@ -390,7 +390,7 @@ export default {
           label: 'Machine Vitals & 7-day local history',
           icon: 'machines',
           title: 'Machine Vitals & 7-day local history',
-          text: 'A lightweight sampler tracks OS memory pressure (calm, elevated, critical), per-core CPU, disk and inode usage, container throttling, and open-file limits, keeping 7 days of local history on the Machine.',
+          text: 'A lightweight sampler tracks OS memory pressure (calm, elevated, critical), per-core CPU, disk and inode usage, container throttling, and open-file limits, keeping 7 days of local history on the Machine. In 0.3 development builds, open Resources on a session to see the CPU and memory its agent and tools use right now. Turn on CPU and Memory in Sessions to compare those readings across machines.',
           pic: {
             r11: 'monitoring/machine-vitals',
             size: [2880, 1880],

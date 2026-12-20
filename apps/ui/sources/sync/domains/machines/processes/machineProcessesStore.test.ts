@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createDeferred } from '@/dev/testkit';
-import { MACHINE_PROCESS_HISTORY_WINDOW_MS, type MachineProcessesAnswerV1, type MachineProcessesWatchResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
-import { createMachineProcessesStore } from './machineProcessesStore';
-import type { MachineProcessesRpcResult, MachineProcessesWatchInput } from './machineProcessesRpc';
+import { MACHINE_PROCESS_HISTORY_WINDOW_MS, type MachineProcessesAnswerV1, type MachineProcessesWatchResultV1, type MachineProcessesScopedWatchResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { createMachineProcessesStore, createScopedMachineProcessesStore } from './machineProcessesStore';
+import type { MachineProcessesRpcResult, MachineProcessesWatchInput, MachineProcessesScopedReadInput } from './machineProcessesRpc';
 import { selectMachineProcessesLeftBehind } from './selectMachineProcessesLeftBehind';
 
 const key = { serverId: 'home', machineId: 'm', scope: 'happier' as const, view: 'tree' as const };
@@ -18,6 +18,238 @@ function answer(at = 1000): MachineProcessesAnswerV1 {
 }
 async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
 describe('machine process subscription and cleanup selection', () => {
+    it('merges two summary hosts, retaining readings when one host stops asking for a Session', async () => {
+        const calls: MachineProcessesScopedReadInput[] = [];
+        const base = { serverId: 'home', machineId: 'm', accountId: 'owner' };
+        const viewport = { ...base, selector: { kind: 'summary' as const, sessionIds: ['a', 'b'] } };
+        const about = { ...base, selector: { kind: 'summary' as const, sessionIds: ['c'] } };
+        const secondAnswer = createDeferred<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>();
+        const store = createScopedMachineProcessesStore(input => {
+            calls.push(input);
+            if (input.selector.kind !== 'summary') throw new Error('Expected summary demand');
+            if (input.cursor) return new Promise(resolve => input.signal?.addEventListener('abort',
+                () => resolve({ ok: true, value: { changed: false } }), { once: true }));
+            if (input.selector.sessionIds.length === 3) return secondAnswer.promise;
+            return Promise.resolve({ ok: true, value: { changed: true, cursor: input.selector.sessionIds.join(','),
+                answer: { kind: 'summary', sessions: input.selector.sessionIds.map(sessionId => ({ sessionId, result: { state: 'empty' } })) } } });
+        });
+        const stopViewport = store.subscribe(viewport, () => {});
+        let stopAbout: (() => void) | undefined;
+        try {
+            await settle();
+            expect(calls).toHaveLength(2);
+            expect(store.getState(viewport).answer).toMatchObject({ sessions: [{ sessionId: 'a' }, { sessionId: 'b' }] });
+            stopAbout = store.subscribe(about, () => {});
+            await settle();
+            expect.soft(calls.filter(call => call.cursor === undefined).map(call => call.selector)).toEqual([
+                viewport.selector, { kind: 'summary', sessionIds: ['a', 'b', 'c'] },
+            ]);
+            expect.soft(store.getState(viewport).answer).toMatchObject({ sessions: [{ sessionId: 'a' }, { sessionId: 'b' }] });
+            secondAnswer.resolve({ ok: true, value: { changed: true, cursor: 'a,b,c', answer: { kind: 'summary',
+                sessions: ['a', 'b', 'c'].map(sessionId => ({ sessionId, result: { state: 'empty' } })) } } });
+            await settle();
+            expect.soft(store.getState(about).answer).toMatchObject({ sessions: [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }] });
+            stopViewport();
+            await settle();
+            expect.soft(calls.filter(call => call.cursor === undefined).at(-1)?.selector).toEqual(about.selector);
+            expect.soft(store.getSessionSummary(about, 'a')?.reading).toEqual({ state: 'empty' });
+            expect.soft(store.getSessionSummary(about, 'c')?.reading).toEqual({ state: 'empty' });
+            expect.soft(calls.filter(call => call.cursor !== undefined && !call.signal?.aborted)).toHaveLength(1);
+            stopAbout();
+            await settle();
+            expect.soft(store.getState(about).answer).toBeNull();
+        } finally {
+            secondAnswer.resolve({ ok: true, value: { changed: false } });
+            stopViewport();
+            stopAbout?.();
+            store.reset();
+        }
+    });
+
+    it('keeps one summary replacement in flight while a set scrolls, sends a parked read the change at once, and ends on the final set', async () => {
+        const base = { serverId: 'home', machineId: 'm', accountId: 'owner' };
+        const ids = Array.from({ length: 100 }, (_, index) => `s${String(index).padStart(3, '0')}`);
+        type Reply = MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>;
+        const reads: Array<{ sessionIds: readonly string[]; signal?: AbortSignal; resolve?: (value: Reply) => void }> = [];
+        const reply = (sessionIds: readonly string[]): Reply => ({ ok: true, value: { changed: true, cursor: sessionIds.join(','),
+            answer: { kind: 'summary', sessions: sessionIds.map(sessionId => ({ sessionId, result: { state: 'empty' } })) } } });
+        // Cursorless reads answer when the test says (one round trip); parks hold an equal reading until aborted.
+        const store = createScopedMachineProcessesStore(input => {
+            if (input.selector.kind !== 'summary') throw new Error('Expected summary demand');
+            if (input.cursor) return new Promise(resolve => input.signal?.addEventListener('abort',
+                () => resolve({ ok: true, value: { changed: false } }), { once: true }));
+            const read: (typeof reads)[number] = { sessionIds: [...input.selector.sessionIds], signal: input.signal };
+            reads.push(read);
+            return new Promise(resolve => { read.resolve = resolve; });
+        });
+        const inFlight = () => reads.filter(read => read.resolve && !read.signal?.aborted);
+        const answer = async () => {
+            const [read] = inFlight();
+            if (!read) throw new Error('Expected a read in flight');
+            const resolve = read.resolve!;
+            read.resolve = undefined;
+            resolve(reply(read.sessionIds));
+            await settle();
+        };
+        // Each visible row's cell is its own host, as `visibleOnly` cells are.
+        const mounted = new Map<string, () => void>();
+        const show = (from: number) => {
+            const visible = new Set(ids.slice(from, from + 10));
+            for (const [id, stop] of mounted) if (!visible.has(id)) { stop(); mounted.delete(id); }
+            for (const id of visible) if (!mounted.has(id)) mounted.set(id, store.subscribe({ ...base, selector: { kind: 'summary', sessionIds: [id] } }, () => {}));
+        };
+        try {
+            show(0);
+            await settle();
+            await answer();
+            expect(reads.map(read => read.sessionIds)).toEqual([ids.slice(0, 10)]);
+            let replies = 1;
+            // One row crosses the edge per step; a round trip takes five steps.
+            for (let from = 1; from <= 88; from++) {
+                show(from);
+                await settle();
+                expect(inFlight().length).toBeLessThanOrEqual(1);
+                if (from % 5 === 0 && inFlight().length) { await answer(); replies++; }
+            }
+            expect(reads.length - 1).toBeGreaterThan(0);
+            expect(reads.length - 1).toBeLessThanOrEqual(replies);
+            // Scrolling stopped: the newest set follows the reply in flight, and nothing is left behind.
+            while (inFlight().length) await answer();
+            expect(reads.at(-1)?.sessionIds).toEqual(ids.slice(88, 98));
+            // A parked equal reading never holds a change back.
+            show(89);
+            await settle();
+            expect(inFlight().map(read => read.sessionIds)).toEqual([ids.slice(89, 99)]);
+        } finally {
+            for (const stop of mounted.values()) stop();
+            store.reset();
+        }
+    });
+
+    it('sends the newer summary set when the replacement in flight fails', async () => {
+        const base = { serverId: 'home', machineId: 'm', accountId: 'owner' };
+        type Reply = MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>;
+        const reads: Array<{ sessionIds: readonly string[]; resolve: (value: Reply) => void }> = [];
+        const store = createScopedMachineProcessesStore(input => {
+            if (input.selector.kind !== 'summary') throw new Error('Expected summary demand');
+            if (input.cursor) return new Promise(resolve => input.signal?.addEventListener('abort',
+                () => resolve({ ok: true, value: { changed: false } }), { once: true }));
+            const sessionIds = [...input.selector.sessionIds];
+            return new Promise(resolve => { reads.push({ sessionIds, resolve }); });
+        });
+        const host = (sessionId: string) => store.subscribe({ ...base, selector: { kind: 'summary', sessionIds: [sessionId] } }, () => {});
+        const stops: Array<() => void> = [];
+        try {
+            stops.push(host('a'));
+            await settle();
+            reads[0]!.resolve({ ok: true, value: { changed: true, cursor: 'a', answer: { kind: 'summary',
+                sessions: [{ sessionId: 'a', result: { state: 'empty' } }] } } });
+            await settle();
+            stops.push(host('b'));
+            await settle();
+            expect(reads.map(read => read.sessionIds)).toEqual([['a'], ['a', 'b']]);
+            // A newer set waits while the replacement is in flight, then that replacement fails.
+            stops.push(host('c'));
+            await settle();
+            expect(reads).toHaveLength(2);
+            reads[1]!.resolve({ ok: false, reason: 'request_failed' });
+            await settle();
+            expect(reads.map(read => read.sessionIds)).toEqual([['a'], ['a', 'b'], ['a', 'b', 'c']]);
+        } finally {
+            for (const stop of stops) stop();
+            store.reset();
+        }
+    });
+
+    it('keeps one Session detail through drill-in and Back, and joins history without a second structural walk', async () => {
+        const detail = { serverId: 'home', machineId: 'm', accountId: 'owner', selector: { kind: 'detail', sessionId: 's' } as const };
+        const selected = { ...detail, selector: { ...detail.selector, process: { ref: 'a' } } };
+        const row = { rowId: 'a', ref: 'a', pid: 1, startedAtMs: 1, name: 'child', level: 'proven' as const,
+            memoryKind: 'rss' as const, memoryBytes: { state: 'known' as const, value: 10 }, cpuPercent: { state: 'warming' as const } };
+        const bare = { ...detail.selector, state: 'live' as const, platform: 'linux' as const, evidenceModel: 'fenced' as const,
+            observedAtMs: 1000, total: { state: 'empty' as const }, associatedOwners: [] };
+        type Sample = { capturedAtMs: number; memoryBytes: number };
+        const original = Array.from({ length: 20 }, (_, index): Sample => ({ capturedAtMs: 1000 + index, memoryBytes: 10 }));
+        let historicalVisits = 0;
+        const history = new Proxy(original, { get(values, property, receiver) {
+            if (typeof property === 'string' && /^\d+$/.test(property)) historicalVisits++;
+            return Reflect.get(values, property, receiver);
+        } });
+        const delta = createDeferred<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>();
+        const calls: MachineProcessesScopedReadInput[] = [];
+        const store = createScopedMachineProcessesStore(input => {
+            calls.push(input);
+            if (input.selector.kind !== 'detail') throw new Error('Expected detail demand');
+            const process = input.selector.process;
+            if (input.cursor) return input.cursor === 'a' ? delta.promise : new Promise(() => {});
+            return Promise.resolve({ ok: true, value: { changed: true, cursor: process?.ref ?? 'root',
+                answer: { ...bare, ...(process ? { process: { row, history } } : {}) } } });
+        });
+        const stop = store.subscribe(detail, () => {});
+        try {
+            await settle();
+            store.reconfigure(selected);
+            await settle();
+            expect.soft(calls.filter(call => call.cursor === undefined).map(call => call.selector)).toEqual([detail.selector, selected.selector]);
+            expect.soft(store.getState(selected).answer).toMatchObject({ process: { row: { ref: 'a' } } });
+            historicalVisits = 0;
+            delta.resolve({ ok: true, value: { changed: true, cursor: 'a-next', answer: { ...bare, observedAtMs: 2000,
+                process: { row, history: [{ capturedAtMs: 2000, memoryBytes: 11 }] } } } });
+            await settle();
+            expect.soft(historicalVisits).toBe(original.length);
+            expect.soft(store.getState(selected).answer).toMatchObject({ process: { history: [...original, { capturedAtMs: 2000, memoryBytes: 11 }] } });
+            store.reconfigure(detail);
+            await settle();
+            const parks = calls.filter(call => call.cursor !== undefined);
+            expect.soft(parks.map(call => call.cursor)).toEqual(['root', 'a', 'a-next', 'root']);
+            expect.soft(parks.filter(call => call.cursor !== 'a' && !call.signal?.aborted).map(call => call.selector)).toEqual([detail.selector]);
+            expect.soft(store.getState(detail).answer).not.toHaveProperty('process');
+            stop();
+            await settle();
+            expect.soft([store.getState(detail), store.getState(selected)].filter(state => state.answer)).toHaveLength(0);
+        } finally { stop(); store.reset(); }
+    });
+
+    it('closing or replacing detail aborts its park and discards a late answer', async () => {
+        const lateAnswer = createDeferred<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>();
+        const watches: MachineProcessesScopedReadInput[] = [];
+        const snapshot = (sessionId: string): MachineProcessesScopedWatchResultV1 => ({ changed: true, cursor: sessionId,
+            answer: { kind: 'detail', sessionId, state: 'empty', platform: 'linux', evidenceModel: 'fenced' } });
+        const store = createScopedMachineProcessesStore(input => {
+            if (input.selector.kind !== 'detail') throw new Error('Expected detail demand');
+            if (!input.cursor) return Promise.resolve({ ok: true, value: snapshot(input.selector.sessionId) });
+            watches.push(input);
+            return watches.length === 1 ? lateAnswer.promise : new Promise(() => {});
+        });
+        const first = { ...key, accountId: 'owner', selector: { kind: 'detail', sessionId: 's' } as const };
+        const second = { ...first, selector: { kind: 'detail', sessionId: 'another' } as const };
+        const stopFirst = store.subscribe(first, () => {});
+        let stopSecond: (() => void) | undefined;
+        try {
+            await settle();
+            expect(watches).toHaveLength(1);
+            expect(store.getState(second).answer).toBeNull();
+            stopFirst();
+            stopSecond = store.subscribe(second, () => {});
+            await settle();
+            expect(watches[0]?.signal?.aborted).toBe(true);
+            expect(watches).toHaveLength(2);
+            const replacement = store.getState(second).answer;
+            expect(replacement).toMatchObject({ kind: 'detail', sessionId: 'another' });
+            lateAnswer.resolve({ ok: true, value: snapshot('s') });
+            await settle();
+            expect(store.getState(second).answer).toBe(replacement);
+            stopSecond();
+            await settle();
+            expect(watches[1]?.signal?.aborted).toBe(true);
+        } finally {
+            stopFirst();
+            stopSecond?.();
+            lateAnswer.resolve({ ok: true, value: { changed: false } });
+            store.reset();
+        }
+    });
+
     it('recovers a held Process watch on Home reconnect', async () => {
         const interrupted = createDeferred<MachineProcessesRpcResult<MachineProcessesWatchResultV1>>();
         let capturedAt = 1000;

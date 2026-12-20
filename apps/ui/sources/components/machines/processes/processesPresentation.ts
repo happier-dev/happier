@@ -7,6 +7,8 @@ import type {
   ProcessOwnerRefV1,
   ProcessOwnershipLevelV1,
   ProcessRowV1,
+  ScopedProcessCpuReadingV1,
+  ScopedProcessMemoryReadingV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { TranslationKeyNoParams } from '@/text';
 
@@ -28,7 +30,8 @@ export type ProcessesGroup =
   | 'happier'
   | 'leftBehind'
   | 'notHappier'
-  | 'otherPeople';
+  | 'otherPeople'
+  | 'linked';
 
 type Figures = Readonly<{
   cpuPercent: number | null;
@@ -62,7 +65,11 @@ export type ProcessesProcessItem = Node &
     owner: OwnerRowV1;
     row: ProcessRowV1;
     hasChildren: boolean;
+    /** A scoped answer's own reading (Session Resources): measured 0, still measuring and couldn't be measured differ. */
+    reading?: ProcessRowReadings;
   }>;
+/** A process's CPU and memory as a scoped answer gives them (lab r3b `tab-partial`). */
+export type ProcessRowReadings = Readonly<{ cpu: ScopedProcessCpuReadingV1; memory: ScopedProcessMemoryReadingV1 }>;
 export type ProcessesFoldItem = Node &
   Figures &
   Readonly<{ kind: 'fold'; count: number; reason: 'idle' | 'mcp' }>;
@@ -105,6 +112,10 @@ export type MachineProcessesViewInput = Readonly<{
   unfolded?: ReadonlySet<string>;
   /** Owners only, biggest first (the Overview's "Using the most", VU-7). */
   ownersOnly?: boolean;
+  /** Session Resources shows the selected Session's root as a process and keeps associated owners separate. */
+  sessionId?: string;
+  /** With `sessionId`: the scoped answer's readings by process ref, carried onto the process items. */
+  readings?: ReadonlyMap<string, ProcessRowReadings>;
   /** Only Left behind (`filter=leftBehind`); its count and figures are unchanged. */
   leftBehindOnly?: boolean;
   /** The Kind select: only owners of this kind, and the Left behind rows such owners left. */
@@ -148,6 +159,8 @@ export type MachineProcessesView = Readonly<{
   /** The canonical Left behind set for the rows shown: the group's count, size and cleanup refs. */
   leftBehind: ReturnType<typeof selectMachineProcessesLeftBehind>;
   match: MachineProcessesMatch | null;
+  /** With `sessionId`: that Session's own owner, not drawn as a row (its processes are) but acted on (Stop, Kill tree). */
+  sessionOwner?: ProcessesOwnerItem;
 }>;
 
 /** A rounded 0 % (what the table prints as "0%"). */
@@ -249,6 +262,7 @@ function foldIdle<T extends ProcessesItem>(
   parentKey: string | null,
   group: ProcessesGroup,
   isMcp: (item: T) => boolean,
+  keepVisible?: (item: T) => boolean,
 ): Readonly<{ shown: readonly ProcessesItem[]; folded: ReadonlySet<string> }> {
   if (input.sort.key !== 'cpu' || input.query?.trim())
     return { shown: siblings, folded: new Set() };
@@ -258,7 +272,7 @@ function foldIdle<T extends ProcessesItem>(
     if (cpuPercent === null || cpuPercent >= IDLE_CPU_PERCENT) break;
     start -= 1;
   }
-  const idle = siblings.slice(start);
+  const idle = siblings.slice(start).filter(item => !keepVisible?.(item));
   const key = `f:${parentKey ?? group}`;
   if (idle.length < FOLD_MIN_ROWS || input.unfolded?.has(key))
     return { shown: siblings, folded: new Set() };
@@ -272,10 +286,8 @@ function foldIdle<T extends ProcessesItem>(
     cpuPercent: sum(idle.map((item) => item.cpuPercent)),
     memoryBytes: sum(idle.map((item) => item.memoryBytes)),
   };
-  return {
-    shown: [...siblings.slice(0, start), fold],
-    folded: new Set(idle.map((item) => item.key)),
-  };
+  const folded = new Set(idle.map(item => item.key));
+  return { shown: [...siblings.filter(item => !folded.has(item.key)), fold], folded };
 }
 
 type OwnerBuild = Readonly<{
@@ -296,9 +308,13 @@ function buildOwner(
   // The root folds into its owner row when it is the owner's only top-level process.
   const topLevel = selectOwnerTopLevel(owner, memberIds);
   const root = resolveOwnerRootFromTopLevel(topLevel);
-  const absorbedRoot = topLevel.length === 1 ? root : null;
+  const absorbedRoot = !input.sessionId && topLevel.length === 1 ? root : null;
+  const inlineSession = owner.owner.kind === 'session' && owner.owner.sessionId === input.sessionId;
+  const group = input.sessionId && !inlineSession ? 'linked' : 'happier';
   const parentOf = (row: ProcessRowV1): string => {
+    // A presented Session's own processes read as one flat list (lab r3 `tab-live`); its linked owners keep their trees.
     if (
+      inlineSession ||
       !row.parentRowId ||
       row.parentRowId === owner.rowId ||
       row.parentRowId === absorbedRoot?.rowId
@@ -320,6 +336,18 @@ function buildOwner(
       children.set(parent, list);
     }
     list.push(row);
+  }
+  const visibleOnCpuSort = new Set<string>();
+  if (input.sessionId && input.sort.key === 'cpu') {
+    const byKey = new Map(members.map(row => [processKeyOf(row), row]));
+    for (const leaf of members) {
+      if (leaf !== root && leaf.role !== 'mcp_server') continue;
+      let row: ProcessRowV1 | undefined = leaf;
+      while (row && !visibleOnCpuSort.has(processKeyOf(row))) {
+        visibleOnCpuSort.add(processKeyOf(row));
+        row = byKey.get(parentOf(row));
+      }
+    }
   }
   const ownerTitle = input.ownerTitle?.(owner)?.toLocaleLowerCase() ?? '';
   const ownerMatches =
@@ -362,24 +390,26 @@ function buildOwner(
         kind: 'process',
         key: processKeyOf(row),
         parentKey,
-        group: 'happier',
+        group,
         ownerKey,
         owner,
         row,
         cpuPercent: row.browserGroup ? row.browserGroup.totals.cpuPercent ?? null : row.cpuPercent ?? null,
         memoryBytes: row.browserGroup ? row.browserGroup.totals.memoryBytes : row.memoryBytes,
         hasChildren: (children.get(processKeyOf(row)) ?? []).length > 0,
+        ...(input.readings?.has(row.ref) ? { reading: input.readings.get(row.ref)! } : {}),
       }))
       .sort(compare);
     const { shown } = foldIdle(
       rows,
       input,
       parentKey,
-      'happier',
+      group,
       (item) => item.row.role === 'mcp_server',
+      item => visibleOnCpuSort.has(item.key),
     );
     for (const item of shown) {
-      descendants.push(item);
+      descendants.push(inlineSession && parentKey === ownerKey ? { ...item, parentKey: null } : item);
       if (item.kind === 'process') emit(item.key);
     }
   };
@@ -389,14 +419,15 @@ function buildOwner(
       kind: 'owner',
       key: ownerKey,
       parentKey: null,
-      group: 'happier',
+      group,
       owner,
       cpuPercent: owner.totals.cpuPercent ?? null,
       memoryBytes: owner.totals.memoryBytes,
       processCount: owner.totals.processCount,
       rootRef: owner.root?.ref ?? null,
       rootLevel: owner.root?.level ?? 'unknown',
-      ports: absorbedRoot?.ports ?? [],
+      // A list draws a linked owner as one row, so that row carries the listeners of everything it holds.
+      ports: group === 'linked' ? owner.members.flatMap(row => row.ports ?? []) : absorbedRoot?.ports ?? [],
       hasChildren: members.length > 0 && !input.ownersOnly,
       matchCount: query ? matched : null,
     },
@@ -414,6 +445,7 @@ export function buildMachineProcessesView(
   const compare = compareFigures(input.sort);
   const items: ProcessesItem[] = [];
   const revealKeys: string[] = [];
+  let sessionOwner: ProcessesOwnerItem | undefined;
   let matched = 0;
 
   const kind = input.kind ?? null;
@@ -454,9 +486,11 @@ export function buildMachineProcessesView(
       null,
       'happier',
       () => false,
+      input.sessionId ? () => true : undefined,
     );
     for (const owner of shown) {
-      items.push(owner);
+      if (owner.kind === 'owner' && owner.owner.owner.kind === 'session' && owner.owner.owner.sessionId === input.sessionId) sessionOwner = owner;
+      else items.push(owner);
       if (owner.kind !== 'owner') continue;
       const build = shownOwnerByKey.get(owner.key)!;
       if (folded.has(owner.key)) continue;
@@ -572,6 +606,7 @@ export function buildMachineProcessesView(
     revealKeys,
     leftBehind,
     match,
+    ...(sessionOwner ? { sessionOwner } : {}),
   };
 }
 

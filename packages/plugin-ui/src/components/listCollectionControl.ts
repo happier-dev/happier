@@ -2,7 +2,7 @@ import { createContext, type MutableRefObject, type ReactNode } from 'react';
 
 import type { HappierPageSheetColors } from '../presentation/layout/PageSection.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
-import type { PageCollectionGeometry } from '../presentation/collection/pageCollectionVirtualizer.js';
+import type { PageCollectionGeometry, RenderVisiblePageRows } from '../presentation/collection/pageCollectionVirtualizer.js';
 
 /**
  * @internal What the Collection (`Collection.tsx`) asks of the virtualized List engine it presents through. The
@@ -50,6 +50,7 @@ export type ListCollectionControl = Readonly<{
   /** Rows a live interaction anchors to; a windowed page keeps them mounted wherever the viewport is. */
   retainedRowKeys?: readonly string[];
   pageVirtualization?: PageCollectionGeometry;
+  renderVisibleRows?: RenderVisiblePageRows;
   /**
    * The collection is a table and sits in one sheet, in these colours: its bar, every group's band and row, and its
    * footer (totals), inside one rounded edge (owner 2026-11-19: every table, index pages included). Absent, no sheet.

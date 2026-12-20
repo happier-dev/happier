@@ -46,6 +46,7 @@ export type ResolveRightSidebarTabsInput = Readonly<{
     browserFeatureEnabled?: boolean;
     sessionSharingAvailable?: boolean;
     sessionAutomationsAvailable?: boolean;
+    sessionResourcesAvailable?: boolean;
     /** Omitted means available; see `RightSidebarAvailabilityInput.sourceControlTabAvailable`. */
     sourceControlTabAvailable?: boolean;
     /** Omitted means unavailable; see `RightSidebarAvailabilityInput.sessionProjectCheckoutAvailable`. */
@@ -69,7 +70,7 @@ export type ResolveRightSidebarTabsInput = Readonly<{
 }>;
 
 export type SessionRightSidebarTabId =
-    | Extract<RightSidebarBuiltInTabId, 'chat' | 'tabs' | 'companion' | 'review' | 'computer' | 'info' | 'git' | 'files' | 'problems' | 'references' | 'scripts' | 'navigation' | 'agents' | 'automations' | 'connections' | 'collaboration' | 'skills' | 'board' | 'terminal' | 'browser' | 'services'>
+    | Extract<RightSidebarBuiltInTabId, 'chat' | 'tabs' | 'companion' | 'review' | 'computer' | 'info' | 'git' | 'files' | 'problems' | 'references' | 'scripts' | 'navigation' | 'agents' | 'automations' | 'connections' | 'collaboration' | 'skills' | 'board' | 'terminal' | 'resources' | 'browser' | 'services'>
     | `plugin:${string}`;
 
 export type ProjectRightSidebarTabId =

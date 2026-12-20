@@ -49,9 +49,9 @@ import {
     isRpcMethodNotFoundError,
     readRpcErrorCode,
 } from '@/sync/runtime/rpcErrors';
-import { isRpcError, isRpcMachineAdmissionUnavailableError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
-import { readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { classifyMachineReadAccessRefusal, readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
     parseDaemonContributionRegistryProjectionDescribeResponse,
@@ -335,7 +335,10 @@ function classifyMachineProjectionReadError(error: unknown): MachineContribution
     if (isRpcError(error) && error.rpcErrorCode === 'target_unavailable' && error.details && 'reason' in error.details) {
         return error.details.reason;
     }
-    switch (readRpcErrorCode(error)) {
+    const code = readRpcErrorCode(error);
+    const refusal = classifyMachineReadAccessRefusal({ errorCode: code, failureCause: isRpcError(error) ? error.failureCause : undefined });
+    if (refusal) return refusal;
+    switch (code) {
         case DAEMON_PROJECTION_SECTION_STALE_CODE:
             return 'projection-stale';
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
@@ -343,10 +346,6 @@ function classifyMachineProjectionReadError(error: unknown): MachineContribution
             // This is a read: losing its reply means no current projection is
             // available, not that the Machine is offline or lacks integrations.
             return 'transport-unavailable';
-        case RPC_ERROR_CODES.FORBIDDEN:
-            return isRpcMachineAdmissionUnavailableError(error) ? 'machine-unavailable' : 'access-denied';
-        case RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED:
-            return 'authentication-required';
         case RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE:
             return 'authentication-unavailable';
         case RPC_ERROR_CODES.UPDATE_REQUIRED:

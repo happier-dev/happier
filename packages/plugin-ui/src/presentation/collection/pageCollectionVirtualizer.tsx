@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 
+import type { HappierCollectionKey } from './collectionModel.js';
 import type { CollectionVirtualizerHandle, CollectionVirtualizerRequest } from './collectionVirtualizer.js';
 import {
   HappierRetainedScrollAnchorContextInternal,
@@ -212,6 +213,46 @@ function indexCells<Item>(cells: readonly Cell<Item>[]): CellIndex {
   return { segments, segmentOf, cellOfKey };
 }
 
+export type RenderVisiblePageRows = (keys: readonly HappierCollectionKey[]) => ReactNode;
+
+type VisiblePageRowsProjection<Item> = Readonly<{
+  keyForItem(item: Item, index: number): HappierCollectionKey;
+  render: RenderVisiblePageRows;
+}>;
+
+const NO_VISIBLE_ROW_KEYS: readonly HappierCollectionKey[] = [];
+
+function VisiblePageRows<Item>({ tracker, top, pinnedHeaderHeight, cells, placement, projection }: Readonly<{
+  tracker: PluginUiScrollActivityTracker;
+  top: number;
+  pinnedHeaderHeight: number;
+  cells: readonly Cell<Item>[];
+  placement: CellPlacement;
+  projection: VisiblePageRowsProjection<Item>;
+}>) {
+  const previous = useRef(NO_VISIBLE_ROW_KEYS);
+  const snapshot = () => {
+    const visible = tracker.getVisibleWindow?.();
+    if (!visible || visible.top + pinnedHeaderHeight >= visible.bottom) return NO_VISIBLE_ROW_KEYS;
+    const start = lowerBound(cells.length, at => top + placementOffsetAt(placement, at)
+      + placementHeightAt(placement, at) - (cells[at]!.gap ?? 0) > visible.top + pinnedHeaderHeight);
+    const end = lowerBound(cells.length, at => top + placementOffsetAt(placement, at) >= visible.bottom);
+    const keys: HappierCollectionKey[] = [];
+    for (let at = start; at < end; at += 1) {
+      const cell = cells[at]!;
+      if (cell.header) continue;
+      cell.items.forEach((item, index) => keys.push(projection.keyForItem(item, cell.index + index)));
+    }
+    if (keys.length === previous.current.length && keys.every((key, index) => key === previous.current[index])) {
+      return previous.current;
+    }
+    previous.current = keys;
+    return keys;
+  };
+  const keys = useSyncExternalStore(tracker.subscribeVisibleWindow ?? subscribeWhileHidden, snapshot, () => NO_VISIBLE_ROW_KEYS);
+  return <>{projection.render(keys)}</>;
+}
+
 type PageCollectionVirtualizerProps<Item> = Readonly<{
   request: CollectionVirtualizerRequest<Item>;
   geometry: PageCollectionGeometry;
@@ -223,6 +264,8 @@ type PageCollectionVirtualizerProps<Item> = Readonly<{
   active?: boolean;
   /** Presented items in the prebuild range or held for ordered focus and reveal. */
   onWindowItemsChange?(items: readonly Item[]): void;
+  /** Optional host content driven by the committed physical viewport. */
+  visibleRows?: VisiblePageRowsProjection<Item>;
 }>;
 
 /** List's positioning adapter for rows inside an already-owned physical page, never another scroller. */
@@ -234,7 +277,7 @@ export function PageCollectionVirtualizer<Item>(props: PageCollectionVirtualizer
   return useMemo(() => <PageCollectionWindow {...content} presented={presented} />, [content, presented]);
 }
 
-function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, onWindowItemsChange, presented }:
+function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, onWindowItemsChange, visibleRows, presented }:
   PageCollectionVirtualizerProps<Item> & Readonly<{ presented: boolean }>) {
   const reportsRowPresentation = useOptionalPluginUiPresentationHost()?.renderCollectionRowPresentation !== undefined;
   const scroller = useContext(HappierRetainedScrollContextInternal);
@@ -656,6 +699,10 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       {flatDirectory === undefined ? content
         : <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -halfColumnGap }}>{content}</View>}
       {request.endContent}
+      {presented && visibleRows !== undefined && span !== null && orderedColumns === undefined
+        ? <VisiblePageRows tracker={tracker} top={span.top} pinnedHeaderHeight={span.pinnedHeaderHeight}
+            cells={cells} placement={placement} projection={visibleRows} />
+        : null}
     </View>
   );
 }

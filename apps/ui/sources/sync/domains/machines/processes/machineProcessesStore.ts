@@ -1,9 +1,9 @@
-import { MACHINE_PROCESS_HISTORY_WINDOW_MS, type MachineProcessesAnswerV1, type MachineProcessesWatchResultV1, type OwnerRowV1, type ProcessRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MACHINE_PROCESS_HISTORY_WINDOW_MS, type MachineProcessesAnswerV1, type MachineProcessesScopedWatchResultV1, type MachineProcessesWatchResultV1, type OwnerRowV1, type ProcessRowV1, type SessionProcessSummaryV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { createSharedSubscriptionStore, type SharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
-import type { MachineProcessesKey, MachineProcessesReadInput, MachineProcessesWatchInput, MachineProcessesRpcResult } from './machineProcessesRpc';
+import type { MachineProcessesScopedKey, MachineProcessesScopedReadInput, MachineProcessesKey, MachineProcessesReadInput, MachineProcessesWatchInput, MachineProcessesRpcResult } from './machineProcessesRpc';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import type { MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
+import { classifyMachineReadAccessRefusal, type MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
 
 export type MachineProcessesState = Readonly<{ status: 'loading' | 'ready' | 'error' | 'not_supported' | 'unavailable';
     answer: MachineProcessesAnswerV1 | null; reason?: MachineProcessesAnswerV1['reason'] | MachineDaemonRpcFailure['reason']; failure?: MachineDaemonRpcFailure }>;
@@ -132,6 +132,272 @@ export function createMachineProcessesStore(clients: MachineProcessesClients) {
         },
         reset() { store.reset(); daemonVersions.clear(); } };
 }
+type ScopedAnswer = Extract<MachineProcessesScopedWatchResultV1, { changed: true }>;
+type ScopedClient = (input: MachineProcessesScopedReadInput) => Promise<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>;
+export type ScopedMachineProcessesState = Readonly<{
+    answer: ScopedAnswer['answer'] | null;
+    cursor?: string;
+    facet?: string;
+    accessRefused?: true;
+    failure?: MachineDaemonRpcFailure;
+}>;
+export const EMPTY_SCOPED_MACHINE_PROCESSES_STATE: ScopedMachineProcessesState = { answer: null };
+
+export type SessionSummaryLiveTotal = Extract<SessionProcessSummaryV1, { state: 'live' }>['total'];
+export type SessionSummaryReading = Exclude<SessionProcessSummaryV1, { state: 'live' }>
+    | Readonly<{ state: 'live'; total: SessionSummaryLiveTotal }>;
+type SessionSummaryObservation = Readonly<{
+    reading: SessionSummaryReading;
+    observedAtMs: number | undefined;
+}>;
+
+export type SessionSummaryAvailability =
+    | Readonly<{ kind: 'pending' }>
+    | Readonly<{ kind: 'unavailable' }>
+    | Readonly<{ kind: 'live'; total: SessionSummaryLiveTotal }>;
+
+const PENDING_SESSION_SUMMARY = { kind: 'pending' } as const;
+const UNAVAILABLE_SESSION_SUMMARY = { kind: 'unavailable' } as const;
+
+/** One decision for displaying a current value and for retaining a captured sort value. */
+export function readSessionSummaryAvailability(input: Readonly<{
+    eligible: boolean;
+    refused: boolean;
+    held: boolean;
+    reading: SessionSummaryReading | undefined;
+}>): SessionSummaryAvailability {
+    if (!input.eligible || input.refused || input.held) return UNAVAILABLE_SESSION_SUMMARY;
+    if (!input.reading) return PENDING_SESSION_SUMMARY;
+    return input.reading.state === 'live' ? { kind: 'live', total: input.reading.total } : UNAVAILABLE_SESSION_SUMMARY;
+}
+
+export function readSessionSummaryMetric(availability: SessionSummaryAvailability, metric: 'cpu' | 'memory'): number | null {
+    if (availability.kind !== 'live') return null;
+    const value = metric === 'cpu' ? availability.total.cpuPercent : availability.total.memoryBytes;
+    return value.state === 'known' ? value.value : null;
+}
+
+export type ScopedMachineProcessesStoreKey = MachineProcessesScopedKey & Readonly<{ bindingRevision?: number | undefined }>;
+
+export function scopedMachineProcessesResourceKey(input: ScopedMachineProcessesStoreKey): string {
+    const selector = input.selector;
+    return JSON.stringify([input.serverId ?? null, input.accountId ?? null, input.machineId, input.bindingRevision ?? null, selector.kind,
+        selector.kind === 'detail' ? selector.sessionId : null]);
+}
+
+export function scopedMachineProcessesFacet(selector: MachineProcessesScopedKey['selector']): string {
+    return selector.kind === 'detail' ? selector.process?.ref ?? '' : JSON.stringify(selector.sessionIds);
+}
+
+function applyScopedAnswer(state: ScopedMachineProcessesState, reply: ScopedAnswer, facet: string | undefined, delta: boolean): ScopedMachineProcessesState {
+    const next = reply.answer;
+    const previous = state.answer;
+    if (next.kind !== 'detail' || next.state !== 'live' || previous?.kind !== 'detail' || previous.state !== 'live') {
+        return { cursor: reply.cursor, facet, answer: retainDeep(previous, next) };
+    }
+    const { process: previousProcess, ...previousBare } = previous;
+    const { process, ...bare } = next;
+    const held = previousProcess?.row.ref === process?.row.ref ? previousProcess?.history : undefined;
+    const ref = process?.row.ref;
+    const history = delta && ref && held && process?.history
+        ? mergeHistory({ [ref]: held }, { [ref]: process.history })?.[ref] : process?.history;
+    const settled = retainDeep(previousBare, bare);
+    const row = process && retainDeep(previousProcess?.row, process.row);
+    const answer = settled === previousBare && row === previousProcess?.row && history === previousProcess?.history
+        ? previous : { ...settled, ...(row ? { process: { row, ...(history ? { history } : {}) } } : {}) };
+    return { cursor: reply.cursor, facet, answer };
+}
+
+function applyScopedFailure(state: ScopedMachineProcessesState, failure: MachineDaemonRpcFailure): ScopedMachineProcessesState {
+    const refusal = classifyMachineReadAccessRefusal(failure);
+    if (refusal === 'access-denied' || refusal === 'authentication-required') {
+        return { answer: null, accessRefused: true, failure };
+    }
+    return { ...state, failure };
+}
+
+/** Session selectors use the same subscription and recovery owner as Machine Processes. */
+export function createScopedMachineProcessesStore(client: ScopedClient) {
+    const store = createSharedSubscriptionStore<ScopedMachineProcessesStoreKey, ScopedMachineProcessesState,
+        ScopedAnswer | MachineDaemonRpcFailure, ScopedClient, ScopedClient>({
+        emptyState: EMPTY_SCOPED_MACHINE_PROCESSES_STATE, createState: () => EMPTY_SCOPED_MACHINE_PROCESSES_STATE,
+        normalizeInput: input => input,
+        storeKey: scopedMachineProcessesResourceKey,
+        defaultSnapshotClient: client, defaultWatchClient: client, watchAfterRefresh: true,
+        subscribeRecovery: subscribeMachineRpcRecovery,
+        shouldWatch: state => !state.failure,
+        applySnapshot(state, update) {
+            if ('changed' in update) return applyScopedAnswer(state, update, state.facet, true);
+            return applyScopedFailure(state, update);
+        },
+        async refresh({ input, state, snapshotClient, signal }) {
+            const result = await snapshotClient({ ...input, signal });
+            if (signal?.aborted) return state;
+            if (!result.ok) return applyScopedFailure(state, result);
+            // A cursorless reply is a complete snapshot, including its selected history.
+            return result.value.changed ? applyScopedAnswer(state, result.value, scopedMachineProcessesFacet(input.selector), false) : state;
+        },
+        failRefresh: state => ({ ...state, failure: { ok: false, reason: 'request_failed' } }),
+        async watch({ input, state, watchClient, signal, publish }) {
+            const selector = input.selector;
+            const answer = state.answer;
+            const historySince = answer?.kind === 'detail' && answer.state === 'live' ? answer.process?.history?.at(-1)?.capturedAtMs : undefined;
+            const result = await watchClient({ ...input, cursor: state.cursor, signal,
+                ...(historySince !== undefined && selector.kind === 'detail' && selector.process
+                    ? { selector: { ...selector, process: { ...selector.process, historySince } } } : {}) });
+            if (signal?.aborted) return { status: 'unavailable' };
+            if (!result.ok) {
+                publish(result);
+                return { status: 'unavailable' };
+            }
+            return result.value.changed ? { status: 'changed', snapshot: result.value } : { status: 'idle' };
+        },
+    });
+    type SummaryEntry = {
+        listeners: Map<() => void, readonly string[] | undefined>;
+        readings: Map<string, SessionSummaryObservation>;
+        off?: SessionSummaryObservation;
+        /** The set the open read asks for. */
+        fingerprint?: string;
+        /** A newer set, held while the replacement before it is in flight. */
+        wanted?: ScopedMachineProcessesStoreKey;
+        /** The read's answer and failure when its set was sent; a different one means that set was answered. */
+        sent?: Readonly<{ cursor: string | undefined; failure: MachineDaemonRpcFailure | undefined }>;
+        release?: () => void;
+        scheduled: boolean;
+    };
+    const summaries = new Map<string, SummaryEntry>();
+
+    /** The sent set has its answer (a new cursor) or failed: nothing is in flight for it any more. */
+    function answered(entry: SummaryEntry, state: ScopedMachineProcessesState) {
+        return state.cursor !== entry.sent?.cursor || (state.failure !== undefined && state.failure !== entry.sent?.failure);
+    }
+
+    function sendSummary(entry: SummaryEntry, configured: ScopedMachineProcessesStoreKey) {
+        const state = store.getState(configured);
+        entry.fingerprint = scopedMachineProcessesFacet(configured.selector);
+        entry.sent = { cursor: state.cursor, failure: state.failure };
+        entry.wanted = undefined;
+        store.reconfigure(configured);
+    }
+
+    // Commit the union once after host cleanup and acquisition, including a same-commit
+    // viewport replacement. The shared store supplies the cursorless refresh and sole park.
+    // One replacement in flight, newest set wins (S1 ruling, 2026-12-15): a parked read is replaced at once, a set that
+    // changes while a replacement is in flight waits for its answer. A scroll costs at most one replacement per round
+    // trip, never one per row, no row waits on a parked equal reading, and the last set always goes out.
+    function scheduleSummary(input: ScopedMachineProcessesStoreKey, key: string, entry: SummaryEntry) {
+        if (entry.scheduled) return;
+        entry.scheduled = true;
+        queueMicrotask(() => {
+            entry.scheduled = false;
+            if (summaries.get(key) !== entry) return;
+            const sessionIds = [...new Set([...entry.listeners.values()].flatMap(ids => ids ?? []))].sort();
+            if (sessionIds.length === 0) {
+                if (entry.listeners.size === 0) summaries.delete(key);
+                const release = entry.release;
+                release?.();
+                entry.release = undefined;
+                entry.fingerprint = undefined;
+                entry.wanted = undefined;
+                entry.sent = undefined;
+                entry.readings.clear();
+                entry.off = undefined;
+                if (release) for (const notify of entry.listeners.keys()) notify();
+                return;
+            }
+            const selector = { kind: 'summary' as const, sessionIds };
+            const fingerprint = scopedMachineProcessesFacet(selector);
+            const configured = { ...input, selector };
+            if (fingerprint === entry.fingerprint) {
+                entry.wanted = undefined;
+                return;
+            }
+            if (entry.release) {
+                if (answered(entry, store.getState(configured))) sendSummary(entry, configured);
+                else entry.wanted = configured;
+                return;
+            }
+            entry.fingerprint = fingerprint;
+            entry.sent = { cursor: store.getState(configured).cursor, failure: store.getState(configured).failure };
+            entry.release = store.subscribe(configured, () => {
+                const state = store.getState(configured);
+                if (state.accessRefused) {
+                    entry.readings.clear();
+                    entry.off = undefined;
+                } else if (state.answer?.kind === 'summary' && !state.failure) {
+                    // The daemon's monitoring policy applies to the whole Machine, including
+                    // a previously delivered row that has left the demanded set.
+                    const off = state.answer.sessions.find(({ result }) =>
+                        result.state === 'unavailable' && result.reason === 'monitoring_off');
+                    entry.off = off ? { reading: retainDeep(entry.off?.reading, off.result), observedAtMs: undefined } : undefined;
+                    if (entry.off) entry.readings.clear();
+                    for (const { sessionId, result } of state.answer.sessions) {
+                        const previous = entry.readings.get(sessionId);
+                        const reading: SessionSummaryReading = result.state === 'live' ? { state: 'live', total: result.total } : result;
+                        // The clock is delivery metadata for held About, separate from the live reading's identity.
+                        const observedAtMs = result.state === 'live' ? result.observedAtMs : undefined;
+                        entry.readings.set(sessionId, { reading: retainDeep(previous?.reading, reading), observedAtMs });
+                    }
+                }
+                const wanted = entry.wanted;
+                if (wanted && answered(entry, state)) {
+                    // Outside the store's own notification: the replacement aborts the read that just answered.
+                    queueMicrotask(() => { if (summaries.get(key) === entry && entry.wanted === wanted) sendSummary(entry, wanted); });
+                }
+                for (const notify of entry.listeners.keys()) notify();
+            });
+        });
+    }
+
+    function listenToSummary(input: ScopedMachineProcessesStoreKey, listener: () => void, sessionIds?: readonly string[]) {
+        const key = scopedMachineProcessesResourceKey(input);
+        let entry = summaries.get(key);
+        if (!entry) {
+            entry = { listeners: new Map(), readings: new Map(), scheduled: false };
+            summaries.set(key, entry);
+        }
+        const held = entry;
+        const notify = () => listener();
+        held.listeners.set(notify, sessionIds);
+        if (sessionIds) scheduleSummary(input, key, held);
+        return () => {
+            held.listeners.delete(notify);
+            if (sessionIds || held.listeners.size === 0) scheduleSummary(input, key, held);
+        };
+    }
+
+    return {
+        getState(input: ScopedMachineProcessesStoreKey) {
+            if (input.selector.kind === 'summary' && !summaries.get(scopedMachineProcessesResourceKey(input))?.release) {
+                return EMPTY_SCOPED_MACHINE_PROCESSES_STATE;
+            }
+            return store.getState(input);
+        },
+        getSessionSummary(input: ScopedMachineProcessesStoreKey, sessionId: string) {
+            const entry = summaries.get(scopedMachineProcessesResourceKey(input));
+            return entry?.readings.get(sessionId) ?? entry?.off;
+        },
+        observeSessionSummary(input: ScopedMachineProcessesStoreKey, listener: () => void) {
+            return listenToSummary(input, listener);
+        },
+        subscribe(input: ScopedMachineProcessesStoreKey, listener: () => void) {
+            if (input.selector.kind === 'detail') return store.subscribe(input, listener);
+            return listenToSummary(input, listener, input.selector.sessionIds);
+        },
+        reconfigure: store.reconfigure,
+        invalidate: store.invalidate,
+        reset() {
+            summaries.clear();
+            store.reset();
+        },
+    };
+}
+
+export const scopedMachineProcessesStore = createScopedMachineProcessesStore(
+    async input => (await import('./machineProcessesRpc')).watchMachineProcessesViaMachineRpc(input),
+);
+
 export const machineProcessesStore = createMachineProcessesStore({
     snapshotClient: async input => (await import('./machineProcessesRpc')).fetchMachineProcessesViaMachineRpc(input),
     watchClient: async input => (await import('./machineProcessesRpc')).watchMachineProcessesViaMachineRpc(input),

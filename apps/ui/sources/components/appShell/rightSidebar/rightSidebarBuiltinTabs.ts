@@ -104,6 +104,7 @@ export type RightSidebarAvailabilityInput = Readonly<{
     /** Normalized exact-Home Collaboration host admission; missing fails closed. */
     sessionSharingAvailable?: boolean;
     sessionAutomationsAvailable?: boolean;
+    sessionResourcesAvailable?: boolean;
     /**
      * False only for a no-folder session whose private folder is not a repository: Git appears
      * once the folder becomes one, and never offers to initialize it.
@@ -336,6 +337,18 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         },
         // A Project keeps the retained destination while its exact checkout is unavailable.
         available: (input) => input.scope === 'project' || input.terminalTabAvailable,
+    },
+    {
+        id: 'resources',
+        owner: 'builtin',
+        railGroup: 'machine',
+        icon: 'cpu',
+        order: 41,
+        scopes: ['session'],
+        defaultPlacement: 'pinned',
+        phonePlacement: 'none',
+        navigation: { kind: 'companion', companion: 'resources' },
+        available: input => input.sessionResourcesAvailable === true,
     },
     {
         id: 'browser',

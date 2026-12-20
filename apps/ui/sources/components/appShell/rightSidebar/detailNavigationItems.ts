@@ -198,6 +198,7 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
         browserFeatureEnabled: input.browserFeatureEnabled === true,
         sessionSharingAvailable: input.sessionSharingAvailable === true,
         sessionAutomationsAvailable: input.sessionAutomationsAvailable === true,
+        sessionResourcesAvailable: input.sessionResourcesAvailable === true,
         sourceControlTabAvailable: input.sourceControlTabAvailable !== false,
         sessionProjectCheckoutAvailable: input.sessionProjectCheckoutAvailable === true,
         codeIntelligenceAvailable: input.codeIntelligenceAvailable === true,

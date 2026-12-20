@@ -35,6 +35,15 @@ export function useMachinePageStatus(): MachinePageStatus {
     return React.useContext(MachinePageStatusContext);
 }
 
+/**
+ * The Machine's presence for a tab whose daemon read owns the request verdict and its Retry
+ * (`useMachineDaemonReadTarget`): a failed request is not "offline" there. Without a page presence it is `online`.
+ */
+export function useMachinePagePresenceOnline(online: boolean | null): boolean | null {
+    const { presenceOnline } = React.useContext(MachinePageStatusContext);
+    return typeof presenceOnline === 'boolean' ? presenceOnline : online;
+}
+
 export type MachinePagePresenceTarget = MachinePageTarget & Readonly<{ online: boolean | null }>;
 
 /** A separately routed subpage owns its own exact read. */

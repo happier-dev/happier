@@ -106,7 +106,8 @@ function ProcessConfirmDialog(props: DialogProps) {
         </Text>
       ))}
       {content.facts.length > 0 ? (
-        <ItemGroup header="none">
+        // Facts about the one thing being killed (lab r3 `tab-killtree`): plain label/value rows on the dialog's column.
+        <ItemGroup header="none" surface="none" rows="facts">
           {content.facts.map((fact) => (
             <Item
               key={fact.label}
@@ -206,8 +207,10 @@ export function showProcessConfirmDialog(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The card draws no body inset; its content stands on the header's text edge (as the card's footer does).
   body: {
     gap: theme.space.s12,
+    paddingHorizontal: theme.space.s16,
     paddingBottom: theme.space.s4,
   },
   paragraph: {

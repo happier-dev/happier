@@ -8460,6 +8460,12 @@ and failed reads remain explicitly unavailable; there is no shell-listing fallba
 Private argv, paths and the narrow daemon-ownership environment projection are read
 only for the daemon's OS principal.
 
+On macOS, Session Resources and Happier process views keep targeted metric reads when
+the OS refuses a process owned by another user. The helper reports a partial PID
+observation, and the daemon keeps any previously proven generation as uncertain.
+Only an actively watched All processes view permits the helper to use one inventory
+read after that refusal.
+
 Linux consumers select the optional observation fields they need. Local-service
 inventory keeps the full principal, lineage and ownership table, while command
 and cwd enrichment follows listener PIDs and their ancestors; it does not sample
@@ -9281,9 +9287,12 @@ execution authority keeps cleanup unconfirmed.
 
 [`createMachineProcessesView`](../apps/cli/src/daemon/processes/view/createMachineProcessesView.ts)
 consumes that ownership runtime, the same Left-behind pass, the machine-vitals sampler
-and the local-services inventory. An actively parked Processes watch holds the existing
-`demand('live')` cadence (2 seconds), not Overview extras or a second sampling timer.
-That cadence refreshes metrics for known PIDs. Full ownership discovery runs on
+and the local-services inventory. An actively parked Processes watch holds one
+cursor-aware `demandWatch('summary')` on the sampler, so it follows the Machine's
+monitoring interval (2 seconds by default) without Overview extras or a second
+sampling timer. Re-arming after a reply continues from the sampler's own read position,
+so changed replies and failed first reads do not restart native reads. Each tick refreshes
+metrics once for the union of demanded PIDs. Full ownership discovery runs on
 open and uses the shared 25-second watch window as its backstop. Host launch owners
 also notify the view through the private authenticated control endpoint in
 [`launchNotification`](../apps/cli/src/processes/launchNotification.ts); root owners
@@ -9317,11 +9326,46 @@ history for comparison. A cursor that outlives the daemon's idle baseline still
 receives a gap before the new observations. The metrics owner appends to its
 retained arrays and amortizes expired-prefix compaction across the one-hour
 window rather than copying each array on every sample.
+A summary-only Session Resources sample refreshes the current totals and CPU baseline
+without appending process or owner history. An overlapping detail watch continues to
+record history for its disclosed processes from the same metric read.
+If discovery reassigns the same native process, its new Session starts with a fresh
+CPU baseline and no detail history from the prior attribution.
 Clients retain last-known rows only for their app lifetime, not across restarts.
 
+Session Resources (0.3 development) uses `daemon.processes.watchScoped.v1` on the same
+view. After requester disclosure, each discovery indexes a Session's proven members and
+its typed associated owners: the terminals, Runs and services launched for that Session.
+A `detail` selector returns one Session's rows, ports and the opened process's history.
+A `summary` selector returns totals for a set of Session ids. Both, and the finite
+`session-summary` read, use `readScopedProcessTotal`: a value (zero included), warming
+until a generation has two CPU observations, or missing, with counts over the proven
+members. An unreadable member stays in those counts until it exits, its PID is reused or
+discovery refreshes. Associated owners keep their own totals outside the Session's.
+
+Watches over the retained discovery share one grant-list read for requester display
+names. A finite list, get or check takes its own census and reads the grants each time.
+An admitted scoped watch stays parked while its answer is equal, including when its
+last process exits. With monitoring enabled, the existing sampler checks whether discovery
+is due after `MACHINE_WATCH_WINDOW_MS` so detached work can appear on the next discovery.
+An empty scope does no targeted process reads or port following. The last Processes
+viewer releases its sampler demand and any port watch.
+
+The UI hook [`useScopedMachineProcesses`](../apps/ui/sources/sync/domains/machines/processes/useMachineProcesses.ts)
+decides the connection state once: live, paused, reconnecting, stale, offline or refused.
+A held answer keeps memory and withdraws CPU. Refused access or a Machine leaving the
+inventory clears it. The generic transcript tool view renders an agent's
+`session-summary` result; it has no dedicated card.
+
 The [protocol process Action family](../packages/protocol/src/actions/specs/machineProcesses.ts)
-owns list/get/check, Stop, Start again, Kill and Left-behind cleanup. Destructive
-execution re-reads evidence and checks the daemon-issued generation ref and expected
+owns list/get/check, Stop, Start again, Kill and Left-behind cleanup. In 0.3
+development, call `machines.processes.list` with `sessionId` and
+`view: 'session-summary'` for one observation of the Session's owned processes.
+The finite read uses the same membership and CPU and memory coverage as the
+Session Resources watch, including warming and missing readings. Use the
+associated-work list for linked terminals, Runs and services.
+
+Destructive execution re-reads evidence and checks the daemon-issued generation ref and expected
 owner/level. Refs identify processes; they confer no authority. Stop dispatches through
 the existing lifecycle owner; deliberate Session end stamps stop intent before signalling
 so the respawn owner does not treat it as a crash. Start again keeps the service's original
