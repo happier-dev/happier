@@ -37,6 +37,20 @@ describe('formatShortRelativeTime', () => {
             expect(formatShortRelativeTimeAt(NOW - 14 * DAY, NOW)).toBe('2W');
         } finally { setPreferredLanguageFromSettings(null); }
     });
+    it.each([
+        [0, 'just now'],
+        [MINUTE, '1 minute ago'],
+        [4 * MINUTE, '4 minutes ago'],
+        [2 * HOUR, '2 hours ago'],
+        [2 * DAY, '2 days ago'],
+        [14 * DAY, '2 weeks ago'],
+        [60 * DAY, '2 months ago'],
+        [730 * DAY, '2 years ago'],
+        [-MINUTE, ''],
+        [NaN, ''],
+    ])('expands the same compact age band into accessible words for %sms', (age, label) => {
+        expect(formatShortRelativeTimeAt(NOW - age, NOW, 'long')).toBe(label);
+    });
     it('falls back to a date when RelativeTimeFormat is unavailable', () => {
         const original = Intl.RelativeTimeFormat;
         Object.defineProperty(Intl, 'RelativeTimeFormat', { configurable: true, value: undefined });

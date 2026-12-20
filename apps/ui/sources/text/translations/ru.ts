@@ -9972,6 +9972,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       `${count} ${plural({ count, one: "минуту", few: "минуты", many: "минут" })} назад`,
     hoursAgo: ({ count }: { count: number }) =>
       `${count} ${plural({ count, one: "час", few: "часа", many: "часов" })} назад`,
+    weeksAgo: ({ count }: { count: number }) => `${count} ${plural({ count, one: "неделю", few: "недели", many: "недель" })} назад`,
+    monthsAgo: ({ count }: { count: number }) => `${count} ${plural({ count, one: "месяц", few: "месяца", many: "месяцев" })} назад`,
+    yearsAgo: ({ count }: { count: number }) => `${count} ${plural({ count, one: "год", few: "года", many: "лет" })} назад`,
     nowShort: "сейчас",
     minutesAgoShort: ({ count }: { count: number }) => `${count}м назад`,
     hoursAgoShort: ({ count }: { count: number }) => `${count}ч назад`,

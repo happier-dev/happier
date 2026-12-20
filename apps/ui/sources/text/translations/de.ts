@@ -3794,6 +3794,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         justNow: 'gerade eben',
         minutesAgo: ({ count }: { count: number }) => `${count} Minute${count !== 1 ? 'n' : ''} zuvor`,
         hoursAgo: ({ count }: { count: number }) => `${count} Stunde${count !== 1 ? 'n' : ''} zuvor`,
+        weeksAgo: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Woche' : 'Wochen'} zuvor`,
+        monthsAgo: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Monat' : 'Monate'} zuvor`,
+        yearsAgo: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Jahr' : 'Jahre'} zuvor`,
         // Compact forms used by SelectionList accessories (RelativeTimeText) where
         // tabular-nums + tight horizontal budget make the long form unsuitable.
         nowShort: 'jetzt',

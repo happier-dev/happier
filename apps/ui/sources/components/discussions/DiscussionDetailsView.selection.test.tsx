@@ -1519,10 +1519,13 @@ describe('DiscussionDetailsView selection', () => {
   });
 
   it('presents recent authors, quiet lifecycle actions, producer-aware groups, and accessible timestamps', async () => {
+    const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
     const messages = snapshot.threads['discussion-a']
       .messages as unknown as Array<
       (typeof snapshot.threads)['discussion-a']['messages'][number]
     >;
+    const firstMessage = messages[0]!;
+    messages[0] = { ...firstMessage, createdAt: sessionListRuntimeClock.getNowMs() - 270_000 };
     messages.push({
       ...messages[1]!,
       id: 'message-agent-followup',
@@ -1571,9 +1574,8 @@ describe('DiscussionDetailsView selection', () => {
         'session-discussion-message-timestamp-message-a',
       );
       expect(timestamp?.props.accessibilityRole).toBe('text');
-      expect(timestamp?.props.accessibilityLabel).toBe(
-        new Date(1).toLocaleString(),
-      );
+      expect(timestamp?.props.children).toBe('4m');
+      expect(timestamp?.props.accessibilityLabel).toBe('4 minutes ago');
 
       expect(
         screen.findByTestId('session-discussion-actions-menu'),
@@ -1608,6 +1610,7 @@ describe('DiscussionDetailsView selection', () => {
       expect(repositoryArchive).toHaveBeenCalledWith('discussion-a');
     } finally {
       messages.pop();
+      messages[0] = firstMessage;
     }
   });
 

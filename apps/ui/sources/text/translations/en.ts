@@ -3548,6 +3548,9 @@ const enTime = {
     `${count} minute${count !== 1 ? 's' : ''} ago`,
   hoursAgo: ({ count }: { count: number }) =>
     `${count} hour${count !== 1 ? 's' : ''} ago`,
+  weeksAgo: ({ count }: { count: number }) => `${count} ${count === 1 ? 'week' : 'weeks'} ago`,
+  monthsAgo: ({ count }: { count: number }) => `${count} ${count === 1 ? 'month' : 'months'} ago`,
+  yearsAgo: ({ count }: { count: number }) => `${count} ${count === 1 ? 'year' : 'years'} ago`,
   // Compact forms used by SelectionList accessories (RelativeTimeText) where
   // tabular-nums + tight horizontal budget make the long form unsuitable.
   nowShort: 'now',

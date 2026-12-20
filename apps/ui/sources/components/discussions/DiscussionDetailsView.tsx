@@ -13,7 +13,6 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-na
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { formatCachedDateTime } from '@/components/workflows/presentation/workflowDateFormatCache';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -2231,8 +2230,14 @@ function extractDiscussionTimelineItemKey(item: DiscussionTimelineItem<Discussio
 const DiscussionMessageTimestamp = React.memo(function DiscussionMessageTimestamp(props: Readonly<{ messageId: string; createdAt: number; enabled: boolean }>) {
     const readNextRefresh = React.useCallback((nowMs: number) => readShortRelativeTimeRefreshAtMs(props.createdAt, nowMs), [props.createdAt]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, props.enabled);
-    const absoluteLabel = React.useMemo(() => formatCachedDateTime(props.createdAt), [props.createdAt]);
-    return <Text testID={`session-discussion-message-timestamp-${props.messageId}`} accessibilityRole="text" accessibilityLabel={absoluteLabel} style={styles.timestamp}>{formatShortRelativeTimeAt(props.createdAt, nowMs)}</Text>;
+    return <Text
+        testID={`session-discussion-message-timestamp-${props.messageId}`}
+        accessibilityRole="text"
+        accessibilityLabel={formatShortRelativeTimeAt(props.createdAt, nowMs, 'long')}
+        style={styles.timestamp}
+    >
+        {formatShortRelativeTimeAt(props.createdAt, nowMs)}
+    </Text>;
 });
 
 function MutationRecovery(props: Readonly<{ mutation: DiscussionRepositoryMutation; onRetry: () => void; onDismiss: () => void }>) {
