@@ -171,6 +171,7 @@ import {
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
   isCurrentUiContextActionId,
+  isReviewAgentRunActionIdV1,
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
@@ -2238,6 +2239,15 @@ export function getActionContextualDefaults(
     })()
     : action;
   if (!spec) return null;
+  const defaults = spec.contextualDefaults;
+  if (defaults?.sessionId === 'current_session'
+    && isReviewAgentRunActionIdV1(spec.id)
+    && spec.executionPlacement === 'session'
+    && spec.executionPlacementForInput?.(input, undefined, 'mcp') === 'machine') {
+    // The Review's explicit detached target already selected Machine placement.
+    const { sessionId: _sessionId, ...remaining } = defaults;
+    return remaining;
+  }
   if (isSourceQualifiedLocalServicePreviewActionInput(spec.id, input)) return null;
   // An exact registered preview already owns its scope. Defaulting the caller's
   // Session here would reinterpret a user-owned registration as Session-owned;
@@ -2245,7 +2255,7 @@ export function getActionContextualDefaults(
   if (spec.id === 'localServices.preview.openOrCreate' && input && typeof input === 'object' && !Array.isArray(input)
     && (('launchTargetId' in input && typeof input.launchTargetId === 'string')
       || ('managedServiceId' in input && typeof input.managedServiceId === 'string'))) return null;
-  return spec.contextualDefaults ?? null;
+  return defaults ?? null;
 }
 
 /**
