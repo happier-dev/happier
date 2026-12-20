@@ -9,6 +9,14 @@ import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 import { usageEventSelect } from './loadUsageEventsForQuery';
 
+function countEventVisits(plan: unknown): number {
+    if (typeof plan !== 'object' || plan === null) return 0;
+    const visits = Reflect.get(plan, 'Relation Name') === 'UsageEvent'
+        ? (Number(Reflect.get(plan, 'Actual Rows')) + Number(Reflect.get(plan, 'Rows Removed by Filter') ?? 0))
+            * Number(Reflect.get(plan, 'Actual Loops')) : 0;
+    return visits + Object.values(plan).reduce<number>((sum, child) => sum + countEventVisits(child), 0);
+}
+
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Usage batch capture read cost on PostgreSQL', () => {
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL)
@@ -19,56 +27,65 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
     afterAll(shutdownDbClient);
 
     it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('postgres'));
-    it('transfers grouped historical coverage with the selected 30-day bodies', async () => {
+    it('keeps coverage and storage reads scoped to the requested 30-day window', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         try {
             const query = UsageAnalyticsQueryRequestSchema.parse({
                 dateRange: { startMs: Date.UTC(2026, 0, 1), endMs: Date.UTC(2026, 0, 31) },
             });
-            await db.$executeRaw`
+            const seed = async (start: number, end: number, outside: boolean) => db.$executeRaw`
                 INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
-                    "inputTokens", "totalTokens", "metadata", "updatedAt")
+                    "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "metadata", "updatedAt")
                 SELECT ${account.id} || '-' || n, ${account.id},
-                    CASE WHEN n <= 49000 THEN timestamp '2025-11-01' + n * interval '1 second'
-                    ELSE timestamp '2026-01-01' + (n - 49000) * interval '1 second' END,
-                    'codex', 'runtime', 'turn_delta', 1, 1,
+                    CASE WHEN ${outside} THEN timestamp '2025-11-01' + n * interval '1 second'
+                    ELSE timestamp '2026-01-01' + n * interval '1 second' END,
+                    'codex', 'runtime', 'turn_delta', 1, 0, 0, 0, 0, 1,
                     jsonb_build_object('usageAccounting',
-                        CASE WHEN n <= 49000 THEN '{"path":"runtime","status":"partial","historyComplete":false}'::jsonb
+                        CASE WHEN ${outside} THEN '{"path":"runtime","status":"partial","historyComplete":false}'::jsonb
                         ELSE '{"path":"runtime","status":"available","historyComplete":true}'::jsonb END,
-                        'diagnostics', repeat('d', 512), 'eventKey', n),
-                    now()
-                FROM generate_series(1, 50000) AS n`;
-            await db.$executeRawUnsafe('ANALYZE "UsageEvent"');
-            const counts = { statements: 0, rows: 0, bytes: 0 };
-            let statement: ReturnType<typeof prismaRuntime.sql> | undefined;
-            const snapshot = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
-                get(target, property, receiver) {
-                    if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
-                    return async (...args: unknown[]) => {
-                        const rows: unknown = await Reflect.apply(target.$queryRaw, target, args);
-                        if (Array.isArray(rows) && typeof rows[0]?.payload === 'string') {
-                            statement = args[0] as ReturnType<typeof prismaRuntime.sql>;
-                            counts.statements++;
-                            counts.rows += rows.length;
-                            for (const row of rows) counts.bytes += Buffer.byteLength(row.payload);
-                        }
-                        return rows;
-                    };
-                },
-            }) as Tx, account.id, [query]));
-            if (!statement) throw new Error('The packed SQL statement did not execute');
-            const explain = await db.$queryRaw<Array<{ 'QUERY PLAN': string }>>(prismaRuntime.sql`
-                EXPLAIN (ANALYZE, BUFFERS) ${statement}`);
-            console.info(JSON.stringify({ kind: 'usage-50k-postgres', ...counts,
-                explain: explain.map(row => row['QUERY PLAN']) }));
-            const { results: [result] } = await projectUsageAnalyticsBatch(snapshot, [query], false);
-            if (!result || !('value' in result)) throw new Error('Usage query failed');
+                        'diagnostics', repeat('d', 512), 'eventKey', n), now()
+                FROM generate_series(${start}::int, ${end}::int) AS n`;
+            await seed(1, 49000, true);
+            await seed(146732, 147731, false);
+            const read = async () => {
+                await db.$executeRawUnsafe('ANALYZE "UsageEvent"');
+                const counts = { statements: 0, rows: 0, bytes: 0 };
+                let statement: ReturnType<typeof prismaRuntime.sql> | undefined;
+                const snapshot = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
+                    get(target, property, receiver) {
+                        if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+                        return async (...args: unknown[]) => {
+                            const rows: unknown = await Reflect.apply(target.$queryRaw, target, args);
+                            if (Array.isArray(rows) && typeof rows[0]?.payload === 'string') {
+                                statement = args[0] as ReturnType<typeof prismaRuntime.sql>;
+                                counts.statements++;
+                                counts.rows += rows.length;
+                                for (const row of rows) counts.bytes += Buffer.byteLength(row.payload);
+                            }
+                            return rows;
+                        };
+                    },
+                }) as Tx, account.id, [query]));
+                if (!statement) throw new Error('The packed SQL statement did not execute');
+                const explain = await db.$queryRaw<Array<{ 'QUERY PLAN': unknown }>>(prismaRuntime.sql`
+                    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`);
+                const visits = countEventVisits(explain);
+                const { results: [result] } = await projectUsageAnalyticsBatch(snapshot, [query], false);
+                if (!result || !('value' in result)) throw new Error('Usage query failed');
+                return { result, counts, visits };
+            };
+            const small = await read();
+            await seed(49001, 146731, true);
+            const large = await read();
+            const { result, counts } = large;
+            console.info(JSON.stringify({ kind: 'usage-range-postgres', small: small.visits, large: large.visits, ...counts }));
+            expect(large.visits).toBe(small.visits);
+            expect(large.visits).toBe(1000);
             expect(result.value.totals.tokens.total).toBe(1000);
-            expect(result.value.coverage?.sources).toEqual(expect.arrayContaining([
-                expect.objectContaining({ source: 'runtime', status: 'partial', eventCount: 49000 }),
+            expect(result.value.coverage?.sources).toEqual([
                 expect.objectContaining({ source: 'runtime', status: 'available', eventCount: 1000 }),
-            ]));
-            expect(result.value.coverage?.reasons).toContain('incomplete_history');
+            ]);
+            expect(result.value.coverage?.range.complete).toBe(true);
             // A co-captured unlimited demand exercises the independent full-body
             // accounting path for the same public result, including coverage.
             const unlimited = UsageAnalyticsQueryRequestSchema.parse({});
@@ -84,7 +101,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             const full = await projectUsageAnalyticsBatch(reference, [query], false);
             expect(normalizeCoverageOrder({ v: 1, results: [result] })).toEqual(normalizeCoverageOrder(full));
             expect(counts.statements).toBe(1);
-            expect(counts.rows, 'old history should cross storage once per evidence group').toBe(1001);
+            expect(counts.rows).toBe(1000);
         } finally {
             await db.account.delete({ where: { id: account.id } });
         }
@@ -162,9 +179,22 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             if (!('value' in windowedResult)) throw new Error('Windowed Usage query failed');
             expect(windowedResult.value.totals.tokens.total,
                 'native metadata must retain the historical cumulative baseline after body hydration').toBe(eventCount + 20);
-            expect(windowedResult.value.coverage?.sources.some(source => source.source === 'historical')).toBe(true);
-            expect(windowed.cost, 'one tagged row carries each body or thin evidence without transferring metadata twice')
-                .toEqual({ evidenceRows: 1, bodyRows: eventCount + 2, bodyMetadataRows: eventCount + 2 });
+            expect(windowedResult.value.coverage?.sources.some(source => source.source === 'historical')).toBe(false);
+            expect(windowedResult.value.coverage?.sources.find(source => source.source === 'native')?.eventCount).toBe(2);
+            expect(windowed.cost, 'one tagged row carries each replay body')
+                .toEqual({ evidenceRows: 0, bodyRows: eventCount + 2, bodyMetadataRows: eventCount + 2 });
+
+            await db.usageEvent.createMany({ data: [70, 80, 90].map((at, index) => ({
+                accountId: account.id, observedAt: new Date(at), agentId: 'codex', source: 'native',
+                scope: 'session_cumulative', isCumulative: true, inputTokens: 105 + index * 5,
+                totalTokens: 105 + index * 5, metadata: nativeMetadata,
+            })) });
+            const grown = await capture(100);
+            const grownResult = grown.result.results[0]!;
+            if (!('value' in grownResult)) throw new Error('Replay query failed');
+            expect(grownResult.value.totals.tokens.total).toBe(eventCount + 5);
+            expect(grownResult.value.coverage?.sources.find(source => source.source === 'native')?.eventCount).toBe(5);
+            expect(grown.cost.bodyRows).toBe(eventCount + 5);
 
             const narrow = await capture(160);
             const narrowResult = narrow.result.results[0]!;
@@ -172,14 +202,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             // No event falls inside the narrow window. An empty measured sum
             // is zero; only an event with an unknown measurement contributes null.
             expect(narrowResult.value.totals.tokens.total).toBe(0);
-            expect(narrowResult.value.coverage?.sources).toHaveLength(3);
-            expect(narrowResult.value.coverage?.sources).toEqual(expect.arrayContaining([
-                expect.objectContaining({ source: 'runtime', eventCount }),
-                expect.objectContaining({ source: 'historical', eventCount: 1 }),
-                expect.objectContaining({ source: 'native', eventCount: 2 }),
-            ]));
-            expect(narrow.cost, 'the narrow window transfers one coverage row per source and no bodies')
-                .toEqual({ evidenceRows: 3, bodyRows: 0, bodyMetadataRows: 0 });
+            expect(narrowResult.value.coverage?.sources).toEqual([]);
+            expect(narrow.cost).toEqual({ evidenceRows: 0, bodyRows: 0, bodyMetadataRows: 0 });
         } finally {
             await db.account.delete({ where: { id: account.id } });
         }

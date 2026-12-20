@@ -25,7 +25,6 @@ import { loadUsageAccountingRowsForQuery } from './query/loadUsageAccountingRows
 import { prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
 import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
-import { readScopedUsageAccountingEvidence } from './query/scopedUsageEventRow';
 import { UsageQueryTiming } from './query/usageQueryTiming';
 
 type EventReadCount = { reads: number; ormRows: number; rowCounts?: number[]; metadataRows?: number; bodyRows?: number };
@@ -503,7 +502,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                     return async (...args: unknown[]) => {
                         const input = args[0] as { strings?: readonly string[]; raw?: readonly string[] } | undefined;
                         const statement = input?.strings ?? input?.raw ?? [];
-                        if (statement.some(part => part.includes('history AS MATERIALIZED'))) candidateSql = args[0] as Prisma.Sql;
+                        if (statement.some(part => part.includes('native_candidates AS MATERIALIZED'))) candidateSql = args[0] as Prisma.Sql;
                         return Reflect.apply(target.$queryRaw, target, args);
                     };
                 },
@@ -542,7 +541,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
             const append = find(plan?.['QUERY PLAN']?.[0]?.Plan ?? {}, 'Append');
             expect(append?.['Actual Rows'], 'candidate branches must not re-emit admitted window rows').toBeLessThanOrEqual(17);
             const findHistory = (node: PlanNode): PlanNode | undefined =>
-                node['Subplan Name'] === 'CTE history' ? node : node.Plans?.map(findHistory).find(Boolean);
+                node['Subplan Name'] === 'CTE native_candidates' ? node : node.Plans?.map(findHistory).find(Boolean);
             for (const value of [plan, generic[0]]) {
                 const history = findHistory(value?.['QUERY PLAN']?.[0]?.Plan ?? {});
                 expect(history?.['Actual Rows'], 'admitted window rows bypass historical metadata materialization in both plan modes').toBe(1);
@@ -552,7 +551,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         }
     });
 
-    it('preserves the full-replay answer and exposes full-path work as unrelated Accounting history grows', async () => {
+    it('preserves full replay with flat decode and admission work as unrelated history grows', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const prefix = 'accounting-window-work-';
         const request = UsageAnalyticsQueryRequestSchema.parse({
@@ -621,8 +620,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         expect(large.value).toEqual(reference);
 
         expect(small.work).toEqual({ packedDecodes: 4, admissions: 4 });
-        // Expected failure: decoding and admission grow with retained history instead of the query window.
-        expect(() => expect(large.work).toEqual(small.work)).toThrowError();
+        expect(large.work).toEqual(small.work);
     });
 
     it('matches full Accounting replay over retained reports, mixed sources and mutable history', async () => {
@@ -780,8 +778,6 @@ describe('Usage analytics PostgreSQL event transport', () => {
             accountId: account.id, tag: 'coverage-order', encryptionMode: 'plain', metadata: '{}',
         } });
         const event = { accountId: account.id, agentId: 'claude', scope: 'turn_delta', totalTokens: 1 };
-        const historical = { ...event, source: 'grouped-history',
-            metadata: { usageAccounting: { path: 'native', status: 'partial' } } };
         const candidate = (suffix: string, observedMs: number, createdMs: number, status: 'available' | 'partial' | 'unknown',
             sessionId?: string) => ({
             ...event, id: `${account.id}-${suffix}`, source: suffix, sessionId,
@@ -794,8 +790,8 @@ describe('Usage analytics PostgreSQL event transport', () => {
             candidate('m-window', 1_200, 1_210, 'partial'),
             candidate('a-window', 1_200, 1_210, 'available'),
             candidate('h-candidate', 500, 500, 'available', session.id),
-            { ...historical, observedAt: new Date(10) },
-            { ...historical, observedAt: new Date(20) },
+            { ...event, source: 'old-only', observedAt: new Date(10) },
+            { ...event, source: 'old-only', observedAt: new Date(20) },
         ] });
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1_000, endMs: 3_000 } });
         for (const hashAgg of ['on', 'off'] as const) {
@@ -803,7 +799,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 await tx.$executeRaw(prismaRuntime.sql`SET LOCAL enable_hashagg = ${prismaRuntime.raw(hashAgg)}`);
                 return loadUsageAccountingRowsForQuery(tx, account.id, [query]);
             });
-            const witnesses = rows.filter(row => row.captureKind === 'body' || row.captureKind === 'evidence');
+            const witnesses = rows.filter(row => row.captureKind === 'body');
             const coverage = projectUsageCoverageEvidence(witnesses);
 
             expect.soft({
@@ -812,7 +808,6 @@ describe('Usage analytics PostgreSQL event transport', () => {
             }, `enable_hashagg = ${hashAgg}`).toEqual({
                 sources: [
                     ['h-candidate', 1], ['z-window', 1], ['a-window', 1], ['m-window', 1], ['l-window', 1],
-                    ['grouped-history', 2],
                 ],
                 reasons: ['incomplete_history', 'unknown_source'],
             });
@@ -827,12 +822,11 @@ describe('Usage analytics PostgreSQL event transport', () => {
             expect.soft(reordered.sources.map(({ source, eventCount }) => [source, eventCount]),
                 `reordered enable_hashagg = ${hashAgg}`).toEqual([
                 ['h-candidate', 1], ['z-window', 2], ['a-window', 1], ['m-window', 1], ['l-window', 1],
-                ['grouped-history', 2],
             ]);
         }
     });
 
-    it('retains grouped native subjects and coverage under Session, project and agent filters at a tied instant', async () => {
+    it('excludes independent earlier native subjects under Session, project and agent filters', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const session = await db.session.create({ data: {
             accountId: account.id, tag: 'grouped-native', encryptionMode: 'plain', metadata: '{}',
@@ -854,19 +848,10 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const queries = [{ sessionIds: [session.id] }, { projectKeys: [history.projectKey] }, { agentIds: [history.agentId] }]
             .map(filters => UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1_000, endMs: 3_000 }, filters }));
         const snapshot = await inTx(tx => captureUsageAnalyticsBatchInTx(tx, account.id, queries), { readOnly: true });
-        const grouped = [...snapshot.snapshots.values()][0]?.rawEvidenceRows?.filter(row => row.historicalEventCount !== undefined);
-        expect(grouped?.map(row => [readScopedUsageAccountingEvidence(row).subject, row.historicalEventCount]))
-            .toEqual([[subject, 2], [subject, 2]]);
         const { results } = await projectUsageAnalyticsBatch(snapshot, queries, false);
         expect(results).toHaveLength(queries.length);
         for (const result of results) {
-            expect(result).toMatchObject({ value: { coverage: {
-                sources: [
-                    { source: 'native:claude', status: 'partial', eventCount: 2 },
-                    { source: 'native:claude', status: 'unknown', eventCount: 2 },
-                ],
-                reasons: ['incomplete_history', 'unknown_source'],
-            } } });
+            expect(result).toMatchObject({ value: { coverage: { sources: [] } } });
         }
     });
 
@@ -937,13 +922,12 @@ describe('Usage analytics PostgreSQL event transport', () => {
             'value' in row ? { ...row, value: withUnorderedCoverageSources(row.value) } : row) });
         expect(comparable(result)).toEqual(comparable(reference));
         expect(count).toMatchObject({ reads: 1, ormRows: 0 });
-        // The 16 active Sessions have 527 earlier bodies. The 3,026 inactive
-        // Sessions cross the boundary once each, plus 6,868 recent rows (all
-        // on active Sessions), six mixed bodies and one retained report.
-        expect(count.rowCounts).toEqual([527 + 3_026 + 6_868 + 6 + 1]);
+        // The 16 active Sessions have 527 earlier bodies and 6,868 recent
+        // rows. The remaining captures are six mixed bodies and one report.
+        expect(count.rowCounts).toEqual([527 + 6_868 + 6 + 1]);
     });
 
-    it('reads full bodies only for demanded histories while retaining thin historical coverage', async () => {
+    it('reads full bodies for demanded histories and omits unrelated coverage', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         await db.$executeRaw`INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
             "inputTokens", "totalTokens", "estimatedCostUsd", "updatedAt")
@@ -956,7 +940,6 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const count: EventReadCount = { reads: 0, ormRows: 0, rowCounts: [], metadataRows: 0, bodyRows: 0 };
         const captured = await inTx(tx => captureUsageAnalyticsInTx(countUsageEventReads(tx, count),
             account.id, request), { readOnly: true, isolationLevel: 'Serializable' });
-        // Option A ruling: complete demanded histories, rather than all historical bodies.
         expect(count.bodyRows).toBe(33_502);
         expect(captured.rows).toHaveLength(33_502);
         expect(prepareUsageAnalyticsSnapshot(captured, request).rows).toHaveLength(33_502);
@@ -967,6 +950,6 @@ describe('Usage analytics PostgreSQL event transport', () => {
             rows: baselineRows, legacyReports: captured.legacyReports, priceCatalog: captured.priceCatalog,
             messageCountsBySession: undefined,
         }, request));
-        expect(count).toMatchObject({ reads: 1, ormRows: 0, rowCounts: [33_503], metadataRows: 33_503, bodyRows: 33_502 });
+        expect(count).toMatchObject({ reads: 1, ormRows: 0, rowCounts: [33_502], metadataRows: 33_502, bodyRows: 33_502 });
     });
 });

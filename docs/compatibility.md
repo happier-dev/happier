@@ -3176,6 +3176,14 @@ retained row. Upgrade the Home reader and sweeper together because earlier 0.3
 development readers do not recognize the retained scope. The 0.2 frontier
 described above has no matching Usage analytics path.
 
+Bounded Usage analytics counts source observations in the requested period and
+the retained observations needed to reconcile its admitted subjects. Source
+freshness uses the latest admitted reading at or before the period end.
+Overlapping retention loss and current native completion can affect coverage
+independently of these counts. Queries with no start retain whole-history
+coverage. This changes the unreleased Home reader's coverage selection and
+keeps the existing wire and storage formats.
+
 ## Usage filter inventory (unreleased 0.3)
 
 Private accounting responses add optional closed `scopeKeys` entries containing

@@ -5,16 +5,15 @@ import type { Tx } from '@/storage/inTx';
 import { expect, it, vi } from 'vitest';
 
 import { decodePackedUsageAccountingRows, readPackedUsageAccountingRows } from './loadUsageAccountingRowsForQuery';
-import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
+import { usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 
-it('reuses packed row layouts across body, evidence and report rows', () => {
+it('reuses packed row layouts across body and report rows', () => {
     const body = Object.keys(usageEventSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
-    const evidence = Object.keys(usageEventEvidenceSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
     const report = Object.keys(usageReportSelect).filter(key => key !== 'createdAt' && key !== 'updatedAt');
     const now = new Date(7);
     const packed = Array.from({ length: 60 }, (_, index) => {
-        const kind = index % 3 === 0 ? 'body' : index % 3 === 1 ? 'evidence' : 'report';
-        const fields = kind === 'body' ? body : kind === 'evidence' ? evidence : report;
+        const kind = index % 2 === 0 ? 'body' : 'report';
+        const fields = kind === 'body' ? body : report;
         const values = fields.map(field => {
             if (field === 'id') return `row-${index}`;
             if (field === 'key') return 'report-key';
@@ -23,7 +22,7 @@ it('reuses packed row layouts across body, evidence and report rows', () => {
             return null;
         });
         return {
-            payload: JSON.stringify([kind, ...values, ...(kind === 'evidence' ? [3] : [])]),
+            payload: JSON.stringify([kind, ...values]),
             observedAt: kind === 'report' ? null : now,
             createdAt: now,
             reportUpdatedAt: kind === 'report' ? now : null,
@@ -39,11 +38,10 @@ it('reuses packed row layouts across body, evidence and report rows', () => {
         shapes.mockRestore();
     }
     if (!result.done) throw new Error('Expected the unsliced accounting result');
-    expect(shapeBuilds).toBeLessThanOrEqual(3);
+    expect(shapeBuilds).toBeLessThanOrEqual(2);
     expect(result.value.map(row => row.id)).toEqual(packed.map((_, index) => `row-${index}`));
-    expect(result.value.slice(0, 3)).toMatchObject([
+    expect(result.value.slice(0, 2)).toMatchObject([
         { captureKind: 'body', inputTokens: 14, observedAt: now },
-        { captureKind: 'evidence', historicalEventCount: 3 },
         { captureKind: 'report', reportKey: 'report-key', reportUpdatedAt: now },
     ]);
 });
@@ -83,6 +81,9 @@ it('retains exact imported accounting and later retention coverage in one read w
                         SELECT NULL::text AS "id", NULL::text AS "accountId", NULL::text AS "sessionId",
                             NULL::text AS "key", NULL::jsonb AS "data", NULL::timestamp AS "createdAt",
                             NULL::timestamp AS "updatedAt" WHERE false
+                    ), "UsageAccountingProjection" AS (
+                        SELECT NULL::text AS "accountId", NULL::text AS "kind", NULL::text AS "recordKey",
+                            NULL::text AS "payload" WHERE false
                     )`;
                     return (await postgres.query(sql.text.replace(/^\s*WITH /, `WITH ${fixture}, `), sql.values)).rows;
                 },
@@ -98,7 +99,7 @@ it('retains exact imported accounting and later retention coverage in one read w
         expect(longKey.statements).toBe(1);
         expect(shortKey.statements).toBe(1);
         const marker = longKey.rows.find(row => row.id === 'native-0');
-        expect(marker).toMatchObject({ captureKind: 'evidence', scope: 'retention_boundary',
+        expect(marker).toMatchObject({ captureKind: 'body', scope: 'retention_boundary',
             metadata: { retentionAffectedSinceMs: 130 } });
         const bodies = longKey.rows.filter(row => row.id !== 'native-0');
         expect(bodies).toHaveLength(eventCount);

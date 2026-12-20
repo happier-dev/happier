@@ -61,7 +61,7 @@ export const usageEventEvidenceSelect = {
     modelId: true, projectKey: true, workspaceId: true, machineId: true, source: true, metadata: true,
     scope: true, isCumulative: true, teamCredentialResourceId: true, teamCredentialActorAccountId: true,
     teamCredentialExternalApiKeyId: true, teamCredentialSourceCredentialId: true,
-} as const satisfies Record<Exclude<keyof ScopedUsageEvidenceDbRow, 'accountingEvidence' | 'historicalEventCount'>, true>;
+} as const satisfies Record<Exclude<keyof ScopedUsageEvidenceDbRow, 'accountingEvidence'>, true>;
 
 function usageEventWhere(accountId: string, endMs: number | undefined, includeLaterBoundaries: boolean): Prisma.UsageEventWhereInput {
     const beforeEnd = endMs === undefined ? {} : { observedAt: { lt: new Date(endMs) } };
@@ -92,7 +92,50 @@ function usageEventReadSql(accountId: string, endMs: number | undefined,
         ORDER BY "observedAt" ASC`;
 }
 
-/** Historical identity/coverage stays complete while unrelated token and cost bodies stay in storage. */
+/** Indexed portable capture for observations and special compatibility arms. */
+export async function loadBoundedUsageEventEvidence(tx: Tx, accountId: string, dates: readonly {
+    startMs: number; endMs?: number;
+}[], endMs: number | undefined): Promise<ScopedUsageEvidenceDbRow[]> {
+    const earliestStart = new Date(Math.min(...dates.map(date => date.startMs)));
+    const select = usageEventEvidenceSelect;
+    const base = usageEventWhere(accountId, endMs, false);
+    const read = (where: Prisma.UsageEventWhereInput) => tx.usageEvent.findMany({ where, select });
+    const windowRows: ScopedUsageEvidenceDbRow[] = [];
+    for (const windows of portableQueryChunks({ values: dates, bindingsPerValue: 2,
+        fixedBindings: 4 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length })) {
+        windowRows.push(...await read({ ...base, observedAt: { gte: new Date(Math.min(...windows.map(date => date.startMs))),
+            ...(endMs === undefined ? {} : { lt: new Date(endMs) }) },
+            OR: windows.map(date => ({ observedAt: { gte: new Date(date.startMs),
+                ...(date.endMs === undefined ? {} : { lt: new Date(date.endMs) }) } })) }));
+    }
+    const bridges = await read({ ...base, source: 'legacy_usage_report' });
+    const boundaries = await read({ ...usageEventWhere(accountId, undefined, false),
+        scope: usageRetentionBoundaryScope, observedAt: { gte: earliestStart } });
+    return [...new Map([...windowRows, ...bridges, ...boundaries].map(row => [row.id, row])).values()];
+}
+
+/** Follow indexed replay links without asking for unrelated token and cost bodies. */
+export async function loadLinkedUsageEventEvidence<Value>(tx: Tx, accountId: string, endMs: number | undefined,
+    values: readonly Value[], where: (chunk: Value[]) => Prisma.UsageEventWhereInput): Promise<ScopedUsageEvidenceDbRow[]> {
+    const rows: ScopedUsageEvidenceDbRow[] = [];
+    const base = usageEventWhere(accountId, endMs, false);
+    for (const chunk of portableQueryChunks({ values, bindingsPerValue: 1,
+        fixedBindings: 4 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length })) {
+        rows.push(...await tx.usageEvent.findMany({ where: { AND: [base, where([...chunk])] }, select: usageEventEvidenceSelect }));
+    }
+    return rows;
+}
+
+/** IDs already admitted within this snapshot identify bodies by primary key. */
+export async function loadAdmittedUsageEventBodies(tx: Tx, eventIds: readonly string[]): Promise<UsageQueryEvent[]> {
+    const rows: UsageQueryEvent[] = [];
+    for (const ids of portableQueryChunks({ values: eventIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        rows.push(...await tx.usageEvent.findMany({ where: { id: { in: [...ids] } }, select: usageEventSelect }));
+    }
+    return rows.sort((left, right) => left.observedAt.getTime() - right.observedAt.getTime());
+}
+
+/** JSON-derived replay identities still need exact evidence from retained history. */
 export async function loadUsageEventEvidenceForQuery(tx: Tx, accountId: string,
     request: Pick<UsageAnalyticsQueryRequest, 'dateRange'>): Promise<ScopedUsageEvidenceDbRow[]> {
     const endMs = request.dateRange?.endMs;

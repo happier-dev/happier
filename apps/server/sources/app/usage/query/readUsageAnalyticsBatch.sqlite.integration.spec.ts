@@ -2,6 +2,7 @@ import { assertUsageMessageCountReadCost } from './usageReadCost.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -20,7 +21,47 @@ describe('SQLite usage accounting batch capture', () => {
 
     it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('sqlite'));
 
-    it('reads all admitted bodies by the account-time index and retains ID selection for a narrower cohort', async () => {
+    it('keeps bounded SQLite reads flat as unrelated history grows', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const seed = (first: number, last: number, observedAt: number, source: string) => db.$executeRaw`
+            WITH RECURSIVE n(i) AS (SELECT ${first} UNION ALL SELECT i+1 FROM n WHERE i < ${last})
+            INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "createdAt", "updatedAt", "agentId", "source", "scope",
+                "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens")
+            SELECT ${account.id} || '-' || i, ${account.id}, ${observedAt}, ${observedAt}, ${observedAt}, 'codex', ${source},
+                'turn_delta', 1, 0, 0, 0, 0, 1 FROM n`;
+        await seed(1, 49_000, 50, 'old-runtime');
+        await seed(146_732, 146_732, 150, 'runtime');
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
+        let reads = 0;
+        let events = 0;
+        const stop = observePrismaRequests(db, { after(request, rows) {
+            if (request.model !== 'UsageEvent' || request.action !== 'findMany' || !Array.isArray(rows)) return;
+            reads++;
+            events += rows.length;
+        } });
+        try {
+            const read = async () => {
+                reads = events = 0;
+                const capture = await db.$transaction(tx => captureUsageAnalyticsBatchInTx(tx, account.id, [query]));
+                const { results: [result] } = await projectUsageAnalyticsBatch(capture, [query], false);
+                if (!result || !('value' in result)) throw new Error('Expected bounded accounting');
+                return { reads, events, sources: result.value.coverage?.sources, tokens: result.value.totals.tokens.total };
+            };
+            const before = await read();
+            await seed(49_001, 146_731, 50, 'old-runtime');
+            const after = await read();
+            console.info(JSON.stringify({ kind: 'usage-range-sqlite', before, after }));
+            expect(after).toEqual(before);
+            expect(after.events).toBe(2);
+            expect(after.tokens).toBe(1);
+            expect(after.sources).toEqual([expect.objectContaining({ source: 'runtime', eventCount: 1 })]);
+        } finally {
+            stop();
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('hydrates admitted rows by identity for broad and Session-scoped reads', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
         const url = process.env.DATABASE_URL;
         if (!url) throw new Error('SQLite harness did not supply its scratch database');
@@ -71,13 +112,13 @@ describe('SQLite usage accounting batch capture', () => {
             };
             const all = await run();
             expect(all.snapshot?.rows.map(row => row.id)).toEqual(rows.map(row => row.id));
-            expect(all.evidenceReads).toBe(1);
-            expect(all.bodies).toHaveLength(1);
-            expect(all.explain.flat().join(' ')).toMatch(/UsageEvent.*accountId.*observedAt/u);
+            expect(all.evidenceReads).toBe(4);
+            expect(all.bodies).toHaveLength(2);
+            expect(all.explain.flat().join(' ')).toMatch(/UsageEvent.*(?:\bid=\?|sqlite_autoindex_UsageEvent)/u);
 
             const filtered = await run([sessions[0]!.id]);
             expect(filtered.snapshot?.rows.map(row => row.id)).toEqual(rows.filter(row => row.sessionId === sessions[0]!.id).map(row => row.id));
-            expect(filtered.evidenceReads).toBe(1);
+            expect(filtered.evidenceReads).toBe(4);
             expect(filtered.bodies).toHaveLength(1);
             expect(filtered.bodies[0]?.query).toMatch(/\bid["\x60]\s+IN\s*\(/u);
         } finally {

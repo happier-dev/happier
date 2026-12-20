@@ -12,9 +12,10 @@ import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/
 import { setImmediate } from 'node:timers/promises';
 import type { UsageQueryTiming } from './usageQueryTiming';
 import { projectUsageCoverageEvidence } from './projectUsageCoverageEvidence';
-import { loadRetainedLegacyUsageReports, loadUsageEventEvidenceForQuery, loadUsageEventsForQuery } from './loadUsageEventsForQuery';
+import { loadAdmittedUsageEventBodies, loadBoundedUsageEventEvidence, loadLinkedUsageEventEvidence, loadRetainedLegacyUsageReports, loadUsageEventEvidenceForQuery, loadUsageEventsForQuery } from './loadUsageEventsForQuery';
 import { createScopedUsageEvidenceRowNormalizer, readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import { matchesUsageFilters } from './usageQueryFilters';
+import { usageAccountingSubjectIdentity } from './resolveScopedUsageContributions';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { decodePackedUsageAccountingRows, loadUsageAccountingRowsForQuery, readPackedUsageAccountingRows,
@@ -113,7 +114,7 @@ function assemblePostgresUsageBatch(accountId: string, captured: readonly Captur
             key: row.reportKey, data: row.reportData, createdAt: row.createdAt, updatedAt: row.reportUpdatedAt });
         else {
             rawEvidenceRows.push(row);
-            if (row.captureKind === 'body') rows.push(row);
+            rows.push(row);
         }
     }
     const snapshots = new Map<string, UsageAnalyticsSnapshot>();
@@ -166,26 +167,60 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const endMs = ends.some(end => end === undefined) ? undefined
         : ends.reduce<number>((latest, end) => Math.max(latest, end ?? -Infinity), -Infinity);
     const range = { dateRange: endMs === undefined ? undefined : { endMs } };
-    const allHistory = queries.some(query => query.dateRange?.startMs === undefined);
-    const readEvents = async (): Promise<{ rows: UsageAnalyticsSnapshot['rows'] }
-        | { evidence: Awaited<ReturnType<typeof loadUsageEventEvidenceForQuery>> }> => {
-        return allHistory ? { rows: await loadUsageEventsForQuery(tx, accountId, range) }
-            : { evidence: await loadUsageEventEvidenceForQuery(tx, accountId, range) };
-    };
+    const bounds = queries.flatMap(query => query.dateRange?.startMs === undefined ? [] : [{
+        startMs: query.dateRange.startMs, endMs: query.dateRange.endMs,
+    }]);
+    const allHistory = bounds.length !== queries.length;
+    const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
     const [events, legacyReports, support] = await Promise.all([
-        readEvents(),
+        allHistory ? loadUsageEventsForQuery(tx, accountId, range).then(rows => ({ rows }))
+            : loadBoundedUsageEventEvidence(tx, accountId, bounds, endMs).then(evidence => ({ evidence })),
         loadRetainedLegacyUsageReports(tx, accountId, range),
         captureUsageBatchSupportInTx(tx, accountId, queries, priceCapture),
     ]);
     const { priceCatalog, counts } = support;
     if (isReaderClosed?.()) throw new Error('Usage reader closed');
-    const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
-    const evidenceRows = ('evidence' in events ? events.evidence : events.rows).map(row => normalizeEvidence(row));
+    let evidenceRows = ('rows' in events ? events.rows : events.evidence).map(row => normalizeEvidence(row));
+    if ('evidence' in events) {
+        const inWindow = (time: number) => bounds.some(({ startMs, endMs: end }) => startMs <= time && (end === undefined || time < end));
+        const seeds = evidenceRows.filter(row => inWindow(row.observedAt.getTime()));
+        const sessions = new Set(seeds.flatMap(row => row.sessionId === null ? [] : [row.sessionId]));
+        const legacySessions = new Set(seeds.flatMap(row => row.sessionId !== null && row.source === 'legacy_usage_report' ? [row.sessionId] : []));
+        for (const report of legacyReports) {
+            if (report.sessionId !== null && inWindow(report.updatedAt.getTime())) legacySessions.add(report.sessionId);
+        }
+        for (const id of legacySessions) sessions.add(id);
+        const history = (await loadLinkedUsageEventEvidence(tx, accountId, endMs, [...sessions],
+            sessionIds => ({ sessionId: { in: sessionIds } }))).map(row => normalizeEvidence(row));
+        const needsNativeHistory = [...seeds, ...history.filter(row => row.sessionId !== null && legacySessions.has(row.sessionId))]
+            .some(row => {
+                const identity = usageAccountingSubjectIdentity(row);
+                return identity[0] === 'native' || identity[0] === 'native-stream';
+            });
+        // Retained native identity can live inside a JSON string or JSON object.
+        // Keep the existing exact reader for these subjects until the stored key can be sought.
+        if (needsNativeHistory) {
+            evidenceRows = (await loadUsageEventEvidenceForQuery(tx, accountId, range)).map(row => normalizeEvidence(row));
+        } else {
+            const orderedInstants = new Set<number>();
+            for (const row of history) {
+                if (!inWindow(row.observedAt.getTime()) && row.accountingEvidence.accounting?.path === 'runtime'
+                    && row.accountingEvidence.accounting.runtimeEventOrder) orderedInstants.add(row.observedAt.getTime());
+            }
+            // Same-instant sibling streams may move the slots of admitted
+            // observations even when those siblings have no token body to fold.
+            const peers = await loadLinkedUsageEventEvidence(tx, accountId, endMs, [...orderedInstants].map(time => new Date(time)),
+                times => ({ observedAt: { in: times } }));
+            const candidates = new Map([...evidenceRows, ...history, ...peers.map(row => normalizeEvidence(row))]
+                .map(row => [row.id, row]));
+            evidenceRows = [...candidates.values()];
+        }
+    }
     const preparedPopulations = new Map<string, UsageAnalyticsSnapshot>();
     const selectedEventIds = new Set<string>();
     const populations = new Map<string, UsageAnalyticsQueryRequest>();
     for (const query of queries) {
-        if ('evidence' in events || query.filters) populations.set(getUsageAnalyticsPopulationKey(query), query);
+        if (!allHistory || query.filters) populations.set(getUsageAnalyticsPopulationKey(query), query);
     }
     // Same replay admission for the body reads and the current source facts.
     const prepareHistory = createUsageAnalyticsReplayPreparation();
@@ -197,11 +232,17 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     }
     if (isReaderClosed?.()) throw new Error('Usage reader closed');
     const represented = new Map<string, string>();
+    const admittedBodyIds: string[] = [];
     for (const row of evidenceRows) {
+        const selected = selectedEventIds.has(row.id);
+        // Only stored evidence can admit a body read. Legacy report rows are
+        // synthesized from the captured reports when the population is folded.
+        if (selected && !allHistory) admittedBodyIds.push(row.id);
         const { accounting, subject } = readScopedUsageAccountingEvidence(row);
         if (accounting?.path !== 'native' || !subject) continue;
-        if (!selectedEventIds.has(row.id) && !queries.some(query =>
+        if (!selected && !queries.some(query =>
             (query.dateRange?.endMs === undefined || row.observedAt.getTime() < query.dateRange.endMs)
+            && (query.dateRange?.startMs === undefined || row.observedAt.getTime() >= query.dateRange.startMs)
             && matchesUsageFilters(row, query.filters))) continue;
         const identity = JSON.stringify(nativeUsageCoverageSourceParts(subject));
         if (!represented.has(identity)) represented.set(identity, nativeUsageCoverageKey(accountId, subject));
@@ -209,13 +250,8 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const completeKeys = await readCompleteNativeUsageCoverageKeys(tx, accountId, new Set(represented.values()));
 
     let rows: UsageAnalyticsSnapshot['rows'];
-    if ('evidence' in events) {
-        // A replay closure may include virtual legacy IDs, so count alone cannot
-        // establish that every stored event was selected.
-        const allBodiesSelected = events.evidence.length > 0 && selectedEventIds.size >= events.evidence.length
-            && events.evidence.every(row => selectedEventIds.has(row.id));
-        rows = await loadUsageEventsForQuery(tx, accountId, range, allBodiesSelected ? undefined : [...selectedEventIds]);
-    } else rows = events.rows;
+    if ('evidence' in events) rows = await loadAdmittedUsageEventBodies(tx, admittedBodyIds);
+    else rows = events.rows;
     // SQL captures counts by Session; the committed accounting population
     // selects which Session counts contribute to each response.
     // Output variants of one population share the same body array/admission.

@@ -202,9 +202,16 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
     const filters = request.filters;
     const totalContributions = filters ? population.filter(row => matchesUsageFilters(row, filters)) : population;
     let evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[] = prepared.evidenceRows ?? scopedRows;
+    const start = request.dateRange?.startMs;
+    if (start !== undefined) {
+        // A shared capture can carry a wider peer window. Its rows witness
+        // this request only when in the period or selected for its replay.
+        evidenceRows = evidenceRows.filter(row => row.observedAt.getTime() >= start
+            || prepared.replayContext?.selectedEventIds.has(row.id)
+            || row.source === 'legacy_usage_report');
+    }
     if (publicPopulation || filters?.execution !== undefined) {
         const selectedEventIds = new Set(totalContributions.flatMap(row => row.contributingEventIds));
-        const start = request.dateRange?.startMs;
         evidenceRows = evidenceRows.filter(row => (!publicPopulation || isPublicEligibleUsageRow(row))
             && (selectedEventIds.has(row.id)
                 || (row.scope === usageRetentionBoundaryScope && matchesUsageFilters(row, filters))

@@ -22,7 +22,7 @@ export function bySubject(rows: readonly ReturnType<typeof toScopedUsageEventRow
     return groups;
 }
 
-/** HEAD's captured-row selection and contribution-only coverage, with no released reports in these fixtures. */
+/** Reference fold with current range coverage. These fixtures have no released reports. */
 export function headPopulation(rows: readonly Row[], query: Query): UsageAnalyticsPopulation {
     const { startMs = -Infinity, endMs = Infinity } = query.dateRange ?? {};
     const history = rows.filter(row => row.observedAt.getTime() < endMs).map(toScopedUsageEventRow);
@@ -36,13 +36,15 @@ export function headPopulation(rows: readonly Row[], query: Query): UsageAnalyti
         .sort((left, right) => ranks.get(left.id)! - ranks.get(right.id)! || left.id.localeCompare(right.id));
     const totalContributions = contributions.filter(row => (!publicPopulation || isPublicEligibleUsageRow(row))
         && matchesUsageFilters(row, query.filters));
-    let evidenceRows = history;
+    const replayIds = startMs === -Infinity ? undefined : new Set(selected.flatMap(group => group.map(row => row.id)));
+    let evidenceRows = replayIds === undefined ? history
+        : history.filter(row => row.observedAt.getTime() >= startMs || replayIds.has(row.id));
     if (publicPopulation || query.filters?.execution !== undefined) {
         const ids = new Set(totalContributions.flatMap(row => row.contributingEventIds));
-        evidenceRows = history.filter(row => ids.has(row.id) && (!publicPopulation || isPublicEligibleUsageRow(row)));
+        evidenceRows = evidenceRows.filter(row => ids.has(row.id) && (!publicPopulation || isPublicEligibleUsageRow(row)));
     } else {
         const subjects = new Set(totalContributions.map(usageAccountingSubjectKey));
-        evidenceRows = history.filter(row => subjects.has(usageAccountingSubjectKey(row)) || matchesUsageFilters(row, query.filters));
+        evidenceRows = evidenceRows.filter(row => subjects.has(usageAccountingSubjectKey(row)) || matchesUsageFilters(row, query.filters));
     }
     return { totalContributions, evidenceRows, costMode: resolveUsageCostMode(query.costMode) };
 }
