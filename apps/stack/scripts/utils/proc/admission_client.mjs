@@ -202,8 +202,11 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
 export async function* watchAdmissionSamples(root, { signal, capacity = false, onCapacityHeadDrop } = {}) {
+  const address = brokerAddress(root);
   while (!signal?.aborted) {
+    const previousEndpoint = readBrokerSocketIdentity(address);
     const socket = await connectAdmissionBroker(root);
+    const endpoint = previousEndpoint ?? readBrokerSocketIdentity(address);
     const abort = () => socket.destroy();
     signal?.addEventListener('abort', abort, { once: true });
     try {
@@ -211,10 +214,20 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, o
         if (socket.writable) socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n');
       });
       for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}) }, signal)) {
-        if (response.kind !== 'sample') {
-          throw Object.assign(new Error('Admission broker watch requires succession'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
+        if (response.kind === 'sample') {
+          yield response;
+          continue;
         }
-        yield response;
+        // A replaced endpoint already has a successor. Discard its predecessor's
+        // reply through the same disconnect path as EOF.
+        if (endpoint && endpoint !== readBrokerSocketIdentity(address)) break;
+        // Earlier brokers can send a retained head's disk wait on the watch.
+        // Leave the head attached until this watch delivers its capacity edge.
+        if (capacity && response.kind === 'capacity-wait' && response.resource === 'disk') continue;
+        if (response.kind === 'refused' && typeof response.reason === 'string' && response.reason) {
+          throw new AdmissionRefusal(response.reason, response.cause);
+        }
+        throw Object.assign(new Error('Unexpected admission watch response'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
       }
     } finally {
       if (capacity) onCapacityHeadDrop?.(undefined);

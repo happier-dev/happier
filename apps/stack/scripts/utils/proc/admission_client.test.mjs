@@ -4,7 +4,7 @@ import childProcess from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { once, setMaxListeners } from 'node:events';
 import fs from 'node:fs';
-import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -1569,6 +1569,66 @@ Socket.prototype.write = function (chunk, ...args) {
     assert.equal(rows[0].noWait, true);
     assert.equal(rows[0].capacityWatchId, baseline.capacityWatchId);
     assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
+  });
+
+test('an exact capacity carrier keeps legacy disk waits and reconnects to a replaced endpoint',
+  { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const watches = [Promise.withResolvers(), Promise.withResolvers()];
+    const [initial, successor] = watches.map(watch => watch.promise);
+    const connections = new Set();
+    const acceptWatch = socket => {
+      connections.add(socket);
+      socket.once('close', () => connections.delete(socket));
+      createInterface({ input: socket }).once('line', line => {
+        assert.deepEqual(JSON.parse(line), { kind: 'watch', capacity: true });
+        watches.shift().resolve(socket);
+      });
+    };
+    const broker = createServer(acceptWatch);
+    const nextBroker = createServer(acceptWatch);
+    t.after(() => {
+      for (const socket of connections) socket.destroy();
+      nextBroker.close();
+      broker.close();
+    });
+    const address = brokerAddress(fixture.native.admissionRoot);
+    broker.listen(address);
+    await once(broker, 'listening', { signal: t.signal });
+    const checkout = dirname(fixture.native.memoryOverridePath);
+    const driver = join(checkout, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
+    await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
+    const { child, closed } = fixture.own(spawn(process.execPath, [driver, '--scope', fixture.path('cli'), 'fixture'], {
+      cwd: checkout, env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+        HAPPIER_STACK_HOME_DIR: fixture.root }, stdio: ['pipe', 'pipe', 'inherit'],
+    }));
+    const lines = createInterface({ input: child.stdout, signal: t.signal })[Symbol.asyncIterator]();
+    const next = async () => JSON.parse((await lines.next()).value);
+    const write = (socket, frame) => socket.write(JSON.stringify(frame) + '\n');
+    const baseline = (socket, capacityWatchId) => write(socket, { kind: 'sample', capacityWatchId,
+      capacityChanged: false, capacityWatchSequence: 0, capacityHeadSupported: true });
+    const original = await initial;
+    baseline(original, 'original');
+    assert.equal((await next()).capacityWatchId, 'original');
+    write(original, { kind: 'capacity-wait', resource: 'disk', diskGate: 'rotational-writer' });
+    write(original, { kind: 'sample', capacityChanged: true, capacityReason: 'disk',
+      capacityWatchId: 'original', capacityWatchSequence: 1 });
+    const edge = await next();
+    assert.equal(edge.kind, 'edge');
+    assert.equal(edge.capacityWatchId, 'original');
+
+    await unlink(address);
+    nextBroker.listen(address);
+    await once(nextBroker, 'listening', { signal: t.signal });
+    original.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }) + '\n');
+    assert.deepEqual(await next(), { kind: 'unknown', code: 'worker-admission-broker-disconnected' });
+    const replacement = await successor;
+    baseline(replacement, 'successor');
+    assert.equal((await next()).capacityWatchId, 'successor');
+    replacement.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }) + '\n');
+    assert.deepEqual(await next(), { kind: 'unknown', code: 'HSTACK_INVALID_ADMISSION', terminal: true });
+    child.stdin.end();
+    assert.deepEqual(await closed, [0, null]);
   });
 
 test('a scoped carrier suppresses a detached offer and rebinds a fresh native acquire on the same connection',

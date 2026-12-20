@@ -6116,6 +6116,40 @@ test('full I/O pressure gates checkout, materialization and install while comput
   await (await acquire(root, 10, t)).admit();
 });
 
+test('a protected capacity head stays on its watch when memory gives way to disk pressure',
+  { ...linux, timeout: 5000 }, async t => {
+    const clock = captureRecoveryClock(t);
+    let pressure = 0;
+    const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+      readCpuPressure: () => 0, readIoFullPressure: () => pressure });
+    const holder = await (await acquire(root, 70, t, { className: 'compilation' })).admit();
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+    const offer = () => acquire(root, 50, t, { resourceClass: 'focused-validation', noWait: true,
+      queueFirst: true, capacityWatchId, capacityHeadId: 'original', arrivedAt });
+    const refused = await (await offer()).next();
+    assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
+    assert.equal(refused.capacityHeadHeld, true);
+
+    pressure = 55;
+    await holder.release();
+    await clock.tick();
+    const held = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.equal(held.queue.waiting[0].arrivedAt, arrivedAt);
+    assert.equal(held.queue.waiting[0].diskGate, 'io-pressure');
+
+    pressure = 0;
+    await clock.tick();
+    const wake = await watch.next('capacity-wait');
+    assert.equal(wake.kind, 'sample', 'the capacity socket receives only capacity frames');
+    assert.equal(wake.capacityWatchId, capacityWatchId);
+    assert.equal(wake.capacityChanged, true);
+    const grant = await (await offer()).admit();
+    await grant.release();
+  });
+
 for (const rotational of [true, false]) {
   test(`disk writer admission on a ${rotational ? 'rotational' : 'nonrotational'} host`, linux, async t => {
     const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,

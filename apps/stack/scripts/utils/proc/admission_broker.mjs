@@ -1473,7 +1473,9 @@ export function createAdmissionBroker({ root,
     item.waitingForMemory = item.waitingForCpu = false;
     if (!item.waitingForDisk || releasedReservation) {
       item.waitingForDisk = true;
-      send(item.socket, { kind: 'capacity-wait', resource: 'disk', ...disk.ioWait, ...(releasedReservation ? { releasedReservation } : {}) });
+      if (!item.capacityHeadWatch) {
+        send(item.socket, { kind: 'capacity-wait', resource: 'disk', ...disk.ioWait, ...(releasedReservation ? { releasedReservation } : {}) });
+      }
     }
   }
   function readResources(item) {
