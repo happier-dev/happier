@@ -8,8 +8,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
-import { showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { presentSharedFolderFailure } from '@/components/sharing/folders/useSharedFolderShareController';
+import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { presentSharedFolderFailure, useSharedFolderKeyPreparationNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -58,6 +58,7 @@ export function useDocumentSharedFolderSections(
   const [busy, setBusy] = React.useState(false);
   const [undoFolderId, setUndoFolderId] = React.useState<string | null | undefined>(undefined);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
 
   React.useEffect(() => {
     const requestScope: ServerAccountScope = { serverId, accountId };
@@ -65,6 +66,7 @@ export function useDocumentSharedFolderSections(
     let cancelled = false;
     setLoaded(false);
     setErrorMessage(null);
+    showKeyPreparation();
     void Promise.all([
       readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal),
       editable ? listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal) : Promise.resolve(null),
@@ -88,7 +90,7 @@ export function useDocumentSharedFolderSections(
       cancelled = true;
       controller.abort();
     };
-  }, [accountId, artifactId, editable, projectKey, serverId]);
+  }, [accountId, artifactId, editable, projectKey, serverId, showKeyPreparation]);
 
   const moveTo = React.useCallback(
     async (targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) => {
@@ -137,14 +139,12 @@ export function useDocumentSharedFolderSections(
         }
         setCurrentFolder(placed.value.folder);
         setUndoFolderId(options?.skipPreview ? undefined : previousFolderId);
-        if (placed.value.keyPreparation.failedArtifactIds.length > 0) {
-          setErrorMessage(t('common.error'));
-        }
+        showKeyPreparation(placed.value.keyPreparation);
       } finally {
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, scope],
+    [artifactId, busy, currentFolder, scope, showKeyPreparation],
   );
 
   const createFolder = React.useCallback(async () => {
@@ -202,12 +202,15 @@ export function useDocumentSharedFolderSections(
         disabled: busy, onSelect: () => void moveTo(undoFolderId, { skipPreview: true }) }] : []),
       ...(errorMessage ? [{ id: 'shared-folder-error', label: errorMessage, disabled: true,
         content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={errorMessage} /> }] : []),
+      ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
+        keyPreparationNotice, 'document-shared-folder.keys-pending',
+      )] : []),
     ];
     return [{ kind: 'static', id: 'shared-folder', title: sharedFolderTitle, options,
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: () => openCurrentFolderSharing() } } : {}) }];
-  }, [available, busy, canManageCurrent, createFolder, currentFolder, editable, errorMessage, folderMark, folders, loaded, moveTo,
+  }, [available, busy, canManageCurrent, createFolder, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo,
     openCurrentFolderSharing, sharedFolderTitle, undoFolderId]);
 }
 

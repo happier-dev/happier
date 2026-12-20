@@ -6,7 +6,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
-import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1, type ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
 import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -45,7 +45,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
 const { useSharedFolderShareController } = await import('../folders/useSharedFolderShareController');
 const { SelectionList } = await import('@/components/ui/selectionList');
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 
 /** The section as the share sheet draws it: rows of the sheet's own list. */
 function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
@@ -57,6 +57,7 @@ const accountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 
 afterEach(async () => {
+  Modal.hideAll();
   await served?.dispose();
   served = null;
   modal.confirm = true;
@@ -266,7 +267,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('commits E2EE recipient key pairs using the canonical account key opener and surfaces key-preparation failures', async () => {
+  it('retries E2EE key delivery without repeating a committed move or grant', async () => {
     const ownerSecret = new Uint8Array(32).fill(9);
     const ownerCredentials = {
       token: 'unused-override',
@@ -286,7 +287,9 @@ describe('DocumentSharedFolderSection', () => {
     const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
 
     let failKeyCommit = false;
+    let placementWrites = 0;
     let grantWrites = 0;
+    let parentWrites = 0;
     const recipientReads: Record<string, number> = {};
     const committed: ServedHomeRequest[] = [];
     const recipient = { kind: 'account', accountId: 'acct-bob' } as const;
@@ -300,7 +303,7 @@ describe('DocumentSharedFolderSection', () => {
       ownerAccountId: accountId,
       access: 'owner',
     };
-    const folder3 = {
+    let folder3: ArtifactSharedFolderV1 = {
       id: 'folder-3',
       name: 'Restricted Designs',
       parentId: null,
@@ -343,6 +346,7 @@ describe('DocumentSharedFolderSection', () => {
           return Response.json({ currentFolderId: currentFolder ? String(currentFolder.id) : null, accessLost: [], accessDowngraded: [] });
         }
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
+          placementWrites += 1;
           const body = request.body as { folderId: string | null };
           currentFolder = body.folderId === 'folder-2' ? folder2 : body.folderId === 'folder-3' ? folder3 : null;
           return Response.json({
@@ -361,7 +365,16 @@ describe('DocumentSharedFolderSection', () => {
               ] : [] });
           }
         }
-        const censusArtifactId = /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready)\/access\/recipients$/u.exec(request.path)?.[1];
+        if (request.path === '/v1/artifact-folders/folder-3/access/grants' && request.method === 'GET') {
+          return Response.json({ folder: folder3, grants: [] });
+        }
+        if (request.path === '/v1/artifact-folders/folder-3/parent' && request.method === 'PUT') {
+          parentWrites += 1;
+          const { parentId } = request.body as { parentId: string | null };
+          folder3 = { ...folder3, parentId };
+          return Response.json({ folder: folder3, prepare: [{ artifactId: 'art-reparented', recipientAccountIds: ['acct-bob'] }] });
+        }
+        const censusArtifactId = /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready|art-reparented)\/access\/recipients$/u.exec(request.path)?.[1];
         if (censusArtifactId && request.method === 'GET') {
           recipientReads[censusArtifactId] = (recipientReads[censusArtifactId] ?? 0) + 1;
           return Response.json({
@@ -387,7 +400,7 @@ describe('DocumentSharedFolderSection', () => {
             }],
           });
         }
-        if (request.method === 'POST' && /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready)\/access\/key-envelopes$/u.test(request.path)) {
+        if (request.method === 'POST' && /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready|art-reparented)\/access\/key-envelopes$/u.test(request.path)) {
           if (failKeyCommit && !request.path.includes('/art-granted-ready/')) return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
           committed.push(request);
           return Response.json({ appliedRecipientAccountIds: ['acct-bob'], skippedRecipientAccountIds: [] });
@@ -398,7 +411,7 @@ describe('DocumentSharedFolderSection', () => {
 
     const scope = { serverId: served.homes.home!.id, accountId };
     const screen = await renderScreen(
-      <DocumentSharedFolderSection scope={scope} artifactId="art-1" editable />,
+      <ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>,
     );
     try {
       await vi.waitFor(() =>
@@ -425,34 +438,42 @@ describe('DocumentSharedFolderSection', () => {
       );
       expect(screen.findByTestId('document-shared-folder.error')).toBeNull();
 
-      // When E2EE key preparation fails, surface the error instead of reporting silent success.
+      // The move has committed even though key delivery did not.
       failKeyCommit = true;
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-3');
-      await vi.waitFor(() =>
-        expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull(),
-      );
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('shareSheet.folders.via', { name: folder3.name })));
+      expect(committed).toHaveLength(1);
+      expect(screen.findByTestId('document-shared-folder.keys-pending-action')).not.toBeNull();
+      failKeyCommit = false;
+      await screen.pressByTestIdAsync('document-shared-folder.keys-pending-action');
+      await vi.waitFor(() => expect(committed).toHaveLength(2));
+      expect(placementWrites).toBe(2);
+      expect(recipientReads['art-1']).toBe(3);
+      expect(committed[1]).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-1' } });
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending-action')).toBeNull());
 
+      failKeyCommit = true;
       const share = await renderHook(() => useSharedFolderShareController({ scope, folderId: 'folder-2' }));
       try {
         await vi.waitFor(() => expect(share.getCurrent().model.editable).toBe(true));
         await act(async () => share.getCurrent().actions.addPrincipal(recipient));
         await vi.waitFor(() => expect(share.getCurrent().notice?.code).toBe('artifact_folder_keys_pending'));
         expect(share.getCurrent().model.grants[0]?.grant).toEqual(recipient);
-        expect(committed).toHaveLength(2);
+        expect(committed).toHaveLength(3);
 
         failKeyCommit = false;
         await act(async () => share.getCurrent().notice?.action?.onPress());
         // Either the expected retry writes the envelope, or the regression replays the grant.
-        await vi.waitFor(() => expect(grantWrites + committed.length).toBe(4), { timeout: 5000 });
+        await vi.waitFor(() => expect(grantWrites + committed.length).toBe(5), { timeout: 5000 });
         expect(grantWrites).toBe(1);
-        expect(committed).toHaveLength(3);
+        expect(committed).toHaveLength(4);
         expect(committed.map(request => [request.home, request.accountId])).toEqual([
-          ['home', accountId], ['home', accountId], ['home', accountId],
+          ['home', accountId], ['home', accountId], ['home', accountId], ['home', accountId],
         ]);
         expect(recipientReads['art-granted-ready']).toBe(1);
         expect(recipientReads['art-granted']).toBe(2);
         await vi.waitFor(() => expect(share.getCurrent().notice).toBeUndefined(), { timeout: 5000 });
-        const retried = committed[2]!.body as typeof body;
+        const retried = committed[3]!.body as typeof body;
         expect(retried.artifactId).toBe('art-granted');
         expect(retried.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['acct-bob']);
         const sealed = decodeBase64(retried.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64');
@@ -462,6 +483,23 @@ describe('DocumentSharedFolderSection', () => {
       } finally {
         await share.unmount();
       }
+
+      failKeyCommit = true;
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      const parentChoice = 'shared-folder-share.parent.folder-2';
+      await vi.waitFor(() => expect(screen.findHostByTestId(parentChoice)).not.toBeNull());
+      await screen.pressByTestIdAsync(parentChoice);
+      const parentRetry = 'shared-folder-share.parent.keys-pending-action';
+      await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).not.toBeNull());
+      expect(folder3.parentId).toBe('folder-2');
+      expect(committed).toHaveLength(4);
+      failKeyCommit = false;
+      await screen.pressByTestIdAsync(parentRetry);
+      await vi.waitFor(() => expect(committed).toHaveLength(5));
+      await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).toBeNull());
+      expect(parentWrites).toBe(1);
+      expect(recipientReads['art-reparented']).toBe(2);
+      expect(committed[4]).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
     } finally {
       await screen.unmount();
     }
