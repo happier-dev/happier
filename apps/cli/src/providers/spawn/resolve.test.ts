@@ -90,6 +90,7 @@ import {
 import {
   resolveProviderModelLoadAuthorization,
   resolveProviderProbeAuthorization,
+  prepareProviderSpawnAuthorization,
   resolveProviderSpawnDefinitiveRejection,
   resolveProviderSpawnAuthorization,
   selectProviderSpawnRoleModels,
@@ -1527,6 +1528,88 @@ describe('provider spawn authorization resolver', () => {
       agent: { build: { temperature: 0.4 }, plan: { temperature: 0.4 } },
       provider: { [prepared.adapterBindingKey!]: { models: { 'model-a': { limit: { output: 2048 } } } } },
     });
+  });
+
+  it('admits only the gateway credential sets supported by the loaded native adapters', async () => {
+    const agents = ['opencode', 'kilo', 'claude'] as const;
+    const providerPluginId = 'happier.provider.cloudflare-ai-gateway';
+    const providerKey = `${providerPluginId}/cloudflare-ai-gateway-openrouter`;
+    const host = await resolveExecutablePluginRuntimeRegistry({
+      pluginIds: [...agents.map(agentId => `happier.agent.${agentId}`), providerPluginId],
+      resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({
+        kind: 'development', registeredRootId: `provider-credential-capacity:${pluginId}`,
+        canonicalRoot: rootPath, observedRevision: 1,
+      }),
+    });
+    executableRegistries.push(host);
+    await host.activateContributionsOnDemand(agents.map(agentId => ({
+      pluginId: `happier.agent.${agentId}`, family: 'agents', localId: agentId,
+    })));
+    const loadedLease = { ...lease(), registry: host };
+    const contribution = host.contributes.providersByContributionKey?.get(providerKey);
+    if (!contribution?.definition.credential) throw new Error('Expected the bundled Cloudflare Provider');
+    const { credential } = contribution.definition;
+    const [transport] = credential.transports;
+    if (!transport?.additionalCredentials?.length) throw new Error('Expected the gateway companion');
+    const extendedTransport = { ...transport, additionalCredentials: [...transport.additionalCredentials,
+      { slotId: 'tenant', destination: { kind: 'httpHeader', name: 'x-tenant-key', format: 'raw' } },
+    ] } as const;
+    const model = { id: 'vendor/model', name: 'Vendor model', contextWindowTokens: 8192 };
+    const baseUrl = 'https://gateway.ai.cloudflare.com/v1/test-account/test-gateway/openrouter';
+    const dnsEvidenceByEndpointUrl = new Map([[baseUrl, ['1.1.1.1']]]);
+
+    for (const agentId of ['opencode', 'kilo'] as const) {
+      const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
+      const boundAgent = readLeasedAgentProviderBindingAdapter({ lease: loadedLease, agentId });
+      if (!boundAgent) throw new Error(`Expected the native ${agentId} adapter`);
+      const prepare = (definition: typeof contribution.definition) => {
+        const registry = { providersByContributionKey: new Map([[providerKey, { ...contribution, definition }]]) };
+        const initial = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+          connections: [{ ...providerSettings().connections[0], source: { kind: 'contribution', contributionKey: providerKey },
+            endpointOverrides: [{ endpointTemplateId: definition.endpointTemplates[0]!.id, baseUrl }] }],
+        });
+        const connectionInput = { connectionId, machineId: 'machine-a', registry, dnsEvidenceByEndpointUrl };
+        const resolved = resolveProviderConnectionForMachine({ ...connectionInput, providerSettings: initial });
+        if (resolved.status !== 'resolved') throw new Error(`Expected a gateway connection, got ${resolved.status}`);
+        const granted = ProviderSettingsV1Schema.parse({ ...initial, accountGrants: [{ v: 1, connectionId,
+          connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }],
+        });
+        const compatibility = resolveProviderModelCompatibility({
+          record: resolved.record, providerSettings: granted, agentTargetKey, model,
+          support: boundAgent.support, adapterVersion: boundAgent.adapter.adapterVersion,
+        });
+        const confirmed = compatibility.result.status === 'experimental'
+          ? setProviderExperimentalConfirmationV1(granted, { connectionId, agentTargetKey,
+            modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
+            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 })
+          : granted;
+        return prepareProviderSpawnAuthorization({ ...connectionInput, agentTargetKey, agentId, lease: loadedLease,
+          selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
+          accountSettings: accountSettings(confirmed), providerSettings: confirmed, runtimeModelDescriptor: model,
+        });
+      };
+      expect(prepare(contribution.definition)).toMatchObject({ ok: true,
+        companion: { additionalCredentials: transport.additionalCredentials },
+      });
+      const extended = ProviderContributionV1Schema.parse({ ...contribution.definition,
+        credential: { ...credential, transports: [extendedTransport] },
+      });
+      // Compatibility owns the refusal: an extra companion is a hard credential_transport_unavailable reason.
+      expect(prepare(extended)).toMatchObject({ ok: false, error: { code: 'provider_incompatible_with_agent' } });
+    }
+
+    const claude = readLeasedAgentProviderBindingAdapter({ lease: loadedLease, agentId: 'claude' });
+    if (!claude) throw new Error('Expected the native Claude adapter');
+    const aggregate: typeof transport = { ...extendedTransport, protocols: ['anthropic'],
+      destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+      additionalCredentials: [
+        { slotId: 'gateway', destination: { kind: 'httpHeader', name: 'x-gateway-key', format: 'raw' } },
+        { slotId: 'tenant', destination: { kind: 'httpHeader', name: 'x-tenant-key', format: 'raw' } },
+      ],
+    };
+    expect(bindingCompatibility.selectProviderRuntimeCredentialTransportV1({
+      agent: claude.support, protocol: 'anthropic', transports: [aggregate],
+    })).toEqual(aggregate);
   });
 
   it('carries the admitted managed Ollama model settings into fresh and retained OpenCode requests', async () => {

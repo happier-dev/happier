@@ -16789,8 +16789,12 @@ Provider declaration V1 and host/runtime ABI 1, independently of npm SemVer.
 Endpoint constraints, credential transports and additional credential slots,
 connection overrides and mutation operands are closed, including their nested
 objects, as is Agent `credentialSupport`. A transport with companion credentials
-requires `credentialSupport.supportsAdditionalCredentials:true`; omission retains
-single-key behavior and does not authorize an adapter to drop companions.
+requires `credentialSupport.supportsAdditionalCredentials`. True declares
+aggregate support and a positive integer declares the number of isolated
+companion slots. Omission retains single-key behavior. Compatibility and spawn
+selection reject transports that require more slots than the Agent declares.
+Earlier strict development hosts skip Agent declarations carrying an integer.
+Load matching Protocol, SDK, host and bundled manifest builds together.
 A required location, address/model constraint, routing header or secret
 destination is not safely ignorable: a matching development host must enforce
 it or refuse the contribution/operation through existing admission. Localized

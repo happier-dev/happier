@@ -14,7 +14,11 @@ import { createKiloAgentRuntime } from './agent/runtime/factory.js';
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { kiloExternalSessionObservation, kiloExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { kiloNativeImportFormats } from './agent/externalSessions/importNativeSession.js';
-import { KILO_PROVIDER_BINDING_ADAPTER_V1, KILO_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
+import {
+  KILO_PROVIDER_BINDING_ADAPTER_V1,
+  KILO_PROVIDER_COMPANION_CAPACITY,
+  KILO_PROVIDER_OWNED_ENV_KEYS,
+} from './agent/providerBinding/adapter.js';
 import { KILO_CODEX_PURPOSE, prepareKiloConnectedAccount } from './agent/runtime/connectedAccounts.js';
 import { KILO_KEY_ACCOUNTS, KILO_KEY_DECLARATIONS, KILO_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -118,7 +122,7 @@ export const KILO_PLUGIN = definePlugin({
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: true,
-            supportsAdditionalCredentials: true,
+            supportsAdditionalCredentials: KILO_PROVIDER_COMPANION_CAPACITY,
             noAuthProtocols: ['openai-chat'],
             requiredApiKeyTransports: [
               OPENAI_RESPONSES_BEARER_TRANSPORT_V1,

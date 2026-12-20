@@ -2256,7 +2256,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: readonly BundledFirstPartyPlug
     pluginId: "happier.provider.zai",
     manifestRelativePath: "assets/bundled-plugin-manifests/zai.json",
     manifestPath: "bundled:happier.provider.zai",
-    daemonEntryPath: null,
+    daemonEntryPath: "@happier-dev/plugins-zai",
     sourceSpec: Object.freeze({
       kind: 'bundled',
       locator: "@happier-dev/plugins-zai",

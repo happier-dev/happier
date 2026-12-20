@@ -35,6 +35,8 @@ For unreleased [Team credential pairings](/accounts/team-credentials#experimenta
 
 In Happier 0.3 development builds, the **Z.AI** connection lists GLM-5.4, GLM-5.3, and GLM-5.3-Flash from the [Coding Plan](https://docs.z.ai/devpack/overview). The catalog shows the published one-million-token context window for each model. Coding Plan Chat exposes Low, High and Max thinking on compatible Agents. Z.AI defaults these models to Max and keeps thinking enabled. [Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion)
 
+For a personal Z.AI Coding Plan, the connection's **Usage** section reads the five-hour and weekly quotas with your saved key. [Z.AI Usage Query Plugin](https://docs.z.ai/devpack/extension/usage-query-plugin)
+
 The **Kilo Gateway** connection offers automatic routing tiers and published model context windows. In 0.3 development builds, compatible Agents can use Chat Completions, stateless OpenAI Responses, or Anthropic Messages. Save a Kilo key for paid models and for Agents that require authentication. Confirm an existing connection again if Happier prompts you after the endpoint update. To use an organization, save a key with access to it and set `x-kilocode-organizationid` in the headers for Chat Completions and each other API format you use. Catalog refresh uses the Chat Completions organization header when present and the public catalog otherwise. [Hosted catalog](https://kilo.ai/docs/gateway/models-and-providers), [authentication](https://kilo.ai/docs/gateway/authentication), [supported API formats](https://kilo.ai/docs/contributing/architecture/cloud-security#model-request-gateway)
 
 In 0.3 development builds, open the Kilo Gateway connection's **Usage** section and bind a Kilo billing key to retrieve its credit balance. The balance uses the organization selected on the Chat Completions endpoint, or the key's personal account when no organization is selected. [Kilo billing](https://kilo.ai/docs/gateway/usage-and-billing)
@@ -68,6 +70,8 @@ instance’s row menu and choose **Unload instance**. To unload through the
 the model stay loaded. [LM Studio unload](https://lmstudio.ai/docs/developer/rest/unload)
 
 In Happier 0.3 development builds, choose **Ollama Cloud** in **Settings → Providers** to connect directly to models hosted by Ollama. Add an [Ollama API key](https://ollama.com/settings/keys) through Saved Secrets, then select a model from the hosted catalog. The catalog is public. A successful turn confirms that your key can run the selected model.
+
+The Ollama Cloud connection's **Usage** section shows your included and purchased balance separately. Legacy plans show the session and weekly allowances. [Ollama Cloud balance](https://docs.ollama.com/api/balance)
 
 ## Environment switchers
 

@@ -51,8 +51,15 @@ export const ZAI_PROVIDER_CONTRIBUTION = {
       protocols: ['anthropic', 'openai-chat'],
       uses: ['runtime'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+    }, {
+      id: 'zai-usage-authorization',
+      protocols: ['anthropic'],
+      uses: ['probe'],
+      destination: { kind: 'httpHeader', name: 'Authorization', format: 'raw' },
     }],
   },
+  usageSources: [{ id: 'coding-plan-quota', endpointTemplateId: 'zai-anthropic',
+    path: '/api/monitor/usage/quota/limit', parser: 'zai-coding-plan-quota' }],
   catalog: {
     source: 'static',
     manualModelPolicy: 'allowed',

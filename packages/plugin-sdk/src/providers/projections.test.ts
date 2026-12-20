@@ -153,6 +153,7 @@ const PROVIDER_RUNTIME_ADDITIONS = [
     'formatProviderRequestRoutingV1',
     'PROVIDER_REQUEST_ROUTING_FORMATS_V1',
     'formatReasoningEffortTierLabel',
+    'isLiteralInlineConfigCredential',
     'isOpenAIResponsesBearerDestinationV1',
     'isProviderThinkingSwitchValue',
     'providerCatalogFields',

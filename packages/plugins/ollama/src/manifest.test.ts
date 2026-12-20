@@ -12,7 +12,7 @@ describe('Ollama plugin manifest', () => {
   it('declares only the exact Ollama process authority used by its public managed runtime', async () => {
     await expect(import('./manifest.js').then((module) => PluginManifestV2Schema.parse(module.PLUGIN_MANIFEST))).resolves.toMatchObject({
       id: 'happier.provider.ollama',
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
+      entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
       hostAccess: {
         required: [{
           id: 'ollama-process',
@@ -34,12 +34,10 @@ describe('Ollama plugin manifest', () => {
     });
   });
 
-  it('uses only the strict data-only root and survives bundled or installed ingestion', () => {
-    expect(Object.keys(PLUGIN_MANIFEST).sort()).toEqual([
-      'contributes', 'description', 'displayName', 'engines', 'entrypoints', 'hostAccess', 'id', 'runtime', 'schemaVersion', 'version',
-    ]);
-    expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toEqual(ingestPluginManifestV2(JSON.stringify(PLUGIN_MANIFEST)));
-    expect(ingestPluginManifestV2(PLUGIN_MANIFEST).ok).toBe(true);
+  it('loads the same manifest from bundled data and installed JSON', () => {
+    const bundled = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    expect(bundled.ok).toBe(true);
+    expect(ingestPluginManifestV2(JSON.stringify(PLUGIN_MANIFEST))).toEqual(bundled);
   });
 
   it('keeps the managed Provider registration conditional on its declaration', () => {

@@ -65,6 +65,7 @@ export const ProviderBatchResultSchema: BatchSchema<ProviderBatchResultV1> = can
 export { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 export { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 export { projectAnthropicNativeBasePath } from '@happier-dev/protocol/providers/safety/url';
+export { isLiteralInlineConfigCredential } from './inlineConfigCredential.js';
 export { normalizeProviderCredentialHeaderName } from '@happier-dev/protocol/providers/credential-headers';
 export {
     ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1,

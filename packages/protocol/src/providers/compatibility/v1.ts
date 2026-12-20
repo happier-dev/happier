@@ -74,8 +74,8 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
   requiresModelContextWindow: z.optional(z.literal(true)),
   credentialSupport: z.strictObject({
     supportsNoAuth: z.boolean(),
-    /** The adapter consumes every independent companion secret on a transport. */
-    supportsAdditionalCredentials: z.optional(z.literal(true)),
+    /** True consumes every companion secret. A positive integer declares the adapter's fixed slot capacity. */
+    supportsAdditionalCredentials: z.optional(z.union([z.literal(true), z.int().check(z.minimum(1))])),
     /**
      * Narrows `supportsNoAuth` to the protocols the Agent's driver can actually
      * dispatch without an Authorization header. Absent means every accepted

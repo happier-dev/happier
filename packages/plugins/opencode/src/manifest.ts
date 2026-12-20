@@ -23,6 +23,7 @@ import { OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR } from './agent/auth/services
 import { verifyOpenCodeResumeReachable } from './agent/auth/services/resumeReachability.js';
 import {
   OPENCODE_PROVIDER_BINDING_ADAPTER_V1,
+  OPENCODE_PROVIDER_COMPANION_CAPACITY,
   OPENCODE_PROVIDER_OWNED_ENV_KEYS,
 } from './agent/providerBinding/adapter.js';
 import { resolveOpenCodeSessionRuntimePreferences } from './agent/preferences/session.js';
@@ -184,6 +185,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: true,
+            supportsAdditionalCredentials: OPENCODE_PROVIDER_COMPANION_CAPACITY,
             // The Responses driver (`@ai-sdk/openai`) always renders an
             // Authorization header from its configured key, so OpenCode can only
             // honour a credential-free Provider over Chat Completions

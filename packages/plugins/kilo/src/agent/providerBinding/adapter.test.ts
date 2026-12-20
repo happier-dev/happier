@@ -144,6 +144,44 @@ describe('registered Kilo Provider binding', () => {
       expect(env.HAPPIER_KILO_PROVIDER_API_KEY).toBe('gateway-token');
       expect(env.HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY).toBe('upstream-token');
       expect(env.OPENAI_API_KEY).toBeNull();
+
+      expect(selectProviderRuntimeCredentialTransportV1({
+        agent: PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!,
+        protocol: 'openai-responses',
+        transports: [{
+          ...transport,
+          additionalCredentials: [...transport.additionalCredentials, {
+            slotId: 'tenantKey',
+            destination: { kind: 'httpHeader', name: 'x-tenant-key', format: 'raw' },
+          }],
+        }],
+      })).toBeNull();
+    } finally { await activation.dispose(); }
+  });
+
+  it.each(['primary', 'companion'] as const)('refuses a %s credential changed by native JSON substitution', async (slot) => {
+    const { activation, adapter } = await registeredAgent();
+    try {
+      const input = materializeInput(adapter, 'openai-chat');
+      if (input.credential.kind !== 'apiKey') throw new Error('Expected the Chat credential fixture');
+      const transport = {
+        ...input.credential.transport,
+        additionalCredentials: [{
+          slotId: 'nativeKey',
+          destination: { kind: 'httpHeader', name: 'x-upstream-key', format: 'raw' },
+        }],
+      } as const;
+      const nonLiteral = String.raw`credential\tending`;
+      await expect(async () => adapter.materialize({
+        ...input,
+        binding: { ...input.binding, runtimeCredentialTransport: transport },
+        credential: {
+          kind: 'apiKey',
+          transport,
+          value: slot === 'primary' ? nonLiteral : 'primary-token',
+          additionalCredentials: [{ slotId: 'nativeKey', value: slot === 'companion' ? nonLiteral : 'companion-token' }],
+        },
+      })).rejects.toThrow(/credential cannot be passed literally through native config/u);
     } finally { await activation.dispose(); }
   });
 

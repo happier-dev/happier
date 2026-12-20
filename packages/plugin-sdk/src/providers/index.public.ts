@@ -1,3 +1,4 @@
+export { isLiteralInlineConfigCredential } from './projections.js';
 export type { AgentProviderRequirementsV1 } from './projections.js';
 export type { DaemonProviderUsageRefreshRequestV1, ProviderUsageParseResultV1 } from './projections.js';
 export type { ProviderBatchHandler, ProviderBatchRequest, ProviderBatchResult, ProviderBatchService } from './projections.js';

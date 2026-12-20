@@ -25,10 +25,10 @@ describe('Z.AI plugin manifest', () => {
     expect(ingestPluginManifestV2({ ...PLUGIN_MANIFEST, runtimeRegistration: {} }).ok).toBe(false);
   });
 
-  it('keeps providers delegated to the first-class provider domain without runtime registration', () => {
+  it('registers the quota parser with the first-class provider domain', () => {
     const family = PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === 'providers');
     expect(family).toMatchObject({ identityKind: 'delegatedDomain', disposition: 'delegated', activationDemand: 'conditional', allowedRuntimeRegistration: 'providers' });
-    expect(family?.projectIntrospection(PLUGIN_MANIFEST.contributes.providers[0])).toMatchObject({ localId: null, registration: 'notRequired' });
+    expect(family?.projectIntrospection(PLUGIN_MANIFEST.contributes.providers[0])).toMatchObject({ localId: null, registration: 'required' });
   });
 
   it('offers the exact Chat effort tiers for the current always-thinking Coding Plan models', () => {

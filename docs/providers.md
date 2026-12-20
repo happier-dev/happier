@@ -675,8 +675,11 @@ OpenRouter key to `Authorization: Bearer …` and the Cloudflare Run token, in
 the separate `gatewayToken` Saved Secret slot, to `cf-aig-authorization: Bearer …`.
 This separate connection type preserves the one-endpoint-per-protocol contract
 and keeps its two credential destinations distinct from Account Chat. The
-catalog is manual. Kilo's binding supports both credentials and retains the
-selected model ID. Live vendor acceptance remains unverified.
+catalog is manual. Kilo and OpenCode bind both credentials and retain the
+selected model ID. Each Agent has one isolated companion credential slot.
+Compatibility rejects connections that require additional slots. The OpenCode
+and Kilo adapters also refuse credentials whose bytes would change during
+native inline config substitution. Live vendor acceptance remains unverified.
 
 The request defaults are `cf-aig-collect-log:false`, `cf-aig-skip-cache:true` and
 `cf-aig-no-wholesale:true`. These are deliberate public policy, never secret
@@ -715,6 +718,14 @@ client and returns existing Provider Account Usage snapshots per source. No
 background polling, Session ledger or Account-settings observation writer is added.
 The shared Action classifies this as a safe read on every surface, without default
 approval. Explicit approval preferences still apply to a person's Refresh action.
+
+The Z.AI connection uses its saved key to read the personal Coding Plan's five-hour
+and weekly quotas. The usage probe uses the authorization format published by
+Z.AI's usage-query plugin. Each window preserves the vendor-reported percentage
+and any reset time. Ollama Cloud reads the included balance and purchased credits
+with its saved key. Legacy plans report separate session and weekly windows.
+[Z.AI Usage Query Plugin](https://docs.z.ai/devpack/extension/usage-query-plugin) ·
+[Ollama Cloud balance](https://docs.ollama.com/api/balance)
 
 A source can declare an optional separate `billingCredential`, including a Saved
 Secret slot and permitted transport. Account and Machine binding writers validate
