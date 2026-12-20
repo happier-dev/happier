@@ -3418,9 +3418,12 @@ model id stays listed when protocol presentations use different display names.
 Aliases that identify different canonical models remain ambiguous. Session and Run
 launches still carry their actual Agent target and apply its compatibility rules.
 
-In 0.3 development, the managed wrapper embeds the CLIProxyAPI SDK selected by
-its Go module. Catalog generation derives the TypeScript compatibility rows and
-the wrapper SDK identity from that selection. The private
+In 0.3 development, the managed wrapper uses Go 1.27.4 and CLIProxyAPI SDK
+`/v8` v8.1.19 as pinned in
+[`managed-runtime/go.mod`](../packages/plugins/cliproxyapi/managed-runtime/go.mod).
+Build and notice verification use that same toolchain and module graph. Catalog
+generation derives the TypeScript compatibility rows and the wrapper SDK identity
+from that selection. The private
 wrapper contract remains v3. If a readiness refusal and cleanup failure happen
 in the same start, the shared Provider failure carrier retains the primary
 readiness cause. Connected Services remains the credential acquisition
