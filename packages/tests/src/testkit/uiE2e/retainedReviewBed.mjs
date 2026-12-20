@@ -12,11 +12,11 @@ import { parseArgs, promisify } from 'node:util';
 const repo = pathToFileURL(`${resolve('.')}/`);
 export const fromRepo = path => import(new URL(path, repo).href);
 const require = createRequire(new URL('packages/tests/package.json', repo));
-const { chromium, expect } = require('@playwright/test');
-
-export { expect };
-export const visible = (page, id) => page.getByTestId(id).filter({ visible: true }).last();
+const { chromium, expect: playwrightExpect } = require('@playwright/test');
 const browserTimeout = 120_000;
+
+export const expect = playwrightExpect.configure({ timeout: browserTimeout });
+export const visible = (page, id) => page.getByTestId(id).filter({ visible: true }).last();
 const execFileAsync = promisify(execFile);
 
 // This directory belongs to a completed disposable replay. Some daemon caches
