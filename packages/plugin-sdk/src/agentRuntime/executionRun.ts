@@ -238,7 +238,8 @@ export type AgentFiniteExecutionRunProgressEvent =
       channel: 'assistant' | 'reasoning';
       text: string;
     }>
-  | Readonly<{ kind: 'checkpoint'; checkpointId: string }>;
+  | Readonly<{ kind: 'checkpoint'; checkpointId: string }>
+  | Extract<AgentExecutionRunEventInput, { kind: 'usage-observed' }>;
 
 export type AgentFiniteExecutionRunResult =
   | Readonly<{ status: 'complete' }>

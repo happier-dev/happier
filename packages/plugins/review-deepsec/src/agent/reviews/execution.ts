@@ -228,6 +228,9 @@ function createOutput(params: Readonly<{
         : count > 0
           ? `DeepSec reported ${count} security finding(s).`
           : 'DeepSec review: no findings.';
+  const usageNotice = params.runResult.usageUnavailable === 'not_reported'
+    ? 'DeepSec did not report usage for this review.'
+    : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
@@ -243,9 +246,7 @@ function createOutput(params: Readonly<{
         : partialDiagnostics
           ? `DeepSec review partially completed with ${count} finding(s).`
           : `DeepSec review: ${count} finding(s).`,
-    overviewMarkdown: params.runResult.usageSummary
-      ? `${overviewMarkdown}\n\n${params.runResult.usageSummary}`
-      : overviewMarkdown,
+    overviewMarkdown: usageNotice ? `${overviewMarkdown}\n\n${usageNotice}` : overviewMarkdown,
     findings: [...params.findings],
     questions: [],
     assumptions: [],
@@ -438,6 +439,7 @@ function createRuntime(
           agentCli,
         },
         signal,
+        observeUsage: emit,
         onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
           text: 'DeepSec temporary-file cleanup failed. The original review result is preserved.\n' }),
       });

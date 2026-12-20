@@ -7,7 +7,7 @@ import type {
 import { delimiter, basename, dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunOpenRequest, AgentFiniteExecutionRunProgressEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
 import { buildDeepSecCommand, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
@@ -47,7 +47,10 @@ export type DeepSecTempFiles = Readonly<{
   cleanup(): Promise<void>;
 }>;
 
-export type DeepSecReviewRunResult = Readonly<{ usageSummary?: string }> & (
+type DeepSecUsageEvent = Extract<AgentFiniteExecutionRunProgressEvent, { kind: 'usage-observed' }>;
+type DeepSecUsageUnavailable = 'not_reported' | 'unavailable';
+
+export type DeepSecReviewRunResult = Readonly<{ usageUnavailable?: DeepSecUsageUnavailable }> & (
   | Readonly<{
       status: 'completed';
       result: PluginProcessResult;
@@ -105,6 +108,7 @@ export type RunDeepSecReviewParams = Readonly<{
     agentCli?: 'claude' | 'codex' | 'both' | null;
   }>;
   signal?: AbortSignal;
+  observeUsage?: (event: DeepSecUsageEvent) => void;
   /** Report cleanup separately so it cannot replace the review result. */
   onCleanupFailure?: () => void;
 }>;
@@ -136,43 +140,60 @@ function readTermination(result: PluginProcessResult): Readonly<{ exitCode: numb
   return { exitCode: null, signal: null };
 }
 
+function readMeasuredTokens(value: unknown): number | null {
+  // DeepSec's counters also use zero as the default for an unreported value.
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 /** DeepSec 2.3.16 identifies the completed process in stdout and writes its
- * measurements to that process's run record. Scan and export have no usage. */
-async function readProcessUsageSummary(
+ * measurements to that process's run record, including failed batches.
+ * Scan and export have no Usage. */
+async function readProcessUsage(
   result: PluginProcessResult,
   dataRoot: string,
   readText: DeepSecTempFiles['readText'],
-): Promise<string> {
-  const unavailable = 'DeepSec usage was unavailable for this review.';
+): Promise<DeepSecUsageEvent | DeepSecUsageUnavailable> {
   const stdout = stripVTControlCharacters(new TextDecoder().decode(result.stdout));
   const projectId = /^(?:Direct process|Processing) project ([A-Za-z0-9][A-Za-z0-9._-]{0,63})\r?$/mu.exec(stdout)?.[1];
   const runId = /^Processing complete\. Run: (\d{14}-[a-f0-9]{16})\r?$/mu.exec(stdout)?.[1];
-  if (!projectId || !runId) return unavailable;
+  if (!projectId || !runId) return 'unavailable';
 
   let record: unknown;
   try { record = JSON.parse(await readText(join(dataRoot, projectId, 'runs', `${runId}.json`))); }
-  catch { return unavailable; }
+  catch { return 'unavailable'; }
   if (!record || typeof record !== 'object' || !('runId' in record) || record.runId !== runId
     || !('projectId' in record) || record.projectId !== projectId || !('type' in record) || record.type !== 'process'
     || !('phase' in record) || record.phase !== 'done' || !('stats' in record) || !record.stats
-    || typeof record.stats !== 'object') return unavailable;
+    || typeof record.stats !== 'object') return 'unavailable';
 
   const stats = record.stats;
-  const measurements: string[] = [];
-  if ('totalInputTokens' in stats && typeof stats.totalInputTokens === 'number'
-    && Number.isSafeInteger(stats.totalInputTokens) && stats.totalInputTokens >= 0) {
-    measurements.push(`${stats.totalInputTokens} input tokens`);
+  const input = readMeasuredTokens('totalInputTokens' in stats ? stats.totalInputTokens : undefined);
+  const output = readMeasuredTokens('totalOutputTokens' in stats ? stats.totalOutputTokens : undefined);
+  const tokens = input !== null || output !== null
+    ? { input, output, reasoning: null, cacheRead: null, cacheWrite: null, total: null }
+    : undefined;
+  const amount = 'totalCostUsd' in stats ? stats.totalCostUsd : undefined;
+  const processor = 'processorConfig' in record ? record.processorConfig : undefined;
+  const agentType = processor && typeof processor === 'object' && 'agentType' in processor ? processor.agentType : undefined;
+  let cost: DeepSecUsageEvent['cost'];
+  if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+    // Claude supplies the SDK's API-equivalent figure. DeepSec prices Codex itself.
+    if (agentType === 'claude') {
+      cost = { reportedUsd: amount, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported_api_equivalent' };
+    } else if (agentType === 'codex') {
+      cost = { reportedUsd: null, estimatedUsd: amount, currency: 'USD', costSource: 'pricing_estimate' };
+    }
   }
-  if ('totalOutputTokens' in stats && typeof stats.totalOutputTokens === 'number'
-    && Number.isSafeInteger(stats.totalOutputTokens) && stats.totalOutputTokens >= 0) {
-    measurements.push(`${stats.totalOutputTokens} output tokens`);
-  }
-  if ('totalCostUsd' in stats && typeof stats.totalCostUsd === 'number'
-    && Number.isFinite(stats.totalCostUsd) && stats.totalCostUsd >= 0) {
-    measurements.push(`USD ${stats.totalCostUsd}`);
-  }
-  return measurements.length > 0 ? `DeepSec reported usage — ${measurements.join(', ')}.`
-    : 'DeepSec did not report usage for this review.';
+  if (!tokens && !cost) return 'not_reported';
+
+  return {
+    kind: 'usage-observed',
+    observationId: `deepsec:${runId}`,
+    source: 'deepsec-process',
+    scope: 'turn_delta',
+    ...(tokens ? { tokens } : {}),
+    ...(cost ? { cost } : {}),
+  };
 }
 
 function processFailureDiagnostic(
@@ -339,6 +360,13 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       cwd: { root: 'workspace', relativePath: '' },
       env: environment,
     }, { signal: params.signal });
+    const runProcess = async (args: readonly string[]) => {
+      const result = await run(args);
+      const usage = await readProcessUsage(result, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
+      if (typeof usage === 'string') return { result, usageUnavailable: usage };
+      params.observeUsage?.(usage);
+      return { result };
+    };
     if (params.mode === 'repository_security_audit') {
       if (work?.phase !== 'continue') {
         const scanResult = await run(commandArgs);
@@ -348,7 +376,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         }
         await work?.markPrepared();
       }
-      const processResult = await run(buildDeepSecCommand({
+      const { result: processResult, usageUnavailable } = await runProcess(buildDeepSecCommand({
         mode: 'repository_security_audit_process',
         commentOutPath,
         provider: params.provider,
@@ -365,9 +393,8 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       const exportPath = `${commentOutPath}.json`;
       const exportResult = await run(buildDeepSecCommand({ mode: 'repository_security_audit_export', exportPath }));
       if (commandFailed(exportResult)) return { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'),
-        result: exportResult, commentOutMarkdown: '' };
+        result: exportResult, commentOutMarkdown: '', usageUnavailable };
       const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
-      const usageSummary = await readProcessUsageSummary(processResult, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
       if (commandFailed(processResult)) {
         return {
           status: 'partial',
@@ -376,20 +403,19 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
           result: processResult,
           commentOutMarkdown: '',
           exportedEntries,
-          usageSummary,
+          usageUnavailable,
         };
       }
-      return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries, usageSummary };
+      return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries, usageUnavailable };
     }
-    const result = await run(commandArgs);
+    const { result, usageUnavailable } = await runProcess(commandArgs);
     const commentOutMarkdown = await params.tempFiles.readText(commentOutPath);
     // DeepSec direct mode writes this newly-created report only after agent
     // error/quota checks. Exit 1 alone also represents those failures.
     return commandFailed(result, Boolean(commentOutMarkdown.trim()))
       ? { status: 'failed', diagnostic: processFailureDiagnostic(result, 'process'),
-          result, commentOutMarkdown }
-      : { status: 'completed', result, commentOutMarkdown,
-          usageSummary: await readProcessUsageSummary(result, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText) };
+          result, commentOutMarkdown, usageUnavailable }
+      : { status: 'completed', result, commentOutMarkdown, usageUnavailable };
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

@@ -91,6 +91,12 @@ Happier preserves those findings as completed only when the requested findings
 report was written. A failed scan, failed investigation, or cancellation remains
 unsuccessful.
 
+DeepSec reports measured token counts and cost from its native run record
+through Happier's Usage interface, including spend recorded before an
+investigation failed. Workflows can record those token counts and any
+provider-reported cost for their admitted Run. The Review result says when
+usage was unavailable.
+
 Repository audits scan and investigate the selected workspace, then export native
 JSON findings into the Run's temporary workspace for normalization. A missing or
 invalid export fails visibly; only an explicit valid empty result establishes

@@ -264,7 +264,12 @@ function readStructuredOutput(events: readonly AgentExecutionRunEvent[]) {
 }
 
 describe('activate', () => {
-  it.each([true, false])('reflects native process usage only when the matching receipt reports it (%s)', async (reported) => {
+  it.each([
+    { agentType: 'claude', reported: true, exitCode: 0, terminal: 'run-complete' },
+    { agentType: 'claude', reported: true, exitCode: 1, terminal: 'run-failed' },
+    { agentType: 'codex', reported: true, exitCode: 0, terminal: 'run-complete' },
+    { agentType: 'codex', reported: false, exitCode: 1, terminal: 'run-failed' },
+  ])('reports $agentType Usage before $terminal when measured ($reported)', async ({ agentType, reported, exitCode, terminal }) => {
     const projectId = 'captured-review';
     const runId = '20261220082636-20f60316c97c15fc';
     const fixture = createRuntimeContext({
@@ -274,11 +279,11 @@ describe('activate', () => {
         const runs = join(dataRoot, projectId, 'runs');
         await mkdir(runs, { recursive: true });
         await writeFile(join(runs, `${runId}.json`), JSON.stringify({
-          projectId, runId, type: 'process', phase: 'done', stats: reported
+          projectId, runId, type: 'process', phase: 'done', processorConfig: { agentType }, stats: reported
             ? { totalInputTokens: 14924, totalOutputTokens: 1457, totalCostUsd: 0.1213624 }
-            : { filesProcessed: 0 },
+            : { filesProcessed: 0, totalInputTokens: 0, totalOutputTokens: 0, totalCostUsd: 0 },
         }));
-        return { ...processResult(), stdout: new TextEncoder().encode(
+        return { ...processResult(exitCode), stdout: new TextEncoder().encode(
           `\u001b[1mDirect process\u001b[0m project ${projectId}\nProcessing complete. Run: ${runId}\n`,
         ) };
       },
@@ -288,13 +293,21 @@ describe('activate', () => {
     if (!opened) throw new Error('Expected native DeepSec execution run');
     try {
       const events = await watchToTerminal(opened);
-      expect(events.at(-1)?.kind).toBe('run-complete');
+      expect(events.at(-1)?.kind).toBe(terminal);
       const { overviewMarkdown } = readStructuredOutput(events);
+      const observed = events.filter(event => event.kind === 'usage-observed');
       if (reported) {
-        expect(overviewMarkdown).toMatch(/14924 input tokens/);
-        expect(overviewMarkdown).toMatch(/1457 output tokens/);
-        expect(overviewMarkdown).toContain('USD 0.1213624');
+        expect(observed).toEqual([expect.objectContaining({
+          observationId: `deepsec:${runId}`,
+          scope: 'turn_delta',
+          tokens: { input: 14924, output: 1457, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+          cost: agentType === 'claude'
+            ? { reportedUsd: 0.1213624, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported_api_equivalent' }
+            : { reportedUsd: null, estimatedUsd: 0.1213624, currency: 'USD', costSource: 'pricing_estimate' },
+        })]);
+        expect(overviewMarkdown).not.toContain('0.1213624');
       } else {
+        expect(observed).toEqual([]);
         expect(overviewMarkdown).toContain('DeepSec did not report usage for this review.');
         expect(overviewMarkdown).not.toContain('0 input tokens');
       }
