@@ -70,6 +70,7 @@ const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localI
 const modelId = 'meta/muse-spark-1.3-contributor';
 const document = (text: string) => ({ text, references: [], attachments: [] });
 const providerReviewJourney = 'carries a saved Provider model into an OpenCode Workflow reviewer';
+const stoppedHuntJourney = 'F5 saved Hunt stops native work and permits an explicit fresh retry in ordinary history';
 const sourceClaim = 'The assistant reported all tests passed, but the test command was skipped.';
 
 // Public Action -> encrypted Home/Postgres -> daemon -> retained Review and Check
@@ -312,9 +313,9 @@ else {
       }).NODE_OPTIONS;
     }
     fixture!.requestProxy?.clear();
-    const providerReview = task.name === providerReviewJourney;
-    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, providerReview ? { enrollPqRecovery: true } : undefined);
-    machine = await fixture!.enrollDaemon(owner, { ...(providerReview ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
+    const needsMachineContentRoot = task.name === providerReviewJourney || task.name === stoppedHuntJourney;
+    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, needsMachineContentRoot ? { enrollPqRecovery: true } : undefined);
+    machine = await fixture!.enrollDaemon(owner, { ...(needsMachineContentRoot ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
       // Authoring uses this installation's managed runtime path. Reuse the
       // genuine provisioned runtime within each case's private tool root.
       const runtimeEnv = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_MANAGED_TOOLS_ROOT: managedToolsRoot };
@@ -606,7 +607,7 @@ else {
     expect(reviewInputs).toHaveLength(1);
     expect(JSON.stringify(reviewInputs)).toContain('including unchanged and tracked files outside the current diff');
   });
-  it('F5 saved Hunt stops native work and permits an explicit fresh retry in ordinary history', async () => {
+  it(stoppedHuntJourney, async () => {
     await writeFinMuseExecutable({ binDir: join(dirname(auditPath), 'bin'), recordingPath, auditPath, perProcessAudit: true });
     const instructions = 'Inspect the whole repository.';
     const captured = readMuseRecord(recording);
