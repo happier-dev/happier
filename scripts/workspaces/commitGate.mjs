@@ -569,7 +569,8 @@ async function publishFrozenCommit({
         const started = performance.now();
         let refusedInputs;
         try {
-          const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
+          const options = { repo, base: head, tree, paths: changedPaths, env: process.env,
+            recordRefusedInputs: inputs => { refusedInputs = inputs; } };
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
             ...options, scopedOnly, previous: previousBundle,
           });
@@ -600,7 +601,6 @@ async function publishFrozenCommit({
           if (!inline) {
             const rendered = await renderRuntimeGeneratedOutputs({
               ...options, tree: bundledTree, translations, scopedOnly: scopedOnly && !bundled, paths: [...paths],
-              recordRefusedInputs: inputs => { refusedInputs = inputs; },
             });
             if (rendered.requiresFullPreparation) return rendered;
             actionRoutingMs = rendered.actionRoutingMs;

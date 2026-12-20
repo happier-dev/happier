@@ -1624,7 +1624,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   return { plan, reuse: !affected.size, walk: observe?.generator === undefined ? undefined : { files: observe.files, generator: observe.generator } };
 }
 
-export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
+export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous, recordRefusedInputs }) {
   const git = gitAt(repo);
   const replay = await planBundledReplay({ repo, git, base, tree, paths, previous });
   if (replay?.reuse) return replay.walk ? { ...previous, sourceTree: tree, walk: replay.walk } : previous;
@@ -1704,6 +1704,9 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       } catch {
         diagnostic += '\nCould not read the bundled publication failure report';
       }
+      // Only a generator verdict can settle across an unrelated parent move.
+      // A signal or failed spawn says nothing about the plugin source.
+      if (result.exitCode === 1 && !result.signal) recordRefusedInputs?.([...inputs, ...(plan?.inputs ?? [])]);
       throw new Error(`Bundled plugin projections failed (${result.signal ?? result.exitCode}): ${diagnostic}`);
     }
     const after = sourceSnapshot(dir);

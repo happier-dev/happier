@@ -1745,9 +1745,14 @@ test('a bundled product render refusal reports the plugin failure record', async
       process.exitCode = 1;
     `,
   });
-  const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
-  await assert.rejects(renderBundledProductOutputs({ repo, base: tree, tree, paths: [input], env: process.env }),
+  const { renderBundledProductOutputs, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  let inputs;
+  await assert.rejects(renderBundledProductOutputs({ repo, base: tree, tree, paths: [input], env: process.env,
+    recordRefusedInputs: paths => { inputs = paths; } }),
     /@happier-dev\/plugins-design \(plugin_manifest_invalid\): A capability is missing/u);
+  assert.ok(inputs?.length, 'a repeated plugin refusal can settle across an unrelated parent move');
+  assert.equal(recordedGeneratedInputsChanged(inputs, [input]), true);
+  assert.equal(recordedGeneratedInputsChanged(inputs, ['apps/docs/content/docs/plugins/ui/react-native.mdx']), false);
 });
 
 test('standalone bundled translations retain CLI sources without copying release archives', async t => {
