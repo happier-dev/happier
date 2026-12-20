@@ -59,4 +59,25 @@ describe('Item independent outside controls on web', () => {
         await act(async () => primary.click());
         expect(select).toHaveBeenCalledTimes(disabled ? 0 : 1);
     });
+
+    it('keeps a busy row\'s own outside control enabled while announcing the row as busy', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        mounted = { root, container };
+        const cancel = vi.fn();
+        // A row with no press of its own that is working (a model download) and offers its Cancel beside it.
+        await act(async () => root.render(<Item testID="busy-row" title="Parakeet v3" loading
+            rightElementOutsidePressable showChevron={false}
+            rightElement={<Pressable accessibilityRole="button" accessibilityLabel="Cancel" onPress={cancel}>
+                <Text>Cancel</Text>
+            </Pressable>}
+        />));
+        const accessory = container.querySelector<HTMLElement>('[aria-label="Cancel"]')!;
+        expect(accessory).not.toBeNull();
+        expect(accessory.closest('[aria-disabled="true"]'), 'busy is not disabled: Cancel must not be announced unavailable').toBeNull();
+        expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+        await act(async () => accessory.click());
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
 });

@@ -2803,7 +2803,10 @@ function ItemRow(props: ItemProps & Readonly<{
             aria-selected={interactiveWebRole === 'option' && selected !== undefined ? selected : undefined}
             aria-checked={isRadioRole || isCheckboxRole ? accessibilityChecked ?? selected === true : undefined}
             aria-expanded={accessibilityExpanded}
-            aria-disabled={disabled || loading ? true : undefined}
+            // Busy is not disabled: a row with no press of its own keeps its outside controls (a Cancel) live and
+            // says it is working.
+            aria-disabled={disabled ? true : undefined}
+            aria-busy={loading ? true : undefined}
             tabIndex={isWeb && (webRole || onKeyDown || onContextMenu || webTabIndex !== undefined)
                 ? disabled || loading ? -1 : webTabIndex ?? (onKeyDown || onContextMenu ? 0 : undefined)
                 : undefined}
