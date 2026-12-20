@@ -1687,94 +1687,144 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
     });
 
-    it("commits resume authorization for an ordinary queued row without changing its delivery priority", async () => {
-        const owner = await createAccount("inactive-ui-death-owner");
-        const collaborator = await createAccount("inactive-ui-death-collaborator");
+    it("publishes a Keep queued transition and stays quiet on exact replays", async () => {
+        const owner = await createAccount("keep-queued-owner");
+        const collaborator = await createAccount("keep-queued-collaborator");
+        const outsider = await createAccount("keep-queued-outsider");
         const session = await createSession(owner.id);
-        await shareSession({
-            sessionId: session.id,
-            ownerId: owner.id,
-            participantId: collaborator.id,
-            accessLevel: "edit",
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: collaborator.id, accessLevel: "edit" });
+        const localId = "keep-queued";
+        const otherLocalId = "other-queued";
+        const requestedAction = { v: 1, kind: "enqueue" } as const;
+        const createToken = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
         });
-        const localId = `inactive-ui-death-${randomUUID()}`;
-
-        await expect(enqueuePendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            localId,
-            ciphertext: "cipher-inactive-ui-death",
-            messageRole: "user",
-            requestedAction: { v: 1, kind: "enqueue" },
-            resumeWhenAvailable: true,
-        })).resolves.toMatchObject({
-            ok: true,
-            didWrite: true,
-            activationTarget: {
-                accountId: owner.id,
-                requestId: localId,
-            },
+        const [ownerToken, outsiderToken] = await Promise.all([createToken(owner.id), createToken(outsider.id)]);
+        const readFeed = () => db.accountChange.findMany({
+            where: { kind: "session", entityId: session.id }, orderBy: { accountId: "asc" },
         });
-
-        await expect(db.sessionPendingMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            select: { requestedAction: true },
-        })).resolves.toEqual({ requestedAction: { v: 1, kind: "enqueue" } });
-
-        await expect(db.accountChange.findUniqueOrThrow({
-            where: {
-                accountId_kind_entityId: {
-                    accountId: owner.id,
-                    kind: "session",
-                    entityId: session.id,
-                },
-            },
-            select: { hint: true },
-        })).resolves.toEqual({
-            hint: expect.objectContaining({
-                pendingCount: 1,
-                pendingVersion: 1,
-                pendingActivationRequestId: localId,
-            }),
-        });
-        await expect(db.accountChange.findUniqueOrThrow({
-            where: {
-                accountId_kind_entityId: {
-                    accountId: collaborator.id,
-                    kind: "session",
-                    entityId: session.id,
-                },
-            },
-            select: { hint: true },
-        })).resolves.toEqual({
-            hint: expect.not.objectContaining({
-                pendingActivationRequestId: expect.anything(),
-            }),
-        });
-
-        await expect(updatePendingRequestedAction({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            localId,
-            requestedAction: { v: 1, kind: "enqueue" },
-            resumeWhenAvailable: false,
-        })).resolves.toMatchObject({ ok: true, didUpdate: true });
-        await expect(db.session.findUniqueOrThrow({
+        const readState = () => db.session.findUniqueOrThrow({
             where: { id: session.id },
-            select: { pendingActivationRequestId: true },
-        })).resolves.toEqual({ pendingActivationRequestId: null });
-
-        await expect(updatePendingRequestedAction({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            localId,
-            requestedAction: { v: 1, kind: "enqueue" },
-            resumeWhenAvailable: true,
-        })).resolves.toMatchObject({
-            ok: true,
-            didUpdate: true,
-            activationTarget: { accountId: owner.id, requestId: localId },
+            select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true,
+                pendingActivationRequestId: true, pendingActivationRequestedAt: true, pendingActivationStatus: true },
         });
+        const readInput = () => db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+        });
+
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const base = `/v2/sessions/${session.id}/pending`;
+            const send = (inputId: string, resumeWhenAvailable?: true) => app.inject({
+                method: "POST", url: base, headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { localId: inputId, ciphertext: `cipher-${inputId}`, messageRole: "user", requestedAction,
+                    ...(resumeWhenAvailable ? { resumeWhenAvailable } : {}) },
+            });
+            const setResume = (resumeWhenAvailable: boolean, inputId = localId, token = ownerToken) => app.inject({
+                method: "PATCH", url: `${base}/${inputId}/action`, headers: { authorization: `Bearer ${token}` },
+                payload: { requestedAction, resumeWhenAvailable },
+            });
+            const initial = await send(localId, true);
+            expect(initial.statusCode, initial.body).toBe(200);
+            expect(initial.json()).toMatchObject({ didWrite: true, requestedAction });
+            const originalInput = await readInput();
+            const armed = await readState();
+            expect(armed).toMatchObject({ pendingCount: 1, pendingBlockedCount: 0,
+                pendingActivationRequestId: localId, pendingActivationStatus: "waiting" });
+            const armedFeed = await readFeed();
+            expect(armedFeed.map(row => row.accountId)).toEqual([owner.id, collaborator.id].sort());
+            expect(armedFeed.find(row => row.accountId === owner.id)?.hint).toMatchObject({ pendingActivationRequestId: localId });
+            expect(armedFeed.find(row => row.accountId === collaborator.id)?.hint).not.toHaveProperty("pendingActivationRequestId");
+
+            const events = vi.spyOn(eventRouter, "emitUpdate");
+            const ephemeral = vi.spyOn(eventRouter, "emitEphemeral");
+            const expectPublication = (
+                previous: Awaited<ReturnType<typeof readFeed>>,
+                next: Awaited<ReturnType<typeof readFeed>>,
+                pendingVersion: number,
+            ) => {
+                expect.soft(next.map(({ accountId, cursor }) => ({ accountId, cursor }))).toEqual(
+                    previous.map(({ accountId, cursor }) => ({ accountId, cursor: cursor + 1 })),
+                );
+                const pushes = events.mock.calls.map(([event]) => event).filter(event => event.payload.body.t === "pending-changed");
+                expect.soft(pushes.sort((a, b) => a.userId.localeCompare(b.userId))).toEqual(next.map(({ accountId, cursor }) =>
+                    expect.objectContaining({ userId: accountId, recipientFilter: { type: "all-interested-in-session", sessionId: session.id },
+                        payload: expect.objectContaining({ seq: cursor, body: expect.objectContaining({
+                            t: "pending-changed", sessionId: session.id, pendingCount: 1, pendingBlockedCount: 0, pendingVersion,
+                            pendingActivationAuthorization: null,
+                        }) }) }),
+                ));
+                expect.soft(ephemeral).not.toHaveBeenCalled();
+            };
+            try {
+                const cleared = await setResume(false);
+                expect(cleared.statusCode, cleared.body).toBe(200);
+                const clearVersion = armed.pendingVersion + 1;
+                const clearResponse = { ok: true, didUpdate: true, requestedAction,
+                    pendingCount: 1, pendingBlockedCount: 0, pendingVersion: clearVersion };
+                expect(cleared.json()).toEqual(clearResponse);
+                const clearedState = await readState();
+                expect(clearedState).toMatchObject({ pendingVersion: clearVersion,
+                    pendingActivationRequestId: null, pendingActivationRequestedAt: null, pendingActivationStatus: null });
+                const clearedFeed = await readFeed();
+                expectPublication(armedFeed, clearedFeed, clearVersion);
+                events.mockClear();
+
+                const replay = await setResume(false);
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect.soft(replay.json()).toEqual({ ...clearResponse, didUpdate: false });
+                expect.soft(await readState()).toEqual(clearedState);
+                expect.soft(await readFeed()).toEqual(clearedFeed);
+                expect.soft(events.mock.calls.map(([event]) => event.payload.body.t)).toEqual([]);
+                expect.soft(ephemeral).not.toHaveBeenCalled();
+                events.mockClear();
+
+                const serviceReplay = await updatePendingRequestedAction({
+                    actorUserId: owner.id, sessionId: session.id, localId, requestedAction, resumeWhenAvailable: false,
+                });
+                expect.soft(serviceReplay).toMatchObject({ ok: true, didUpdate: false,
+                    pendingVersion: clearVersion, recipientCursors: [] });
+                expect.soft(serviceReplay).not.toHaveProperty("activationTarget");
+                expect.soft(serviceReplay).not.toHaveProperty("resetStartWakeTarget");
+                events.mockClear();
+
+                // A stale counter still needs a feed advance and push on an otherwise unchanged action.
+                await db.session.update({ where: { id: session.id }, data: { pendingBlockedCount: 1 } });
+                const beforeRepair = await readState();
+                const beforeRepairFeed = await readFeed();
+                const repaired = await setResume(false);
+                expect(repaired.statusCode, repaired.body).toBe(200);
+                const repairVersion = beforeRepair.pendingVersion + 1;
+                expect.soft(repaired.json()).toEqual({ ...clearResponse, didUpdate: false, pendingVersion: repairVersion });
+                expectPublication(beforeRepairFeed, await readFeed(), repairVersion);
+
+                const rearmed = await setResume(true);
+                expect(rearmed.statusCode, rearmed.body).toBe(200);
+                expect(rearmed.json()).toMatchObject({ didUpdate: true, requestedAction });
+                expect(await readState()).toMatchObject({ pendingActivationRequestId: localId, pendingActivationStatus: "waiting" });
+                const other = await send(otherLocalId);
+                expect(other.statusCode, other.body).toBe(200);
+                const beforeOther = await readState();
+                expect(beforeOther.pendingActivationRequestId).toBe(localId);
+                const beforeOtherFeed = await readFeed();
+                events.mockClear();
+                ephemeral.mockClear();
+
+                const unchanged = await setResume(false, otherLocalId);
+                expect(unchanged.statusCode, unchanged.body).toBe(200);
+                expect.soft(unchanged.json()).toMatchObject({ didUpdate: false, pendingVersion: beforeOther.pendingVersion });
+                const denied = await setResume(false, localId, outsiderToken);
+                expect(denied.statusCode, denied.body).toBe(404);
+                expect(denied.json()).toEqual({ error: "session-not-found" });
+                expect.soft(await readState()).toEqual(beforeOther);
+                expect.soft(await readFeed()).toEqual(beforeOtherFeed);
+                expect.soft(events.mock.calls.map(([event]) => event.payload.body.t)).toEqual([]);
+                expect.soft(ephemeral).not.toHaveBeenCalled();
+                expect(await readInput()).toEqual(originalInput);
+            } finally {
+                ephemeral.mockRestore();
+                events.mockRestore();
+            }
+        }, { authentication: "real" });
     });
 
     it("admits machine input only for the exact capable target and persists its placement without source identity", async () => {

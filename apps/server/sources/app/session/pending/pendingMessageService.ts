@@ -3510,29 +3510,26 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     resumeWhenAvailable: params.resumeWhenAvailable,
                 });
                 const session = await reconcileSessionPendingQueueStateInTx(tx, sessionId);
-                if (shouldArmActivation || targetExecutionRunId === null && params.resumeWhenAvailable === false) {
-                    const activationTarget = shouldArmActivation
-                        ? await armPendingActivationAuthorizationInTx({
-                            tx,
-                            sessionId,
-                            requestId: localId,
-                            currentAccess: activationAccess.access,
-                            ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
-                        })
-                        : undefined;
-                    if (!shouldArmActivation) {
-                        await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
-                    }
-                    if (activationTarget || !shouldArmActivation) {
-                        const state = await applyPendingSessionStateChange({ tx, sessionId, activationTarget });
-                        return {
-                            ok: true,
-                            didUpdate: true,
-                            requestedAction: currentAction,
-                            ...(activationTarget ? { activationTarget } : {}),
-                            ...state,
-                        } as const;
-                    }
+                const activationTarget = shouldArmActivation
+                    ? await armPendingActivationAuthorizationInTx({
+                        tx,
+                        sessionId,
+                        requestId: localId,
+                        currentAccess: activationAccess.access,
+                        ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+                    })
+                    : undefined;
+                const didClearActivation = targetExecutionRunId === null && params.resumeWhenAvailable === false
+                    && await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
+                if (activationTarget || didClearActivation) {
+                    const state = await applyPendingSessionStateChange({ tx, sessionId, activationTarget });
+                    return {
+                        ok: true,
+                        didUpdate: true,
+                        requestedAction: currentAction,
+                        ...(activationTarget ? { activationTarget } : {}),
+                        ...state,
+                    } as const;
                 }
                 const recipientCursors = session.didRepair
                     ? await markPendingStateChangedRecipients({

@@ -898,19 +898,17 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 return reply.code(500).send({ error: res.error });
             }
 
-            if (res.didUpdate) {
-                await emitPendingChanged({
-                    sessionId,
-                    changedByAccountId: request.userId,
-                    pendingCount: res.pendingCount,
-                    pendingBlockedCount: res.pendingBlockedCount,
-                    pendingVersion: res.pendingVersion,
-                    ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                    recipientCursors: res.recipientCursors,
-                    ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
-                    ...(res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
-                });
-            }
+            await emitPendingChanged({
+                sessionId,
+                changedByAccountId: request.userId,
+                pendingCount: res.pendingCount,
+                pendingBlockedCount: res.pendingBlockedCount,
+                pendingVersion: res.pendingVersion,
+                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
+                recipientCursors: res.recipientCursors,
+                ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
+                ...(res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
+            });
             return reply.send({ ok: true, didUpdate: res.didUpdate, requestedAction: res.requestedAction, ...toPendingStateJson(res, request.params.runId) });
         },
     );
