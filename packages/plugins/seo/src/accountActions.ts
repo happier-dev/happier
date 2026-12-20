@@ -133,7 +133,7 @@ export const accountDefinition = {
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
     accountCollections: { sites, 'keyword-lists': keywordLists },
-    hostAccess: { required: [accountStorageAccess, gscNetworkAccess], optional: [gscConnectedAccountAccess] },
+    hostAccess: { required: [accountStorageAccess, gscNetworkAccess, gscConnectedAccountAccess], optional: [] },
     contributionPoints: { checks: seoChecksProtocol.point() },
     actions,
     resources: { [SEO_SITES_RESOURCE_ID]: {

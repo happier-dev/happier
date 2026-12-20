@@ -16,6 +16,12 @@ export function renderCliBundledPluginManifestAssets(params: Readonly<{
     if (!admitted.ok) {
       throw new Error(`Invalid compacted manifest '${entry.pluginId}': ${admitted.diagnostics.map(diagnostic => diagnostic.message).join('; ')}`);
     }
+    // Optional access is granted only by an installation review, and bundled plugins have none,
+    // so an optional request in a bundled manifest could never be authorized.
+    const optional = admitted.manifest.hostAccess?.optional ?? [];
+    if (optional.length > 0) {
+      throw new Error(`Bundled plugin '${entry.pluginId}' declares optional host access (${optional.map(request => request.id).join(', ')}); bundled plugins have no installation review, so declare it as required`);
+    }
     const relativePath = bundledPluginManifestAssetRelativePath(entry.pluginPackageId);
     const out = renderBundledDeclarationAsset(`${renderCompactJsonLiteral(admitted.manifest)}\n`);
     return { relativePath, out };

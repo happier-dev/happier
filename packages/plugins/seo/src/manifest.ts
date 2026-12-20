@@ -211,10 +211,10 @@ export const plugin = definePlugin({
     }, gscNetworkAccess, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
         .map(([id, origin, method]) => ({ id, capability: 'network' as const, reason: 'Read performance data or publish opted-in URL changes.',
             scope: { targets: [{ kind: 'fixedOrigin' as const, origin }], methods: [method] } })),
-    ], optional: [gscConnectedAccountAccess, {
+        gscConnectedAccountAccess, {
         id: BING_PURPOSE, capability: 'connectedAccounts', reason: 'Read the selected Bing Webmaster property.',
         scope: { serviceRefs: [BING_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
-    }] },
+    }], optional: [] },
     actions,
     hooks: {
         'seo-project-context': { declaration: { on: 'agent.composition.resolve', priority: 50 }, handler: composeSeoProjectContext },

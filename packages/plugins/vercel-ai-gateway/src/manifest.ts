@@ -9,12 +9,12 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
-  hostAccess: { required: [], optional: [{
+  hostAccess: { required: [{
     id: 'vercel-account.use', capability: 'connectedAccounts',
     reason: 'Use the selected Vercel account for AI Gateway.',
     scope: { serviceRefs: [VERCEL_GATEWAY_ACCOUNT_PURPOSE.service],
       operations: ['use'], materializationKinds: VERCEL_GATEWAY_ACCOUNT_PURPOSE.materializationKinds },
-  }] },
+  }], optional: [] },
   providers: { [VERCEL_GATEWAY_PROVIDER_IDENTITY.localId]: { declaration: VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION,
     catalogParsers: { 'vercel-ai-gateway-models': parseVercelModels },
     usageParsers: { 'vercel-credits': parseVercelCredits } } },

@@ -59,7 +59,7 @@ export const plugin = definePlugin({
     description: 'Create design work and generate React from your design layers.',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
-    hostAccess: { required: [designAccountStorageAccess, designCheckoutAccess], optional: [designSessionImageAccess] },
+    hostAccess: { required: [designAccountStorageAccess, designCheckoutAccess, designSessionImageAccess], optional: [] },
     contributionPoints: { 'evidence-extract': evidenceExtractionProtocol.point() },
     registrySources: {
         ...DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
