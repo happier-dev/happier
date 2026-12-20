@@ -3723,6 +3723,7 @@ export class AcpBackend implements CatalogAcpBackend {
       ? await this.options.prepareSessionModels(response)
       : readSessionModelStateFromSessionResponse(response, this.options.projectModel);
     const observedCatalog = returnedState !== null;
+    let fromLegacyAcknowledgement = false;
     // Legacy ACP set_model acknowledges success with an object containing only
     // optional metadata. It does not have to repeat the session/new catalog.
     if (
@@ -3735,6 +3736,7 @@ export class AcpBackend implements CatalogAcpBackend {
       && !('models' in response)
       && this.sessionModelState?.availableModels.some((model) => model.id === normalizedModelId)
     ) {
+      fromLegacyAcknowledgement = true;
       returnedState = { ...this.sessionModelState, currentModelId: normalizedModelId };
     }
     if (
@@ -3777,7 +3779,9 @@ export class AcpBackend implements CatalogAcpBackend {
       throw new Error('ACP session/set_model returned a different current model');
     }
     const catalogChanged = returnedState.availableModels !== this.sessionModelState?.availableModels;
-    this.sessionModelState = returnedState;
+    this.sessionModelState = fromLegacyAcknowledgement
+      ? { ...returnedState, currentModelEvidence: 'request_ack' }
+      : returnedState;
     this.emit(observedCatalog
       ? { type: 'event', name: 'session_models_state', payload: returnedState }
       : { type: 'event', name: 'current_model_update', payload: {
