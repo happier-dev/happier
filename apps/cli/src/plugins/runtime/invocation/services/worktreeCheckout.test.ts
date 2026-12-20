@@ -14,7 +14,7 @@ import { createPluginInvocationHostPolicyResolver } from '../../hostAccess/resol
 import { bindWorktreeCheckoutAdmission } from './worktreeCheckout';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 
-it('admits a guest Agent’s exact checkout once and enforces the declared access', async () => {
+async function guestCheckoutFixture() {
     const root = await mkdtemp(join(tmpdir(), 'happier-worktree-checkout-'));
     onTestFinished(async () => { vi.restoreAllMocks(); await rm(root, { force: true, recursive: true }); });
     const serverId = 'home';
@@ -34,9 +34,13 @@ it('admits a guest Agent’s exact checkout once and enforces the declared acces
         createPlainProjectAccountRefRow({ id: workspaceId, serverId, machineId, rootPath: checkout, createdAtMs: 1 }),
         createPlainProjectAccountRefRow({ id: 'alternate', serverId, machineId, rootPath: alternate, createdAtMs: 1 }),
     ];
+    // The Home row read is the HTTP boundary: each bearer sees only its own Account's checkout rows.
+    const rowsByBearer: Record<string, typeof rows> = { 'Bearer guest': rows, 'Bearer owner': [
+        createPlainProjectAccountRefRow({ id: 'owner-checkout', serverId, machineId, rootPath: custodian, createdAtMs: 1 }),
+    ] };
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, request) => {
         expect(request?.headers?.Authorization).toBe('Bearer guest');
-        return projectAccountRowsReadHttpResponse(rows, String(url), body);
+        return projectAccountRowsReadHttpResponse(rowsByBearer[String(request?.headers?.Authorization)] ?? [], String(url), body);
     });
     const actionId = 'action.invoke';
     const requestId = 'checkout-action';
@@ -52,6 +56,7 @@ it('admits a guest Agent’s exact checkout once and enforces the declared acces
     requesterHttpProjection: { serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'https://worktree.test', accountId: requesterId,
         isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: 'Bearer guest' }) } };
     const signal = new AbortController().signal;
+    const opened: string[] = [];
     const select = (access: ('read' | 'write')[]) => createPluginInvocationHostPolicyResolver()({ pluginId: 'test.worktree',
         qualifiedId: 'test.worktree/write', occurrenceId: 'occurrence' }, { surface: 'agent', hostAccessRequests: [{ required: true,
             request: { id: 'checkout', reason: 'Edit the work', capability: 'filesystem', scope: { access, locations: [{ root: 'workspace' }] } },
@@ -62,11 +67,17 @@ it('admits a guest Agent’s exact checkout once and enforces the declared acces
         binding: select(access), readAccount: async () => ({ account: { authorization, effectActionId: actionId }, serverId,
             homeServerId: serverId, serverHttpBaseUrl: 'https://worktree.test' }),
         openFilesystem: async ({ rootPath, context }) => {
+            opened.push(rootPath);
             expect(context.externalActionExecutionAuthorization).toBe(authorization);
             return openLocalWorktreeCheckout({ rootPath, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
         },
     });
 
+    return { root, machineId, workspaceId, checkout, alternate, custodian, post, bind, opened };
+}
+
+it('admits a guest Agent’s exact checkout once and enforces the declared access', async () => {
+    const { machineId, workspaceId, alternate, custodian, post, bind } = await guestCheckoutFixture();
     await expect(bind(['read'])({ workspaceId, machineId, access: 'write' })).rejects.toMatchObject({ code: 'access_denied' });
     await expect(bind(['read', 'write'], 'deny')({ workspaceId, machineId, access: 'write' })).rejects.toMatchObject({ code: 'access_denied' });
     await expect(bind(['read'])({ workspaceId, machineId: 'offline', access: 'read' })).resolves.toBeUndefined();
@@ -85,4 +96,13 @@ it('admits a guest Agent’s exact checkout once and enforces the declared acces
     expect(await readFile(join(custodian, 'work.json'), 'utf8')).toBe('private work');
     expect(post).toHaveBeenCalledTimes(1);
     await expect(bind(['read'])({ workspaceId: 'custodian-only', machineId, access: 'read' })).resolves.toBeUndefined();
+});
+
+it('refuses another Account’s checkout through the requester’s own row read without opening it', async () => {
+    const { machineId, custodian, post, bind, opened } = await guestCheckoutFixture();
+
+    await expect(bind(['read', 'write'])({ workspaceId: 'owner-checkout', machineId, access: 'write' })).resolves.toBeUndefined();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual([]);
+    expect(await readFile(join(custodian, 'work.json'), 'utf8')).toBe('private work');
 });
