@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import 'fake-indexeddb/auto';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
@@ -13,6 +14,12 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { getHomeAccountChangeDemandedServerIds, publishSessionRecordHistorySocketUpdate } from '@/sync/runtime/orchestration/homeAccountChange';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { openSideChatFromUi } from './openSideChatFromUi';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { registerSideChatActionOwner } from './sideChatActionOwner';
+import { createSideChatPresentation } from './sideChatPresentation';
 import { SideChatSwitcher } from './SideChatSwitcher';
 
 vi.mock('react-native', async () =>
@@ -52,7 +59,7 @@ it('loads only visible record history, retires an old page and applies exact row
     const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const homes = await serveAccountHomes({
         homes: [
-            { key: 'record', serverUrl: 'https://side-chat-record-history.test', accountId },
+            { key: 'record', serverUrl: 'https://side-chat-record-history.test', accountId, currentAccount: true },
             { key: 'focused', serverUrl: 'https://side-chat-focused.test', accountId: 'side-chat-focused-account' },
         ],
         route(request) {
@@ -72,7 +79,22 @@ it('loads only visible record history, retires an old page and applies exact row
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    const open = vi.fn(async () => ({ status: 'applied' as const }));
+    const presentation = createSideChatPresentation(home, true, { recents: [], rects: {}, placement: 'docked' });
+    const releaseActionOwner = registerSideChatActionOwner({
+        lifetime: { scope: recordScope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        presentation,
+        isWindowPresented: () => true,
+        open: (target, record, isCurrent) => presentation.openExisting(target, record, {
+            isCurrent: isCurrent ?? (() => true),
+            // The indexed Session is available and the Home accepts its private route claim.
+            resolve: async () => null,
+            claim: async () => ({ status: 'applied' }),
+        }),
+        close: presentation.close,
+    });
+    const execute = createFrontDoorActionExecute();
+    const open = vi.fn((target: SessionAddress, record?: CurrentUiContextRecordRef) =>
+        openSideChatFromUi(execute, target, { expectedAccountId: accountId }, record));
     const close = vi.fn();
     const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
         x: 100, y: 120, width: 200, height: 40, top: 120, left: 100, right: 300, bottom: 160, toJSON: () => ({}),
@@ -135,9 +157,6 @@ it('loads only visible record history, retires an old page and applies exact row
         expect(historyRow(next.sessionId)).not.toBeNull();
         expect(historyRequests()).toHaveLength(3);
 
-        await act(async () => historyRow(next.sessionId)?.click());
-        expect(open.mock.calls).toEqual([[{ serverId: home, sessionId: next.sessionId }, nextRecord]]);
-        expect(close).toHaveBeenCalledOnce();
         await act(async () => root.render(<Harness record={nextRecord} visible={false} />));
         expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
         expect(socketCount).toBe(initialSocketCount);
@@ -148,9 +167,23 @@ it('loads only visible record history, retires an old page and applies exact row
                 && request.path !== '/v2/sessions')
             .map(request => request.path);
         expect(sessionPaths).toEqual(Array(3).fill(SESSION_RECORD_HISTORY_PATH_V1));
+
+        // Reopening a Session is an explicit Home demand. Check passive discovery before making it.
+        await act(async () => root.render(<Harness record={nextRecord} />));
+        await vi.waitFor(() => expect(historyRow(next.sessionId)).not.toBeNull());
+        await act(async () => {
+            historyRow(next.sessionId)!.click();
+            expect(await open.mock.results[0]?.value).toEqual({ status: 'applied' });
+        });
+        expect(presentation.read()).toMatchObject([{
+            address: { serverId: home, sessionId: next.sessionId }, recordRef: nextRecord, collapsed: false,
+        }]);
+        expect(open.mock.calls).toEqual([[{ serverId: home, sessionId: next.sessionId }, nextRecord]]);
+        expect(close).toHaveBeenCalledOnce();
     } finally {
         finishOldPage?.(Response.json({ sessions: [], nextCursor: null }));
         await act(async () => root.unmount());
+        releaseActionOwner();
         measure.mockRestore();
         await homes.dispose();
         sockets.dispose();

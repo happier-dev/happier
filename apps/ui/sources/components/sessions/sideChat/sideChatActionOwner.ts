@@ -7,6 +7,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { storage } from '@/sync/domains/state/storage';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { seedNewSessionDraftV1 } from '@/components/sessions/new/newSessionDraftSeed';
@@ -25,7 +26,7 @@ type MountedSideChatOwner = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
-    open: (target: SessionAddress, recordRef?: undefined, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
+    open: (target: SessionAddress, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
     openDraft?: (options: Readonly<{ draftId: string; prompt?: string }>) => boolean;
     close: (sessionId: string) => void;
 }>;
@@ -140,7 +141,7 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         if (!areServerProfileIdentifiersEquivalent(parsed.target.serverId, owner.lifetime.scope.serverId)) {
             return { status: 'unavailable' as const };
         }
-        return owner.open(parsed.target, undefined, () => !context.signal?.aborted);
+        return owner.open(parsed.target, parsed.record, () => !context.signal?.aborted);
     }
 
     const { target } = AppShellActionInputSchemas[actionId].parse(input);

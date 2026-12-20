@@ -25,6 +25,7 @@ import { AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
+import { SessionRecordRefV1Schema } from '../sessions/listing/recordHistory.js';
 import { BrowserCaptureComposerContextV1Schema } from '../browser/context/composerAttachment.js';
 export { mutateAccountNoticeArtifactV1 } from '../activity/accountNoticeDismissalV1.js';
 
@@ -166,7 +167,7 @@ const SideChatTargetSchema = lazyZodSchema(() => z.strictObject({
 }));
 const SideChatTargetInputSchema = lazyZodSchema(() => z.strictObject({ target: SideChatTargetSchema }));
 const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
-  z.strictObject({ target: SideChatTargetSchema }),
+  z.strictObject({ target: SideChatTargetSchema, record: z.optional(SessionRecordRefV1Schema) }),
   z.strictObject({
     fresh: z.literal(true),
     prompt: z.optional(z.string().check(z.refine(text => text.trim().length > 0))),
