@@ -1,11 +1,25 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { HomeRoleV1 } from "@happier-dev/protocol";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    createPlainSessionOwnerMetadataEnvelopeV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    projectSessionSharedMetadataV1,
+    type HomeRoleV1,
+} from "@happier-dev/protocol";
 
+import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
+import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
+import { publicShareRoutes } from "@/app/api/routes/share/publicShareRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { auth } from "@/app/auth/auth";
 import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { recordDeliveredSessionRetentionNotice } from "@/app/retention/sessionRetentionNoticeDelivery";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { acquireRetentionSweepLock } from "./retentionSweepLock";
+import { runRetentionSweep } from "./runRetentionSweep";
 import { startRetentionWorker } from "./startRetentionWorker";
 
 /**
@@ -18,13 +32,6 @@ const EVENTS_DAYS = "HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__DAYS"
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let sequence = 0;
-let harness: LightSqliteHarness;
-const touchedEnv = new Map<string, string | undefined>();
-
-function setDeploymentEnv(key: string, value: string): void {
-    if (!touchedEnv.has(key)) touchedEnv.set(key, process.env[key]);
-    process.env[key] = value;
-}
 
 async function createAccount(homeRole: HomeRoleV1): Promise<string> {
     sequence += 1;
@@ -59,6 +66,24 @@ async function runRetentionDryRun(...args: Parameters<typeof import("./runRetent
     return await module.runRetentionDryRun(...args);
 }
 
+function elapsedSessionRetention(now: Date) {
+    const startsAt = now.getTime() - 3 * DAY_MS;
+    const notice = { mode: "remove_cloud_copy" as const, startsAt, noticeDays: 1, retentionDays: 30 };
+    const env: NodeJS.ProcessEnv = {
+        HAPPIER_SERVER_RETENTION__ENABLED: "true",
+        HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
+        HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(startsAt).toISOString(),
+        HAPPIER_SERVER_RETENTION__NOTICE_DAYS: String(notice.noticeDays),
+        HAPPIER_SERVER_RETENTION__SESSIONS__MODE: notice.mode,
+        HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: String(notice.retentionDays),
+    };
+    return {
+        env,
+        deliver: (accountId: string) => recordDeliveredSessionRetentionNotice(notice, accountId, new Date(now.getTime() - 2 * DAY_MS)),
+        sweep: () => runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), now }),
+    };
+}
+
 async function waitFor(check: () => Promise<boolean>, timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -68,30 +93,130 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs = 10_000): Promi
     throw new Error("condition not met in time");
 }
 
-beforeAll(async () => {
-    harness = await createLightSqliteHarness({
+beforeEach(async ({ onTestFinished }) => {
+    const harness = await createLightSqliteHarness({
         tempDirPrefix: "happier-home-retention-",
-        initAuth: false,
+        initAuth: true,
         initEncrypt: true,
         initFiles: false,
     });
-});
-afterAll(async () => await harness.close());
-afterEach(async () => {
-    for (const [key, value] of touchedEnv) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-    }
-    touchedEnv.clear();
-    await db.globalLock.deleteMany({});
-    await db.homeAdministrationEvent.deleteMany({});
-    await db.homeSettings.deleteMany({});
-    await db.account.deleteMany({});
+    onTestFinished(() => harness.close());
 });
 
 describe("Home retention", () => {
+    it("removes one stopped cloud copy and preserves active, pinned, unknown-tier and keep-forever controls on repeated sweeps", async () => {
+        const now = new Date();
+        const { env, deliver, sweep } = elapsedSessionRetention(now);
+        env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+            v: 1, graceDays: 90, supporter: null, teams: null,
+            plans: [{
+                id: "keep-forever", name: "Keep forever", prices: [],
+                limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                    pinnedSessions: null, artifactStorageBytes: null },
+            }],
+        });
+        const age = new Date(now.getTime() - 40 * DAY_MS);
+        const cases = [
+            { name: "stopped", active: false, pinned: false, plan: null },
+            { name: "active", active: true, pinned: false, plan: null },
+            { name: "pinned", active: false, pinned: true, plan: null },
+            { name: "unknown", active: false, pinned: false, plan: "unconfigured-tier" },
+            { name: "blocked", active: false, pinned: false, plan: "keep-forever" },
+        ];
+        const records = [];
+        for (const { name, active, pinned, plan } of cases) {
+            const owner = await db.account.create({ data: { plan, encryptionMode: "plain" } });
+            const record = await db.session.create({ data: {
+                accountId: owner.id, tag: name, active, updatedAt: age, lastActiveAt: age,
+                encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted", seq: 1,
+                messages: { create: { seq: 1, content: { t: "plain", v: { role: "user", text: name } } } },
+            } });
+            if (pinned) await db.sessionPin.create({ data: { accountId: owner.id, sessionId: record.id } });
+            await deliver(owner.id);
+            records.push({ id: record.id, name });
+        }
+        const observe = () => Promise.all(records.map(async ({ id }) => db.session.findUniqueOrThrow({
+            where: { id }, select: { id: true, currentStorageState: true, cloudCopyLeftAt: true, _count: { select: { messages: true } } },
+        })));
+        expect((await sweep()).byRule).toMatchObject({ sessions: 1 });
+        const first = await observe();
+        expect(first).toEqual(records.map(({ id, name }) => name === "stopped"
+            ? { id, currentStorageState: "machine_only", cloudCopyLeftAt: now, _count: { messages: 0 } }
+            : { id, currentStorageState: "hosted", cloudCopyLeftAt: null, _count: { messages: 1 } }));
+        expect((await sweep()).byRule.sessions ?? 0).toBe(0);
+        expect(await observe()).toEqual(first);
+    });
+
+    it("retires the signed recipient grant and anonymous link when the cloud copy leaves", async () => {
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
+        process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = "preview.example.org";
+        process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER = "1";
+        process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "optional";
+        const now = new Date();
+        const { deliver, sweep } = elapsedSessionRetention(now);
+        const activity = new Date(now.getTime() - 40 * DAY_MS);
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" } });
+        const { id } = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), active: false, updatedAt: activity, lastActiveAt: activity, seq: 1,
+            encryptionMode: "plain", currentStorageState: "hosted", metadataLayoutVersion: 1,
+            metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: {} })),
+            ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })),
+            messages: { create: { seq: 1, content: { t: "plain", v: { role: "user", content: { type: "text", text: "Shared copy" } } } } },
+        } });
+        const headers = async (accountId: string) => ({
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            authorization: `Bearer ${await auth.createToken(accountId, undefined,
+                { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })}`,
+        });
+        const [ownerHeaders, recipientHeaders] = await Promise.all([headers(owner.id), headers(recipient.id)]);
+        await withAuthenticatedTestApp(app => {
+            registerSessionListingRoutes(app);
+            registerSessionAccessGrantRoutes(app);
+            publicShareRoutes(app);
+        }, async app => {
+            const detail = (headers: Record<string, string>) => app.inject({ url: `/v2/sessions/${id}?accessProjectionVersion=1`, headers });
+            expect((await detail(recipientHeaders)).statusCode).toBe(404);
+            const shared = await app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/set", headers: ownerHeaders,
+                payload: { sessionId: id, subject: { kind: "account", accountId: recipient.id }, accessLevel: "view", canApprovePermissions: false },
+            });
+            expect(shared.statusCode, shared.body).toBe(200);
+            expect(shared.json()).toMatchObject({ changed: true });
+            const recipientBefore = await detail(recipientHeaders);
+            expect(recipientBefore.statusCode, recipientBefore.body).toBe(200);
+            expect(recipientBefore.json()).toMatchObject({ session: { id } });
+
+            const lookupId = crypto.randomUUID();
+            const created = await app.inject({
+                method: "POST", url: `/v1/sessions/${id}/public-share`, headers: ownerHeaders,
+                payload: { lookupId, keyDerivation: "fragment_v1" },
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const host = new URL(created.json().viewerOrigin).host;
+            const publicCopy = () => app.inject({ url: `/v1/public-shares/${lookupId}/content`, headers: { host } });
+            const publicBefore = await publicCopy();
+            expect(publicBefore.statusCode, publicBefore.body).toBe(200);
+            expect(publicBefore.json().content.messages).toHaveLength(1);
+
+            await deliver(owner.id);
+            expect((await sweep()).byRule).toMatchObject({ sessions: 1 });
+            const retained = await detail(ownerHeaders);
+            expect(retained.statusCode, retained.body).toBe(200);
+            expect(retained.json()).toMatchObject({ session: { id, currentStorageState: "machine_only" } });
+            expect((await detail(recipientHeaders)).statusCode).toBe(404);
+            expect((await publicCopy()).statusCode).toBe(404);
+            const grants = await app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/list", headers: ownerHeaders, payload: { sessionId: id },
+            });
+            expect(grants.statusCode, grants.body).toBe(200);
+            expect(grants.json()).toMatchObject({ visibility: "complete", grants: [] });
+        }, { authentication: "real" });
+    });
+
     it("purges Cloud administration events older than 12 months while keeping newer events", async () => {
-        setDeploymentEnv("HAPPIER_CANONICAL_SERVER_URL", "https://api.happier.dev");
+        process.env.HAPPIER_CANONICAL_SERVER_URL = "https://api.happier.dev";
         await seedEvents(366, 1);
         await seedEvents(364, 1);
 
@@ -111,7 +236,7 @@ describe("Home retention", () => {
     });
 
     it("keeps administration events by default on a self-hosted Home", async () => {
-        setDeploymentEnv("HAPPIER_CANONICAL_SERVER_URL", "https://self-hosted.example.test");
+        process.env.HAPPIER_CANONICAL_SERVER_URL = "https://self-hosted.example.test";
         await seedEvents(366, 1);
         const effectiveEnv = await readHomeConfigEnv(process.env);
         expect(effectiveEnv[EVENTS_MODE]).toBeUndefined();
@@ -189,7 +314,7 @@ describe("Home retention", () => {
     });
 
     it("sweeps with the rules stored after the worker started", async () => {
-        setDeploymentEnv("HAPPIER_SERVER_RETENTION__INTERVAL_MS", "40");
+        process.env.HAPPIER_SERVER_RETENTION__INTERVAL_MS = "40";
         const owner = await createAccount("owner");
         await seedEvents(60, 2);
         const worker = startRetentionWorker({ readEnv: () => readHomeConfigEnv(process.env) });
