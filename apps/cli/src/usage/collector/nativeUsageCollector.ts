@@ -968,12 +968,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             await initialize();
             await Promise.all([...active.values()].map(life => life.task ?? queue(life, false)));
         },
-        async retryPendingPublication() {
+        async retryPendingPublication({ replayCoverage = true }: Readonly<{ replayCoverage?: boolean }> = {}) {
             await initialize();
             await Promise.all(sources.flatMap(source => {
                 const life = active.get(source.sourceId);
                 if (!life) return [];
-                delete life.confirmedCoverageSequence;
+                if (replayCoverage) delete life.confirmedCoverageSequence;
                 life.refusedRows = new Map();
                 return [queue(life, false)];
             }));

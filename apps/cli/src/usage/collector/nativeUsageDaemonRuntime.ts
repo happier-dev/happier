@@ -328,7 +328,9 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 deleteHistory: collector.deleteHistory,
             } },
         flushPending: collector.flushPending,
-        requestPendingPublication() { void collector.retryPendingPublication().catch(report); },
+        requestPendingPublication(options?: Parameters<typeof collector.retryPendingPublication>[0]) {
+            void collector.retryPendingPublication(options).catch(report);
+        },
         async dispose() { lifetime.abort(); refresh.dispose(); unsubscribeRegistry(); pluginSettings.dispose(); await collector.dispose(); },
     };
 }

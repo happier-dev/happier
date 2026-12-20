@@ -1245,7 +1245,9 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         ? { hookManagementAction: sessionHookActionExecutor.execute }
         : {}),
     },
-    ...(nativeUsage ? { requestNativeUsagePublication: nativeUsage.requestPendingPublication } : {}),
+    ...(nativeUsage ? {
+      requestNativeUsagePublication: () => nativeUsage.requestPendingPublication({ replayCoverage: false }),
+    } : {}),
     connectivityResource: {
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),
