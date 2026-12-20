@@ -575,17 +575,18 @@ test.describe('Connect an assistant through the real web continuation', () => {
             const identity = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
             if (!identity) throw new Error('Missing fixture Home identity');
 
-            const encrypted = 'accountMachineKey' in fixture;
-            const auth = encrypted
-                ? (await createPqEnrolledTestAccount(serverUrl, identity, fixture)).auth
-                : await createTestAccountRecoveryAuth(serverUrl, fixture);
+            const enrolled = 'accountMachineKey' in fixture
+                ? await createPqEnrolledTestAccount(serverUrl, identity, fixture)
+                : null;
+            const auth = enrolled?.auth ?? await createTestAccountRecoveryAuth(serverUrl, fixture);
             ownAccount(serverUrl, auth.token);
             async function startAccountMachine(name: string) {
                 const cliHome = join(testDir, name);
-                const terminal = await createTestTerminalAuth(serverUrl, auth, encrypted ? 'ml-dsa-65' : 'ed25519');
+                const terminal = enrolled
+                    ? { auth: await createTestTerminalAuth(serverUrl, enrolled.auth, 'ml-dsa-65'), mode: 'dataKey' as const }
+                    : { auth: await createTestTerminalAuth(serverUrl, auth), mode: 'tokenOnly' as const };
                 const { machineId } = await seedCliAuthForTestAccount({
-                    cliHome, serverUrl, auth: terminal, mode: encrypted ? 'dataKey' : 'tokenOnly',
-                    expectedHomeServerIdentityId: identity,
+                    ...terminal, cliHome, serverUrl, expectedHomeServerIdentityId: identity,
                 });
                 const daemon = await startTestDaemon({
                     testDir: cliHome, happyHomeDir: cliHome, requireMachineControlReady: true,
