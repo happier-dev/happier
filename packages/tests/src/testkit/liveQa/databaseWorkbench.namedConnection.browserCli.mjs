@@ -24,35 +24,18 @@ import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/pro
 import { PluginAccountAvailabilityMaterializationsReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 
-import { formatDevAuthKeyBackup } from '../../../../../apps/stack/scripts/utils/auth/dev_key.mjs';
 import { decodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
 function actionResult(value) {
     return value?.liveExecution?.result ?? value?.execution?.result ?? value?.value ?? value?.result ?? value;
 }
 
 async function openSignedPalette(fixture, page, open) {
-    const response = await open('/restore/manual');
-    assert(response?.ok());
-    const field = page.getByTestId('restore-manual-wizard').locator('input');
-    const recoveryKey = formatDevAuthKeyBackup(Buffer.from(fixture.auth.accountSigningSeed).toString('base64url'));
-    try { await field.fill(recoveryKey); }
-    catch { throw new Error('Restore could not enter the disposable Account recovery key'); }
-    const profile = page.waitForResponse(response => response.ok() && new URL(response.url()).origin === fixture.home
-        && new URL(response.url()).pathname === '/v1/account/profile');
-    const submit = page.getByTestId('restore-manual-submit').click().catch(() => {
-        throw new Error('Restore could not submit the disposable Account');
-    });
-    const [mountedProfile] = await Promise.all([profile, submit]);
-    assert.equal((await mountedProfile.json()).id, fixture.accountId);
-    const skip = page.getByTestId('onboarding-showcase-story-skip');
-    const navigation = page.getByTestId('navigation-sidebar').or(page.getByTestId('main-app-tabbar')).first();
-    await navigation.or(skip).first().waitFor();
-    if (await skip.isVisible()) await skip.click();
-    await navigation.waitFor();
+    await restoreDatabaseWorkbenchBrowserAccount({ fixture, page, open });
     await page.keyboard.press('ControlOrMeta+k');
     return page.getByTestId('universal-search-host').filter({ visible: true });
 }
