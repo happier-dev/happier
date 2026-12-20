@@ -3,24 +3,36 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type Workflow
 import type { WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
 import type { WorkflowStorePorts } from './workflowStoreActions.js';
 
-/** Read the saved invocation graph once per Artifact through the admitted requester's existing port. */
+/** Read the saved invocation graph once per Artifact through the admitted requester's existing port, one depth wave in parallel. */
 export async function* readWorkflowBundleMembers(input: Readonly<{
   definition: WorkflowDefinitionV1;
   ports: Pick<WorkflowStorePorts, 'getWorkflowDefinition'>;
   signal?: AbortSignal;
 }>): AsyncGenerator<WorkflowDefinitionGetResultV1> {
   const visited = new Set<string>();
-  async function* visit(definition: WorkflowDefinitionV1): AsyncGenerator<WorkflowDefinitionGetResultV1> {
-    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-      if (block.kind !== 'workflow') continue;
-      const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
-      if (ref?.kind !== 'artifact' || visited.has(ref.artifactId)) continue;
-      visited.add(ref.artifactId);
-      const member = await input.ports.getWorkflowDefinition({ definitionId: ref.artifactId,
-        ...(input.signal ? { signal: input.signal } : {}) });
+  let frontier: WorkflowDefinitionV1[] = [input.definition];
+  while (frontier.length > 0) {
+    const waveIds: string[] = [];
+    for (const definition of frontier) {
+      for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+        if (block.kind !== 'workflow') continue;
+        const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
+        if (ref?.kind !== 'artifact' || visited.has(ref.artifactId)) continue;
+        visited.add(ref.artifactId);
+        waveIds.push(ref.artifactId);
+      }
+    }
+    if (waveIds.length === 0) break;
+    const members = await Promise.all(
+      waveIds.map(definitionId => input.ports.getWorkflowDefinition({
+        definitionId,
+        ...(input.signal ? { signal: input.signal } : {}),
+      })),
+    );
+    frontier = [];
+    for (const member of members) {
       yield member;
-      yield* visit(member.definition);
+      frontier.push(member.definition);
     }
   }
-  yield* visit(input.definition);
 }

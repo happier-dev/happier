@@ -380,3 +380,143 @@ it.each(['root_conflict', 'member_failure', 'cleanup_failure', 'member_projectio
       expect([...stored.keys()].sort()).toEqual([...originals.keys()].sort());
     }
   });
+
+it('avoids duplicate transitive reads and overlaps Store publication with per-wave saved bundle member reads during compare and update check', async () => {
+  const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+  let totalArtifactReads = 0;
+  let inFlight = 0;
+  let peakInFlight = 0;
+  let memberReadWaves = 0;
+  let waveOpen = false;
+  let activeWaveCount = 0;
+  let registryOverlappedMemberRead = false;
+  let memberReadActive = false;
+  let registryReadActive = false;
+  const barrier = async (kind: 'registry' | 'member', isMemberRead: boolean) => {
+    if (kind === 'registry') registryReadActive = true;
+    if (isMemberRead) {
+      memberReadActive = true;
+      if (!waveOpen) {
+        waveOpen = true;
+        memberReadWaves += 1;
+      }
+      activeWaveCount += 1;
+    }
+    inFlight += 1;
+    peakInFlight = Math.max(peakInFlight, inFlight);
+    if (registryReadActive && memberReadActive) registryOverlappedMemberRead = true;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    inFlight -= 1;
+    if (isMemberRead) {
+      activeWaveCount -= 1;
+      if (activeWaveCount === 0) {
+        waveOpen = false;
+        memberReadActive = false;
+      }
+    }
+    if (kind === 'registry') registryReadActive = false;
+  };
+
+  let rootId: string | undefined;
+  const definitions = createWorkflowDefinitionActions({
+    encodeListCursor: () => '',
+    resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    artifactStore: {
+      list: async () => ({ items: [] }),
+      read: async id => {
+        if (rootId !== undefined) totalArtifactReads += 1;
+        const isMember = rootId !== undefined && id !== rootId;
+        if (isMember) await barrier('member', true);
+        return stored.get(id) ?? null;
+      },
+      create: async input => {
+        stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } });
+      },
+      update: async input => {
+        const current = stored.get(input.artifactId);
+        if (!current) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+        const revision = { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 };
+        stored.set(input.artifactId, { ...current, ...input, revision });
+        return { ok: true, revision };
+      },
+      delete: async () => ({ ok: true }),
+    },
+  });
+  const workflowAction = createWorkflowActionExecutor({
+    definitions, isWorkflowFeatureEnabled: () => true,
+    runs: { execute: async () => { throw new Error('Compare must not start a Run'); } },
+  });
+  const leaf = (text: string) => ({
+    version: 1 as const, inputs: [], defaults: {},
+    blocks: [{ kind: 'wait' as const, id: 'step', document: { text, references: [], attachments: [] } }],
+  });
+  const nestedSourceRef = randomUUID();
+  const nestedKey = randomUUID();
+  const directSourceRefs = Array.from({ length: 5 }, () => randomUUID());
+  const directKeys = Array.from({ length: 5 }, () => randomUUID());
+  const buildPublication = (version: string) => freezeRegistryWorkflowV1({
+    version,
+    definition: {
+      version: 1 as const, inputs: [], defaults: {},
+      blocks: directSourceRefs.map((workflowRef, index) => ({ kind: 'workflow' as const, id: `direct-${index}`, workflowRef })),
+    },
+    members: [
+      ...directSourceRefs.map((sourceRef, index) => ({
+        key: directKeys[index]!,
+        sourceRef,
+        title: `Direct ${index}`,
+        definition: index === 0
+          ? { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'workflow' as const, id: 'nested', workflowRef: nestedSourceRef }] }
+          : leaf(`Direct ${index} v${version}`),
+      })),
+      { key: nestedKey, sourceRef: nestedSourceRef, title: 'Nested child', definition: leaf(`Nested v${version}`) },
+    ],
+  });
+  const source = { sourceId: 'community', itemId: 'multi-member-bundle', version: '1' };
+  let activePublication = buildPublication('1');
+  let trackRegistry = false;
+  const executor = createActionExecutor({
+    workflowAction, randomUUID,
+    registryActionExecute: async ({ input }) => {
+      if (trackRegistry) await barrier('registry', false);
+      const version = (input as { version?: string }).version ?? activePublication.version;
+      return {
+        item: {
+          summary: { ...source, version, kind: 'workflow', title: 'Multi-member bundle' },
+          payload: activePublication,
+          fetchedAt: 1,
+        },
+      };
+    },
+  });
+  const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+  const adopted = await executor.execute(ids.adopt, { source }, context);
+  expect(adopted).toMatchObject({ ok: true });
+  if (!adopted.ok) throw new Error('Adoption failed');
+  rootId = WorkflowActionOutputSchemasV1[ids.adopt].parse(adopted.result).definitionId;
+
+  // 1. Compare (`workflow.store.version`): reads each saved Artifact once (14 -> 7), overlaps Store
+  //    publication with wave-1 member reads, and completes 5 direct + 1 nested member in 2 depth waves.
+  activePublication = buildPublication('2');
+  trackRegistry = true;
+  totalArtifactReads = 0; inFlight = 0; peakInFlight = 0; memberReadWaves = 0; registryOverlappedMemberRead = false;
+  const compared = await executor.execute(ids.version, { definitionId: rootId, latestVersion: '2' }, context);
+  expect(compared).toMatchObject({ ok: true });
+  if (!compared.ok) throw new Error('Compare failed');
+  const parsedCompare = WorkflowActionOutputSchemasV1[ids.version].parse(compared.result);
+  expect(parsedCompare.comparison?.members).toHaveLength(6);
+  expect(new Set(parsedCompare.comparison?.members.map(member => member.key))).toEqual(new Set([...directKeys, nestedKey]));
+  expect(totalArtifactReads).toBe(7);
+  expect(registryOverlappedMemberRead).toBe(true);
+  expect(memberReadWaves).toBe(2);
+  expect(peakInFlight).toBe(6);
+
+  // 2. Update check (`workflow.store.check`): reads each saved Artifact once (14 -> 7) in 2 depth waves.
+  trackRegistry = false;
+  totalArtifactReads = 0; inFlight = 0; peakInFlight = 0; memberReadWaves = 0;
+  const checked = await executor.execute(ids.check, { kind: 'workflow', definitionId: rootId }, context);
+  expect(checked).toMatchObject({ ok: true, result: { state: 'update_available', latestVersion: '2' } });
+  expect(totalArtifactReads).toBe(7);
+  expect(memberReadWaves).toBe(2);
+  expect(peakInFlight).toBe(5);
+});

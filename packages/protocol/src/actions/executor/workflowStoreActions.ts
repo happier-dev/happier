@@ -196,15 +196,20 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   const lineage = saved?.metadata.storeCopy?.lineage ?? ('lineage' in input ? input.lineage : undefined);
   if (!lineage) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'The saved Workflow is not a Store copy.' });
   const source = requireStoreWorkflowNextSource(lineage, input.latestVersion);
-  const { title, description, publication } = await readStoreCopyWorkflowPublication({ ...input, source });
-  const localMembers = new Map<string, WorkflowDefinitionGetResultV1>();
-  if (saved) {
+  const readLocalMembers = async () => {
+    const members = new Map<string, WorkflowDefinitionGetResultV1>();
+    if (!saved) return members;
     for await (const member of readWorkflowBundleMembers({ ...input, definition: saved.definition })) {
       const memberLineage = member.metadata.storeCopy?.lineage;
       if (memberLineage?.memberKey && memberLineage.source.sourceId === lineage.source.sourceId
-          && memberLineage.source.itemId === lineage.source.itemId) localMembers.set(memberLineage.memberKey, member);
+          && memberLineage.source.itemId === lineage.source.itemId) members.set(memberLineage.memberKey, member);
     }
-  }
+    return members;
+  };
+  const [{ title, description, publication }, localMembers] = await Promise.all([
+    readStoreCopyWorkflowPublication({ ...input, source }),
+    readLocalMembers(),
+  ]);
   const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
     localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);

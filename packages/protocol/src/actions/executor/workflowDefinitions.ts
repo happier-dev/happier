@@ -249,11 +249,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   // A write receipt describes committed root content; execution discovery is a read concern.
   const receipt = (value: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
-  const get = async (input: Readonly<{ definitionId: string; signal?: AbortSignal }>) => {
+  const get = async (input: Readonly<{ definitionId: string; signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean }>) => {
     const value = await read(input);
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, definition, ...(editability ? { editability } : {}),
-      destinations: await destinations(definition, input.signal ? { signal: input.signal } : {}) };
+      destinations: options?.includeDestinations === false ? deriveWorkflowDestinationsV1({ definition }) : await destinations(definition, input.signal ? { signal: input.signal } : {}) };
   };
   const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, definition: WorkflowDefinitionV1,
     existing: Awaited<ReturnType<typeof read>>, caller?: DefinitionCaller) => {

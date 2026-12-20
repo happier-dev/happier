@@ -6525,8 +6525,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               const ports: WorkflowStorePorts = {
                 newId: deps.randomUUID,
                 executeRegistry: async (id, input) => completeActionResult(await deps.registryActionExecute!({ actionId: id, input, context: ctx })),
-                getWorkflowDefinition: async ({ definitionId }) => WorkflowDefinitionGetResultV1Schema.parse(requireResult(
-                  await workflowAction({ actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, input: { definitionId }, ...common }))),
+                getWorkflowDefinition: async ({ definitionId, signal }) => WorkflowDefinitionGetResultV1Schema.parse(requireResult(
+                  workflowAction.readStoredDefinition
+                    ? await workflowAction.readStoredDefinition({ definitionId, context: common.context, ...(signal ?? ctx.signal ? { signal: signal ?? ctx.signal } : {}) })
+                    : await workflowAction({ actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, input: { definitionId }, ...common }))),
                 createWorkflowDefinition: async ({ signal: _signal, ...input }) => WorkflowActionOutputSchemasV1['workflow.definition.create'].parse(requireResult(
                   await workflowAction({ actionId: 'workflow.definition.create', input: WorkflowActionInputSchemasV1['workflow.definition.create'].parse(input), ...common }))),
                 deleteWorkflowDefinition: async input => {

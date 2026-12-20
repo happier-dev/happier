@@ -1623,6 +1623,11 @@ export type WorkflowActionExecute = ((args: WorkflowActionExecuteArgs) => Promis
   prepareTriggerMutation?: (args: WorkflowActionExecuteArgs<import('../workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>)
     => Promise<Pick<ActionExecutorContext, 'workflowTriggerMutationAdmission'> | WorkflowActionFailureV1 | null>;
   checkRetryApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => Promise<WorkflowActionFailureV1 | undefined>;
+  readStoredDefinition?: (args: Readonly<{
+    definitionId: string;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<ReturnType<(typeof WorkflowActionOutputSchemasV1)['workflow.definition.get']['parse']> | WorkflowActionFailureV1>;
 }>;
 
 export type PluginSettingsAdministrationActionRequest = Readonly<{

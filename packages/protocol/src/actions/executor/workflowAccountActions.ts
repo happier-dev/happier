@@ -3,7 +3,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDe
   WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
   type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
-import type { ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
+import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
 import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
@@ -419,6 +419,25 @@ export function createWorkflowActionExecutor(deps: Readonly<{
     }
   };
   return Object.assign(execute, {
+    readStoredDefinition: async (args: Readonly<{ definitionId: string; context: ActionExecutorContext; signal?: AbortSignal }>) => {
+      const startedAtMs = Date.now();
+      try {
+        await resolvePreparation({
+          actionId: 'workflow.definition.get',
+          input: { definitionId: args.definitionId },
+          context: args.context,
+          ...(args.signal ? { signal: args.signal } : {}),
+        });
+        return await deps.definitions.get(
+          { definitionId: args.definitionId, ...(args.signal ? { signal: args.signal } : {}) },
+          { includeDestinations: false },
+        );
+      } catch (error) {
+        return normalizeWorkflowActionThrownError(error, deps.onFailureDiagnostic ? {
+          operation: 'workflow.definition.get', durationMs: Date.now() - startedAtMs, emit: deps.onFailureDiagnostic,
+        } : undefined, true, 'workflow.definition.get');
+      }
+    },
     checkRetryApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => {
       try {
         const prepared = await resolvePreparation(args, false);
