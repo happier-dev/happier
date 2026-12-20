@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 
 const host = vi.hoisted(() => ({ width: 1440, height: 900 }));
@@ -27,7 +27,7 @@ await import('../AppPaneProvider');
 await import('./DetailsPaneHost');
 
 describe('destination details presentation continuity', () => {
-    it('reserves the desktop rail for a detail companion even without App-wide sidebar tabs', async () => {
+    it('ends a native detail on the page edge: no rail stands beside a detail that can host no companion', async () => {
         const { DetailsPaneHost } = await import('./DetailsPaneHost');
         const { AppPaneProvider } = await import('../AppPaneProvider');
         const render = (open: boolean) => <AppPaneProvider><DetailsPaneHost
@@ -38,10 +38,45 @@ describe('destination details presentation continuity', () => {
         const screen = await renderScreen(render(false));
         expect(screen.findByTestId('pane-action-rail-column')).toBeNull();
         await screen.update(render(true));
-        expect(screen.findByTestId('pane-action-rail-column')).not.toBeNull();
+        expect(screen.findByTestId('multi-pane-details-docked')).not.toBeNull();
+        expect(screen.findByTestId('pane-action-rail-column')).toBeNull();
+    });
+    it('reserves the rail for a plugin detail from its first paint, and its late companion lands in that slot', async () => {
+        const { DetailsPaneSlotHost, useDetailsPaneSlotBinding } = await import('./DetailsPaneSlot');
+        const { AppPaneProvider } = await import('../AppPaneProvider');
+        const { usePluginDetailNavigation } = await import('@/components/plugins/pages/pluginDetailNavigation');
+        const { PANE_ACTION_RAIL_WIDTH } = await import('../PaneActionRailContext');
+        const lifetime = {};
+        let navigation!: ReturnType<typeof usePluginDetailNavigation>;
+        function PluginPage(props: Readonly<{ open: boolean }>) {
+            const binding = useDetailsPaneSlotBinding();
+            navigation = usePluginDetailNavigation({ identity: 'acme.review/detail', lifetime, scope: null, live: true, presented: true, title: 'Review' });
+            return <>{binding?.renderDetailsPane({ open: props.open, title: 'Review 12', children: <div />, onClose: () => {} })}</>;
+        }
+        const { PresentedDetailNavigationProvider } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+        const render = (open: boolean) => <PresentedDetailNavigationProvider><AppPaneProvider>
+            <DetailsPaneSlotHost><PluginPage open={open} /></DetailsPaneSlotHost>
+        </AppPaneProvider></PresentedDetailNavigationProvider>;
+        const screen = await renderScreen(render(false));
+        const railWidth = () => {
+            const rail = screen.findHostByTestId('pane-action-rail-column');
+            return rail === null ? null : flattenTestStyle(rail.props.style).width;
+        };
+        expect(railWidth()).toBeNull();
+        await screen.update(render(true));
+        expect(screen.findHostByTestId('plugin-detail-navigation-rail')).toBeNull();
+        expect(railWidth()).toBe(PANE_ACTION_RAIL_WIDTH);
+        await act(async () => { navigation.owner.setPageNavigation({ navigation: {
+            pageKind: { pluginId: 'acme.review', localId: 'detail' }, value: 'overview', items: [
+                { value: 'overview', title: 'Overview', kind: 'page', phonePlacement: 'bar' },
+                { value: 'notes', title: 'Notes', kind: 'both', companion: { pluginId: 'acme.review', localId: 'notes' }, phonePlacement: 'bar' },
+            ],
+        } }); });
+        expect(screen.findHostByTestId('plugin-detail-navigation-rail')).not.toBeNull();
+        expect(railWidth()).toBe(PANE_ACTION_RAIL_WIDTH);
         host.width = 390;
         await screen.update(render(true));
-        expect(screen.findByTestId('pane-action-rail-column')).toBeNull();
+        expect(railWidth()).toBeNull();
     });
     it('preserves an ordinary host hidden main column and action rail without destination-owned content', async () => {
         const { PaneColumnsHost } = await import('../PaneColumnsHost');

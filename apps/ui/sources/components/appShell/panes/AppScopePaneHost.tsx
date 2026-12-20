@@ -46,10 +46,10 @@ export const AppScopePaneHost = React.memo(function AppScopePaneHost(props: Read
     const accountScope = useAppShellPluginUiProjection(value => value.accountLifetime?.scope ?? null);
     // The rail's tabs come from the Account census, and nothing else on an ordinary page asks for it.
     usePluginAccountAvailabilityDemand(accountScope, useLayoutPresentationActive());
-    // The slot stands only for tabs the census has named or a detail that can publish its own companion: a pending
+    // The slot stands only for tabs the census has named or a plugin detail that can publish its own companion: a pending
     // census reserves nothing, so a page without tabs never shifts (an Account with tabs sees the rail arrive once).
     const rightSidebarAdapter = tabs.length > 0 ? APP_RIGHT_SIDEBAR_RAIL_ADAPTER
-        : props.destinationDetails ? APP_DETAIL_RAIL_ADAPTER : APP_RIGHT_SIDEBAR_ADAPTER;
+        : props.destinationDetails?.hostsPluginNavigation ? APP_DETAIL_RAIL_ADAPTER : APP_RIGHT_SIDEBAR_ADAPTER;
     const destinationScopeId = useDestinationPaneScopeId(APP_PANE_SCOPE_ID);
     const scopeId = props.paneScopeId ?? destinationScopeId;
     const wrapAppScopeContent = React.useCallback((content: React.ReactElement) => (

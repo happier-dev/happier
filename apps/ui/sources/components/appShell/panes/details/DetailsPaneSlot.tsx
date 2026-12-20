@@ -31,10 +31,12 @@ type DetailsPaneSlotFrame = Readonly<{
     testID?: string;
     /** A host page's companion beside its own content (Logs, Session), not an item opened from a list. */
     companion?: true;
+    /** Published by the mounted plugin surface, so the page's detail navigation can add a companion beside it. */
+    hostsPluginNavigation?: true;
 }>;
 
 /** What the slot accepts: plugin-ui's publication, or a host page's companion through {@link DetailCompanionPane}. */
-type DetailsPaneSlotPublication = DetailsPaneSlotPresentation & Readonly<{ companion?: true }>;
+type DetailsPaneSlotPublication = DetailsPaneSlotPresentation & Pick<DetailsPaneSlotFrame, 'companion' | 'hostsPluginNavigation'>;
 
 /**
  * The pane's body: changes whenever the detail re-renders, read only by the pane's own leaf. The header's marks
@@ -63,7 +65,7 @@ function sameFrame(left: DetailsPaneSlotFrame | null, right: DetailsPaneSlotFram
     if (left === right) return true;
     if (left === null || right === null) return false;
     return left.title === right.title && sameSubtitle(left.subtitle, right.subtitle) && left.testID === right.testID
-        && left.companion === right.companion && left.subtitleAttention?.text === right.subtitleAttention?.text
+        && left.companion === right.companion && left.hostsPluginNavigation === right.hostsPluginNavigation && left.subtitleAttention?.text === right.subtitleAttention?.text
         && left.subtitleAttention?.tone === right.subtitleAttention?.tone && left.titlePresentation === right.titlePresentation;
 }
 
@@ -116,6 +118,7 @@ function createDetailsPaneSlotStore(): DetailsPaneSlotStore {
                 ...(input.titlePresentation === undefined ? {} : { titlePresentation: input.titlePresentation }),
                 ...(input.testID === undefined ? {} : { testID: input.testID }),
                 ...(input.companion ? { companion: true as const } : {}),
+                ...(input.hostsPluginNavigation ? { hostsPluginNavigation: true as const } : {}),
             });
             setBody({
                 actions: input.actions,
@@ -232,6 +235,7 @@ export const DetailsPaneSlotHost = React.memo(function DetailsPaneSlotHost(props
     const details = React.useMemo(() => frame === null ? null : {
         ...(frame.title === undefined ? {} : { accessibilityLabel: frame.title }),
         ...(frame.companion ? { companion: true as const } : {}),
+        ...(frame.hostsPluginNavigation ? { hostsPluginNavigation: true as const } : {}),
         content: <DetailsPaneSlotBodyView store={store} frame={frame} />,
     }, [frame, store]);
     const main = React.useMemo(
@@ -259,7 +263,8 @@ export function useDetailsPaneSlotBinding(): DetailsPaneSlotBinding | null {
     const store = React.useContext(DetailsPaneSlotContext);
     return React.useMemo(() => store === null ? null : {
         useAvailable: useDetailsPaneAvailable,
-        renderDetailsPane: (input: DetailsPaneSlotPresentation) => <DetailsPanePublisher store={store} input={input} />,
+        renderDetailsPane: (input: DetailsPaneSlotPresentation) => <DetailsPanePublisher store={store}
+            input={{ ...input, hostsPluginNavigation: true }} />,
     }, [store]);
 }
 
