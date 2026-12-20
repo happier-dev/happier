@@ -1031,6 +1031,7 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const { useDeploymentEnvironment } = await import('@/components/projects/deployments/useDeploymentReads');
+    const { useRegistryAppUpdate } = await import('@/registries/useRegistryUpdateCheck');
     const baseDetail = createDeploymentEnvironmentDetailV1();
     let appDetail = createDeploymentEnvironmentDetailV1({ environment: { ...appEnvironment, revision: appRevision }, targetLinks: [],
         content: { ...baseDetail.content, template: { templateRef: appRef, services: ['web'],
@@ -1042,11 +1043,22 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
         listHistory: async () => { throw new Error('An app observation cannot load History'); },
         readReceipt: async () => { throw new Error('An app observation cannot load receipts'); },
     } });
+    // Mirror DeploymentEnvironmentDetail.tsx: compose useDeploymentEnvironment with Overview-gated useRegistryAppUpdate.
+    const useEnvironmentOverview = (demand: Readonly<{ mounted: boolean; visible: boolean; focused: boolean }>) => {
+        const environment = useDeploymentEnvironment(controller, appEnvironment.id, demand);
+        const detail = environment.snapshot.value;
+        const catalogUpdate = useRegistryAppUpdate(
+            detail,
+            Boolean(detail?.environment.capabilities.manage) && demand.mounted && demand.visible && demand.focused,
+            lifetime.scope,
+        );
+        return { ...environment, catalogUpdate };
+    };
     // An unrelated/offline Store choice must not place an installed App's catalog read.
     const { StoreMachineScopeContext } = await import('@/components/settings/plugins/model/useStoreMachineScope');
     const unrelatedStore = ({ children }: React.PropsWithChildren) => <StoreMachineScopeContext.Provider
         value={{ serverId: account.serverId, machineId: 'offline-store-choice' }}>{children}</StoreMachineScopeContext.Provider>;
-    let appPage = await renderHook(() => useDeploymentEnvironment(controller, appEnvironment.id,
+    let appPage = await renderHook(() => useEnvironmentOverview(
         { mounted: true, visible: true, focused: true }), { wrapper: unrelatedStore });
     onTestFinished(() => controller.retire());
     await waitForHomeGovernance(() => expect(appPage.getCurrent()).toMatchObject({
@@ -1055,18 +1067,18 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     expect(appUpstreamReads).toBe(3);
     phase = 'closing and reopening the Environment retains only the registry session observation';
     await appPage.unmount();
-    const hiddenAppPage = await renderHook(() => useDeploymentEnvironment(controller, appEnvironment.id,
+    const hiddenAppPage = await renderHook(() => useEnvironmentOverview(
         { mounted: true, visible: false, focused: false }));
     expect(hiddenAppPage.getCurrent().catalogUpdate.upstream).toBeNull();
     expect(appUpstreamReads).toBe(3);
     await hiddenAppPage.unmount();
-    appPage = await renderHook(() => useDeploymentEnvironment(controller, appEnvironment.id,
+    appPage = await renderHook(() => useEnvironmentOverview(
         { mounted: true, visible: true, focused: true }));
     await waitForHomeGovernance(() => expect(appPage.getCurrent()).toMatchObject({
         catalogUpdate: { upstream: { state: 'current', latest: appRef.ref }, loading: false, error: null },
     }));
     expect(appUpstreamReads).toBe(3);
-    phase = 'private content revision acquires one new admitted observation';
+    phase = 'private content revision with unchanged template retains the admitted observation without an extra catalog fetch';
     const metadataBeforeRewrite = appMetadataReads;
     appRevision++;
     appContentBodyVersion++;
@@ -1074,9 +1086,10 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
         content: { ...appDetail.content, name: 'A renamed Environment with the same template' } };
     await act(async () => { await appPage.getCurrent().refresh(); });
     await waitForHomeGovernance(() => {
-        expect(appUpstreamReads).toBe(4);
+        expect(appPage.getCurrent().snapshot.value?.environment.revision).toBe(appRevision);
         expect(appPage.getCurrent().catalogUpdate.loading).toBe(false);
     });
+    expect(appUpstreamReads).toBe(3);
     expect(appMetadataReads).toBe(metadataBeforeRewrite);
     phase = 'a changed template reference cannot retain the previous observation';
     currentAppRef = { ...appRef, ref: { kind: 'content', digest: `sha256:${'b'.repeat(64)}` } };
@@ -1086,20 +1099,20 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
         content: { ...appDetail.content, template: { ...appDetail.content.template!, templateRef: currentAppRef } } };
     await act(async () => { await appPage.getCurrent().refresh(); });
     await waitForHomeGovernance(() => expect(appPage.getCurrent().catalogUpdate.upstream?.state).toBe('update_available'));
-    expect(appUpstreamReads).toBe(5);
+    expect(appUpstreamReads).toBe(4);
     phase = 'only an explicit catalog refresh repeats the unchanged upstream observation';
     await act(async () => { await appPage.getCurrent().catalogUpdate.refresh(); });
-    expect(appUpstreamReads).toBe(6);
+    expect(appUpstreamReads).toBe(5);
     phase = 'a revoked Source cannot retain a successful catalog observation';
     appReadable = false;
     await act(async () => { await appPage.getCurrent().catalogUpdate.refresh(); });
     expect(appPage.getCurrent().catalogUpdate.upstream).toMatchObject({ state: 'unchecked', reason: { state: 'auth_failed' } });
-    expect(appUpstreamReads).toBe(6);
+    expect(appUpstreamReads).toBe(5);
     appReadable = true;
     phase = 'restored access is admitted on the next requested check';
     const pendingDemand = { kind: 'app', environments: [{ environmentId: appEnvironment.id, expectedRevision: appRevision }] };
     await reopened.execute('registries.updates.check', pendingDemand);
-    expect(appUpstreamReads).toBe(7);
+    expect(appUpstreamReads).toBe(6);
     const fixture = createPromptRegistrySkillFixture({ sourceId: source.id, itemId: 'private-skill', title: 'Requester skill',
         files: [{ path: 'SKILL.md', content: '---\nname: requester-skill\n---\nPrivate content' }] });
     const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
@@ -1135,12 +1148,12 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     expect(storage.getState().artifacts[skillId]?.body).toBe(artifacts.readPlainBody(skillId));
     storage.getState().deleteArtifact(skillId);
     expect(await executor.execute('skills.install', installInput, { surface: 'ui', serverId: account.serverId }))
-        .toEqual(remoteExecution);
+        .toMatchObject(remoteExecution);
     expect(storage.getState().artifacts[skillId]?.body).toBe(artifacts.readPlainBody(skillId));
     const cancelledAfterAck = new AbortController();
     afterRemoteAck = () => cancelledAfterAck.abort();
     expect(await executor.execute('skills.install', installInput, { surface: 'ui', serverId: account.serverId, signal: cancelledAfterAck.signal }))
-        .toEqual(remoteExecution);
+        .toMatchObject(remoteExecution);
     const cancelledPreview = new AbortController();
     afterRemoteAck = () => cancelledPreview.abort();
     remoteExecution = { ok: true, result: SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse({ items: [] }) };

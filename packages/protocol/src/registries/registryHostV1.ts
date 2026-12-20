@@ -722,7 +722,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           break;
         }
         if (!deps.updates) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-        output = await deps.updates(REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value));
+        output = await deps.updates(args);
         break;
       }
     }
