@@ -13,6 +13,8 @@ export function modelParticipantLaunchesEqual(stored: unknown, launch: Discussio
   const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(stored);
   const identity = ({ title: _displayTitle, ...value }: DiscussionModelParticipantLaunchV1) => createCanonicalJsonSigningInput({ ...value,
     executionTarget: { ...value.executionTarget, serverId: null },
+    // The ordinary Start projector supplies an empty override when every setting is inherited.
+    codingPromptBehaviorOverrides: value.codingPromptBehaviorOverrides ?? {},
     ...normalizeSessionCreationSelectionIdentityV1(value) });
   return parsed.success && identity(parsed.data) === identity(launch);
 }

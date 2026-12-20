@@ -1830,7 +1830,7 @@ describe('First-class Discussions service (SQLite)', () => {
         return { owner, discussionId };
     }
 
-    it('binds a reserved model Session with a Workflow display title and denies an ungranted Account', async () => {
+    it('binds the reserved model Session with an empty prompt override and denies changed setup', async () => {
         const { owner, discussionId } = await modelDiscussionFixture();
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
@@ -1845,7 +1845,7 @@ describe('First-class Discussions service (SQLite)', () => {
             return { discussionId, participantSlotId };
         };
         const birth = async (accountId: string, discussionParticipant: Awaited<ReturnType<typeof reserve>>,
-            discussionParticipantLaunch: typeof launch & { title?: string }) => {
+            discussionParticipantLaunch: typeof launch & { title?: string; codingPromptBehaviorOverrides?: { planStepsGuidance?: boolean } }) => {
             const prepared = prepareLayout1SessionCreate({ accountId, tag: crypto.randomUUID(), metadata: JSON.stringify({ v: 1 }),
                 ownerMetadata: { t: 'plain', v: { v: 1 } }, agentState: null, dataEncryptionKey: null, requestedEncryptionMode: 'plain',
                 requestedStorageState: undefined, organizationPlacement: undefined, accountEncryptionMode: 'plain',
@@ -1856,11 +1856,13 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await birth(owner.id, await reserve(), launch)).toMatchObject({ kind: 'created' });
 
         const discussionParticipant = await reserve();
-        const titledLaunch = { ...launch, title: 'Generated Workflow step title' };
+        const titledLaunch = { ...launch, title: 'Generated Workflow step title', codingPromptBehaviorOverrides: {} };
         expect(await birth(outsider.id, discussionParticipant, titledLaunch))
             .toEqual({ kind: 'rejected', rejection: { reason: 'session-origin-forbidden' } });
         const changedLaunch = { ...titledLaunch, directory: { ...launch.directory, path: '/changed-workspace' } };
         expect(await birth(owner.id, discussionParticipant, changedLaunch))
+            .toEqual({ kind: 'rejected', rejection: { reason: 'session-origin-forbidden' } });
+        expect(await birth(owner.id, discussionParticipant, { ...titledLaunch, codingPromptBehaviorOverrides: { planStepsGuidance: false } }))
             .toEqual({ kind: 'rejected', rejection: { reason: 'session-origin-forbidden' } });
         expect(await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: discussionParticipant } }))
             .toMatchObject({ sessionId: null });
