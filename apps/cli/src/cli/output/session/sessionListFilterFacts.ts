@@ -88,16 +88,25 @@ export async function readCliSessionListFilterFactsV1(input: CliSessionAwareness
 }
 
 /** Current authorized facts shared by list/preview and occurrence evaluation; never persisted. */
-export function projectCliSessionListFilterFactsV1(input: CliSessionAwarenessParams & Readonly<{
+type CliSessionListFilterFactsInput = Readonly<{
   serverId: string; viewerAccountId?: string; workspaceRefs?: readonly WorkspaceRefV1[];
   workspaceContext?: SessionListFilterFactsV1['workspaceContext'];
   preparedFacts?: PreparedSessionListFilterFacts;
-}>): SessionListFilterFactsV1 {
-  const row = input.row;
+}>;
+
+export function projectCliSessionListFilterFactsV1(input: CliSessionAwarenessParams & CliSessionListFilterFactsInput): SessionListFilterFactsV1 {
   const views = readSessionMetadataViews({ credentials: input.credentials,
     accountEncryptionMode: input.accountEncryption.mode,
-    recipientEnvelopeReadiness: input.accountEncryption.recipientEnvelopeReadiness, rawSession: row,
+    recipientEnvelopeReadiness: input.accountEncryption.recipientEnvelopeReadiness, rawSession: input.row,
     ...(input.predecessorHistory ? { predecessorHistory: input.predecessorHistory } : {}) });
+  return projectCliSessionListFilterFactsFromViewsV1(input, views);
+}
+
+export function projectCliSessionListFilterFactsFromViewsV1(
+  input: Pick<CliSessionAwarenessParams, 'row' | 'nowMs' | 'agentState'> & CliSessionListFilterFactsInput,
+  views: ReturnType<typeof readSessionMetadataViews>,
+): SessionListFilterFactsV1 {
+  const row = input.row;
   const metadata = views.presentation.metadata;
   const ownerMetadata = readSessionAccessProjectionRoleV1(row) === 'owner' ? views.ownerMetadata : null;
   const linked = ownerMetadata ? resolveLinkedExternalSessionAuthorityV1(ownerMetadata) : null;

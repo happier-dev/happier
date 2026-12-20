@@ -10,7 +10,12 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createTerminalAttachPlan, type TerminalAttachPlan } from '@/terminal/attachment/terminalAttachPlan';
 import type { Metadata } from '@/api/types';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import {
+  currentCustodyOpensSessionKey,
+  resolveSessionStoredContentEncryptionMode,
+  RETIRED_SESSION_KEY_REASON,
+  tryDecryptSessionOwnerMetadataView,
+} from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { BackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -31,6 +36,7 @@ export function buildAttachSessionMetadata(metadata: Readonly<Record<string, unk
 export type CliSessionAttachEligibilityReasonCode =
   | 'archived'
   | 'inactive'
+  | 'session_key_retired'
   | 'metadata_unavailable'
   | 'current_machine_unknown'
   | 'session_machine_unknown'
@@ -260,6 +266,8 @@ export async function evaluateCliSessionAttachEligibility(
     // A recorded local pane can activate Herdr's own deferred resume. It is
     // placement intent only; opening it does not admit a Session/controller.
     if (hasLocalHerdrRestorationCandidate) {
+      const refusal = readTerminalRestorationCustodyRefusal(params.credentials, params.rawSession);
+      if (refusal) return { eligible: false, agentId, metadata, ...refusal };
       return buildTerminalAttachEligibility({
         metadata, localAttachmentInfo: params.localAttachmentInfo,
         insideTmux: params.insideTmux,
@@ -413,4 +421,13 @@ export async function evaluateCliSessionAttachEligibility(
     insideTmux: params.insideTmux,
     currentTmuxSocketPath: params.currentTmuxSocketPath ?? null,
   });
+}
+
+/** Opening a pane with a stopped controller can start a writer under the Session's key. */
+export function readTerminalRestorationCustodyRefusal(
+  credentials: StoredCredentials,
+  rawSession: RawSessionListRow | RawSessionRecord,
+): Readonly<{ reasonCode: 'session_key_retired'; reason: string }> | null {
+  if (resolveSessionStoredContentEncryptionMode(rawSession) === 'plain' || currentCustodyOpensSessionKey(credentials, rawSession)) return null;
+  return { reasonCode: 'session_key_retired', reason: RETIRED_SESSION_KEY_REASON };
 }

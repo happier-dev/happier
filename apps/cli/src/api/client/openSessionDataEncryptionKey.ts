@@ -51,38 +51,43 @@ export function readProtectedSessionDataKeyScope(credential: StoredCredentials |
     : null;
 }
 
+export type SessionKeyCustody = 'current' | 'predecessor';
+
+/** Carries the key's read or write eligibility out of the same opening. */
 export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
   session?: ServedSessionKeyRow;
   admittedSessionDataKey?: AdmittedSessionDataKey;
   /** Only a read passes the Account's recovery history; a key it opens is never used to write. */
   history?: ResourceDataKeyHistory;
-}>): Promise<Uint8Array | null> {
-  const dataEncryptionKey = params.session?.dataEncryptionKey;
-  const protectedSessionId = readProtectedSessionDataKeyScope(params.credential)?.requesterSession?.sessionId;
+}>): Promise<Readonly<{ key: Uint8Array; custody: SessionKeyCustody }> | null> {
+  const { credential, session, admittedSessionDataKey, history } = params;
+  const dataEncryptionKey = session?.dataEncryptionKey;
+  const protectedSessionId = readProtectedSessionDataKeyScope(credential)?.requesterSession?.sessionId;
   if (protectedSessionId) {
-    const { admittedSessionDataKey, session } = params;
     if (session?.id !== protectedSessionId || typeof dataEncryptionKey !== 'string') return null;
     const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey);
     if (!admittedSessionDataKey && tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
       const legacyDataKey = openSessionDataEncryptionKey({
-        credential: params.credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey,
+        credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey,
       });
-      return readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0
+      const key = readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0
         ? legacyDataKey
         : proveServedSessionDataKey(session, legacyDataKey)?.dataKey ?? null;
+      return key ? { key, custody: 'current' } : null;
     }
     if (admittedSessionDataKey?.sessionId !== protectedSessionId || tag === null) return null;
-    return proveServedSessionDataKey(session, admittedSessionDataKey.dataKey)?.dataKey ?? null;
+    const key = proveServedSessionDataKey(session, admittedSessionDataKey.dataKey)?.dataKey;
+    return key ? { key, custody: 'current' } : null;
   }
   const current = typeof dataEncryptionKey === 'string'
     && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
-    ? await openResourceDataKeyEnvelope({ credentials: params.credential, dataEncryptionKey, purpose: 'session' })
-    : openSessionDataEncryptionKey({ credential: params.credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
-  if (current || !params.history || typeof dataEncryptionKey !== 'string') return current;
-  return await openPredecessorResourceDataKeyEnvelope({
-    credentials: params.credential, dataEncryptionKey, purpose: 'session', history: params.history,
-  });
+    ? await openResourceDataKeyEnvelope({ credentials: credential, dataEncryptionKey, purpose: 'session' })
+    : openSessionDataEncryptionKey({ credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
+  if (current) return { key: current, custody: 'current' };
+  if (!history || typeof dataEncryptionKey !== 'string') return null;
+  const key = await openPredecessorResourceDataKeyEnvelope({ credentials: credential, dataEncryptionKey, purpose: 'session', history });
+  return key ? { key, custody: 'predecessor' } : null;
 }
 
 type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: SessionSharedMetadataV1 }>;
@@ -96,8 +101,8 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   credential: StoredCredentials;
   session: ServedSessionKeyRow;
 }>): Promise<ProvenSessionDataKey | null> {
-  const dataKey = await openServedSessionDataEncryptionKey(params);
-  return proveServedSessionDataKey(params.session, dataKey);
+  const opened = await openServedSessionDataEncryptionKey(params);
+  return proveServedSessionDataKey(params.session, opened?.key ?? null);
 }
 
 function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {

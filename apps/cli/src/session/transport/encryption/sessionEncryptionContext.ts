@@ -18,7 +18,7 @@ import {
   encodeBase64,
   encrypt,
 } from '../../../api/encryption';
-import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey } from '../../../api/client/openSessionDataEncryptionKey';
+import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey, type SessionKeyCustody } from '../../../api/client/openSessionDataEncryptionKey';
 import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '../../../api/encryption/resourceDataKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
@@ -105,9 +105,18 @@ export type SessionPresentationContentInput = Readonly<{
   predecessorHistory?: RecoverySelectedResealHistory;
 }>;
 
+type UnopenedSessionEncryptionContext = Readonly<{
+  ctx: null;
+  failure: 'missing_envelope' | 'unopenable_envelope' | 'legacy_recovery_history_required' | 'unknown';
+}>;
+
 type SessionEncryptionContextResolution =
   | Readonly<{ ctx: SessionEncryptionContext }>
-  | Readonly<{ ctx: null; failure: 'missing_envelope' | 'unopenable_envelope' | 'unknown' }>;
+  | UnopenedSessionEncryptionContext;
+
+type OpenedSessionEncryptionContextResolution =
+  | Readonly<{ ctx: SessionEncryptionContext; custody: SessionKeyCustody }>
+  | UnopenedSessionEncryptionContext;
 
 export function resolveSessionStoredContentEncryptionMode(rawSession?: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>): SessionStoredContentEncryptionMode {
   if (rawSession && Object.prototype.hasOwnProperty.call(rawSession, 'encryptionMode')
@@ -204,8 +213,9 @@ export function resolveCredentialSessionContentCrypto(
   if (mode === 'plain') return { crypto: { mode: 'plain', ctx: null } };
   const resolved = resolveSessionEncryptionContext(credentials, rawSession);
   if (resolved.ctx) return { crypto: { mode: 'e2ee', ctx: resolved.ctx } };
-  const errorCode = resolved.failure === 'unknown' ? 'encryption_material_unavailable'
-    : resolveUnavailableSessionEnvelopeCause(resolved.failure, recipientReadiness);
+  const errorCode = resolved.failure === 'missing_envelope' || resolved.failure === 'unopenable_envelope'
+    ? resolveUnavailableSessionEnvelopeCause(resolved.failure, recipientReadiness)
+    : 'encryption_material_unavailable';
   return { crypto: null, errorCode };
 }
 
@@ -233,22 +243,28 @@ async function openSessionEncryptionResolution(
   rawSession?: SessionEncryptionContextSource,
   admittedSessionDataKey?: AdmittedSessionDataKey,
   history?: ResourceDataKeyHistory,
-): Promise<SessionEncryptionContextResolution> {
+): Promise<OpenedSessionEncryptionContextResolution> {
   assertAccountContentKeysAvailable(credentials);
   const dataEncryptionKey = rawSession?.dataEncryptionKey;
   if (dataEncryptionKey != null || readProtectedSessionDataKeyScope(credentials)) {
-    const key = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey,
+    const opened = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey,
       ...(history ? { history } : {}) });
-    const ctx = key ? createSessionDataKeyEncryptionContext(key) : null;
-    if (ctx) return { ctx };
+    const ctx = opened ? createSessionDataKeyEncryptionContext(opened.key) : null;
+    if (ctx && opened) return { ctx, custody: opened.custody };
     return { ctx: null, failure: dataEncryptionKey == null ? 'missing_envelope' : credentials.encryption ? 'unopenable_envelope' : 'unknown' };
   }
-  return resolveSessionEncryptionContext(credentials, rawSession);
+  const resolved = resolveSessionEncryptionContext(credentials, rawSession);
+  if (resolved.ctx) return { ctx: resolved.ctx, custody: 'current' };
+  if (resolved.failure !== 'legacy_recovery_history_required' || !history) return resolved;
+  const legacySecretboxKey = (await history.read())?.legacySecretboxKey;
+  // The caller can outlive the history lease that owns this memory.
+  return legacySecretboxKey
+    ? { ctx: { encryptionKey: new Uint8Array(legacySecretboxKey), encryptionVariant: 'legacy' }, custody: 'predecessor' }
+    : resolved;
 }
 
 /**
- * The key one read opens for a Session: current custody exactly as every reader opens it. Only when that fails and
- * the operation holds its recovery history does the served opener try that history, keeping its own typed refusals.
+ * The served opener tries current custody once, using the read's history only when current custody cannot open the key.
  */
 export async function openSessionReadEncryptionContext(
   credentials: StoredCredentials,
@@ -262,16 +278,13 @@ async function openSessionReadResolution(
   credentials: StoredCredentials,
   rawSession: SessionEncryptionContextSource | undefined,
   history: ResourceDataKeyHistory | undefined,
-): Promise<SessionEncryptionContextResolution> {
-  let resolved: SessionEncryptionContextResolution;
+): Promise<OpenedSessionEncryptionContextResolution> {
   try {
-    resolved = resolveSessionEncryptionContext(credentials, rawSession);
+    return await openSessionEncryptionResolution(credentials, rawSession, undefined, history);
   } catch (error) {
     if (!history) throw error;
-    resolved = readRelinkAsUnopenableRow(error);
+    return readRelinkAsUnopenableRow(error);
   }
-  if (resolved.ctx || !history) return resolved;
-  return await openSessionEncryptionResolution(credentials, rawSession, undefined, history).catch(readRelinkAsUnopenableRow);
 }
 
 export type SessionMetadataCryptoContext = SessionStoredContentCryptoContext | Readonly<{ mode: 'e2ee'; ctx: null }>;
@@ -310,9 +323,19 @@ function resolveSessionEncryptionContext(
     return { ctx: null, failure: 'missing_envelope' };
   }
 
-  if (!credentials.encryption || credentials.encryption.type === 'rotatedContent'
-    || credentials.encryption.type === 'legacy' && credentials.encryption.recoveryLocator) {
+  if (!credentials.encryption || credentials.encryption.type === 'rotatedContent') {
     return { ctx: null, failure: 'unknown' };
+  }
+  if (credentials.encryption.type === 'legacy' && credentials.encryption.recoveryLocator) {
+    // The released owner wrote layout 0 with a null DEK and the original SecretBox key.
+    if (published !== null || readSessionMetadataLayoutVersion(rawSession?.metadataLayoutVersion) !== 0
+      || (rawSession?.encryptionMode !== undefined && rawSession.encryptionMode !== 'e2ee')) {
+      return { ctx: null, failure: 'unknown' };
+    }
+    const legacySecretboxKey = predecessorHistory?.legacySecretboxKey;
+    return legacySecretboxKey
+      ? { ctx: { encryptionKey: legacySecretboxKey, encryptionVariant: 'legacy' } }
+      : { ctx: null, failure: 'legacy_recovery_history_required' };
   }
 
   // Retain the cli-v0.2.11 owner-only absent-envelope readers. These Account
@@ -400,13 +423,16 @@ export function tryOpenSessionOwnerMetadata(params: SessionOwnerMetadataInput) {
 function openParsedSessionOwnerMetadata(
   params: SessionOwnerMetadataInput,
   envelope: SessionOwnerMetadataEnvelopeV1,
+  currentAlreadyTried = false,
 ) {
   const scope = resolveSessionOwnerContentReadScope(params.accountEncryptionMode, envelope);
   // The history opens a predecessor root's envelope through current custody.
   const readScope = scope === 'predecessor' && params.predecessorHistory ? 'current' : scope;
   return withSessionOwnerContentMaterial(params.credentials, readScope, material => {
     const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode: params.accountEncryptionMode, envelope, material,
-      ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}) });
+      ...(currentAlreadyTried && params.predecessorHistory
+        ? { currentAlreadyTried: true, predecessorHistory: params.predecessorHistory }
+        : { predecessorHistory: params.predecessorHistory }) });
     return opened.ok ? { ownerMetadata: opened.ownerMetadata, ownerMetadataEnvelope: envelope } : null;
   });
 }
@@ -452,7 +478,7 @@ export function readSessionOwnerLocality(params: Readonly<{
 
 // Metadata is read for whole lists and scans, where one Session this device cannot open
 // stays one unreadable row. Opening that Session's key directly still names the re-link.
-function readRelinkAsUnopenableRow(error: unknown): SessionEncryptionContextResolution {
+function readRelinkAsUnopenableRow(error: unknown): UnopenedSessionEncryptionContext {
   if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
   return { ctx: null, failure: 'unopenable_envelope' };
 }
@@ -462,7 +488,8 @@ function projectSessionOwnerMetadataView(
   sharedOrLegacyMetadata: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
   const base = readSessionOwnerViewBase(params, sharedOrLegacyMetadata);
-  return base.kind === 'owner' ? projectSessionOwnerViewOnto(params, base.sharedMetadata, params.predecessorHistory) : base.view;
+  if (base.kind === 'view') return base.view;
+  return projectSessionOwnerViewOnto(base.sharedMetadata, tryDecryptSessionOwnerMetadata(params));
 }
 
 /** Layout 0 is its own owner view; a layout-1 owner view projects onto usable shared metadata or is absent. */
@@ -485,11 +512,9 @@ function readSessionOwnerViewBase(
 }
 
 function projectSessionOwnerViewOnto(
-  params: SessionPresentationContentInput,
   sharedMetadata: SessionSharedMetadataV1,
-  predecessorHistory?: RecoverySelectedResealHistory,
+  ownerMetadata: SessionOwnerMetadataV1 | null,
 ): Record<string, unknown> | null {
-  const ownerMetadata = tryDecryptSessionOwnerMetadata({ ...params, ...(predecessorHistory ? { predecessorHistory } : {}) });
   if (!ownerMetadata) return null;
 
   return projectSessionOwnerCompatibilityViewV1({
@@ -507,30 +532,23 @@ export function readSessionMetadataViews(params: SessionPresentationContentInput
   presentation: SessionPresentationContent;
   ownerMetadata: Record<string, unknown> | null;
 }> {
-  const { presentation, ownerMetadata } = readOpenedSessionMetadataViews(params);
-  return { presentation, ownerMetadata };
+  const { shared, ownerMetadata } = readOpenedSessionMetadataViews(params);
+  return { presentation: { ...shared, metadata: ownerMetadata ?? shared.metadata }, ownerMetadata };
 }
 
 function readOpenedSessionMetadataViews(
   params: SessionPresentationContentInput,
   resolved?: SessionEncryptionContextResolution,
-): Readonly<{
-  shared: SessionPresentationContent;
-  presentation: SessionPresentationContent;
-  ownerMetadata: Record<string, unknown> | null;
-}> {
-  const result = readSessionMetadataContent({ ...params, ...(resolved ? { resolved } : {}) });
-  const ownerMetadata = projectSessionOwnerMetadataView(params, result.metadata);
-  return {
-    shared: result,
-    presentation: {
-      ...result,
-      // Owner-private metadata is independent Account content. Its absence or
-      // failure cannot invalidate successfully authenticated shared metadata.
-      metadata: ownerMetadata ?? result.metadata,
-    },
-    ownerMetadata,
-  };
+  includeRawOwnerMetadata = false,
+) {
+  const shared = readSessionMetadataContent({ ...params, ...(resolved ? { resolved } : {}) });
+  const base = readSessionOwnerViewBase(params, shared.metadata);
+  const ownerEnvelope = base.kind === 'owner' || includeRawOwnerMetadata
+    ? parseSessionOwnerEnvelope(params.rawSession)
+    : null;
+  const rawOwnerMetadata = ownerEnvelope ? openParsedSessionOwnerMetadata(params, ownerEnvelope)?.ownerMetadata ?? null : null;
+  const ownerMetadata = base.kind === 'owner' ? projectSessionOwnerViewOnto(base.sharedMetadata, rawOwnerMetadata) : base.view;
+  return { shared, base, ownerEnvelope, rawOwnerMetadata, ownerMetadata };
 }
 
 /**
@@ -540,13 +558,18 @@ function readOpenedSessionMetadataViews(
  */
 export async function openSessionForRead(params: SessionPresentationContentInput & Readonly<{
   history?: ResourceDataKeyHistory;
+  /** Inventory uses the independently sealed attestation even when shared metadata cannot be projected. */
+  includeRawOwnerMetadata?: boolean;
 }>): Promise<Readonly<{
   /** The content key for this Session's rows; null when it could not be opened. */
   crypto: SessionStoredContentCryptoContext | null;
+  keyCustody: SessionKeyCustody | null;
   /** Shared (or legacy) metadata, as `tryDecryptSessionMetadata` answers. */
   metadata: Record<string, unknown> | null;
   /** The owner view, as `readSessionMetadataViews` answers. */
   ownerMetadata: Record<string, unknown> | null;
+  presentation: SessionPresentationContent;
+  rawOwnerMetadata: SessionOwnerMetadataV1 | null;
 }>> {
   let mode: SessionStoredContentEncryptionMode | null;
   try {
@@ -556,20 +579,23 @@ export async function openSessionForRead(params: SessionPresentationContentInput
     mode = null;
   }
   const resolved = mode === 'e2ee'
-    ? await openSessionReadResolution(params.credentials, params.rawSession, params.history).catch(readRelinkAsUnopenableRow)
+    ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, params.history).catch(readRelinkAsUnopenableRow)
     : undefined;
-  const views = readOpenedSessionMetadataViews(params, resolved);
-  let ownerMetadata = views.ownerMetadata;
-  // Owner history is read only when current custody cannot open the owner view of usable shared metadata.
+  const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata);
+  let { rawOwnerMetadata, ownerMetadata } = views;
   const { history } = params;
-  const base = ownerMetadata || !history ? null : readSessionOwnerViewBase(params, views.shared.metadata);
-  if (history && base?.kind === 'owner' && ownsSealedOwnerMetadata(params)) {
+  if (!rawOwnerMetadata && history && (views.base.kind === 'owner' || params.includeRawOwnerMetadata)
+    && ownsSealedOwnerMetadata(params)) {
     const predecessorHistory = await history.read();
-    if (predecessorHistory) ownerMetadata = projectSessionOwnerViewOnto(params, base.sharedMetadata, predecessorHistory);
+    if (predecessorHistory && views.ownerEnvelope) {
+      rawOwnerMetadata = openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, views.ownerEnvelope, true)?.ownerMetadata ?? null;
+      if (views.base.kind === 'owner') ownerMetadata = projectSessionOwnerViewOnto(views.base.sharedMetadata, rawOwnerMetadata);
+    }
   }
   const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }
     : mode === 'e2ee' && resolved?.ctx ? { mode, ctx: resolved.ctx } : null;
-  return { crypto, metadata: views.shared.metadata, ownerMetadata };
+  return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null, metadata: views.shared.metadata, ownerMetadata, rawOwnerMetadata,
+    presentation: { ...views.shared, metadata: ownerMetadata ?? views.shared.metadata } };
 }
 
 /**
@@ -586,6 +612,9 @@ export async function readSessionRowsPredecessorHistory(params: Readonly<{
   if (!history || !rows.some(rawSession => sessionRowNeedsPredecessorHistory({ ...input, rawSession }))) return undefined;
   return await history.read() ?? undefined;
 }
+
+export const RETIRED_SESSION_KEY_REASON =
+  'This session was written before your recovery key was replaced, so it can only be read. Fork it to continue in a new session.';
 
 /** Whether this sign-in's current keys open a Session's own key. One only the recovery history opens is read, never written. */
 export function currentCustodyOpensSessionKey(credentials: StoredCredentials, rawSession: SessionEncryptionContextSource): boolean {
@@ -611,10 +640,12 @@ function sessionRowNeedsPredecessorHistory(params: SessionPresentationContentInp
     } catch (error) {
       resolved = readRelinkAsUnopenableRow(error);
     }
-    if (!resolved.ctx && resolved.failure === 'unopenable_envelope') return true;
+    if (!resolved.ctx && (resolved.failure === 'unopenable_envelope' || resolved.failure === 'legacy_recovery_history_required')) {
+      return true;
+    }
   }
   const views = readOpenedSessionMetadataViews(params, resolved);
-  return !views.ownerMetadata && readSessionOwnerViewBase(params, views.shared.metadata).kind === 'owner'
+  return !views.ownerMetadata && views.base.kind === 'owner'
     && ownsSealedOwnerMetadata(params);
 }
 

@@ -9,13 +9,16 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { persistTerminalEnrollmentCredential } from '@/auth/persistTerminalEnrollmentCredential';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readSessionAttachFromFile } from '@/agent/runtime/sessionAttach';
+import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
+import * as herdrRuntimeBinary from '@/integrations/herdr/runtimeBinary';
 import type { CommandHandler } from '@/cli/commandRegistry';
-import { RETIRED_SESSION_KEY_REASON } from '@/cli/output/session/buildCliSessionRowModel';
+import { RETIRED_SESSION_KEY_REASON } from '@/session/transport/encryption/sessionEncryptionContext';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { listSessions } from '@/session/services/listSessions';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
 
@@ -29,10 +32,11 @@ vi.mock('@/ui/ink/runSessionActionSelector', () => ({
   },
 }));
 
-import { handleResumeCommand } from './resume';
+import { handleAttachCommand } from './attach';
+import { handleResumeCommand, type ResumeCommandDeps } from './resume';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
-afterEach(() => { vi.restoreAllMocks(); env.restore(); reloadConfiguration(); selector.rows = []; });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); env.restore(); reloadConfiguration(); selector.rows = []; });
 
 const homeId = 'srv_12345678901234567890123456789016';
 const accountId = 'rotated-resume-owner';
@@ -64,18 +68,22 @@ async function signedInTerminal(dir: string) {
   const dataKeys = new Map<string, Uint8Array>();
   /** Stores a Session as `writer` created it; `layout0` is the pre-envelope shape, `sharedIn` a row another Account shares. */
   const store = async (input: Readonly<{ id: string; writer: typeof original | typeof credentials; title: string; layout0?: boolean;
-    sharedIn?: boolean }>) => {
+    sharedIn?: boolean; active?: boolean; terminal?: TerminalAttachmentInfo['terminal']; sharedProvider?: boolean }>) => {
     const key = await createResourceDataKey({ credentials: input.writer, mode: 'e2ee', suite: 'self', purpose: 'session' });
     if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session producer');
     dataKeys.set(input.id, key.dataKey);
+    const storedMetadata = { ...metadata(input.id, input.title), ...(input.terminal ? { terminal: input.terminal } : {}),
+      ...(input.sharedProvider ? { flavor: 'opencode', startedBy: 'daemon', agentRuntimeCapabilitiesV1: {
+        localControl: { supported: true, topology: 'shared', attachStrategy: 'provider_attach', remoteWritable: true },
+      } } : {}) };
     const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: input.writer, accountEncryptionMode: 'e2ee',
       storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy,
-      metadata: metadata(input.id, input.title), agentState: null });
+      metadata: storedMetadata, agentState: null });
     const row = createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(input.id), encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
-      agentState: null,
+      agentState: null, active: input.active ?? false,
       ...(input.layout0
-        ? { metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', metadata(input.id, input.title))) }
+        ? { metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', storedMetadata)) }
         : { metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
           ownerMetadata: fields.ownerMetadata }),
     });
@@ -83,6 +91,18 @@ async function signedInTerminal(dir: string) {
     const { ownerMetadata: _withheld, ...recipientRow } = row;
     home.state.sessions.set(input.id, input.sharedIn ? { ...recipientRow, share: sharedInGrant, effectiveAccess: { v: 1, level: 'view',
       sources: [], capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [sharedInGrant] }) } } : row);
+  };
+  const readReleasedLegacyRow = async () => {
+    const id = 'released-legacy';
+    home.state.sessions.set(id, createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture(id), encryptionMode: 'e2ee', dataEncryptionKey: null,
+      metadata: encodeBase64(encrypt(account.original, 'legacy', metadata(id, 'Released legacy Session'))),
+    }));
+    await persistence.writeCredentialsLegacy({ token, secret: account.current, recoveryLocator: account.locator,
+      legacyContentKey: account.legacyContentKey });
+    const recoveryHolder = await persistence.readStoredCredentialsForServerId(configuration.activeServerId);
+    if (!recoveryHolder) throw new Error('Expected the stored recovery-holder credential');
+    return { id, recoveryHolder };
   };
   const storeMixedPage = async () => {
     await store({ id: 'current', writer: credentials, title: 'Current' });
@@ -96,8 +116,8 @@ async function signedInTerminal(dir: string) {
     const outcome = await command().then(value => ({ value }), (error: unknown) => ({ error }));
     return { ...outcome, historyReads: home.state.historyReads - before };
   };
-  const list = (resumableOnly: boolean) => counted(async () => {
-    const result = await listSessions({ credentials, accountSettings: null, includeSystem: false, resumableOnly, includeRows: true });
+  const list = (resumableOnly: boolean, signIn: persistence.StoredCredentials = credentials) => counted(async () => {
+    const result = await listSessions({ credentials: signIn, accountSettings: null, includeSystem: false, resumableOnly, includeRows: true });
     return (result.rows ?? []).map(row => [row.id, row.title] as const).sort();
   });
   const commonResumeDeps = {
@@ -111,17 +131,17 @@ async function signedInTerminal(dir: string) {
   });
   /** `resume <id>` up to the Agent launch: the handler reads the attach file the command wrote for it. */
   const launches: { args: string[]; attach: Awaited<ReturnType<typeof readSessionAttachFromFile>> }[] = [];
-  const resume = (sessionId: string, signedIn: persistence.StoredCredentials = credentials, flags: string[] = []) => counted(async () => {
+  const resume = (sessionId: string, signedIn: persistence.StoredCredentials = credentials, flags: string[] = [], attachDeps?: ResumeCommandDeps['attachDeps']) => counted(async () => {
     const before = launches.length;
     const handler: CommandHandler = async (context) => {
       launches.push({ args: [...context.args],
         attach: await readSessionAttachFromFile(context.directSessionLaunch!.sessionAttachFilePath!) });
     };
     await handleResumeCommand([sessionId, ...flags], { ...commonResumeDeps, readCredentialsFn: async () => signedIn,
-      resolveAgentHandlerFn: async () => handler });
+      resolveAgentHandlerFn: async () => handler, ...(attachDeps ? { attachDeps } : {}) });
     return launches.slice(before);
   });
-  return { home, credentials, dataKeys, store, storeMixedPage, list, pick, resume, launches };
+  return { home, credentials, original, dataKeys, store, readReleasedLegacyRow, storeMixedPage, list, pick, resume, launches };
 }
 
 describe('Sessions written before two recovery-key replacements, listed, picked and resumed through the CLI', () => {
@@ -151,6 +171,83 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
       expect(resumed).toMatchObject({ historyReads: 0, value: [{ attach: { encryptionMode: 'e2ee', encryptionVariant: 'dataKey' } }] });
       const launched = 'value' in resumed ? resumed.value[0]?.attach : undefined;
       expect(launched?.encryptionMode === 'e2ee' ? [...launched.encryptionKey] : null).toEqual([...t.dataKeys.get('current')!]);
+    });
+  });
+
+  it('refuses to reopen a stopped retired Session through its saved Herdr pane and attaches a running Session', async () => {
+    await withTempDir('rotated-resume-attach-', async dir => {
+      const t = await signedInTerminal(dir);
+      const terminal = (paneId: string): TerminalAttachmentInfo['terminal'] => ({ mode: 'herdr', herdr: {
+        sessionName: 'work', socketPath: '/fixture/herdr.sock', paneId, terminalId: `terminal-${paneId}`,
+      } });
+      const attached: string[] = [];
+      const attachDeps: ResumeCommandDeps['attachDeps'] = {
+        readActiveMachineIdFn: async () => machineId,
+        readTerminalAttachmentInfoFn: async () => null,
+        runHerdrAttachFn: async ({ terminal: host }) => { attached.push(host.herdr?.paneId ?? ''); return 0; },
+      };
+      await t.store({ id: 'current-stopped', writer: t.credentials, title: 'Current stopped', terminal: terminal('current-stopped') });
+      await t.store({ id: 'retired-running', writer: t.original, title: 'Retired running', terminal: terminal('retired-running'), active: true });
+      await t.store({ id: 'retired-stopped', writer: t.original, title: 'Retired stopped', terminal: terminal('retired-stopped') });
+      await t.store({ id: 'retired-stale', writer: t.original, title: 'Retired absent controller',
+        terminal: terminal('retired-stale'), active: true, sharedProvider: true });
+
+      expect(await t.resume('current-stopped', undefined, [], attachDeps)).toEqual({ value: [], historyReads: 0 });
+      expect(await t.resume('retired-running', undefined, [], attachDeps)).toEqual({ value: [], historyReads: 1 });
+      expect.soft(await t.resume('retired-stopped', undefined, [], attachDeps)).toEqual({
+        error: new Error(RETIRED_SESSION_KEY_REASON), historyReads: 1,
+      });
+      const exited = new Error('attach exited');
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw exited; });
+      const errorOutput = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (const id of ['retired-stopped', 'retired-stale']) {
+        exit.mockClear();
+        errorOutput.mockClear();
+        await expect.soft(handleAttachCommand([id], { ...attachDeps, readCredentialsFn: async () => t.credentials,
+          isTmuxAvailableFn: async () => true })).rejects.toBe(exited);
+        expect.soft(exit).toHaveBeenCalledWith(1);
+        expect.soft(errorOutput).toHaveBeenCalledWith(expect.stringContaining(RETIRED_SESSION_KEY_REASON));
+      }
+      expect(attached).toEqual(['current-stopped', 'retired-running']);
+      expect(t.launches).toEqual([]);
+    });
+  });
+
+  it('only attaches a live Herdr terminal when the Home still reports a retired Session active', async () => {
+    await withTempDir('rotated-herdr-live-', async dir => {
+      const t = await signedInTerminal(dir);
+      await withHerdrApi(async api => {
+        vi.spyOn(herdrRuntimeBinary, 'resolveHerdrRuntimeBinary').mockResolvedValue('fixture-herdr');
+        vi.stubEnv('HERDR_PANE_ID', 'current-pane');
+        vi.stubEnv('HERDR_SOCKET_PATH', api.socketPath);
+        api.panes.add('managed');
+        const attach = (id: string) => handleAttachCommand([id], {
+          readCredentialsFn: async () => t.credentials,
+          readActiveMachineIdFn: async () => machineId,
+          readTerminalAttachmentInfoFn: async () => null,
+        });
+        for (const [id, terminalId] of [['live', 'terminal_1'], ['stale', 'old-terminal']] as const) {
+          await t.store({ id, writer: t.original, title: id, active: true, terminal: { mode: 'herdr', herdr: {
+            sessionName: 'work', socketPath: api.socketPath, paneId: 'managed', terminalId,
+          } } });
+        }
+        await expect(attach('live')).resolves.toBeUndefined();
+        expect(api.requests.filter(({ method }) => method === 'pane.focus')).toHaveLength(1);
+        api.requests.length = 0;
+        await expect(attach('stale')).rejects.toMatchObject({ code: 'session_key_retired' });
+        expect(api.requests.filter(({ method }) => method === 'pane.get' || method === 'pane.focus')).toEqual([]);
+      });
+    });
+  });
+
+  it('shows the released null-DEK Session with recovery custody and never resumes it', async () => {
+    await withTempDir('rotated-released-resume-', async dir => {
+      const t = await signedInTerminal(dir);
+      const { id, recoveryHolder } = await t.readReleasedLegacyRow();
+      expect.soft(await t.list(false, recoveryHolder)).toEqual({ value: [[id, 'Released legacy Session']], historyReads: 1 });
+      expect(await t.list(true, recoveryHolder)).toEqual({ value: [], historyReads: 1 });
+      expect(await t.resume(id, recoveryHolder)).toEqual({ error: new Error(RETIRED_SESSION_KEY_REASON), historyReads: 1 });
+      expect(t.launches).toEqual([]);
     });
   });
 

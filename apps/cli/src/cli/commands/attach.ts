@@ -22,7 +22,7 @@ import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/me
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
-import { buildAttachSessionMetadata } from '@/session/attach/evaluateCliSessionAttachEligibility';
+import { buildAttachSessionMetadata, readTerminalRestorationCustodyRefusal } from '@/session/attach/evaluateCliSessionAttachEligibility';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -541,6 +541,17 @@ export async function handleAttachCommand(
       return;
     }
 
+    // Eligibility already admitted inactive Herdr candidates for restoration.
+    const activeSession = context.rawSession.active === true;
+    const runSessionHerdrAttach: typeof runHerdrAttach = activeSession
+      ? attach => runHerdrAttachFn({
+        ...attach,
+        assertRestorationAllowed: () => {
+          const refusal = readTerminalRestorationCustodyRefusal(context.credentials, context.rawSession);
+          if (refusal) throw Object.assign(new Error(refusal.reason), { code: refusal.reasonCode });
+        },
+      })
+      : runHerdrAttachFn;
     const currentOwnerMetadata = createSessionOwnerMetadataV1({ metadata: context.metadata }, 'stored');
     const currentLocalControl = currentOwnerMetadata.ok
       ? currentOwnerMetadata.ownerMetadata.runtime?.agentRuntimeCapabilitiesV1?.localControl : null;
@@ -554,6 +565,13 @@ export async function handleAttachCommand(
     // A positively absent controller cannot service the managed Switch below.
     if (recordedTerminal.success && recordedTerminal.data.mode === 'herdr'
       && recorded?.paneId?.trim() && runnerPresence?.state === 'runner_absent') {
+      if (activeSession) {
+        const refusal = readTerminalRestorationCustodyRefusal(context.credentials, context.rawSession);
+        if (refusal) {
+          console.error(fail(refusal.reason));
+          process.exit(1);
+        }
+      }
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal: recordedTerminal.data,
         refreshRemoteControl: shouldRefreshRemoteControlOnAttach(context.metadata) },
       { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
@@ -634,7 +652,7 @@ export async function handleAttachCommand(
     if (eligibility.attachStrategy === 'managed_provider_attach') {
       const terminal = await restoreManagedTerminal();
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal, refreshRemoteControl: true },
-        { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
+        { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn: runSessionHerdrAttach, runPtyAttachFn });
       if (exitCode === null) throw new Error('The restored managed terminal is not attachable.');
       if (exitCode !== 0) process.exit(exitCode);
       return;
@@ -653,7 +671,7 @@ export async function handleAttachCommand(
       sessionId: resolvedSessionId,
       terminal,
       refreshRemoteControl: shouldRefreshRemoteControlOnAttach(eligibility.metadata),
-    }, { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
+    }, { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn: runSessionHerdrAttach, runPtyAttachFn });
     let exitCode = hostExitCode ?? 0;
     if (hostExitCode === null) {
       switch (terminal.mode) {

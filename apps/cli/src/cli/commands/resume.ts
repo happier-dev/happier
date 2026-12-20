@@ -14,6 +14,7 @@ import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/se
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import {
   readSessionRowsPredecessorHistory,
+  RETIRED_SESSION_KEY_REASON,
   resolveSessionEncryptionContextFromCredentials,
   tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -41,7 +42,7 @@ import {
 } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
-import { buildCliSessionRowModel, RETIRED_SESSION_KEY_REASON } from '@/cli/output/session/buildCliSessionRowModel';
+import { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/configured/handleCatalogCliCommand';
 import { buildContinueSelectionModel } from './resumeInteractiveSelection';
 import { handleAttachCommand } from './attach';
@@ -301,7 +302,7 @@ export async function handleResumeCommand(
     const resumeInInheritedHerdrPane = inheritedHerdrMatchesSavedPane
       && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
     let openRestorationCandidate = false;
-    if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
+    if (!retiredKey && rowModel.active !== true && !resumeInInheritedHerdrPane) {
       const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
         credentials, rawSession, accountEncryptionMode,
         currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(),

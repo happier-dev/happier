@@ -4,7 +4,9 @@ import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1
 import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
 import {
   createAccountScopedBlobOpener,
+  openAccountScopedPredecessorCiphertext,
   sealAccountScopedBlobCiphertext,
+  type AccountScopedOpenResult,
   type AccountScopedContentCryptoMaterial,
   type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
@@ -76,7 +78,10 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   material?: AccountScopedContentCryptoMaterial | null;
   /** A read's recovery history, for an envelope sealed under a predecessor root; opened with current material. */
   predecessorHistory?: RecoverySelectedResealHistory | null;
-}>): OpenSessionOwnerMetadataEnvelopeV1Result {
+}> & (
+  | Readonly<{ currentAlreadyTried?: false }>
+  | Readonly<{ currentAlreadyTried: true; predecessorHistory: RecoverySelectedResealHistory }>
+)): OpenSessionOwnerMetadataEnvelopeV1Result {
   const validated = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1(params);
   if (!validated.ok) return validated;
   if (validated.envelope.t === 'plain') {
@@ -85,8 +90,12 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   if (!params.material) {
     return { ok: false, reason: 'material_unavailable' };
   }
-  const ownerMetadata = createSessionOwnerMetadataOpenerV1(params.material, params.predecessorHistory ?? undefined)(
-    validated.envelope.c);
+  const ciphertext = validated.envelope.c;
+  const ownerMetadata = params.currentAlreadyTried
+    ? readOpenedOwnerMetadata(openAccountScopedPredecessorCiphertext({
+      kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, ciphertext,
+    }, params.predecessorHistory))
+    : createSessionOwnerMetadataOpenerV1(params.material, params.predecessorHistory ?? undefined)(ciphertext);
   return ownerMetadata
     ? { ok: true, ownerMetadata }
     : { ok: false, reason: 'invalid_ciphertext' };
@@ -105,16 +114,17 @@ export function createSessionOwnerMetadataOpenerV1(
   predecessorHistory?: RecoverySelectedResealHistory,
 ): (ciphertext: string) => SessionOwnerMetadataV1 | null {
   const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material, predecessorHistory });
-  return (ciphertext) => {
-    const opened = open(ciphertext);
-    if (!opened || opened.kindTag !== 'canonical') return null;
-    try {
-      const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
-      return parsed.success ? parsed.data : null;
-    } catch {
-      return null;
-    }
-  };
+  return ciphertext => readOpenedOwnerMetadata(open(ciphertext));
+}
+
+function readOpenedOwnerMetadata(opened: AccountScopedOpenResult): SessionOwnerMetadataV1 | null {
+  if (!opened || opened.kindTag !== 'canonical') return null;
+  try {
+    const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 export function rewrapSessionOwnerMetadataV1(params: Readonly<{

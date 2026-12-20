@@ -2,11 +2,12 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { readCurrentMessageActionReferenceRowV1 } from './messageActionReference';
 
 const secret = new Uint8Array(32).fill(3);
 const credentials = { token: 'account-token', encryption: { type: 'legacy' as const, secret } };
+const plainCredentials = { token: credentials.token, encryption: null };
 const reference = {
   v: 1, sessionId: 'c1234567890123456789012345', messageId: 'message_1',
   observedRevision: 'message-updated-at:10',
@@ -22,7 +23,7 @@ function serveRow(mode: 'plain' | 'e2ee', content: unknown) {
   vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') {
-      return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      return await createAccountEncryptionCurrentnessRequestFixture(mode === 'plain' ? plainCredentials : credentials)();
     }
     if (path === `/v2/sessions/${reference.sessionId}`) {
       return { status: 200, data: { session: createSessionRecordFixture({
@@ -49,7 +50,7 @@ describe('readCurrentMessageActionReferenceRowV1', () => {
       ? { t: 'plain', v: decryptedContent }
       : { t: 'encrypted', c: encodeBase64(encrypt(secret, 'legacy', decryptedContent)) });
     await expect(readCurrentMessageActionReferenceRowV1({
-      credentials: mode === 'plain' ? { token: credentials.token, encryption: null } : credentials,
+      credentials: mode === 'plain' ? plainCredentials : credentials,
       token: credentials.token, reference, durableMessage,
     })).resolves.toEqual({ ...durableMessage, decryptedContent });
   });
@@ -59,7 +60,8 @@ describe('readCurrentMessageActionReferenceRowV1', () => {
       ? { t: 'plain', v: decryptedContent }
       : { t: 'encrypted', c: encodeBase64(encrypt(secret, 'legacy', decryptedContent)) });
     await expect(readCurrentMessageActionReferenceRowV1({
-      credentials, token: credentials.token, reference, durableMessage,
+      credentials: mode === 'plain' ? plainCredentials : credentials,
+      token: credentials.token, reference, durableMessage,
     })).resolves.toBeNull();
   });
 });

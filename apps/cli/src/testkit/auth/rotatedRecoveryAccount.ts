@@ -104,6 +104,9 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     historyStatus: 200,
     historyReads: 0,
     exactSessionReads: [] as string[],
+    disconnectHistory: false,
+    onHistoryRead: undefined as (() => void) | undefined,
+    currentnessStatus: 200,
     currentnessReads: 0,
     signIns: 0,
     machines: new Map<string, Record<string, unknown>>(),
@@ -173,9 +176,19 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   app.post('/v1/account/sign-ins/logout', async () => ({ status: 'signed_out' }));
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
   const currentness = () => state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
-  app.get('/v1/account/encryption/currentness', async () => { state.currentnessReads += 1; return currentness(); });
+  app.get('/v1/account/encryption/currentness', async (_request, reply) => {
+    state.currentnessReads += 1;
+    if (state.currentnessStatus !== 200) return reply.code(state.currentnessStatus).send({});
+    return currentness();
+  });
   app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async (request, reply) => {
     state.historyReads += 1;
+    state.onHistoryRead?.();
+    if (state.disconnectHistory) {
+      reply.hijack();
+      reply.raw.destroy();
+      return;
+    }
     if (state.phase !== 'replaced' || (request.body as { homeId?: string }).homeId !== homeId) return reply.code(404).send({});
     if (state.historyStatus !== 200) return reply.code(state.historyStatus).send({});
     return account.history;

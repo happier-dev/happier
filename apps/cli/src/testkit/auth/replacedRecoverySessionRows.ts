@@ -51,6 +51,7 @@ export async function pairReplacedRecoveryMachine(input: Readonly<{
       agentState: null, metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
     }));
+    return key.dataKey;
   };
   /** The currentness this Account's Home serves, read over HTTP as an operation admits it. */
   const readCurrentness = async () => await fetchAccountEncryptionCurrentness({ token, credentials });

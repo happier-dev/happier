@@ -11,7 +11,7 @@ import type { AccountSettings, AccountEncryptionCurrentnessResponse } from '@hap
 
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView, type openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engineRegistry/contributions';
 
@@ -21,10 +21,6 @@ import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engin
  * which would be indistinguishable from a Session that really runs it.
  */
 export const UNKNOWN_CLI_SESSION_AGENT_LABEL = 'unknown';
-
-/** Why a Session whose key only the Account's recovery history opens can't be continued, and what to do instead. */
-export const RETIRED_SESSION_KEY_REASON =
-  'This session was written before your recovery key was replaced, so it can only be read. Fork it to continue in a new session.';
 
 type CliSessionResumeEligibility = VendorResumeEligibility | Readonly<{ eligible: false; reasonCode: 'session_key_retired' }>;
 
@@ -179,16 +175,20 @@ function resolveArchivedAtValue(raw: RawSessionListRow | RawSessionRecord): numb
 }
 
 export function buildCliSessionRowModel(params: Readonly<{
-  credentials: StoredCredentials;
   rawSession: RawSessionListRow | RawSessionRecord;
-  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   accountSettings?: AccountSettings | null;
   contributionRegistry?: ResumeContributionRegistry | null;
+}> & (Readonly<{
+  opened: Pick<Awaited<ReturnType<typeof openSessionForRead>>, 'presentation' | 'keyCustody'>;
+}> | Readonly<{
+  opened?: never;
+  credentials: StoredCredentials;
+  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   /** The recovery history this read already holds, for a Session written before a recovery-key replacement. */
   predecessorHistory?: RecoverySelectedResealHistory;
   /** The presentation metadata the caller already opened for this row (null when it could not be opened). */
   presentationMetadata?: Record<string, unknown> | null;
-}>): CliSessionRowModel {
+}>)): CliSessionRowModel {
   const raw = params.rawSession;
   const id = raw.id.trim();
   const createdAt = raw.createdAt;
@@ -197,14 +197,16 @@ export function buildCliSessionRowModel(params: Readonly<{
   const activeAt = raw.activeAt;
   const archivedAt = resolveArchivedAtValue(raw);
 
-  const metadata = params.presentationMetadata !== undefined
-    ? params.presentationMetadata
-    : tryDecryptSessionPresentationMetadataView({
-        credentials: params.credentials,
-        accountEncryptionMode: params.accountEncryptionMode,
-        rawSession: params.rawSession,
-        ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
-      });
+  const metadata = params.opened
+    ? params.opened.presentation.metadata
+    : params.presentationMetadata !== undefined
+      ? params.presentationMetadata
+      : tryDecryptSessionPresentationMetadataView({
+          credentials: params.credentials,
+          accountEncryptionMode: params.accountEncryptionMode,
+          rawSession: raw,
+          ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
+        });
   const metaRecord = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
     ? (metadata as Record<string, unknown>)
     : null;
@@ -243,8 +245,12 @@ export function buildCliSessionRowModel(params: Readonly<{
   const encryptionMode: 'plain' | 'e2ee' = raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
   const nativeResume = pluginVendorResume ?? builtInVendorResume;
   // Continuing writes with the Session's key, and a key only the recovery history opens must never write again.
-  const vendorResume: CliSessionResumeEligibility = nativeResume.eligible && params.predecessorHistory && encryptionMode === 'e2ee'
-    && !currentCustodyOpensSessionKey(params.credentials, raw) ? { eligible: false, reasonCode: 'session_key_retired' } : nativeResume;
+  const usesRetiredKey = params.opened
+    ? params.opened.keyCustody === 'predecessor'
+    : nativeResume.eligible && !!params.predecessorHistory && encryptionMode === 'e2ee'
+      && !currentCustodyOpensSessionKey(params.credentials, raw);
+  const vendorResume: CliSessionResumeEligibility = nativeResume.eligible && usesRetiredKey
+    ? { eligible: false, reasonCode: 'session_key_retired' } : nativeResume;
 
   return {
     id,

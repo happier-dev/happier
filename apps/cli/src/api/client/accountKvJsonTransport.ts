@@ -17,7 +17,7 @@ import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurr
 import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
-import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
+import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
@@ -31,14 +31,14 @@ export type CliAccountKvJsonTransportParams = Readonly<{
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
 class AccountKvJsonTransportError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly status?: number) {
     super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
   }
 }
 function accountKvHttpFailure(response: Readonly<{ status: number; data: unknown }>, message: string): Error {
   return isAuthenticationStatus(response.status)
     ? createAuthenticationHttpStatusError(response.status, message, response.data)
-    : new AccountKvJsonTransportError('account_kv_unavailable', message);
+    : new AccountKvJsonTransportError('account_kv_unavailable', message, response.status);
 }
 
 /** Identity reads may borrow; sealing and final authority use fresh admission by default. */
@@ -88,10 +88,24 @@ export async function readCliAccountPredecessorHistory(
  * cannot open asks for it, at most one read happens, and the lease ends with the operation. Nothing it opens writes.
  */
 export async function withCliReadRecoveryHistory<T>(
-  params: Parameters<typeof readCliAccountPredecessorHistory>[0],
+  params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{
+    /** A page can still present rows that open with current custody while the history endpoint is unavailable. */
+    allowUnavailableHistory?: boolean;
+  }>,
   use: (history: Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>) => Promise<T>,
 ): Promise<T> {
-  const history = createRecoverySelectedResealHistoryReader(() => readCliAccountPredecessorHistory(params));
+  const { allowUnavailableHistory, ...read } = params;
+  const history = createRecoverySelectedResealHistoryReader(async () => {
+    try {
+      return await readCliAccountPredecessorHistory(read);
+    } catch (error) {
+      if (!allowUnavailableHistory || !read.admittedCurrentness) throw error;
+      read.signal?.throwIfAborted();
+      const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+      if (kind === 'network' || kind === 'timeout' || kind === 'server_error') return null;
+      throw error;
+    }
+  });
   try {
     return await use(history);
   } finally {

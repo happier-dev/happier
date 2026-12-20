@@ -3,14 +3,13 @@ import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/r
 
 import {
   buildCliSessionRowModel,
-  RETIRED_SESSION_KEY_REASON,
   UNKNOWN_CLI_SESSION_AGENT_LABEL,
   type CliSessionRowModel,
 } from '@/cli/output/session/buildCliSessionRowModel';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { readSessionRowsPredecessorHistory } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, RETIRED_SESSION_KEY_REASON } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionsPage, RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { compactHomePath } from '@/ui/format/styles';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
