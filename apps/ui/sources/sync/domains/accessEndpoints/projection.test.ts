@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type Endpoint = Readonly<{
     id: string;
@@ -105,6 +105,10 @@ async function loadProjectionModule(): Promise<ProjectionModule> {
 }
 
 describe('AccessEndpoint projection', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
     it('classifies raw reachability separately from hosted HTTPS compatibility', async () => {
         const classifier = await loadClassifierModule();
 
@@ -113,13 +117,20 @@ describe('AccessEndpoint projection', () => {
         expect(classifier.classifyAccessEndpointReachability('https://team.tailnet.ts.net')).toBe('private-network');
         expect(classifier.classifyAccessEndpointReachability('https://api.example.test')).toBe('public');
 
-        // Browsers treat loopback as potentially trustworthy, so an HTTPS page may call it over HTTP.
+        // Chromium lets an HTTPS page call loopback over HTTP; WebKit blocks it as mixed content.
+        vi.stubGlobal('navigator', { userAgentData: { brands: [{ brand: 'Chromium', version: '159' }] } });
         for (const httpBaseUrl of ['http://127.0.0.1:3005', 'http://localhost:3005', 'http://[::1]:3005']) {
             expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
                 httpBaseUrl,
                 clientContext: 'hosted-https-web',
             })).toBe('compatible');
         }
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15' });
+        expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
+            httpBaseUrl: 'http://127.0.0.1:3005',
+            clientContext: 'hosted-https-web',
+        })).toBe('mixed-content-blocked');
+        vi.unstubAllGlobals();
         for (const httpBaseUrl of ['http://192.168.1.42:3005', 'http://0.0.0.0:3005', 'http://100.84.12.8:3005']) {
             expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
                 httpBaseUrl,
@@ -168,7 +179,7 @@ describe('AccessEndpoint projection', () => {
         expect(projection.endpoints[1]).toMatchObject({
             source: 'server-profile',
             reachability: 'loopback',
-            hostedHttpsCompatibility: 'compatible',
+            hostedHttpsCompatibility: 'mixed-content-blocked',
             status: 'available',
             httpBaseUrl: 'http://127.0.0.1:3005',
             wsBaseUrl: 'ws://127.0.0.1:3005',
