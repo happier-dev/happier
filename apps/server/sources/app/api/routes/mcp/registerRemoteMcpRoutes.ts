@@ -26,7 +26,7 @@ import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomain
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
-import type { ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { actionInputValidationFailure } from "@happier-dev/protocol/actions/executor/actionInputValidation";
 import {
     isExternalActionRequestVersionAllowedForAccountModeV1,
@@ -614,7 +614,17 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             };
         }).execution;
         if (execution.ok === true) {
-            return formatMcpToolSuccess(execution.result ?? null);
+            const outcome = execution.result;
+            if (request.apiTokenPrincipal?.grant.oauth && outcome && typeof outcome === "object"
+                && "kind" in outcome && outcome.kind === "approval_request_created") {
+                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome);
+                if (approval.success) {
+                    return formatMcpToolError("approval_required", {
+                        details: { ...approval.data, approvalRequestId: approval.data.artifactId, status: "open" },
+                    });
+                }
+            }
+            return formatMcpToolSuccess(outcome);
         }
         const errorCode =
             typeof execution.errorCode === "string" && execution.errorCode.length > 0

@@ -951,8 +951,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 acknowledge({ kind: "response", body: new TextEncoder().encode(prepareExternalActionResponseEnvelopeV1({
                     v: 1, actionId: request.actionId, requestId: request.envelope.requestId,
                     execution: request.actionId === "machines.setup.remove"
-                        ? { ok: false, errorCode: "approval_required", error: "approval_required",
-                            details: { approvalRequestId: "machine-approval" } }
+                        ? { ok: true, result: { kind: "approval_request_created", artifactId: "machine-approval", actionId: request.actionId } }
                         : { ok: true, result: { admittedTargetConfirmed: true } },
                 }).body) });
             });
@@ -1027,7 +1026,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     homeId: "srv_mcp_test", machineId: machine.id, sources: [{ kind: "direct", setup: {} }],
                     desiredRevision: 2, removeItemKeys: ["owned-item"], removalPlans: [],
                 } })).toMatchObject({ isError: true, payload: { errorCode: "approval_required",
-                    details: { approvalRequestId: "machine-approval" } } });
+                    details: { approvalRequestId: "machine-approval", artifactId: "machine-approval", status: "open" } } });
             }
             const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
             expect(await call(await oauthToken(foreign.id))).toMatchObject({ isError: true,

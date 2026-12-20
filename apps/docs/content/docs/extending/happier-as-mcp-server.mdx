@@ -133,8 +133,9 @@ choose the copy.
 Your Account settings still apply under every choice. An Action your Account
 turns off stays off for the assistant, and one that asks first still asks. An
 Action outside the connection's access returns `credential_scope_denied`. An
-Action that asks first waits for your decision in the
-[Inbox](/sessions/inbox-and-approvals), like any other approval.
+Action that asks first returns `approval_required` with the request's `artifactId`
+in the response details. Open the [Inbox](/sessions/inbox-and-approvals) to decide
+and see the result.
 
 **Approve permission requests** is a separate choice and starts off. Turn it on
 to let the assistant answer permission requests in your sessions. With it off,
@@ -777,7 +778,7 @@ For each action + surface, you can:
 - optionally require approval (approval-gated execution)
 - choose direct tool exposure for eligible tool-backed surfaces
 
-For replayable inputs, an approval-gated MCP tool call returns an `approval_request_created` payload (with an `artifactId`).
+For replayable inputs, an approval-gated tool call through `happier mcp serve` returns an `approval_request_created` payload with an `artifactId`.
 This applies both to generic `action_execute` calls and to built-in aliases such as `session_title_set`, because they share the same action + surface policy.
 Use the app's **Inbox** to approve/deny and view the final result:
 
