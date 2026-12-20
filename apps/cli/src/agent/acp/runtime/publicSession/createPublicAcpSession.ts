@@ -2512,22 +2512,18 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       const configOptionsState = backend.getSessionConfigOptionsState();
       const priorModelState = backend.getSessionModelState();
-      // ACP configuration is admitted only from the Agent's current advertised
-      // catalog. A null catalog means the Agent has not made an advertisement,
-      // so retain legacy pass-through behavior; an observed catalog is positive
-      // authority and unknown ids must not reach session/set_config_option.
-      const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(configOptionsState, priorModelState);
       // Old selections must never overwrite the native policy when opening a retained Session.
-      const applicableOptions = changedOptions.filter(([id, value]) => id !== readOnlyPermissionModeConfigOptionId && value.value !== null
-        && (advertisedOptionIds === null || advertisedOptionIds.has(id)));
+      const requestedOptions = changedOptions.filter(([id, value]) => (
+        id !== readOnlyPermissionModeConfigOptionId && value.value !== null
+      ));
       const scopedOptionIds = new Set(priorModelState?.availableModels
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));
-      const standaloneOptionIds = new Set(backend.getSessionConfigOptionsState()
+      const standaloneOptionIds = new Set(configOptionsState
         ?.filter(option => !scopedOptionIds.has(option.id)).map(option => option.id));
       // Standalone settings can scope the model catalog. Consume their accepted
       // snapshots before selecting the model and applying its advertised controls.
       // Remaining options always stay strictly sequential (agent-owned order/reset semantics).
-      for (const [id, value] of applicableOptions) {
+      for (const [id, value] of requestedOptions) {
         if (!standaloneOptionIds.has(id)) continue;
         applyOptions?.signal?.throwIfAborted();
         await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
@@ -2551,6 +2547,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
 
       const modelState = backend.getSessionModelState();
+      // Selecting a model can advertise configuration options absent from the previous catalog.
+      // Preserve legacy pass-through only when the Agent has not advertised a catalog.
+      const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(backend.getSessionConfigOptionsState(), modelState);
+      const applicableOptions = requestedOptions.filter(([id]) => (
+        standaloneOptionIds.has(id) || advertisedOptionIds === null || advertisedOptionIds.has(id)
+      ));
       const targetModelId = modelState?.currentModelId
         ?? (modelChanged ? update.model.value : previous?.model.value)
         ?? null;

@@ -324,6 +324,16 @@ function writePublicComposerAgent(dir: string): string {
       const selectedOptions = {};
       // FX 0.0.14 session/new capture, 2026-10-27; E-fx-live-probe.md §3.
       let configCatalog = ${JSON.stringify(createFxConfigOptionsFixture())};
+      const cursorConfigOptions = () => [
+        { id: 'model', name: 'Model', category: 'model', type: 'select',
+          currentValue: selectedModel ?? 'default',
+          options: [{ value: 'default', name: 'Auto' }, { value: 'gpt-6-luna', name: 'Luna' }] },
+        ...(selectedModel === 'gpt-6-luna' ? [{
+          id: 'reasoning', name: 'Reasoning', category: 'thought_level', type: 'select',
+          currentValue: selectedOptions.reasoning ?? 'medium',
+          options: [{ value: 'none', name: 'None' }, { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }],
+        }] : []),
+      ];
       const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
       // This scripted ACP producer supports these concrete modes for the raw-policy scenario.
       // Advertisement and setter admission share the producer's catalog.
@@ -344,6 +354,7 @@ function writePublicComposerAgent(dir: string): string {
               options: [{ value: 'brief', name: 'Brief' }, { value: 'thorough', name: 'Thorough' }] },
           ];
         }
+        if (result.sessionId && scenario === 'cursor-scoped-reasoning') result.configOptions = cursorConfigOptions();
         if (result.sessionId && scenario === 'config-catalog') {
           result.configOptions = configCatalog;
           send({ jsonrpc: '2.0', method: 'session/update', params: {
@@ -687,6 +698,18 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, {});
             }
           } else if (request.method === 'session/set_config_option') {
+            if (scenario === 'cursor-scoped-reasoning') {
+              const { configId, value } = request.params;
+              const option = cursorConfigOptions().find(option => option.id === configId);
+              if (!option?.options.some(choice => choice.value === value)) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unavailable control' } });
+                continue;
+              }
+              if (configId === 'model') selectedModel = value;
+              else selectedOptions[configId] = value;
+              ok(request.id, { configOptions: cursorConfigOptions() });
+              continue;
+            }
             if (scenario === 'config-catalog') {
               if (request.params.configId === 'provider' && request.params.value === 'gateway') {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32600,
@@ -3837,6 +3860,35 @@ describe('createPublicAcpSession', () => {
             expect.objectContaining({ id: 'fast', currentValue: 'true' }),
           ]) }),
         ]) });
+      } finally { await session.dispose(); }
+    });
+  });
+
+  it('applies reasoning first advertised by the selected ACP model before the first turn and can switch it live', async () => {
+    await withTempDir('happier-public-acp-cursor-scoped-reasoning-', async dir => {
+      const fixture = createFixture(dir, 'cursor-scoped-reasoning');
+      const configuration = {
+        mode: { value: null, updatedAtMs: 0 }, model: { value: 'gpt-6-luna', updatedAtMs: 1, selectionSource: 'explicit' as const },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {
+          reasoning: { value: 'none', updatedAtMs: 1 },
+          unavailable: { value: 'ignored', updatedAtMs: 1 },
+        },
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-cursor-scoped-reasoning', cwd: dir,
+        configuration,
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, modelConfigOptionId: 'model' } }, fixture.dependencies);
+      const expectEffort = (effort: string) => expect(fixture.readModels()).toMatchObject({
+        currentModelId: 'gpt-6-luna',
+        models: expect.arrayContaining([expect.objectContaining({ id: 'gpt-6-luna',
+          modelOptions: expect.arrayContaining([expect.objectContaining({ id: 'reasoning', currentValue: effort })]),
+        })]),
+      });
+      try {
+        expectEffort('none');
+        await expect(session.updateConfiguration!({ ...configuration, options: {
+          reasoning: { value: 'low', updatedAtMs: 2 },
+        } })).resolves.toMatchObject({ status: 'applied', changed: ['options.reasoning'] });
+        expectEffort('low');
       } finally { await session.dispose(); }
     });
   });
