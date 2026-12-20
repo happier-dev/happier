@@ -2,9 +2,15 @@
 
 ## Retained native writer Stop evidence (unreleased 0.3)
 
-The existing Session owner terminal retirement can carry optional
-`nativeWriterExitV1`. Current readers accept older retirement records and leave
-writer quiescence unknown when this observation is absent. Use matching 0.3
+The existing Session owner terminal retirement accepts a native writer
+`nativeWriterExitV1` for physical exit and rechecks OS liveness during Takeover.
+`nativeWriterSessionEndV1` carries the shared host's keyed Session-end report as
+`happier_managed_process_state` for the exact stopped Session and native source.
+Stored readers that predate this field drop it without producing physical
+evidence. An absent observation or unsupported kind leaves writer quiescence
+unknown when there is no independent native owner evidence. The keyed report
+stays in Session retirement and a persisted Takeover reopens that evidence
+when needed. Use matching 0.3
 Protocol and daemon builds, and a matching Home for plaintext owner metadata
 writes. Earlier strict development validators can reject the added field. The
 Session metadata layout and Account key custody are unchanged. Existing rows

@@ -7,7 +7,6 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
 import { configuration } from '@/configuration';
 import { isPidPresent } from '@happier-dev/cli-common/process';
-import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -16,12 +15,13 @@ import type { TrackedSession } from '../types';
 import { resolveTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
 
 import { clearTerminalControlServiceabilityProjection } from '../startup/terminalControlServiceabilityProjection';
-import { isUnrecordedPlainRunner, readRetiredPlainRunnerObservation } from './plainRunnerRetirement';
+import { buildPlainRunnerNativeWriterStopEvidence, isUnrecordedPlainRunner, readRetiredPlainRunnerObservation,
+    type PlainRunnerStopTarget } from './plainRunnerRetirement';
 
 export type ExactTerminalControlServiceabilityRetirement = 'retired' | 'superseded';
 export type RetainedPlainRunnerRetirement = ExactTerminalControlServiceabilityRetirement | 'deferred';
 export type TerminalControlServiceabilityRetirementTarget = Readonly<{ attachmentId: string; terminalMode: TerminalMode; expectedRunner?: never; expectedPlainRetirement?: never }>
-    | Readonly<{ attachmentId?: never; terminalMode: 'plain'; expectedRunner: Readonly<{ pid: number; startTimeMs?: number; sessionEndObserved?: Promise<void> }>; expectedPlainRetirement?: never }>
+    | Readonly<{ attachmentId?: never; terminalMode: 'plain'; expectedRunner: PlainRunnerStopTarget; expectedPlainRetirement?: never }>
     // null selects an unrecorded plain runner; a number selects a retained exit observation.
     | Readonly<{ attachmentId?: never; terminalMode: 'plain'; expectedRunner?: never; expectedPlainRetirement: number | null }>;
 
@@ -42,7 +42,7 @@ export async function readRetainedPlainRunnerExitMarker(tracked: TrackedSession)
 export async function retireStoppedPlainRunnerControlServiceability(params: Readonly<{
     sessionId: string;
     trackedSession: TrackedSession;
-    publishRetirement: (expectedRunner: Readonly<{ pid: number; startTimeMs: number; sessionEndObserved?: Promise<void> }>) => Promise<ExactTerminalControlServiceabilityRetirement>;
+    publishRetirement: (expectedRunner: PlainRunnerStopTarget & Readonly<{ startTimeMs: number }>) => Promise<ExactTerminalControlServiceabilityRetirement>;
 }>): Promise<RetainedPlainRunnerRetirement> {
     try {
         const runner = resolveTrackedSessionRunnerIdentity(params.trackedSession);
@@ -50,8 +50,12 @@ export async function retireStoppedPlainRunnerControlServiceability(params: Read
         if (!runner || typeof startTimeMs !== 'number' || !Number.isInteger(startTimeMs) || startTimeMs < 0) {
             throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
         }
+        const hosted = params.trackedSession.hostedSession;
+        if (hosted && params.trackedSession.happySessionId !== params.sessionId) {
+            throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
+        }
         return await params.publishRetirement({ pid: runner.pid, startTimeMs,
-            ...(params.trackedSession.hostedSession ? { sessionEndObserved: params.trackedSession.hostedSession.observed } : {}) });
+            ...(hosted ? { hostedSessionEndReported: hosted.observed.then(() => hosted.hasReportedCommandEnd()) } : {}) });
     } catch (error) {
         if (params.trackedSession.happySessionId !== params.sessionId
             || !await readRetainedPlainRunnerExitMarker(params.trackedSession)) throw error;
@@ -94,7 +98,7 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
     };
     // A shared host stays alive for its other Sessions. Its existing per-Session
     // end report settles this runner's custody without lending a sibling's exit.
-    await params.expectedRunner?.sessionEndObserved;
+    const hostedSessionEndReported = await params.expectedRunner?.hostedSessionEndReported;
     assertSessionMetadataMutationCurrentness(params.currentness);
     const currentnessHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });
     if (params.resolveAuthorizationHeaders && !currentnessHeaders) throw new Error('Terminal retirement Account authorization unavailable');
@@ -142,32 +146,25 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
                 throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
             }
             const runner = params.expectedRunner;
-            const birth = runner?.startTimeMs;
-            const source = params.stoppedAt !== undefined && runner && !runner.sessionEndObserved && birth !== undefined
-                && metadata.hostPid === runner.pid && metadata.hostProcessStartTimeMs === birth
-                ? deriveLinkFromHostedMetadata(metadata, { requireExactSource: true }) : null;
-            const nativeWriterExitV1 = source && runner && birth !== undefined ? {
-                sessionId: params.sessionId,
-                agentId: source.agentId,
-                address: { machineId: source.machineId, remoteSessionId: source.remoteSessionId, source: source.source },
-                pid: runner.pid,
-                startedAtMs: birth,
-            } : undefined;
-            if (params.expectedRunner || params.expectedPlainRetirement !== undefined) {
+            let nativeWriterStop: ReturnType<typeof buildPlainRunnerNativeWriterStopEvidence>;
+            if (runner || params.expectedPlainRetirement !== undefined) {
                 const attachment = await readTerminalHostAttachmentState({
                     happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
                 });
-                if (attachment.status !== 'absent' || params.expectedRunner
-                    && !params.expectedRunner.sessionEndObserved && isPidPresent(params.expectedRunner.pid)) {
+                if (attachment.status !== 'absent' || runner
+                    && !runner.hostedSessionEndReported && isPidPresent(runner.pid)) {
                     throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
                 }
+                if (params.stoppedAt !== undefined && runner) nativeWriterStop = buildPlainRunnerNativeWriterStopEvidence({
+                    metadata, sessionId: params.sessionId, runner, hostedSessionEndReported,
+                });
                 // Runner-bound retirement also clears that departed runner's
                 // historical host projection. A current descriptor or a newer
                 // metadata runner cannot lend authority to this mutation.
                 const terminal = metadata.terminal;
                 // A mode-only terminal needs a retirement projection when the
                 // departed runner owns a recorded native transcript.
-                if (!nativeWriterExitV1 && (params.expectedPlainRetirement === null || (terminal && typeof terminal === 'object' && !Array.isArray(terminal)
+                if (!nativeWriterStop && (params.expectedPlainRetirement === null || (terminal && typeof terminal === 'object' && !Array.isArray(terminal)
                     && !('controlServiceabilityV1' in terminal)))) {
                     projectionAlreadyAbsent = true;
                     return withStoppedLifecycle(metadata);
@@ -185,7 +182,7 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
                 retiredAttachmentId,
                 retiredAt: Date.now(),
                 terminalMode: params.terminalMode,
-                ...(nativeWriterExitV1 ? { nativeWriterExitV1 } : {}),
+                ...(nativeWriterStop ? { nativeWriterStop } : {}),
             });
             const serviceability = retired.terminal && typeof retired.terminal === 'object' && !Array.isArray(retired.terminal)
                 ? (retired.terminal as Record<string, unknown>).controlServiceabilityV1 : null;

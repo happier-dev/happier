@@ -1534,7 +1534,11 @@ export function createExternalSessionPersistedTakeoverPreparation(input: Readonl
       }
       return {
         workingDirectory: spawn.value.options.directory,
-        destructiveQuiescence: afterSuspension.quiescence,
+        // The private Session retirement is the durable keyed evidence.
+        // Only OS evidence can be replayed as a standalone process tuple.
+        ...(afterSuspension.quiescence.evidence.kind === 'operating_system_process_state'
+          ? { destructiveQuiescence: afterSuspension.quiescence }
+          : {}),
         resumeFollowOnFailure: async () => {
           if (!suspended) return;
           suspended = false;

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
 
 import axios from 'axios';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -6,7 +7,8 @@ import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.tes
 import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { resolveExternalSessionsSourceKey, SessionMetadataTuplePatchV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
+import { createStoredReadSchema, resolveExternalSessionsSourceKey, SessionMetadataTuplePatchV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
+import { SessionTerminalControlServiceabilityV1Schema, SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { inspectExternalSessionDestructiveQuiescence } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
@@ -40,9 +42,10 @@ describe('retireExactTerminalControlServiceability', () => {
         });
     });
 
-    it('uses the exact stopped runner on the retained row after its live marker is gone', async () => {
+    it.each(['process', 'keyed host exit', 'missing keyed report'] as const)(
+        'uses the exact stopped runner on the retained row after its live marker is gone (%s)', async topology => {
         await withConfiguredDaemonTestHome({ prefix: 'wrapped-retirement-' }, async () => {
-            const pid = 999_123_456;
+            const pid = topology === 'process' ? 999_123_456 : process.pid;
             const sessionId = 'wrapped-retirement';
             const machineId = 'machine-1';
             const remoteSessionId = 'native-session';
@@ -54,9 +57,15 @@ describe('retireExactTerminalControlServiceability', () => {
                 lifecycleState: 'running', terminal: { mode: 'plain' } };
             const ownerProjection = createSessionOwnerMetadataV1({ metadata });
             if (!ownerProjection.ok) throw new Error('Expected representable owner metadata');
-            const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid + 1), pid: pid + 1, sessionRunnerPid: pid, startedBy: 'daemon',
-                happySessionId: sessionId, processStartTimeMs: 100,
-                runnerProcessIdentity: { pid, processStartTimeMs: 200, processCommandHash: 'a'.repeat(64) } };
+            const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon', happySessionId: sessionId,
+                ...(topology === 'process' ? { pid: pid + 1, sessionRunnerPid: pid, processStartTimeMs: 100,
+                    runnerProcessIdentity: { pid, processStartTimeMs: 200, processCommandHash: 'a'.repeat(64) } }
+                    : { pid, processStartTimeMs: 200, hostedSession: {
+                        end: async () => ({ status: 'termination_requested' }), reportHostMissing: () => {},
+                        waitForCommandEnd: async () => true, hasReportedCommandEnd: () => topology === 'keyed host exit',
+                        observed: Promise.resolve(), readReportedExit: () => undefined,
+                    } }),
+            };
             vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
                 data: String(url).includes('/v2/sessions/') ? { session: createSessionRecordFixture({ id: sessionId,
                     encryptionMode: 'plain', metadataLayoutVersion: 1, metadataVersion: 1, share: null,
@@ -84,7 +93,8 @@ describe('retireExactTerminalControlServiceability', () => {
                 sharedMetadata: JSON.parse(request.sharedMetadata.ciphertext),
                 ownerMetadata: request.ownerMetadata.v,
             });
-            const inspect = (linkedSource: ExternalSessionsSource = source, metadata = owner) => {
+            const inspect = (linkedSource: ExternalSessionsSource = source, metadata = owner, linkedSessionId = sessionId, verifySessionMarkerProcessLivenessFn?:
+                Parameters<typeof inspectExternalSessionDestructiveQuiescence>[0]['verifySessionMarkerProcessLivenessFn']) => {
                 const link = { v: 1, agentId: 'claude', machineId, remoteSessionId, source: linkedSource, linkedAtMs: 2_000,
                     qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.claude', localId: 'claude' },
                         source: { kind: 'claudeConfig', contractVersion: 1 } } } as const;
@@ -94,13 +104,37 @@ describe('retireExactTerminalControlServiceability', () => {
                         metadata: buildLinkedExternalSessionMetadataV1(metadata, link),
                         canonicalResolvedSourceKey: resolveExternalSessionsSourceKey(linkedSource) ?? undefined,
                     },
-                    linkedSessionId: sessionId, machineId,
+                    linkedSessionId, machineId,
+                    ...(verifySessionMarkerProcessLivenessFn ? { verifySessionMarkerProcessLivenessFn } : {}),
                 });
             };
+            if (topology === 'missing keyed report') {
+                await expect(inspect()).resolves.toMatchObject({ permitsAdmission: false, status: 'unknown' });
+                return;
+            }
             await expect(inspect()).resolves.toMatchObject({
                 permitsAdmission: true, ownerMarker: null, status: 'verified_stopped',
-                protocolResult: { processIdentity: { machineId, pid, startedAtMs: 200 } },
+                protocolResult: { processIdentity: { machineId, pid, startedAtMs: 200 }, evidence: {
+                    kind: topology === 'process' ? 'operating_system_process_state' : 'happier_managed_process_state',
+                } },
             });
+            if (topology === 'keyed host exit') {
+                const terminal = SessionTerminalMetadataSchema.parse(owner.terminal);
+                // The predecessor's stored reader strips fields outside its
+                // schema. A host that later exits still proves no Session end
+                // on that reader because it has no legacy physical witness.
+                const predecessor = createStoredReadSchema(z.pick(SessionTerminalControlServiceabilityV1Schema, {
+                    v: true, attachmentId: true, state: true, observedAt: true, reason: true,
+                    retired: true, nativeWriterExitV1: true,
+                }));
+                const verifyOsExit = vi.fn(async () => ({
+                    status: 'verified_stopped' as const, pid, processStartTimeMs: 200,
+                }));
+                await expect(inspect(source, { ...owner, terminal: { ...terminal,
+                    controlServiceabilityV1: predecessor.parse(terminal.controlServiceabilityV1),
+                } }, sessionId, verifyOsExit)).resolves.toMatchObject({ permitsAdmission: false, status: 'unknown' });
+                expect(verifyOsExit).not.toHaveBeenCalled();
+            }
             await expect(inspect({ ...source, configDir: '/different/config' })).resolves.toMatchObject({
                 permitsAdmission: false, status: 'unknown',
             });
@@ -110,6 +144,16 @@ describe('retireExactTerminalControlServiceability', () => {
             await expect(inspect(source, { ...owner, hostProcessStartTimeMs: 201 })).resolves.toMatchObject({
                 permitsAdmission: false, status: 'unknown',
             });
+            await expect(inspect(source, owner, 'sibling-session')).resolves.toMatchObject({
+                permitsAdmission: false, status: 'unknown',
+            });
+            // The PID is physically absent in the process fixture. An unknown
+            // proof kind still cannot be reinterpreted as a physical exit.
+            await expect(inspect(source, { ...owner, terminal: { mode: 'plain', controlServiceabilityV1: {
+                v: 1, state: 'unknown', observedAt: 1234, retired: true,
+                nativeWriterSessionEndV1: { sessionId, agentId: 'claude', address: { machineId, remoteSessionId, source },
+                    pid, startedAtMs: 200, kind: 'future_native_writer_state' },
+            } } })).resolves.toMatchObject({ permitsAdmission: false, status: 'unknown' });
         });
     });
 

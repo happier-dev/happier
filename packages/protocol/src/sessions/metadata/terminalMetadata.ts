@@ -36,6 +36,14 @@ function normalizeTerminalWireSelectors(value: unknown): unknown {
   };
 }
 
+const nativeWriterStopIdentity = {
+  sessionId: NonBlankOpaqueIdentifierSchema,
+  agentId: AgentIdV1Schema,
+  address: NativeExternalTranscriptSourceSchema,
+  pid: z.number().check(z.int(), z.minimum(1)),
+  startedAtMs: z.number().check(z.int(), z.minimum(0)),
+};
+
 export function createSessionTerminalControlServiceabilityV1Schema(zod: typeof z, context: TerminalMetadataContext = 'legacy') {
   return zod.looseObject({
     v: zod.literal(1),
@@ -44,12 +52,12 @@ export function createSessionTerminalControlServiceabilityV1Schema(zod: typeof z
     observedAt: zod.number(),
     reason: zod.optional((context === 'owner' ? zod.string().check(zod.maxLength(20_000)) : zod.string())),
     retired: zod.optional(zod.boolean()),
-    nativeWriterExitV1: zod.optional(zod.strictObject({
-      sessionId: NonBlankOpaqueIdentifierSchema,
-      agentId: AgentIdV1Schema,
-      address: NativeExternalTranscriptSourceSchema,
-      pid: zod.number().check(zod.int(), zod.minimum(1)),
-      startedAtMs: zod.number().check(zod.int(), zod.minimum(0)),
+    nativeWriterExitV1: zod.optional(zod.strictObject(nativeWriterStopIdentity)),
+    // Stored readers predating the keyed report drop this entire field. An
+    // unknown kind on the physical tuple would be dropped by those readers.
+    nativeWriterSessionEndV1: zod.optional(zod.strictObject({
+      kind: zod.literal('happier_managed_process_state'),
+      ...nativeWriterStopIdentity,
     })),
   });
 }

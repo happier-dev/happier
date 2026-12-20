@@ -80,7 +80,7 @@ function marker(overrides: Partial<DaemonSessionMarker> = {}): DaemonSessionMark
 }
 
 describe('inspectExternalSessionDestructiveQuiescence', () => {
-  it('refuses while the same bundled writer has a qualified Agent marker', async () => {
+  it('lets the current qualified Agent marker override a retained keyed exit', async () => {
     const candidate = marker({ metadata: {
       runtimeDescriptorV1: {
         v: 1,
@@ -89,8 +89,17 @@ describe('inspectExternalSessionDestructiveQuiescence', () => {
       },
       claudeSessionId: 'remote-1',
     } });
+    const linked = linkedSession();
     const result = await inspectExternalSessionDestructiveQuiescence({
-      linked: linkedSession(), linkedSessionId: 'session-1', machineId: 'machine-1',
+      linked: { ...linked, metadata: { ...linked.metadata,
+        lifecycleState: 'stopped', hostPid: 1234, hostProcessStartTimeMs: 1,
+        terminal: { mode: 'plain', controlServiceabilityV1: {
+          v: 1, state: 'unknown', observedAt: 123, retired: true,
+          nativeWriterSessionEndV1: { kind: 'happier_managed_process_state', sessionId: 'session-1', agentId: 'claude',
+            address: { machineId: linked.machineId, remoteSessionId: linked.remoteSessionId, source: linked.source },
+            pid: 1234, startedAtMs: 1 },
+        } },
+      } }, linkedSessionId: 'session-1', machineId: 'machine-1',
       listSessionMarkersFn: async () => [candidate],
       verifySessionMarkerProcessLivenessFn: async () => ({
         status: 'verified_running', pid: candidate.pid, processStartTimeMs: candidate.processStartTimeMs!,

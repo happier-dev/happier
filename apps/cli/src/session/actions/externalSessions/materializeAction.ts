@@ -178,7 +178,7 @@ export type ExternalSessionPersistedTakeoverPreparation = (
   sourceAdmission?: ExternalSessionMaterializeSourceAdmission,
 ) => Promise<Readonly<{
   workingDirectory: string;
-  destructiveQuiescence: ExternalSessionDestructiveQuiescenceResultV1;
+  destructiveQuiescence?: ExternalSessionDestructiveQuiescenceResultV1;
   resumeFollowOnFailure(): Promise<void>;
 }>>;
 

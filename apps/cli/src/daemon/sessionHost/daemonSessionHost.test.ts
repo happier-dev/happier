@@ -1825,7 +1825,12 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       const sessionId = record.happySessionId!;
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: accountMode, agentState: null,
         metadata: { path: testHome, hostPid: record.pid, hostProcessStartTimeMs: record.processStartTimeMs,
-          ...(record === a.record ? { lifecycleState: 'running', lifecycleStateSince: 1 } : {}) },
+          ...(record === a.record ? { lifecycleState: 'running', lifecycleStateSince: 1, machineId: 'machine-1',
+            flavor: 'claude', claudeSessionId: 'native-stop-ready',
+            runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {}, nativeExternalTranscriptSource: {
+              machineId: 'machine-1', remoteSessionId: 'native-stop-ready',
+              source: { kind: 'claudeConfig', configDir: testHome, projectId: 'stop-ready' },
+            } } } : {}) },
         ...(accountMode === 'e2ee' ? { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }
           : { storedContentMode: 'plain' }) });
       return [sessionId, createSessionRecordFixture({ id: sessionId, encryptionMode: accountMode, active: false,
@@ -1866,7 +1871,12 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       await expect(stop(a.record.happySessionId!)).resolves.toEqual({ status: 'stopped' });
       expect(tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: accountMode,
         rawSession: rawSessions.get(a.record.happySessionId!)! })).toMatchObject({ lifecycleState: 'stopped',
-          terminal: { mode: 'plain', controlServiceabilityV1: { retired: true } } });
+          terminal: { mode: 'plain', controlServiceabilityV1: { retired: true, nativeWriterSessionEndV1: {
+            kind: 'happier_managed_process_state', sessionId: a.record.happySessionId,
+            agentId: 'claude', address: { machineId: 'machine-1', remoteSessionId: 'native-stop-ready',
+              source: { kind: 'claudeConfig', configDir: testHome, projectId: 'stop-ready' } },
+            pid: b.record.pid, startedAtMs: a.record.processStartTimeMs,
+          } } } });
       expect(harness.tracked.has(a.record.trackingKey)).toBe(false);
       expect(harness.tracked.has(b.record.trackingKey)).toBe(true);
       expect(harness.hosts[0]!.host.watchSession(b.record.trackingKey)).not.toBeNull();

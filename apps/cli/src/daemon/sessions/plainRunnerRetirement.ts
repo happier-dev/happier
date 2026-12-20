@@ -1,9 +1,41 @@
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { retireSessionRunnerMetadata } from '@/session/metadata/sessionRunnerMetadata';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
-import { clearTerminalControlServiceabilityProjection } from '../startup/terminalControlServiceabilityProjection';
+import { clearTerminalControlServiceabilityProjection, type NativeWriterStopEvidence } from '../startup/terminalControlServiceabilityProjection';
 import type { TrackedSession } from '../types';
+
+export type PlainRunnerStopTarget = Readonly<{
+  pid: number;
+  startTimeMs?: number;
+  hostedSessionEndReported?: Promise<boolean>;
+}>;
+
+/** Called inside the exact Stop metadata update after its local retirement check. */
+export function buildPlainRunnerNativeWriterStopEvidence(params: Readonly<{
+  metadata: Record<string, unknown>;
+  sessionId: string;
+  runner: PlainRunnerStopTarget;
+  hostedSessionEndReported: boolean | undefined;
+}>): NativeWriterStopEvidence | undefined {
+  const { metadata, runner } = params;
+  const { pid, startTimeMs } = runner;
+  if (startTimeMs === undefined || metadata.hostPid !== pid || metadata.hostProcessStartTimeMs !== startTimeMs) return undefined;
+  if (params.hostedSessionEndReported === false) return undefined;
+  const source = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+  if (!source) return undefined;
+  const identity = {
+    sessionId: params.sessionId,
+    agentId: source.agentId,
+    address: { machineId: source.machineId, remoteSessionId: source.remoteSessionId, source: source.source },
+    pid,
+    startedAtMs: startTimeMs,
+  };
+  return params.hostedSessionEndReported
+    ? { nativeWriterSessionEndV1: { kind: 'happier_managed_process_state', ...identity } }
+    : { nativeWriterExitV1: identity };
+}
 
 /** Startup and older exit writers can leave no runner tuple or control projection. */
 export function isUnrecordedPlainRunner(metadata: Readonly<Record<string, unknown>>): boolean {
