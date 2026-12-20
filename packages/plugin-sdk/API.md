@@ -2998,6 +2998,7 @@
 | `./protocol` | `DeploymentSourceIntentV1` | type | any |
 | `./protocol` | `DeploymentTargetPreparationBaseV1ProtocolSchema` | value | any |
 | `./protocol` | `DeploymentTargetPreviewChoicesV1ProtocolSchema` | value | any |
+| `./protocol` | `DesignLintResultV1Schema` | value | any |
 | `./protocol` | `DiscussionMessageContentV1` | type | any |
 | `./protocol` | `DiscussionMessagePartV1` | type | any |
 | `./protocol` | `EnvVarRequirement` | type | any |
