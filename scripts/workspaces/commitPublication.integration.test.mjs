@@ -1062,7 +1062,8 @@ test('only a single bundled plugin source change can share quick preparation cap
 
 for (const scenario of ['source only', 'shared dependency', 'new workspace importer', 'new workspace importer after deletion', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
   'same viewer input', 'changed viewer input', 'expanded viewer input', 'refused viewer input', 'verified manifest', 'conflicting manifest', 'changed decoder',
-  'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
+  'unrelated CLI source', 'unrelated Stack source', 'reload unrelated Stack source', 'reload imported CLI source',
+  'unrelated fixture source', 'read fixture source', 'reload workspace planner', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
   'lazy CLI source', 'plugin reads lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
@@ -1082,9 +1083,12 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const packaging = scenario === 'packaging-only source' || alsoImported;
     const eagerCommand = scenario === 'eager and lazy CLI source';
     const lazyCommand = scenario.endsWith('lazy CLI source');
-    const importedCliSource = scenario === 'imported CLI source' || packetImportsSource || alsoImported || eagerCommand;
+    const fixtureReplay = scenario.endsWith(' fixture source');
+    const readFixture = scenario === 'read fixture source';
+    const reload = scenario.startsWith('reload ');
+    const importedCliSource = scenario.endsWith('imported CLI source') || packetImportsSource || alsoImported || eagerCommand || readFixture;
     const newImporter = scenario.startsWith('new workspace importer');
-    const retry = newImporter || suppliedManifest || viewerReplay || appSourceReplay
+    const retry = newImporter || suppliedManifest || viewerReplay || appSourceReplay || reload
       || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
     const shared = scenario === 'shared dependency';
@@ -1101,6 +1105,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const pluginMetadata = 'packages/plugins/design/src/metadata.mjs';
     const unrelatedCli = 'apps/cli/src/unrelated/command.mjs';
     const unrelatedStack = 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs';
+    const fixturePath = 'packages/tests/src/testkit/liveQa/fixtures/example/plugin-package.json';
     const compiler = 'scripts/workspaces/commitPackageTypecheck.mjs';
     const importedCli = 'apps/cli/src/unrelated/generatorInput.mjs';
     const packetInput = sdkReplay ? 'packages/plugin-sdk/src/actions/dtos/example.generated.ts'
@@ -1144,6 +1149,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         'apps/cli/src/cli/handler.mjs': 'export { suffix } from "../unrelated/generatorInput.mjs"; export function run() {}',
       }),
       [unrelatedStack]: 'export const unrelated = 0;',
+      ...(scenario === 'reload workspace planner' && { [compiler]: 'export const previous = true;' }),
       ...(packaging && {
         [compiler]: 'export const suffix = "";',
         'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs': 'export { suffix } from "./commitPackageTypecheck.mjs";',
@@ -1151,7 +1157,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
           'export const prepare = () => import("../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs");',
       }),
       [importedCli]: 'export const suffix = "";',
-      ...(sdkReplay && { 'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}' }),
+      ...(sdkReplay && { 'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+        'packages/plugin-sdk/API.md': 'previous census' }),
       [packetInput]: sdkReplay && !packetImportsSource ? 'export type Result = string;' : 'export const suffix = "";',
       ...(pluginReplay && { 'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}' }),
       'apps/server/scripts/schemaSync.ts': 'export {};',
@@ -1179,7 +1186,9 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       [asset]: encoded(expandedViewer ? 'after' : 'before'),
       [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
       [entry]: entrySource('before'),
-      'apps/cli/package.json': '{"name":"@fixture/cli"}',
+      'apps/cli/package.json': JSON.stringify({ name: '@fixture/cli',
+        ...(fixtureReplay && { devDependencies: { '@fixture/tests': '*' } }) }),
+      ...(fixtureReplay && { 'packages/tests/package.json': '{"name":"@fixture/tests"}', [fixturePath]: '""' }),
       'apps/ui/package.json': '{"name":"@fixture/ui"}',
       'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
@@ -1190,7 +1199,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         import { appendFileSync, writeFileSync } from 'node:fs';
         import { pathToFileURL } from 'node:url';
         ${packaging ? 'import "./bundledPlugins/runtimeWorkspaces.mjs";' : ''}
-        import { suffix } from '${alsoImported ? '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'
+        ${readFixture ? `import { readFileSync } from 'node:fs'; const suffix = JSON.parse(readFileSync(${JSON.stringify(fixturePath)}, 'utf8'));` : ''}
+        import { suffix as ${readFixture ? 'unusedSuffix' : 'suffix'} } from '${alsoImported ? '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'
           : lazyCommand ? '../../src/cli/commandDescriptors.ts' : '../../src/unrelated/generatorInput.mjs'}';
         const { renderIndexedBundledDeclaration } = await import(pathToFileURL(${JSON.stringify(codec)}).href);
         if (${scenario === 'membership changed'} && !process.argv.includes('--workspace')) {
@@ -1248,7 +1258,13 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
         parent = commit(codec, decoder);
+      } else if (scenario === 'reload workspace planner') {
+        parent = commit(compiler, 'export const previous = false;');
+      } else if (fixtureReplay) {
+        commit(fixturePath + '.txt', 'new source fixture');
+        parent = commit(fixturePath, '" latest"');
       } else if (sdkReplay && !packetImportsSource) {
+        commit('packages/plugin-sdk/API.md', 'updated census');
         parent = commit(packetInput, 'export type Result = number;');
       } else if (appSourceReplay) {
         const path = packaging ? compiler : packetImportsSource || pluginReplay ? packetInput : importedCliSource || lazyCommand ? importedCli
@@ -1272,12 +1288,19 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       for (let i = 0; i < 2; i++) releases.push(await acquireCommitPreparation({ repo, render: true }));
       t.after(() => releases.forEach(release => release()));
     }
-    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+    const publication = {};
+    t.after(() => publication.releasePreparation?.());
+    const publish = verifyTooling => finalizeFrozenCommit({ repo, candidate, ref, publication, verifyTooling }, undefined, (options, run) => {
       releases.splice(0).forEach(release => release());
       if (turns++ === 0 && parent && !conflictingManifest) git('update-ref', ref, parent, base);
       else if (turns === 2 && anotherParent) git('update-ref', ref, anotherParent, parent);
       return withCommitLock(options, run);
     });
+    if (reload) {
+      const first = await publish(head => head === base);
+      assert.equal(first.gate?.reason?.code, 'stale_publication_tooling');
+    }
+    const result = await publish();
     if (staleCopy) {
       assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
       assert.ok(result.gate.findings.some(finding => finding.includes(asset)));

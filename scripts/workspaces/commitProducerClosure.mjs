@@ -16,6 +16,7 @@ const packageName = specifier => specifier.match(/^(@[^/]+\/[^/]+|[^/]+)/u)?.[1]
 let ts;
 
 export const COMMIT_SOURCE_PATH = /\.(?:[cm]?[jt]sx?)$/u;
+export const COMMIT_RESOLUTION_CONFIG = /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u;
 const EXPORT_PARSED = /\.(?:[cm]?ts|tsx|mjs)$/u;
 const SOURCE_GLOBS = ['*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs', '*.cjs'];
 
@@ -968,7 +969,7 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, gen
 }
 
 const observedRevisionInput = (observe, { path, status }) => observe.files.has(path)
-  || /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u.test(path)
+  || COMMIT_RESOLUTION_CONFIG.test(path)
   || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/')));
 
 function changedSourcesMayImportRemovedExports(git, tree, terms, changed) {

@@ -1569,7 +1569,7 @@ for (const boardReplay of [false, true]) test(boardReplay
   const native = 'packages/protocol/src/agents/codex/nativeHomePolicy.ts';
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
   t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
-  const suite = 'packages/tests/suites/core-e2e/server.slow.e2e.test.ts';
+  const suite = 'packages/tests/suites/core-e2e/accountSignOut.sharedWork.live.mjs';
   const placement = 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts';
   const harness = 'packages/tests/scripts/run-extended-db-docker.mjs';
   const helper = 'packages/tests/src/testkit/auth.ts';
@@ -1630,7 +1630,10 @@ for (const boardReplay of [false, true]) test(boardReplay
   };
   const expected = title => new Map([output, native].map(file => [file, Buffer.from(title).toString('base64')]));
   if (boardReplay) {
-    const initial = await render(shared, 'export const value = 1;');
+    const typeEdit = await render(shared, 'export const value: number = 0;');
+    assert.deepEqual(typeEdit.files, []);
+    assert.equal(fs.existsSync(log), false, 'type-only Protocol input must not run the bundled writer');
+    const initial = await render(shared, 'export const value = 1;', typeEdit);
     const unrelated = await render(board, 'export const title = "unrelated";', initial);
     assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1,
       'an unreferenced board edit must not repeat the bundled writer');
@@ -1654,13 +1657,17 @@ for (const boardReplay of [false, true]) test(boardReplay
     assert.equal(runs(), before, 'unread Protocol source must reuse the bundled writer result');
     const workspace = await render(tool, 'export const title = "changed";', moved);
     assert.equal(runs(), before, 'unread workspace tooling must not repeat the bundled writer');
-    const imported = await render(shared, 'export const value = 2;', workspace);
-    assert.equal(runs(), before + 1, 'a generator import must invalidate the result');
+    const annotated = await render(shared, 'export const value: number = 1;', workspace);
+    assert.equal(runs(), before, 'a type annotation on an imported Protocol input preserves its runtime');
+    const changedTitle = await render(cli, 'export const title = "runtime change";', annotated);
+    assert.deepEqual(new Map(changedTitle.files), expected('runtime change'));
+    const imported = await render(shared, 'export const value = 2;', changedTitle);
+    assert.equal(runs(), before + 2, 'a generator import must invalidate the result');
     const manifest = await render(design, 'export const title = "updated";', imported);
     assert.deepEqual(new Map(manifest.files), expected('updated'));
-    assert.equal(runs(), before + 2);
+    assert.equal(runs(), before + 3);
     await render('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n# changed', manifest);
-    assert.equal(runs(), before + 3, 'a dependency lock change must invalidate the result');
+    assert.equal(runs(), before + 4, 'a dependency lock change must invalidate the result');
     return;
   }
   const initial = await render(shared, 'export const value = 1;');
@@ -1718,7 +1725,7 @@ for (const boardReplay of [false, true]) test(boardReplay
   const helperChange = await render(helper, 'export const title = "from helper";', harnessChange);
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
     'an unreferenced test helper must not repeat the bundled writer');
-  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', helperChange);
+  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/accountSignOut.sharedWork.live.mjs";', helperChange);
   assert.deepEqual(new Map(reader.files), expected('unrelated'));
   const reached = await render(suite, 'export const title = "imported";', reader);
   assert.deepEqual(new Map(reached.files), expected('imported'));

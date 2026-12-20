@@ -507,6 +507,8 @@ async function publishFrozenCommit({
   };
   const replay = {};
   let previous;
+  // The committed-tooling loader keeps this object for one candidate across
+  // reloads. Offer the prior bundle to the new planner, never its verdict.
   let previousBundle;
   const regenerable = changedRows.filter(({ status, path }) => status === 'M'
     && (path === WEBSITE_PLUGIN_SCHEMA || BUNDLED_MANIFEST_ASSET.test(path))
@@ -593,6 +595,13 @@ async function publishFrozenCommit({
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env,
             recordRefusedInputs: inputs => { refusedInputs = inputs; } };
+          // A changed workspace planner can reinterpret its own selection or
+          // capture rules. Do not carry its old observations across that change.
+          const prior = publication?.previousBundle;
+          if (!previousBundle && prior?.sourceTree
+            && !git(['diff', '--name-only', prior.sourceTree, tree, '--', 'scripts/workspaces']).trim()) {
+            previousBundle = prior;
+          }
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
             ...options, scopedOnly, previous: previousBundle,
           });
@@ -601,6 +610,7 @@ async function publishFrozenCommit({
           // A later writer can fail. The bundle planner compares its own
           // source tree on retry, independently of the remaining writers.
           previousBundle = bundled;
+          if (publication) publication.previousBundle = bundled;
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);
           const bundledTree = replaceOutputs(tree, bundleEntries, env);

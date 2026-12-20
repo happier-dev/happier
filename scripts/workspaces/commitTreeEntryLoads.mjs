@@ -17,7 +17,7 @@ import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPlu
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
 import { DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
+import { COMMIT_RESOLUTION_CONFIG, COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -631,11 +631,12 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-// The manifest inspector consumes the SDK's protocol facades as ESM. A type
+// The manifest inspector consumes Protocol and its SDK facades as ESM. A type
 // edit can reach the generator through a barrel without changing that runtime.
 // Match the loader's ordinary import elision so side-effect changes stay visible.
-async function sameSdkFacadeRuntime(git, base, tree, path) {
-  if (!base || base === tree || !path.startsWith(SDK_ROOT + '/src/protocol/')
+async function sameProtocolRuntime(git, base, tree, path, mixedPacket) {
+  if (!base || base === tree || !(path.startsWith('packages/protocol/src/')
+    || (mixedPacket && path.startsWith(SDK_ROOT + '/src/protocol/')))
     || !path.endsWith('.ts') || path.endsWith('.d.ts')) return false;
   const blobs = [base, tree].map(rev => git(['--literal-pathspecs', 'ls-tree', rev, '--', path])
     .toString().match(/^100644 blob ([0-9a-f]+)\t/u)?.[1]);
@@ -689,7 +690,7 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     if (paths.some(path => generatorReadsPath(generator, path))) return new Set(bundled.keys());
     const runtimePaths = [];
     for (const path of paths) {
-      if (!mixedPacket || !await sameSdkFacadeRuntime(git, base, tree, path)) runtimePaths.push(path);
+      if (!await sameProtocolRuntime(git, base, tree, path, mixedPacket)) runtimePaths.push(path);
     }
     if (!runtimePaths.length) continue;
     if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
@@ -1579,15 +1580,19 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   // An empty selection has no outputs to replay. It stays empty only while
   // the complete reverse walk still describes the same import graph.
   if (previous.selected?.size === 0) {
-    if (changes.every(({ status, path }) => status === 'M' && COMMIT_SOURCE_PATH.test(path)
+    if (previous.walk.generator !== undefined && changes.every(({ status, path }) => status === 'M' && COMMIT_SOURCE_PATH.test(path)
       && !previous.walk.files.has(path) && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
     return;
   }
   const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
+  // The CLI's dev dependencies include live QA fixture data. Follow imports
+  // and generator reads for these leaves too, without relaxing config inputs.
+  const fixtureData = path => /^packages\/tests\/src\/testkit\/liveQa\/fixtures\/.*\.(?:json|txt)$/u.test(path)
+    && !COMMIT_RESOLUTION_CONFIG.test(path);
   if (selectBundledManifestChecks(moved).generatorChanged
-    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
+    || moved.some(path => (!COMMIT_SOURCE_PATH.test(path) && path !== SDK_API_CENSUS && !fixtureData(path)) || isPluginProductOutput(path))) return;
   // Capturing the whole workspace tooling directory does not make every
   // script a writer input. Follow imports and literal reads for existing
   // sources, keeping additions and deletions as resolution changes.
@@ -1598,16 +1603,15 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   // runtime import walk below, but the manifest writer does not read them directly.
   // Workspace devDependencies also capture test launchers, helpers and E2E suites.
   // Check their source through the same import walk and literal inputs below.
-  const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path)
+  const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path) && path !== SDK_API_CENSUS
     && !walkedEdits.has(path)
-    && !/^packages\/tests\/(?:scripts|src\/testkit)\//u.test(path)
-    && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
+    && !/^packages\/tests\/(?:scripts|src\/testkit|suites)\//u.test(path));
   if (recordedGeneratedInputsChanged(direct, other)
     || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:board|release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
   // Reuse a completed full dependency walk only for edits to existing
   // shared sources it never read. Added or removed paths can change resolution.
   if (previous.walk && changes.every(({ status }) => status === 'M')
-    && moved.every(path => !isPluginSource(path) && !previous.walk.files.has(path)
+    && moved.every(path => COMMIT_SOURCE_PATH.test(path) && !isPluginSource(path) && !previous.walk.files.has(path)
       && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
   let bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
