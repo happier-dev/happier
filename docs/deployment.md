@@ -4289,6 +4289,21 @@ renewal does not copy consent to existing children. Update acknowledgements read
 only the exact Account/token row. These development-source token operations do
 not establish complete Move, saved-trigger consent or unattended CI execution.
 
+### Withdrawing an Environment attachment (0.3 development)
+
+The Home's V3 trigger mutation accepts the Automation ID, exact trigger ID and
+trigger revision. An admitted Environment manager can pause another Account's
+attached schedule or remove one of its attached triggers. The mutation runs
+through the same trigger owner and publishes against the author Account. A
+successful manager request returns `{ withdrawn: true }`. Author requests
+continue to receive the Automation detail.
+
+Re-enabling a trigger and changing its authored definition require the author's
+ordinary edit access. Pausing an Event that binds its private definition to the
+trigger revision requires that same author access. A manager can remove that
+Event without opening its definition. Other triggers in the set and saved
+Environment opt-ins keep their own revisions and owners.
+
 ### Repository-trigger deployment filters and saved consent (0.3 development)
 
 The canonical Workflow starter catalog exposes `deploy-on-push` through

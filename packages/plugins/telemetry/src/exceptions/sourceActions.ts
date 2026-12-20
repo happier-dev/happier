@@ -6,14 +6,16 @@ import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protoco
 
 import {
   exceptionLocalRefV1,
+  exceptionIssueCollection,
   getTelemetryException,
+  queryPersonalIssuePage,
   readEnvironmentIssues,
   TELEMETRY_EXCEPTION_KIND_ID_V1,
   TELEMETRY_EXCEPTION_SOURCE_V1,
   scanTelemetryExceptions,
   TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1,
 } from './source.js';
-import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX } from './issueRecord.js';
+import { TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX } from './issueRecord.js';
 import { TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ } from './serviceFactIds.js';
 
 export const TELEMETRY_ACCOUNT_EXECUTION = {
@@ -56,7 +58,7 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
   if (!ids.length) return [];
   const state = (known?: ReadonlySet<string>) => ({ ids: new Set(known), openCount: 0,
     latest: undefined as { seenAtMs: number; entryRoute: string } | undefined });
-  const facts = new Map(ids.map(id => [id, state()]));
+  const facts = new Map(ids.map(id => [id, { ...state(), collectorRead: false }]));
   function include(summary: ReturnType<typeof state>, row: Readonly<{ id: string; status: string; lastSeenAtMs: number }>,
     ref: ReturnType<typeof exceptionLocalRefV1>) {
     if (summary.ids.has(row.id)) return;
@@ -66,11 +68,16 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
       seenAtMs: row.lastSeenAtMs, entryRoute: buildTriageEntryRouteSegmentV1({ source: TELEMETRY_EXCEPTION_SOURCE_V1, ...ref }),
     };
   }
-  const issues = context.services.storage.account.collection(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1);
+  const issues = exceptionIssueCollection(context);
+  let personalRead = true;
   const query = { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, prefixes: ids.map(id => [id]), order: 'asc' } as const;
   let cursor: string | undefined;
   do {
-    const page = await issues.query({ ...query, ...(cursor === undefined ? {} : { cursor }) }, { signal });
+    const page = await queryPersonalIssuePage(context, issues, { ...query, ...(cursor === undefined ? {} : { cursor }) });
+    if (!page) {
+      personalRead = false;
+      break;
+    }
     for (const { rowId, value } of page.rows) {
       const summary = facts.get(value.environmentId);
       if (summary) include(summary, value, exceptionLocalRefV1(rowId));
@@ -118,6 +125,7 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
           });
           issueCursor = page.nextCursor;
           if (!issueCursor) {
+            summary.collectorRead = true;
             summary.openCount += remote.openCount;
             if (remote.latest && (!summary.latest || remote.latest.seenAtMs > summary.latest.seenAtMs)) summary.latest = remote.latest;
           }
@@ -128,8 +136,9 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
       }
     }));
   }
-  return [...facts].map(([environmentId, { openCount, latest }]) => ({ environmentId, openCount,
-    ...(latest === undefined ? {} : { latest }) }));
+  return [...facts].filter(([, summary]) => personalRead || summary.collectorRead)
+    .map(([environmentId, { openCount, latest }]) => ({ environmentId, openCount,
+      ...(latest === undefined ? {} : { latest }) }));
 }
 
 export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {

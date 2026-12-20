@@ -292,12 +292,27 @@ async function exactReadProjection(record: Parameters<typeof detailData>[0], iss
   };
 }
 
-function collection(context: IssueCollectionContext) {
+export function exceptionIssueCollection(context: IssueCollectionContext) {
   return (
     context.services.storage.account?.collection(
       TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
     ) ?? null
   );
+}
+
+type PersonalIssueCollection = NonNullable<ReturnType<typeof exceptionIssueCollection>>;
+
+export async function queryPersonalIssuePage(
+  context: IssueCollectionContext,
+  issues: PersonalIssueCollection | null,
+  query: Parameters<PersonalIssueCollection['query']>[0],
+) {
+  try {
+    return await issues?.query(query, { signal: context.signal }) ?? null;
+  } catch (error) {
+    if (!context.signal.aborted && context.accountScope && isPluginError(error) && error.code === 'collection_unavailable') return null;
+    throw error;
+  }
 }
 
 type ScanPosition = Readonly<{
@@ -380,8 +395,9 @@ export async function scanTelemetryExceptions(
   });
   const cancellation = { signal: context.signal };
   try {
-    const issues = collection(context);
-    if (!issues) return { kind: 'failed', failure: UNAVAILABLE };
+    const issues = exceptionIssueCollection(context);
+    if (!issues && !context.accountScope) return { kind: 'failed', failure: UNAVAILABLE };
+    let ownIssues = issues;
     let environmentPage: Readonly<{
       cursor: string | undefined;
       items: readonly Readonly<{ id: string; serverId: string; telemetryMachineId?: string | null }>[];
@@ -391,7 +407,13 @@ export async function scanTelemetryExceptions(
       const limit = Math.min(position.limit - items.length, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
       const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: next.cursor, limit } as const;
       if (next.scope === 'own') {
-        const own = await issues.query(query, cancellation);
+        const own = await queryPersonalIssuePage(context, ownIssues, query);
+        if (!own) {
+          incomplete = true;
+          ownIssues = null;
+          next = { scope: 'shared', limit: position.limit };
+          continue;
+        }
         observeReaderSnapshot(own.changeCursor);
         items.push(...own.rows);
         next = own.nextCursor
@@ -401,6 +423,11 @@ export async function scanTelemetryExceptions(
       }
 
       if (next.scope === 'shared') {
+        if (!issues) {
+          incomplete = true;
+          next = { scope: 'environment', limit: position.limit };
+          continue;
+        }
         try {
           const shared = await issues.sharing.sharedWithMe({ query }, cancellation);
           observeReaderSnapshot(shared.changeCursor);
@@ -440,9 +467,15 @@ export async function scanTelemetryExceptions(
           if (page.kind === 'page') {
             if (page.items.some(item => item.environmentId !== selected.id)) return completed(true);
             if (next.issueCursor && (next.issueChangeCursor === undefined || next.issueChangeCursor !== page.changeCursor)) moving = true;
-            const own = page.items.length === 0 ? [] : (await issues.query({ index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
-              order: 'asc', prefixes: page.items.map(({ id }) => [selected.id, id]), limit: page.items.length }, cancellation)).rows;
-            const ownIds = new Set(own.map(row => row.rowId));
+            const own = page.items.length === 0 ? undefined : await queryPersonalIssuePage(context, ownIssues, {
+              index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
+              order: 'asc', prefixes: page.items.map(({ id }) => [selected.id, id]), limit: page.items.length,
+            });
+            if (own === null) {
+              incomplete = true;
+              ownIssues = null;
+            }
+            const ownIds = new Set(own?.rows.map(row => row.rowId));
             items.push(...page.items.filter(item => !ownIds.has(item.id)).map(value =>
               ({ rowId: value.id, value, environmentMember: true as const })));
             if (page.nextCursor) {
@@ -502,16 +535,11 @@ export async function getTelemetryException(
     && input.localRef.collisionScope.startsWith('environment:') ? input.localRef.collisionScope.slice('environment:'.length) : null;
   if (!isTelemetryExceptionInstanceV1(input.instance) || (owner === null && !environmentId))
     return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
-  const issues = collection(context);
-  if (!issues)
-    return {
-      kind: 'unresolved',
-      localRef: input.localRef,
-      failure: UNAVAILABLE,
-    };
   try {
     if (environmentId) return await readMemberIssue(input, environmentId, context);
     if (owner === null) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
+    const issues = exceptionIssueCollection(context);
+    if (!issues) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
     if (owner === undefined) {
       const row = await issues.get(input.localRef.entryId, {
         signal: context.signal,
@@ -533,7 +561,7 @@ export async function getTelemetryException(
     if (context.signal.aborted) throw error;
     // A revoked or missing grant is absence for this viewer; it never discloses the owner's record.
     if (
-      isPluginError(error) &&
+      !environmentId && isPluginError(error) &&
       (error.code === 'collection_access_forbidden' ||
         error.code === 'collection_subject_not_found' ||
         (owner !== undefined && error.code === 'collection_unavailable'))

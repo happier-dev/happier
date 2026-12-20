@@ -85,7 +85,7 @@ import {
     markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
 import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
-import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
+import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt } from "./automationRunQueueService";
@@ -7039,7 +7039,9 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
     }
 }
 
-export async function updateAutomationTrigger(params: AutomationCrudPoolPreflight & Readonly<{
+type EnvironmentTriggerWithdrawal = Readonly<{ withdrawn: true; automationAccountId: string }>;
+
+type AutomationTriggerUpdate = AutomationCrudPoolPreflight & Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
@@ -7050,7 +7052,13 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
     replaceHomeMonitor?: boolean;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
     triggerDefinitionEnvelope?: AutomationTriggerPatchRequest["triggerDefinitionEnvelope"];
-}>): Promise<AutomationListItem | null> {
+}>;
+
+export function updateAutomationTrigger(params: AutomationTriggerUpdate & { allowEnvironmentWithdrawal: true }):
+    Promise<AutomationListItem | EnvironmentTriggerWithdrawal | null>;
+export function updateAutomationTrigger(params: AutomationTriggerUpdate): Promise<AutomationListItem | null>;
+export async function updateAutomationTrigger(params: AutomationTriggerUpdate & { allowEnvironmentWithdrawal?: true }):
+    Promise<AutomationListItem | EnvironmentTriggerWithdrawal | null> {
     if (params.enabled === undefined && params.trigger === undefined) {
         throw new AutomationValidationError(
             "Automation trigger patch must change enablement or definition",
@@ -7069,22 +7077,27 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
         ? undefined
         : await prepareAutomationCrudPoolSelections(params);
     return await inTx(async (tx) => {
-        const onlyDisables = automationTriggerPatchOnlyDisables(params);
-        const environmentController = await admitAutomationDeploymentMutationInTx(tx, { ...params,
-            ...(onlyDisables ? { removal: true } : {}) });
-        const lockIntent = onlyDisables ? "content" as const : "exclusive" as const;
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
+        const admitted = await admitAutomationTriggerMutationInTx(tx, { ...params,
+            ...(onlyDisablesPreflight ? { removal: true } : {}),
+            ...(onlyDisablesPreflight && params.allowEnvironmentWithdrawal && !params.replaceHomeMonitor
+                ? { environmentWithdrawal: 'pauseSchedule' } : {}),
+        });
+        if (!admitted) return null;
+        const { automationAccountId, controller } = admitted;
+        const receipt = admitted.kind === 'environmentWithdrawal' ? { withdrawn: true as const, automationAccountId } : null;
+        const lockIntent = onlyDisablesPreflight ? "content" as const : "exclusive" as const;
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: automationAccountId,
             automationIds: [params.automationId],
-            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+            runWhere: queuedArmedWorkflowRunsWhere(automationAccountId, params.automationId),
             ...requestedLifecycleSourceScope([params.trigger]),
             sourceTriggerWhere: { automationId: params.automationId } }, { intent: lockIntent });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, lockIntent,
+            automationAccountId, lockIntent,
         );
         if (accountFence.status !== "ready") return null;
         const automation = await loadAutomationTx(tx, {
-            accountId: params.accountId,
+            accountId: automationAccountId,
             automationId: params.automationId,
             lockForMutation: true,
         });
@@ -7106,11 +7119,11 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
 
         const now = new Date();
         const nextEnabled = params.enabled ?? existing.enabled;
-        const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(tx, params.accountId,
+        const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(tx, automationAccountId,
             [{ existing, requested: params.trigger }]);
         if (automationTriggerPatchMatches(automation, existing, params, settledWebhookFingerprints)) {
             await validateRetainedSessionLifecycleTriggerTargetTx(tx, automation, existing, serverIdentityId);
-            return automation;
+            return receipt ?? automation;
         }
         const nextRevision = existing.revision + 1;
         let data: Prisma.AutomationTriggerUncheckedUpdateInput;
@@ -7123,7 +7136,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
             };
             const normalized = await normalizeAutomationTriggerWriteTx({
                 tx,
-                accountId: params.accountId,
+                accountId: automationAccountId,
                 authentication: params.authentication,
                 automation,
                 triggerId: existing.id,
@@ -7145,7 +7158,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
             if (existing.kind === "sessionLifecycle" && !existing.enabled && resolvedNextEnabled) {
                 await validateSessionLifecycleTriggerRegistrationTx({
                     tx,
-                    accountId: params.accountId,
+                    accountId: automationAccountId,
                     automationTargetType: automation.targetType,
                     automationExistingSessionId: readAutomationExistingSessionTargetId(automation),
                     serverIdentityId: serverIdentityId ?? await readCurrentServerIdentityId(process.env, tx),
@@ -7156,7 +7169,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
                 });
             }
             if (existing.kind === "runLifecycle" && !existing.enabled && resolvedNextEnabled) {
-                await validateAutomationRunLifecycleSourceTx(tx, params.accountId, decodeAutomationRunLifecycleConfiguration(existing));
+                await validateAutomationRunLifecycleSourceTx(tx, automationAccountId, decodeAutomationRunLifecycleConfiguration(existing));
             }
             data = {
                 enabled: resolvedNextEnabled,
@@ -7165,13 +7178,13 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
                 ...(!resolvedNextEnabled ? { nextRunAt: null } : {}),
             };
             if (params.triggerDefinitionEnvelope?.t === "encrypted") {
-                await assertAutomationAccountCiphertextWriteInTx(tx, params.accountId, accountFence, {
+                await assertAutomationAccountCiphertextWriteInTx(tx, automationAccountId, accountFence, {
                     kind: "automation_trigger_definition", ciphertext: params.triggerDefinitionEnvelope.c,
                 });
             }
             if (existing.kind === 'action' && automationTriggerHasPrivateDefinition(existing)) {
                 Object.assign(data, await resealAutomationActionTriggerWriteInTx({ tx,
-                    accountId: params.accountId, authentication: params.authentication,
+                    accountId: automationAccountId, authentication: params.authentication,
                     automation, trigger: existing, enabled: resolvedNextEnabled, nextEnvelope: params.triggerDefinitionEnvelope }));
             } else if (automationTriggerHasPrivateDefinition(existing)) {
                 const accountCurrentness = projectAutomationAccountCurrentnessWitnessFromFence(accountFence);
@@ -7256,7 +7269,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
         if (eventProjectionChanged) {
             await ensureAutomationEventCatalogStateTx({
                 tx,
-                accountId: params.accountId,
+                accountId: automationAccountId,
                 projectionChanged: true,
             });
         }
@@ -7275,18 +7288,18 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
             });
         }
         const updated = await loadAutomationTx(tx, {
-            accountId: params.accountId,
+            accountId: automationAccountId,
             automationId: automation.id,
         });
         if (!updated) throw new Error("Failed to load Automation after trigger update");
-        await assertEnvironmentTriggerPlacementChangeInTx(tx, environmentController, updated);
+        await assertEnvironmentTriggerPlacementChangeInTx(tx, controller, updated);
         await markAutomationChangedTx(tx, {
-            accountId: params.accountId,
+            accountId: automationAccountId,
             automationId: automation.id,
             publication: { previous: automation, current: updated },
         });
 
-        return updated;
+        return receipt ?? updated;
     }, {
         // Publication locks and trigger/parent revision CAS protect this mutation.
         isolationLevel: "ReadCommitted",
@@ -7294,25 +7307,35 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
     });
 }
 
-export async function deleteAutomationTrigger(params: Readonly<{
+type AutomationTriggerDelete = Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
     triggerId: string;
     expectedRevision: number;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
-}>): Promise<AutomationListItem | null> {
+}>;
+
+export function deleteAutomationTrigger(params: AutomationTriggerDelete & { allowEnvironmentWithdrawal: true }):
+    Promise<AutomationListItem | EnvironmentTriggerWithdrawal | null>;
+export function deleteAutomationTrigger(params: AutomationTriggerDelete): Promise<AutomationListItem | null>;
+export async function deleteAutomationTrigger(params: AutomationTriggerDelete & { allowEnvironmentWithdrawal?: true }):
+    Promise<AutomationListItem | EnvironmentTriggerWithdrawal | null> {
     return await inTx(async (tx) => {
-        await admitAutomationDeploymentMutationInTx(tx, { ...params, removal: true });
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
-            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId) });
+        const admitted = await admitAutomationTriggerMutationInTx(tx, { ...params, removal: true,
+            ...(params.allowEnvironmentWithdrawal ? { environmentWithdrawal: 'remove' } : {}),
+        });
+        if (!admitted) return null;
+        const { automationAccountId } = admitted;
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: automationAccountId, automationIds: [params.automationId],
+            runWhere: queuedArmedWorkflowRunsWhere(automationAccountId, params.automationId) });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, "content",
+            automationAccountId, "content",
         );
         if (accountFence.status !== "ready") return null;
         const automation = await loadAutomationTx(tx, {
-            accountId: params.accountId,
+            accountId: automationAccountId,
             automationId: params.automationId,
             lockForMutation: true,
         });
@@ -7349,7 +7372,7 @@ export async function deleteAutomationTrigger(params: Readonly<{
         if (existing.kind === "pluginEvent") {
             await ensureAutomationEventCatalogStateTx({
                 tx,
-                accountId: params.accountId,
+                accountId: automationAccountId,
                 // A disabled Event trigger still owns checkpoint continuity.
                 // Deletion changes its retirement classification even though
                 // it was absent from active admission, so the provider must
@@ -7362,17 +7385,17 @@ export async function deleteAutomationTrigger(params: Readonly<{
             });
         }
         const updated = await loadAutomationTx(tx, {
-            accountId: params.accountId,
+            accountId: automationAccountId,
             automationId: automation.id,
         });
         if (!updated) throw new Error("Failed to load Automation after trigger deletion");
         await markAutomationChangedTx(tx, {
-            accountId: params.accountId,
+            accountId: automationAccountId,
             automationId: automation.id,
             publication: { previous: automation, current: updated },
         });
 
-        return updated;
+        return admitted.kind === 'environmentWithdrawal' ? { withdrawn: true, automationAccountId } : updated;
     }, {
         // Publication locks and trigger/parent revision CAS protect this mutation.
         isolationLevel: "ReadCommitted",

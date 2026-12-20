@@ -25,6 +25,8 @@ import {
   TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1,
   TELEMETRY_EXCEPTION_SOURCE_V1,
 } from './source.js';
+import { TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ } from './serviceFactIds.js';
+import { TELEMETRY_EXCEPTION_SOURCE_ACTIONS, environmentFactsResult } from './sourceActions.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 const instance = {
@@ -88,7 +90,76 @@ function context(sharing?: unknown, beforeOwnRead?: () => Promise<void>) {
   } as unknown as PluginInvocationContext;
 }
 
+function memberWithUnavailablePersonalIssues() {
+  const { fingerprint: _fingerprint, ...issue } = record('collector-issue', 'open', 40);
+  const account = context({
+    sharedWithMe: async () => {
+      throw new PluginError({ code: 'collection_unavailable' });
+    },
+  }, async () => {
+    throw new PluginError({ code: 'collection_unavailable' });
+  });
+  let admitted = true;
+  const invocation = {
+    ...account,
+    accountScope: { serverId: 'home', accountId: 'distinct-member' },
+    services: { ...account.services, actions: {
+      async execute(action: string | { localId: string }, input: { selection?: string }) {
+        const environment = { id: issue.environmentId, serverId: 'home', telemetryMachineId: 'collector' };
+        if (action === 'deployments.environments.list') {
+          return { ok: true, items: admitted ? [environment] : [], nextCursor: null };
+        }
+        if (action === 'deployments.environments.get') {
+          return admitted ? { ok: true, environment } : { ok: false, error: 'source_access_denied' };
+        }
+        if (typeof action === 'object' && admitted) {
+          return input.selection === 'exact' ? { kind: 'present', item: issue }
+            : { kind: 'page', items: [issue], changeCursor: 3 };
+        }
+        throw new Error('Unexpected collector request');
+      },
+    } },
+  } as unknown as PluginInvocationContext;
+  return { issue, invocation, withdraw: () => { admitted = false; } };
+}
+
 describe('built-in Happier exceptions Triage source', () => {
+  it('reads an admitted Environment issue when the member has no personal Collection', async () => {
+    const { issue, invocation, withdraw } = memberWithUnavailablePersonalIssues();
+    const scanned = TriageScanResultV1Schema.parse(await scanTelemetryExceptions(
+      { v: 1, instance, page: { kind: 'initial', limit: 5 } }, invocation,
+    ));
+    const expectedRef = { collisionScope: 'environment:production', entryId: issue.id };
+    expect(scanned).toMatchObject({
+      kind: 'complete',
+      observations: [{ kind: 'present', localRef: expectedRef, snapshot: { scopeUnitId: issue.environmentId } }],
+      evidence: { kind: 'partial' },
+    });
+    const [entry] = scanned.kind === 'complete' ? scanned.observations : [];
+    if (!entry || entry.kind !== 'present') throw new Error('Expected the exact admitted issue');
+    const exact = { v: 1 as const, instance, localRef: entry.localRef };
+    expect(TriageGetResultV1Schema.parse(await getTelemetryException(exact, invocation)))
+      .toMatchObject({ kind: 'present', localRef: expectedRef });
+    const withoutStorage = {
+      ...invocation, services: { ...invocation.services, storage: {} },
+    } as PluginInvocationContext;
+    expect(TriageGetResultV1Schema.parse(await getTelemetryException(exact, withoutStorage)))
+      .toMatchObject({ kind: 'present', localRef: expectedRef });
+    withdraw();
+    expect(TriageGetResultV1Schema.parse(await getTelemetryException(exact, invocation)))
+      .toMatchObject({ kind: 'unresolved', failure: { code: 'source_access_denied' } });
+  });
+
+  it('keeps facts from the admitted collector when personal Collection reads fail', async () => {
+    const { issue, invocation } = memberWithUnavailablePersonalIssues();
+    const action = TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ.localId];
+    const request = { environmentIds: [issue.environmentId, 'unshared'] };
+    const result = await action.run(request, invocation as Parameters<typeof action.run>[1]);
+    expect(environmentFactsResult.parse(result)).toMatchObject([
+      { environmentId: issue.environmentId, openCount: 1, latest: { seenAtMs: issue.lastSeenAtMs } },
+    ]);
+  });
+
   it('can adopt the widened issue manifest while retaining existing version-1 rows', () => {
     const pluginId = TELEMETRY_EXCEPTION_SOURCE_V1.pluginId;
     const definition = TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1;

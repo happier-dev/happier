@@ -348,22 +348,65 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     };
 }
 
-/** Public mutations keep Account custody; authoring and manual runs also require Source authority. */
-export async function admitAutomationDeploymentMutationInTx(tx: Tx, input: Readonly<{
+type AutomationDeploymentMutation = Readonly<{
     accountId: string;
     automationId: string;
     authentication?: DeploymentAuthentication;
     removal?: true;
-}>): Promise<AdmittedEnvironmentController | null> {
-    const existing = await tx.automation.findFirst({ where: { id: input.automationId, accountId: input.accountId, deletedAt: null },
-        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true } });
-    if (!existing?.deploymentEnvironmentId) return null;
+}>;
+
+async function admitStoredAutomationDeploymentMutationInTx(tx: Tx, input: AutomationDeploymentMutation,
+    existing: Readonly<{ deploymentEnvironmentId: string | null; deploymentPreviewRole: string | null }>,
+): Promise<AdmittedEnvironmentController | null> {
+    if (!existing.deploymentEnvironmentId) return null;
     await lockDeploymentEnvironmentInTx(tx, existing.deploymentEnvironmentId);
     const admitted = await admitAutomationDeploymentEnvironmentInTx(tx, {
         accountId: input.accountId, authentication: input.authentication, existing,
         ...(input.removal ? { removal: true } : {}),
     });
     return admitted?.controller ?? null;
+}
+
+/** Public authoring and manual runs retain Account custody and Source authority. */
+export async function admitAutomationDeploymentMutationInTx(tx: Tx, input: AutomationDeploymentMutation): Promise<AdmittedEnvironmentController | null> {
+    const existing = await tx.automation.findFirst({ where: { id: input.automationId, accountId: input.accountId, deletedAt: null },
+        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true } });
+    return existing ? admitStoredAutomationDeploymentMutationInTx(tx, input, existing) : null;
+}
+
+/** Environment management may withdraw an exact attachment without opening its Account's definition. */
+export async function admitAutomationTriggerMutationInTx(tx: Tx, input: AutomationDeploymentMutation & Readonly<{
+    triggerId: string;
+    environmentWithdrawal?: 'pauseSchedule' | 'remove';
+}>): Promise<Readonly<{ automationAccountId: string; kind: 'owner' | 'environmentWithdrawal'; controller: AdmittedEnvironmentController | null }> | null> {
+    const existing = await tx.automation.findFirst({
+        where: {
+            id: input.automationId, deletedAt: null,
+            ...(input.environmentWithdrawal ? { OR: [
+                { accountId: input.accountId },
+                { deploymentEnvironmentId: { not: null }, triggers: { some: {
+                    id: input.triggerId, deletedAt: null,
+                    ...(input.environmentWithdrawal === 'pauseSchedule' ? { kind: 'schedule' as const } : {}),
+                } } },
+            ] } : { accountId: input.accountId }),
+        },
+        select: { accountId: true, deploymentEnvironmentId: true, deploymentPreviewRole: true },
+    });
+    if (!existing) return null;
+    if (existing.accountId === input.accountId) {
+        const controller = await admitStoredAutomationDeploymentMutationInTx(tx, input, existing);
+        return { automationAccountId: existing.accountId, kind: 'owner', controller };
+    }
+    try {
+        const controller = await admitStoredAutomationDeploymentMutationInTx(tx, {
+            accountId: input.accountId, automationId: input.automationId, authentication: input.authentication,
+        }, existing);
+        return controller ? { automationAccountId: existing.accountId, kind: 'environmentWithdrawal', controller: null } : null;
+    } catch (error) {
+        // Indistinguishable from an unrelated Automation for a requester without Environment management.
+        if (error instanceof AutomationValidationError) return null;
+        throw error;
+    }
 }
 
 /** Authorize placement from the saved trigger set, including triggers written in this transaction. */

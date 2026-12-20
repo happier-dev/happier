@@ -1036,6 +1036,85 @@ describe('Environment-owned Automation controller assignment', () => {
         });
     });
 
+    it('lets a different Environment manager withdraw one attached trigger without opening its recipe', async () => {
+        const [manager, reader, unrelated] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const [team, otherTeam] = await Promise.all(['Schedule managers', 'Unrelated managers'].map(name => db.team.create({ data: { name } })));
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: manager.id, role: 'admin' },
+            { teamId: team.id, accountId: reader.id, role: 'member' },
+            { teamId: otherTeam.id, accountId: unrelated.id, role: 'admin' },
+        ] });
+        const f = await seedSavedChecksEnvironment(serverId, team.id, undefined, false, undefined, true);
+        const { reference } = f;
+        const managerEnvironment = await inTx(tx => loadDeploymentEnvironmentInTx(tx, manager.id, serverId, reference.environmentId));
+        if (!managerEnvironment.ok) throw new Error(managerEnvironment.error);
+        expect(projectDeploymentEnvironmentHeader(managerEnvironment.row, serverId, managerEnvironment.admission))
+            .toMatchObject({ capabilities: { manage: true } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app',
+            prompt: 'Private schedule contents' });
+        const automationId = crypto.randomUUID();
+        const triggerIds = [crypto.randomUUID(), crypto.randomUUID()];
+        // Register the parent's normal V3 recipe and two live triggers before exercising the shared mutation.
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = (id: string) => ({ 'x-test-user-id': id });
+            const trigger = (hour: number) => ({ kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: `0 ${hour} * * 1`, everyMs: null, timezone: 'UTC' } });
+            const save = await app.inject({ method: 'POST', url: '/v3/automations', headers: headers(f.owner.id),
+                payload: { automationId, name: 'Schedules', enabled: true, executionRecipe: { ...recipe, deploymentEnvironment: reference },
+                    assignments: [{ machineId: f.controller.id }], triggers: triggerIds.map((triggerId, index) => ({ triggerId, trigger: trigger(index + 8) })) } });
+            expect(save.statusCode, save.body).toBe(200);
+            const [selected, other] = AutomationDefinitionDetailSchema.parse(save.json()).triggers;
+            const url = `/v3/automations/${automationId}/triggers`;
+            const pause = (actor: string) => app.inject({ method: 'PATCH', url, headers: headers(actor),
+                payload: { triggerId: selected!.id, expectedRevision: selected!.revision, enabled: false } });
+            for (const actor of [reader, unrelated]) {
+                const refused = await pause(actor.id);
+                expect(refused.statusCode, refused.body).toBe(404);
+                expect(refused.json()).toMatchObject({ error: 'automation_not_found' });
+            }
+            const paused = await pause(manager.id);
+            expect(paused.statusCode, paused.body).toBe(200);
+            expect(paused.body).not.toContain('Private schedule contents');
+            expect(paused.json()).not.toHaveProperty('executionRecipe');
+            const authorView = () => app.inject({ method: 'GET', url: `/v3/automations/${automationId}`, headers: headers(f.owner.id) });
+            const pausedTriggers = AutomationDefinitionDetailSchema.parse((await authorView()).json()).triggers;
+            const pausedTrigger = pausedTriggers.find(row => row.id === selected!.id)!;
+            expect(pausedTrigger.enabled).toBe(false);
+            expect(pausedTriggers.find(row => row.id === other!.id)).toMatchObject({ enabled: true, revision: other!.revision });
+            const enable = await app.inject({ method: 'PATCH', url, headers: headers(manager.id),
+                payload: { triggerId: pausedTrigger.id, expectedRevision: pausedTrigger.revision, enabled: true } });
+            expect(enable.statusCode).toBe(404);
+            const remove = (actor: string) => app.inject({ method: 'DELETE', url, headers: headers(actor),
+                payload: { triggerId: pausedTrigger.id, expectedRevision: pausedTrigger.revision } });
+            for (const actor of [reader, unrelated]) expect((await remove(actor.id)).statusCode).toBe(404);
+            const removed = await remove(manager.id);
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json()).not.toHaveProperty('executionRecipe');
+            expect(AutomationDefinitionDetailSchema.parse((await authorView()).json()).triggers)
+                .toEqual([expect.objectContaining({ id: other!.id, enabled: true, revision: other!.revision })]);
+
+            const privateEvent = f.create(f.controller.id, 'Private check configuration', true);
+            const [privateTrigger] = privateEvent.triggers;
+            const registered = await app.inject({ method: 'POST', url: '/v3/automations', headers: headers(f.owner.id),
+                payload: { ...privateEvent, observationOnly: { ...privateEvent.observationOnly, deploymentEnvironment: reference },
+                    triggers: [{ ...privateTrigger!, trigger: { ...privateTrigger!.trigger, sourceConfig: {
+                        ...privateTrigger!.trigger.sourceConfig, subject: { kind: 'environment', environmentId: reference.environmentId },
+                    } } }] } });
+            expect(registered.statusCode, registered.body).toBe(200);
+            const [event] = AutomationDefinitionDetailSchema.parse(registered.json()).triggers;
+            const eventUrl = `/v3/automations/${privateEvent.automationId}/triggers`;
+            const eventMutation = (method: 'PATCH' | 'DELETE') => app.inject({ method, url: eventUrl, headers: headers(manager.id),
+                payload: { triggerId: event!.id, expectedRevision: event!.revision, ...(method === 'PATCH' ? { enabled: false } : {}) } });
+            const eventPause = await eventMutation('PATCH');
+            expect(eventPause.statusCode, eventPause.body).toBe(404);
+            const eventRemove = await eventMutation('DELETE');
+            expect(eventRemove.statusCode, eventRemove.body).toBe(200);
+            expect(eventRemove.body).not.toContain('production.example.test');
+            expect(eventRemove.json()).not.toHaveProperty('observationOnly');
+        });
+    });
+
     it('refuses generic moves and provenance removal, but changes only linked definitions through controller.set', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {

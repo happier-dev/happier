@@ -170,11 +170,11 @@ function collectManagedWebhookRemovals(app: Fastify, accountId: string) {
                 consumers.set(consumer.webhookEndpointId, consumer);
             }
         },
-        async finish() {
+        async finish(automationAccountId = accountId) {
             let unavailable: string | undefined;
             for (const consumer of consumers.values()) {
                 const result = await removeUnusedManagedRepositoryWebhook({
-                    accountId, consumer, forward: app.forwardManagedPluginWebhookToMachine,
+                    accountId: automationAccountId, consumer, forward: app.forwardManagedPluginWebhookToMachine,
                 });
                 if (result.kind === 'unavailable') unavailable ??= result.code;
             }
@@ -757,6 +757,7 @@ export function registerAutomationV3Routes(
                 io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                allowEnvironmentWithdrawal: true,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
                 ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
@@ -766,6 +767,11 @@ export function registerAutomationV3Routes(
                     : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            if ("withdrawn" in automation) {
+                const removalError = await hookRemoval.finish(automation.automationAccountId);
+                if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
+                return reply.send({ withdrawn: true });
+            }
             const settled = await settleManagedWebhookSaves({
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: [body],
                 forward: app.forwardManagedPluginWebhookToMachine,
@@ -805,11 +811,17 @@ export function registerAutomationV3Routes(
                 accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                allowEnvironmentWithdrawal: true,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            if ("withdrawn" in automation) {
+                const removalError = await hookRemoval.finish(automation.automationAccountId);
+                if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
+                return reply.send({ withdrawn: true });
+            }
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
             return reply.send({ ...detail, ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}) });
