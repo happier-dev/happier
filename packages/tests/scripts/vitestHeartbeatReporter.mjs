@@ -2,6 +2,17 @@ import { appendHeartbeatDiagnostic } from './heartbeatDiagnostic.mjs';
 
 export default class VitestHeartbeatReporter {
   async onTestModuleStart(testModule) {
+    // The core suites build CLI and server dependencies in global setup.
+    // Only the directly admitted wrapper owns this handoff.
+    if (process.env.HAPPIER_VITEST_YIELD_AFTER_SETUP) {
+      delete process.env.HAPPIER_VITEST_YIELD_AFTER_SETUP;
+      try {
+        const { setCommitAdmissionDiskIdle } = await import('../../../apps/stack/scripts/utils/proc/admission_client.mjs');
+        await setCommitAdmissionDiskIdle(process.env, true);
+      } catch (error) {
+        console.warn('Vitest could not yield its disk writer after setup:', error.message);
+      }
+    }
     const diagnosticPath = process.env.HAPPIER_CI_DIAGNOSTIC_PATH;
     if (!diagnosticPath) return;
     await appendHeartbeatDiagnostic(diagnosticPath, {

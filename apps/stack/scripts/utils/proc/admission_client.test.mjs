@@ -281,12 +281,14 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
       code: 'HSTACK_DISK_UNAVAILABLE', cause: 'rotational disk already has an active writer',
     });
     const vitestArgs = (...args) => [pnpm, ...args, 'useDaemonVoiceModelCatalogState.test.tsx'];
-    const withPayload = async (authoredArgs, check, { payloadEnv = env, className = 'focused-validation-ui' } = {}) => {
+    const withPayload = async (authoredArgs, check, {
+      payloadEnv = env, className = 'focused-validation-ui', component = 'apps/ui', payload = authoredArgs,
+    } = {}) => {
       const { child, closed } = fixture.own(spawn(process.execPath, [native.admissionClientPath, '--run',
         `--root=${root}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
-        `--repo=${fixture.root}`, `--repo-dir=${fixture.root}`, '--component-relative-dir=apps/ui', '--validation-kind=source-test',
+        `--repo=${fixture.root}`, `--repo-dir=${fixture.root}`, `--component-relative-dir=${component}`, '--validation-kind=source-test',
         ...authoredArgs.map(arg => `--identity-arg=${arg}`), '--',
-        'bash', '-c', 'exec "$@"', 'routed-validation', ...authoredArgs],
+        'bash', '-c', 'exec "$@"', 'routed-validation', ...payload],
       { env: payloadEnv, stdio: ['pipe', 'pipe', 'pipe'] }));
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
@@ -294,7 +296,7 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
       try {
         const first = await Promise.race([once(lines, 'line').then(([line]) => line), closed.then(() => stderr)]);
         assert.equal(first, 'vitest entered');
-        await check();
+        await check(child, lines);
       } finally {
         lines.close();
         child.stdin.end();
@@ -313,6 +315,27 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
     await t.test('a nested Vitest cannot yield its parent writer', () => admissionClient.runAdmittedTask({
       ...options, className: 'focused-validation-ui',
     }, payloadEnv => withPayload(vitestArgs('exec', 'vitest', 'run'), refusesWriter, { payloadEnv })));
+
+    await t.test('the core heartbeat keeps the writer through global setup and yields at the first module', async () => {
+      const reporter = new URL('../../../../../packages/tests/scripts/vitestHeartbeatReporter.mjs', import.meta.url);
+      const payload = [process.execPath, '--input-type=module', '-e', `
+        import Reporter from '${reporter.href}';
+        import { once } from 'node:events';
+        console.log('vitest entered');
+        await once(process.stdin, 'data');
+        await new Reporter().onTestModuleStart({ moduleId: 'suite' });
+        console.log('module entered');
+        process.stdin.resume();
+      `];
+      await withPayload(['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts'],
+        async (child, lines) => {
+          await refusesWriter();
+          const started = once(lines, 'line');
+          child.stdin.write('start');
+          assert.deepEqual(await started, ['module entered']);
+          assert.equal((await probe()).activeCount, 2);
+        }, { component: 'packages/tests', className: 'focused-validation', payload });
+    });
 
     for (const className of ['validation', 'focused-validation-ui']) {
       await t.test(`${className} permits an independent writer while retaining byte and compute reservations`, async () => {

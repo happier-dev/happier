@@ -995,6 +995,10 @@ function isFiniteDirectVitestCommand(commandArgs, { forDiskHandoff = false } = {
     if (!['node', 'nodejs'].includes(program) || admissionExecutableName(args[0]) !== 'vitest.mjs') return false;
     vitestArgs = args.slice(1);
   }
+  return finiteVitestArgs(vitestArgs, forDiskHandoff);
+}
+
+function finiteVitestArgs(vitestArgs, forDiskHandoff) {
   const [subcommand] = vitestArgs;
   if (subcommand === 'watch' || subcommand === 'dev') return false;
   let finite = subcommand === 'run';
@@ -1225,8 +1229,15 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         && !exactAdmission && !options.requireInherited && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
         && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN && validationPreparation?.validationKind === 'source-test'
         && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className) || options.className === 'validation')
-        && authoredArgs && isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
-        await setCommitAdmissionDiskIdle(env, true);
+        && authoredArgs) {
+        if (isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
+          await setCommitAdmissionDiskIdle(env, true);
+        } else if (validationPreparation.componentRelativeDir === 'packages/tests'
+          && ['node', 'nodejs'].includes(admissionExecutableName(authoredArgs[0]))
+          && authoredArgs[1] === 'scripts/run-vitest-with-heartbeat.mjs'
+          && finiteVitestArgs(['run', ...authoredArgs.slice(2)], true)) {
+          env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
+        }
       }
       payloadStartedAt = Date.now();
       let payloadCommand = command;
