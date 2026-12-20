@@ -171,6 +171,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
+import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import { normalizeRawMessages } from "@happier-dev/session-core/raw";
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -1474,6 +1475,66 @@ describe('sync socket offline tracking', () => {
     expectApiSocketMessageRequest({ sessionId: 's_deferred_durable_gap', afterSeq: '7', limit: '150' });
   }, 60_000);
 
+  async function reconnectAfterGap() {
+    emitSocketStatus('connected');
+    const disconnectedAt = Date.now() - 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(disconnectedAt);
+    try {
+      emitSocketStatus('disconnected');
+    } finally {
+      clock.mockRestore();
+    }
+    // Join the recovery already started by the real transport-close listener;
+    // its stop/start must settle before the external Socket reconnects.
+    await invalidateServerReachabilitySupervisor({
+      serverUrl: getActiveServerSnapshot().serverUrl,
+      token: TEST_TOKEN,
+    });
+    emitSocketStatus('connected');
+    expect(Reflect.get(sync, 'lastSocketDisconnectedAtMs')).toBeNull();
+  }
+
+  it('uses the post-reconnect opening snapshot once and still reads an announced newer message', async () => {
+    const sessionId = 'opening-after-reconnect';
+    const serverId = getActiveServerSnapshot().serverId;
+    const session = createSessionFixture({ id: sessionId, serverId, seq: 20, encryptionMode: 'plain' });
+    storage.getState().applySessions([session]);
+    await admitHostedSessions();
+    const sessionRow = currentOwnerSessionWireRow({ ...hostedSessionRows()[0], archivedAt: null });
+    const responder = apiSocketRequestMock.getMockImplementation()!;
+    const reads: Array<string | null> = [];
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/v2/sessions') return Response.json({ sessions: [sessionRow], nextCursor: null, hasNext: false });
+      if (url.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: sessionRow });
+      if (url.pathname !== `/v1/sessions/${sessionId}/messages`) return responder(path, init);
+      const after = url.searchParams.get('afterSeq');
+      reads.push(after);
+      const seq = storage.getState().sessions[sessionId].seq;
+      return Response.json({
+        messages: Number(after) < seq ? [{
+          id: `m${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `reply ${seq}` } } },
+        }] : [],
+        hasMore: false, nextAfterSeq: null, nextBeforeSeq: null,
+      });
+    });
+    onTestFinished(() => { apiSocketRequestMock.mockImplementation(responder); });
+    await reconnectAfterGap();
+    sync.onSessionOpenRequested(sessionId);
+    await expect.poll(() => storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
+    markSessionSurfaceVisible(sessionId, serverId);
+    sync.onSessionVisible(sessionId);
+    await sync.refreshSessionMessages(sessionId);
+    expect(reads).toEqual([null]);
+
+    storage.getState().applySessions([{ ...session, seq: 21, updatedAt: session.updatedAt + 1 }]);
+    await sync.refreshSessionMessages(sessionId);
+    expect(reads).toEqual([null, '20']);
+    expect(readStoredSessionMessages(storage.getState(), sessionId))
+      .toContainEqual(expect.objectContaining({ realID: 'm21', seq: 21, text: 'reply 21' }));
+  }, 60_000);
+
   it('does not reuse captured offline duration for the same loaded transcript after catch-up succeeds', async () => {
     storage.setState((state) => ({
       ...state,
@@ -1504,22 +1565,7 @@ describe('sync socket offline tracking', () => {
 
     // Admission can replace the transport. Reconnect its current Socket only
     // after the accepted Session, transcript and visible interest exist.
-    emitSocketStatus('connected');
-    const disconnectedAt = Date.now() - 1000;
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(disconnectedAt);
-    try {
-      emitSocketStatus('disconnected');
-    } finally {
-      clock.mockRestore();
-    }
-    // Join the recovery already started by the real transport-close listener;
-    // its stop/start must settle before the external Socket reconnects.
-    await invalidateServerReachabilitySupervisor({
-      serverUrl: getActiveServerSnapshot().serverUrl,
-      token: TEST_TOKEN,
-    });
-    emitSocketStatus('connected');
-    expect(Reflect.get(sync, 'lastSocketDisconnectedAtMs')).toBeNull();
+    await reconnectAfterGap();
 
     await sync.refreshSessionMessages('s_reconnect_consumed');
     await sync.refreshSessionMessages('s_reconnect_consumed');

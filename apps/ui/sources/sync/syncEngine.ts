@@ -2222,11 +2222,6 @@ class Sync {
 	          return offlineForMs;
 	      }
 
-	      private markSocketOfflineCatchUpConsumedForSession(sessionId: string, offlineForMs: number): void {
-	          if (!sessionId || offlineForMs <= 0 || this.lastSocketDisconnectedAtMs != null) return;
-	          this.socketOfflineCatchUpConsumedSessionIds.add(sessionId);
-	      }
-
       private connectSocketWithPostSubscriptionCatchUp(): void {
           if (this.socketStatus !== 'connected') {
               this.postSubscriptionChangesCatchUpPending = true;
@@ -12700,6 +12695,9 @@ class Sync {
           const viewport = this.getSessionViewport(sessionId);
           const isPinned = viewport?.isPinned ?? true;
           const offlineForMs = this.readSocketOfflineDurationMsForSession(sessionId);
+          // A read can settle after another reconnect. Credit only the gap it started after.
+          const offlineCatchUp = offlineForMs > 0 && this.lastSocketDisconnectedAtMs == null
+              ? this.socketOfflineCatchUpConsumedSessionIds : undefined;
           const hasAcceptedLocalPending = (storage.getState().sessionPending[sessionId]?.messages ?? []).some((message) => (
               message.deliveryStatus === 'accepted'
               && message.source !== 'server_pending'
@@ -12808,9 +12806,10 @@ class Sync {
           const needsSnapshotLoad = !hasLoadedMessages || (!hasMaterializedMessages && sessionSeqHint > 0);
           if (needsSnapshotLoad) {
               this.deferredForwardLoadingSessions.delete(sessionId);
+              const prefetchedMainPage = !hasLoadedMessages && !externalSessionLink ? takeInitialPage?.() : undefined;
               const fetchSnapshot = () => fetchAndApplyMessages({
                   sessionId,
-                  prefetchedMainPage: !hasLoadedMessages && !externalSessionLink ? takeInitialPage?.() : undefined,
+                  prefetchedMainPage,
                   serverId: read.serverId,
                   sessionEncryptionMode,
                   getSessionEncryption: (id) => read.encryption?.getSessionEncryption(id) ?? null,
@@ -12821,6 +12820,8 @@ class Sync {
                   onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                   markMessagesLoaded: (sid) => {
                       this.publishSessionMessagesHistoryStartCoverage(sid);
+                      // A staged route page may predate the disconnect. A fresh snapshot covers it.
+                      if (!prefetchedMainPage) offlineCatchUp?.add(sid);
                       storage.getState().applyMessagesLoaded(sid);
                   },
                   onMessagesPage: (page) => {
@@ -12977,7 +12978,7 @@ class Sync {
               ? this.withSessionCatchUpNewer(sessionId, applyCatchUpDecision)
               : applyCatchUpDecision());
           if (isCatchUpWork && isCatchUpSessionCurrent()) {
-              this.markSocketOfflineCatchUpConsumedForSession(sessionId, offlineForMs);
+              offlineCatchUp?.add(sessionId);
           }
           if (isCatchUpSessionCurrent()) {
               storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
@@ -14690,7 +14691,7 @@ class Sync {
 	                  this.postSubscriptionChangesCatchUpPending = false;
 	                  if (this.lastSocketDisconnectedAtMs != null) {
 	                      this.lastSocketOfflineDurationMs = Date.now() - this.lastSocketDisconnectedAtMs;
-	                      this.socketOfflineCatchUpConsumedSessionIds.clear();
+	                      this.socketOfflineCatchUpConsumedSessionIds = new Set();
 		                  }
 		                  this.lastSocketDisconnectedAtMs = null;
 	                  if (shouldClosePostSubscriptionGap) {
