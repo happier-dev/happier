@@ -1,6 +1,6 @@
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
-import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -630,8 +630,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         } catch (error) {
             account.assertCurrent();
             signal?.throwIfAborted();
-            if (error instanceof ArtifactQuotaExceededError)
-                return { ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded', details: error.quota };
+            if (error instanceof ArtifactQuotaExceededError) {
+                return projectConfirmedActionHttpRefusal({
+                    ok: false as const, errorCode: 'quota_exceeded', error: 'quota_exceeded', details: error.quota,
+                }, 413);
+            }
             const code = error instanceof HappyError && error.status === 404 ? 'not_found'
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
             return readActionFailureEnvelope({ ...(error && typeof error === 'object' ? error : {}),

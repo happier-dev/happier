@@ -3805,7 +3805,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null }) });
     await expect(executor.execute('artifact.create', { header: { title: 'Note' }, body: 'content' },
       { surface: 'cli', authority: 'present_user', bypassApprovals: true, actionCaller: { kind: 'host' } }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded',
+      .resolves.toMatchObject({ ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded', effectAttempted: false,
         details: { budget, limitBytes: 100, usedBytes: 120 } });
     await expect(store.create({ header: { title: 'Note' }, body: 'content' })
       .catch((error: unknown) => normalizeActionExecutorThrownError(error)))

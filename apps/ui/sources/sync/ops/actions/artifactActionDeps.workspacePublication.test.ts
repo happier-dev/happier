@@ -37,6 +37,39 @@ it('settles a missing binary upload as an Artifact creation refusal before writi
     expect(fixture.boundary.read(artifactId)).toBeNull();
 });
 
+it('distinguishes a confirmed Artifact quota refusal from a lost create acknowledgement', async () => {
+    const refusedId = '11111111-1111-4111-8111-111111111111';
+    const unacknowledgedId = '22222222-2222-4222-8222-222222222222';
+    const quota = { budget: 'document', limitBytes: 64, usedBytes: 120 };
+    fixture = await createPlainArtifactHomeFixture('https://create-write-receipt.test', {
+        handleRequest: async (path, init) => {
+            if (path !== '/v1/artifacts' || init?.method !== 'POST') return null;
+            const input: unknown = await new Response(init.body).json();
+            if (typeof input !== 'object' || input === null || !('id' in input)) return null;
+            if (input.id === refusedId) return Response.json({ error: 'quota_exceeded', ...quota }, { status: 413 });
+            if (input.id !== unacknowledgedId) return null;
+            expect((await fixture!.boundary.handle(path, init))?.ok).toBe(true);
+            return Response.json({});
+        },
+    });
+    const captured = await captureLazyActionAccountContext(fixture.home.id);
+    account = captured;
+    const execute = createUiArtifactAction(captured);
+    const create = (artifactId: string) => execute({
+        actionId: 'artifact.create',
+        input: { artifactId, header: { title: 'Design' }, body: 'content' },
+        context: { surface: 'ui', authority: 'present_user', serverId: captured.serverId, runtimeAccountId: captured.accountId },
+    });
+
+    const refused = await create(refusedId);
+    const unacknowledged = await create(unacknowledgedId);
+    expect(fixture.boundary.read(refusedId)).toBeNull();
+    expect(fixture.boundary.read(unacknowledgedId)).not.toBeNull();
+    expect(unacknowledged).toMatchObject({ ok: false });
+    expect(unacknowledged).not.toHaveProperty('effectAttempted', false);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'quota_exceeded', details: quota, effectAttempted: false });
+});
+
 it.each(['session', 'workspace'] as const)('publishes a present user copy from the captured %s and retains private file provenance', async sourceKind => {
     fixture = await createPlainArtifactHomeFixture('https://file-publication-ui.test');
     account = await captureLazyActionAccountContext(fixture.home.id);

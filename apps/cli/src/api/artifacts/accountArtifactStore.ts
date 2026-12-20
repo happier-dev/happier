@@ -260,8 +260,8 @@ function readWriteFailure(response: Readonly<{ status: number; data: unknown }>)
   const parsed = ArtifactQuotaExceededV1Schema.safeParse(response.data);
   if (!parsed.success) return null;
   const { budget, limitBytes, usedBytes } = parsed.data;
-  return { ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded',
-    details: { budget, limitBytes, usedBytes } } as const;
+  return projectConfirmedActionHttpRefusal({ ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded',
+    details: { budget, limitBytes, usedBytes } } as const, response.status);
 }
 
 export const ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE = 'artifact_encryption_material_unavailable' as const;
