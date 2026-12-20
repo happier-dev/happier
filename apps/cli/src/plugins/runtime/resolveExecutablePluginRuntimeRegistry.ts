@@ -1816,6 +1816,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const actionIds = [...new Set((target.manifest.contributes.events ?? []).flatMap(event =>
             event.kind === 'event' && event.automation?.completionOutcome !== undefined
                 ? event.automation.completesActionIds ?? [] : []))];
+        const readAfterActionDemand = async (credentials: StoredCredentials): Promise<boolean> =>
+            actionIds.length > 0 && await readCliHasAfterActionAutomationsV1({
+                token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+            }, actionIds);
         await awaitActiveAutomationCatalogRefresh(signal);
         signal.throwIfAborted();
         if (isObservedAccountEventCatalogEmpty(accountLifetime)) {
@@ -1826,9 +1830,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
                     throw new Error('automation_event_source_demand_unavailable');
                 }
-                return await readCliHasAfterActionAutomationsV1({
-                    token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-                }, actionIds);
+                return await readAfterActionDemand(credentials);
             }
             return false;
         }
@@ -1842,6 +1844,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const credentials = await readSessionCredentials();
         signal.throwIfAborted();
         if (!credentials) throw new Error('automation_event_source_demand_unavailable');
+        // An adopted catalog may have refreshed while this probe was waiting for publication.
+        if (isObservedAccountEventCatalogEmpty(accountLifetime)) {
+            if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
+                throw new Error('automation_event_source_demand_unavailable');
+            }
+            return await readAfterActionDemand(credentials);
+        }
         const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
             credentials,
             revalidateCaller: async () => {
@@ -1897,12 +1906,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         } finally {
             remainingReads.abort();
         }
-        if (actionIds.length > 0) {
-            return await readCliHasAfterActionAutomationsV1({
-                token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-            }, actionIds);
-        }
-        return false;
+        return await readAfterActionDemand(credentials);
     }
     const resolveCurrentMediatorContributionMaterializationRef = (
         mediator: Readonly<{

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -17,6 +18,10 @@ import {
     AutomationEventStoredDefinitionsReadHttpRequestV1Schema,
     AutomationEventStoredDefinitionsReadResultV1Schema,
 } from '@happier-dev/protocol/automations/event';
+import {
+    PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+} from '@happier-dev/protocol/plugins/availability/actions';
 
 import * as persistence from '@/persistence';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -25,6 +30,8 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createStablePluginEventsBroker } from './invocation/services/events';
 
 const machineId = 'machine-empty-catalog-economy';
@@ -45,6 +52,7 @@ function makeEventPlugin(params: Readonly<{
     eager?: boolean;
     actionCompletion?: boolean;
     onActivate?: () => void;
+    onBackgroundStart?: () => void;
 }>) {
     const plugin = definePlugin({
         id: params.pluginId,
@@ -98,6 +106,7 @@ function makeEventPlugin(params: Readonly<{
         backgroundServices: [{
             declaration: { id: 'observer', title: 'Observer' },
             runner: async (context) => {
+                params.onBackgroundStart?.();
                 await new Promise<void>((resolve) => {
                     if (context.signal.aborted) resolve();
                     else context.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -183,6 +192,125 @@ function buildStoredDefinitionsResponse(params: Readonly<{
 afterEach(() => vi.restoreAllMocks());
 
 describe('shared empty automation event catalog economy', () => {
+    it.each(['empty', 'non-empty', 'invalidated'] as const)('uses the current catalog observation after declaration readiness: %s', async catalog => {
+        const broker = createStablePluginEventsBroker();
+        const machineServicesId = 'happier.machine.services';
+        const dormantPluginId = 'example.dormant';
+        const requests: SourceRead[] = [];
+        const activationScope = new AsyncLocalStorage<boolean>();
+        const declarationPrepared = Promise.withResolvers<void>();
+        const releaseCredentials = Promise.withResolvers<void>();
+        const presentPluginIds = new Set(catalog === 'non-empty' ? [dormantPluginId] : []);
+        let revision = catalog === 'non-empty' ? '1' : '0';
+        let startedCredentialRead = false;
+
+        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId });
+        vi.spyOn(persistence, 'readStoredCredentials').mockImplementation(async () => {
+            if (activationScope.getStore()) {
+                startedCredentialRead = true;
+                await releaseCredentials.promise;
+            }
+            return credentials;
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+            if (String(url).endsWith('/v1/account/profile')) return httpResponse({ id: 'empty-catalog-account' });
+            if (String(url).endsWith('/v1/account/encryption/currentness')) {
+                return httpResponse({
+                    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+                });
+            }
+            throw new Error(`Unexpected GET ${String(url)}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (!String(url).endsWith(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1)) {
+                throw new Error(`Unexpected POST ${String(url)}`);
+            }
+            const request = AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse(body);
+            requests.push(request);
+            return httpResponse(buildStoredDefinitionsResponse({ request, revision, presentPluginIds }));
+        });
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+
+        let fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+        let activating: Promise<void> | undefined;
+        try {
+            fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+                coldStart: true,
+                plugins: [
+                    makeEventPlugin({ pluginId: machineServicesId, transports: ['checkpointedPull'], eager: true,
+                        onBackgroundStart: declarationPrepared.resolve }),
+                    makeEventPlugin({ pluginId: dormantPluginId, transports: ['checkpointedPull'] }),
+                ],
+                async resolveContributes(happyHomeDir) {
+                    await updateMachineRegistration(() => ({ machineId }));
+                    return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                        loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'first_party',
+                    }));
+                },
+                runtimeOptions: {
+                    credentials,
+                    declarationPublication: {},
+                    resolveCurrentMachineId: () => machineId,
+                    stableEventsBroker: broker,
+                    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'server-empty-catalog', machineId }),
+                    accountStorageDependencies: {
+                        http: {
+                            get: async (url) => { throw new Error(`Unexpected Account storage GET ${url}`); },
+                            post: async (url, body) => {
+                                expect(url).toMatch(PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1);
+                                const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(JSON.parse(body));
+                                return { status: 200, data: { results: claims.map(claim => ({
+                                    pluginId: 'manifest' in claim ? claim.manifest.id : claim.pluginId,
+                                })) } };
+                            },
+                        },
+                    },
+                },
+            });
+            const { registry } = fixture;
+            // Eager services start once declaration claims are prepared, while their transport is still held.
+            await declarationPrepared.promise;
+            activating = activationScope.run(true, () => registry.startConfiguredActivation());
+            void activating.catch(() => undefined);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(startedCredentialRead).toBe(false);
+            expect(requests).toEqual([]);
+
+            await registry.claimReleaseLessDeclarations();
+            // The deferred eager refresh can complete while the dormant demand is still waiting.
+            await vi.waitFor(() => {
+                expect(startedCredentialRead).toBe(true);
+                expect(requests.map(request => request.caller.pluginId)).toEqual([machineServicesId]);
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            if (catalog === 'invalidated') {
+                revision = '1';
+                presentPluginIds.add(dormantPluginId);
+                broker.publishHostEventEnvelope({
+                    eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' },
+                    payload: { pluginIds: [dormantPluginId] },
+                });
+            }
+            releaseCredentials.resolve();
+            await activating;
+
+            expect(requests.map(request => request.caller.pluginId)).toEqual(
+                catalog === 'empty' ? [machineServicesId] : [machineServicesId, dormantPluginId],
+            );
+            expect(registry.activatedPluginIds.has(dormantPluginId)).toBe(catalog !== 'empty');
+        } finally {
+            releaseCredentials.resolve();
+            try {
+                await fixture?.dispose();
+                await activating;
+            } finally {
+                clearActiveAccountSettingsSnapshot();
+            }
+        }
+    });
+
     it('shares revision 0 empty-catalog observation across dormant plugins and multi-transport sources and clears on invalidation', async () => {
         const broker = createStablePluginEventsBroker();
         const requests: SourceRead[] = [];
