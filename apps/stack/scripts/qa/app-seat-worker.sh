@@ -85,6 +85,7 @@ fetch_base() {
 
 list_seats() {
   local state="$1/app-seats" owner=$2 filter=${3-} metadata label recorded mode unit status entry age home_url app_url
+  local -a journal_units
   for metadata in "$state"/*/owner; do
     [[ -f "$metadata" ]] || continue
     { read -r recorded && read -r mode; } < "$metadata" || continue
@@ -93,7 +94,9 @@ list_seats() {
     [[ -z "$filter" || $label == "$filter" ]] || continue
     unit=$(seat_unit "$label" "$mode")
     status=$(systemctl --user is-active "$unit" || true)
-    entry=$(journalctl --user -u "$unit" -n 1 -o short-unix --no-pager -q | head -n 1)
+    journal_units=(-u "$unit")
+    if [[ $mode == both ]]; then journal_units+=(-u "$(seat_unit "$label" app)"); fi
+    entry=$(journalctl --user "${journal_units[@]}" -n 1 -o short-unix --no-pager -q | head -n 1)
     age=unknown
     if [[ $entry =~ ^([0-9]+)\. ]]; then age="$(( $(date +%s) - BASH_REMATCH[1] ))s"; fi
     home_url=- app_url=-

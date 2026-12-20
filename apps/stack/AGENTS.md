@@ -123,7 +123,9 @@ and 84 GiB for controller sessions, based on the 65 GiB daemon and 18.1 GiB
 tmux cgroup peaks from the December 19 incident. The QA throttle is three
 quarters of the hard limit. Admission uses current cgroup memory, so a failed
 unit with no remaining charge consumes no seat room. List reports the lane's seats, HTTPS origins, and time since the most recent
-service journal entry or `unknown`. Stop finds the lane's label across the default
+Home server or Metro journal entry, or `unknown` when neither has an entry.
+Use journal age as a review cue and verify ownership before deciding to stop a seat.
+Stop finds the lane's label across the default
 workers and requires `--target` if a label is ambiguous or a worker is unreachable.
 Stop checks the recorded lane, removes the seat's own routes and units, and
 releases its Home port reservation. It removes the disposable Git worktree

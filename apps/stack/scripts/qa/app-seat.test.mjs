@@ -147,6 +147,53 @@ test('seat list and stop are scoped to the recorded owner and exact unit', t => 
   assert.match(execFileSync('cat', [join(root, 'stops')], { encoding: 'utf8' }), /^app-seat-mine-metro\.service\n$/);
 });
 
+test('seat list reports the newest journal activity across the seat’s service roles', t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-list-activity-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const seat = join(root, 'app-seats', 'demo');
+  mkdirSync(bin);
+  mkdirSync(seat, { recursive: true });
+  const commands = {
+    systemctl: 'echo active',
+    date: 'echo 1000000',
+    journalctl: [
+      'while [ "$#" -gt 0 ]; do',
+      '  case "$1" in',
+      '    -u) shift; if [ -f "$TEST_JOURNAL/$1" ]; then cat "$TEST_JOURNAL/$1"; fi;;',
+      '  esac',
+      '  shift',
+      'done | sort -nr | head -n 1',
+    ].join('\n'),
+  };
+  for (const [command, body] of Object.entries(commands)) {
+    writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  }
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_JOURNAL: root };
+  const home = join(root, 'app-seat-demo-server.service');
+  const app = join(root, 'app-seat-demo-metro.service');
+  const listIdle = mode => {
+    writeFileSync(join(seat, 'owner'), 'lane-a\n' + mode + '\n');
+    const result = spawnSync('bash', [worker, 'list', root, 'lane-a'], { env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\t')[3];
+  };
+
+  writeFileSync(home, '985600.000000 Home activity\n');
+  writeFileSync(app, '999970.000000 Metro activity\n');
+  assert.equal(listIdle('both'), '30s', 'recent Metro activity keeps a paired seat from appearing idle');
+  assert.equal(listIdle('home'), '14400s');
+
+  writeFileSync(home, '999980.000000 Home activity\n');
+  assert.equal(listIdle('both'), '20s');
+  assert.equal(listIdle('app'), '30s');
+
+  rmSync(home);
+  assert.equal(listIdle('both'), '30s');
+  rmSync(app);
+  assert.equal(listIdle('both'), 'unknown');
+});
+
 test('stopping an owned pair releases both ingress routes and the Stack port while keeping its checkout', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-home-port-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
