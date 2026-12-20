@@ -7,6 +7,7 @@ import { rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/
 import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/rollback';
 import { SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isPermissionModeGrantedV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -21,9 +22,7 @@ import type { resolveSessionTransportContext } from '@/session/services/resolveS
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { readSessionStopConfirmationFailure } from '@happier-dev/protocol/actions/executor/session/stopConfirmation';
-import { SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
@@ -347,11 +346,8 @@ export function createCliSessionLifecycleActionDeps(
           requestSessionStop: async ({ idOrPrefix, stopIntent }) => {
             const stop = await sessionStop({ sessionId: idOrPrefix, stopIntent, context,
               ...(context.signal ? { signal: context.signal } : {}) });
-            const failure = readActionFailureEnvelope(stop)
-              ?? (stop && typeof stop === 'object' && 'ok' in stop && stop.ok === false
-                ? readSessionStopConfirmationFailure(idOrPrefix, stop) : null);
-            if (failure) return { ...failure, code: failure.errorCode };
-            return { ok: true, ...SessionStopResultSchema.parse(stop) };
+            const { projectSessionStopActionCommandResult } = await import('@/session/services/requestSessionStop');
+            return projectSessionStopActionCommandResult(idOrPrefix, stop);
           },
           ...(params.actionsSettingsProvider?.getAccountSettings
             ? { readAccountSettings: () => params.actionsSettingsProvider!.getAccountSettings!() ?? null } : {}),
@@ -371,6 +367,12 @@ export function createCliSessionLifecycleActionDeps(
       return await setSessionArchivedState({ credentials: params.credentials, sessionId, archived: archived === true,
         serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         ...(archived && context?.actionCaller?.kind === 'workflowRun' ? { originRunId: context.actionCaller.runId } : {}),
+        ...(context && readRequesterAccountActionContext(context.externalActionExecutionAuthorization)?.sessionStop ? { stopActiveSession: async (target, signal) => {
+          const { projectSessionStopActionCommandResult } = await import('@/session/services/requestSessionStop');
+          const stop = await sessionStop({ sessionId: target, stopIntent: 'lifecycle_control', context,
+            ...(signal ? { signal } : {}) });
+          return projectSessionStopActionCommandResult(target, stop);
+        } } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, effectActionId, request),
         ...(context?.externalActionExecutionAuthorization && params.externalActionMachineRequestPrivateKey

@@ -12645,6 +12645,9 @@ export async function startDaemonSessionControlRuntime(
               resolveCurrentMachineExecutionOriginContext: signal => params.resolveCurrentMachineExecutionOriginContext?.(signal)
                 ?? Promise.resolve(null),
               createApiTokenSessionExecutor: credentials => createExternalActionExecutor(credentials),
+              createSessionStopEffect: (requester, installation) => createRequesterSessionStopEffect({
+                requester, purpose: privatePurpose, machineId: params.machineId, installation, stopSession,
+              }),
               createExecutor: (admitted, installation) => {
                 if (privatePurpose.kind === 'managed_finite_wake') {
                   const target = privatePurpose.target;
@@ -12696,9 +12699,7 @@ export async function startDaemonSessionControlRuntime(
                   };
                 }
                 return createExternalActionExecutor(admitted.credentials,
-                  undefined, undefined, undefined, undefined, undefined, admitted,
-                  createRequesterSessionStopEffect({ requester: admitted, purpose: privatePurpose,
-                    machineId: params.machineId, installation, stopSession }));
+                  undefined, undefined, undefined, undefined, undefined, admitted);
               },
               ...(signal ? { signal } : {}) });
             return prepared ? { ...prepared,
@@ -12949,7 +12950,6 @@ export async function startDaemonSessionControlRuntime(
                 isCallerCurrent,
                 undefined,
                 requesterRuntime,
-                undefined,
                 undefined,
                 undefined,
                 postAgentDiscussionMessage,

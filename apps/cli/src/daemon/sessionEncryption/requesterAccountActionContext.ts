@@ -1,6 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -38,6 +39,8 @@ export type RequesterAccountActionContext = Readonly<{
   accountSettingsContext: AccountSettingsContext | null;
   savedSecretOperationContext: SavedSecretOperationContextV1;
   authorization: ExternalActionExecutionAuthorizationV1;
+  /** Native Stop bound to the original installed requester admission. */
+  sessionStop?: NonNullable<ActionExecutorDeps['sessionStop']>;
   /** Invocation-local native catalog admission; never serialized or retained as Run custody. */
   readNativeOfferedModel?: ExecutionRunNativeOfferedModelReader;
   serverHttpBaseUrl: string;

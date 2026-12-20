@@ -1408,6 +1408,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
   createApiTokenSessionExecutor?: (credentials: TokenOnlyCredentials) =>
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
+  createSessionStopEffect?: (context: RequesterAccountActionContext, installation: NonNullable<ReturnType<typeof readInstallationIdentityIfExistsSync>>) =>
+    NonNullable<RequesterAccountActionContext['sessionStop']>;
   signal?: AbortSignal;
 }>): ReturnType<PrepareExternalActionRequesterAccountContext> {
   const installation = readInstallationIdentityIfExistsSync();
@@ -1436,6 +1438,7 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
     });
     return null;
   }
+  const createSessionStopEffect = input.createSessionStopEffect;
   const installationPrivateKey = decodeBase64(installation.privateKey, 'base64url');
   const custodyAttribution = { serverId: input.serverId, accountId: binding.accountId, machineId: input.machineId,
     installationId: installation.installationId };
@@ -1494,7 +1497,9 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
         serverHttpBaseUrl: input.serverHttpBaseUrl,
         ...(input.purpose.kind === 'managed_finite_wake' ? { managedFiniteWakeTarget: input.purpose.target } : {}),
         ...(input.signal ? { signal: input.signal } : {}) }));
-    }, createExecutor: admitted => input.createExecutor(admitted, installation) }, runCustody);
+    }, createExecutor: admitted => input.createExecutor(admitted, installation),
+    ...(createSessionStopEffect ? { bindSessionStop: admitted => createSessionStopEffect(admitted, installation) } : {}),
+  }, runCustody);
 }
 
 type PrepareRequesterAccountActionContextInput = Readonly<{
@@ -1518,6 +1523,7 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   isCustodyCurrent?: () => Promise<boolean>;
   isRetainedCustodyCurrent?: () => Promise<boolean>;
   createExecutor(context: RequesterAccountActionContext): NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
+  bindSessionStop?: (context: RequesterAccountActionContext) => NonNullable<RequesterAccountActionContext['sessionStop']>;
   createApiTokenSessionExecutor?: (credentials: TokenOnlyCredentials) =>
     NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountExecutor']>;
   /** Host facts for the requester's own target resolver; never a credential. */
@@ -1667,7 +1673,10 @@ async function prepareRequesterAccountActionContextWithCustody(
           ...(signal ? { signal } : {}) }));
         if (!projected) return null;
         phase = 'requester_executor';
-        const executor = input.createExecutor(Object.freeze({ ...context, authorization: projected }));
+        const requester = { ...context, authorization: projected };
+        const sessionStop = input.bindSessionStop?.(requester);
+        const executionContext = Object.freeze(sessionStop ? { ...requester, sessionStop } : requester);
+        const executor = input.createExecutor(executionContext);
         const authorization: ExternalActionExecutionAuthorizationV1 = { ...projected };
         for (const [key, value] of Object.entries({ requesterAccountProjection: projected.requesterAccountProjection,
           requesterHttpProjection: projected.requesterHttpProjection, requesterAccountExecutor: executor })) {
@@ -1676,7 +1685,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         // Target reads use the requester's own admitted Account, never the installed one.
         const resolveTarget = createDaemonExternalActionTargetResolver({ ...input.targetResolution,
           credentials: context.credentials, serverApiUrl: context.serverHttpBaseUrl });
-        return { authorization: rebindRequesterAccountActionContext(authorization, projected, context), executor, resolveTarget };
+        return { authorization: rebindRequesterAccountActionContext(authorization, projected, executionContext), executor, resolveTarget };
       };
       const retainOperation = async (source: RequesterAccountActionContext, signal?: AbortSignal):
         ReturnType<NonNullable<RequesterAccountActionContext['retainForOperation']>> => {

@@ -129,7 +129,7 @@ export type DaemonExternalActionExecutorFactory = (credentials: Parameters<typeo
     >[0]['getCurrentTurnWorkDepth'], isSessionActionCallerCurrent?: () => Promise<boolean>, managedAgentStartMachineId?: string, requesterRuntime?: RequesterSessionRuntimeContext | null, managedPolicyAction?: Readonly<{
       managedMachineAction?: NonNullable<ActionExecutorDeps['managedMachineAction']>;
       hostActionApprovalLifetime: NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>;
-    }>, requesterAccountContext?: RequesterAccountActionContext, sessionStopEffect?: ActionExecutorDeps['sessionStop'], postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'],
+    }>, requesterAccountContext?: RequesterAccountActionContext, postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'],
       /** The invoked Action's placement when the caller already read its descriptor; a fact, never a grant. */
       knownExecutionPlacement?: ActionExecutionPlacement) => DaemonExternalActionExecutor;
 
@@ -253,7 +253,6 @@ resolveServerFeaturesSnapshot?: () =>
       hostActionApprovalLifetime: NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>;
     }>,
     requesterAccountContext?: RequesterAccountActionContext,
-    sessionStopEffect?: ActionExecutorDeps['sessionStop'],
     postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'],
     knownExecutionPlacement?: ActionExecutionPlacement,
   ): DaemonExternalActionExecutor => {
@@ -1303,7 +1302,6 @@ resolveServerFeaturesSnapshot?: () =>
         },
         ...(resolveAuthenticatedAccountId ? { resolveAuthenticatedAccountId } : {}),
         ...(requesterAccountContext ? { admittedAccountEncryptionMode: requesterAccountContext.accountEncryptionCurrentness?.mode ?? 'unknown' } : {}),
-        ...(sessionStopEffect ? { sessionStop: sessionStopEffect } : {}),
         ...(restartSessionWithConnectedAccount ? { restartSessionWithConnectedAccount: async request => {
           const authority = request.context.externalActionExecutionAuthorization;
           const target = request.context.externalActionTarget;
