@@ -418,6 +418,113 @@ it('continues a healthy Home with older Active Sessions while another Home remai
     }
 });
 
+it('retains the first Run and exposes only Retry when its next page fails', async () => {
+    const accountId = 'run-continuation';
+    const nextCursor = 'older-runs';
+    const sourceArtifactId = '10000000-0000-4000-8000-000000000001';
+    const definition = createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }],
+    });
+    const page = (id: string, title: string) => createWorkflowRunListStorageFixture({
+        runs: [createWorkflowRunSummaryFixture({
+            id, sourceArtifactId, ownerAccountId: accountId, startedBy: 'user', origin: { kind: 'direct' },
+        })],
+        definition,
+        metadata: { title },
+    });
+    const first = await page('retained-run', 'Retained Run');
+    const older = await page('older-run', 'Older Run');
+    let refuseContinuation = true;
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'main', serverUrl: 'https://sessions-run-continuation.test', accountId, currentAccount: true }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    sessions: { enabled: true, filteredListing: { enabled: true } }, workflows: { enabled: true },
+                } }));
+            }
+            if (request.path === '/v2/sessions/query') return Response.json(createSessionListSourceFixture({
+                sessions: [], hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+            }));
+            if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                expect(request.accountId).toBe(accountId);
+                expect(request.body).toMatchObject({ operation: 'list' });
+                const requestCursor = (request.body as { request?: { cursor?: unknown } }).request?.cursor;
+                if (requestCursor === undefined) return Response.json({ ...first, nextCursor });
+                expect(requestCursor).toBe(nextCursor);
+                if (refuseContinuation) return Response.json({ error: 'unavailable' }, { status: 503 });
+                return Response.json(older);
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    let disposeExecutor: (() => void) | undefined;
+    try {
+        disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { clearSessionListViewFilterRetentionForTests } = await import('../shell/search/useSessionListViewFilters');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const home = homes.homes.main;
+        if (!home) throw new Error('The Run continuation Home must be available');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-run-continuation" ref={view} pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui', serverId: home.id, expectedAccountId: accountId } as const;
+            const continueId = 'sessions-library:continue';
+            const retryId = 'sessions-library:retry';
+            const getView = () => executor.execute('session.list.view.get', { view }, context);
+            const reads = () => homes.httpRequests.filter(request => request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH);
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(screen.getTextContent()).toContain('Retained Run');
+                expect(screen.findHostByTestId(continueId)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(continueId);
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId(retryId)).not.toBeNull();
+                expect(screen.getTextContent()).toContain('Retained Run');
+            });
+            expect(reads().at(-1)?.body).toMatchObject({ operation: 'list', request: { cursor: nextCursor } });
+            expect.soft(screen.findHostByTestId(continueId), 'the retained failed Run cursor has no Continue control').toBeNull();
+            expect.soft(await getView()).toMatchObject({ ok: true, result: { operations: ['retry'] } });
+            const beforeRejectedContinue = reads().length;
+            await act(async () => {
+                expect.soft(await executor.execute('session.list.view.set', { view, operation: 'continue' }, context))
+                    .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+            });
+            expect(reads()).toHaveLength(beforeRejectedContinue);
+
+            refuseContinuation = false;
+            await screen.pressByTestIdAsync(retryId);
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(screen.getTextContent()).toContain('Older Run');
+                expect(screen.getTextContent()).toContain('Retained Run');
+            });
+            expect(reads().slice(beforeRejectedContinue).map(request => request.body)).toEqual([
+                expect.objectContaining({ operation: 'list', request: expect.objectContaining({ cursor: nextCursor }) }),
+            ]);
+            expect(screen.findHostByTestId(continueId)).toBeNull();
+            expect(await getView()).toMatchObject({ ok: true, result: { operations: [] } });
+        } finally {
+            await screen.unmount();
+            clearSessionListViewFilterRetentionForTests();
+        }
+    } finally {
+        disposeExecutor?.();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
 it.each([
     { width: 390, height: 844, showsDescription: false },
     { width: 1440, height: 900, showsDescription: true },
