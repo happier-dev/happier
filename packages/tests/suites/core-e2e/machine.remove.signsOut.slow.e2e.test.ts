@@ -13,6 +13,7 @@ import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protoco
 
 import {
   ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+  ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
   ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
   MACHINE_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
@@ -90,8 +91,8 @@ describe('Remove machine signs out a paired computer', () => {
         expect(beforeRows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'account', current: false })]));
 
         expect(legacySignIns).toBe('possible');
-        const grouped = await invoke(retained.homeDir, 'sign-out-pre-update-devices', ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, {});
-        expect(grouped).toMatchObject({ ok: true, data: { status: 'signed_out' } });
+        const grouped = await owner.executeAsPerson(ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, {});
+        expect(grouped).toMatchObject({ ok: true, result: { status: 'signed_out' } });
         const afterGrouped = AccountSignInsListEnvelopeSchema.parse(
           await invoke(retained.homeDir, 'devices-after-grouped-sign-out', ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {}),
         ).data;
@@ -164,13 +165,8 @@ describe('Remove machine signs out a paired computer', () => {
         });
         const { data: { signIns } } = AccountSignInsListEnvelopeSchema.parse(beforeSignOut);
         expect(signIns[0]).toMatchObject({ machineId: repaired.machineId, current: true });
-        const signOut = await runCliJson({
-          testDir, cliHomeDir: retained.homeDir, label: 'revoke-repaired-sign-in', serverUrl: fixture.actionServerApiUrl,
-          webappUrl: fixture.server.baseUrl, env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
-          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
-          args: ['auth', 'devices', 'sign-out', signIns[0].id, '--yes', '--json'],
-        });
-        expect(signOut).toMatchObject({ ok: true, data: { status: 'signed_out' } });
+        const signOut = await owner.executeAsPerson(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId: signIns[0].id });
+        expect(signOut).toMatchObject({ ok: true, result: { status: 'signed_out' } });
         expect(await invoke(repaired.homeDir, 'device-signed-out', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
 
