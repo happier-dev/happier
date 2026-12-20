@@ -543,7 +543,10 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
 
   const lockPath = `${registry}.lock`;
   const held = [];
-  const retain = ({ lane, path }, error) => held.push({ lane, path, reason: error.message });
+  const retain = (record, error) => {
+    if (operation === 'sweep') held.push({ lane: record.lane, path: record.path, reason: error.message });
+    else write(`Released lane ${lane} retained (${error.message}); sweep will retry`);
+  };
   const transact = candidate => withWorkspaceBundleLock(async ({ assertOwned }) => {
     const saved = await loadRegistry(registry, main);
     const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
@@ -554,31 +557,28 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     }
     if (operation !== 'create') {
       // Another lane may have reused the same path during the unlocked scan.
-      const selected = operation === 'sweep'
+      const closingReleased = operation === 'sweep' || candidate !== undefined;
+      const selected = closingReleased
         ? current.filter(item => candidate && item.path === candidate.path && item.createdAt === candidate.createdAt
           && item.releasedAt === candidate.releasedAt && item.base === candidate.base)
         : current.filter(record => record.path === normalize(lane) || record.lane === lane);
-      if (operation === 'sweep' && !selected.length) return;
+      if (closingReleased && !selected.length) return;
       if (selected.length !== 1) throw new Error('not a registered lane worktree');
-      let [record] = selected;
-      if (operation === 'release') {
+      const [record] = selected;
+      if (operation === 'release' && !closingReleased) {
         const released = { ...record, releasedAt: record.releasedAt ?? now().toISOString() };
         assertOwned();
         await publishRegistry(registry, current.map(item => item === record ? released : item));
-        record = released;
+        return released;
       }
       assertOwned();
       let removed;
       try {
-        removed = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned, inspected: operation === 'sweep' });
+        removed = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned, inspected: closingReleased });
       } catch (error) {
-        if (operation === 'sweep') {
-          retain(record, error);
-          return;
-        }
-        if (operation !== 'release') throw error;
-        write(`Released lane ${lane} retained (${error.message}); sweep will retry`);
-        return record;
+        if (operation === 'remove') throw error;
+        retain(record, error);
+        return operation === 'release' ? record : undefined;
       }
       assertOwned();
       await publishRegistry(registry, current.filter(item => item.path !== record.path));
@@ -653,6 +653,14 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     return await finish({ inventory, removed, held });
   }
   const result = await transact();
+  if (operation === 'release') {
+    try { await checkIdle(result.path, isInUse); }
+    catch (error) {
+      retain(result, error);
+      return result;
+    }
+    return await transact(result) ?? result;
+  }
   if (withInstall) {
     try { await installLaneDependencies(result.path, gitEnv); }
     catch (error) {

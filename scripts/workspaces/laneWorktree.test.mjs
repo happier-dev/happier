@@ -420,6 +420,45 @@ test('release closes an idle registered worktree immediately and preserves unreg
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
 });
 
+test('release observes outside the registry lock and retains a newly active worktree on the locked recheck', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const item = await run('create', 'LANE-RECHECK');
+  const lockPath = join(repo.repo, '.git', 'p03-lane-worktrees.json.lock');
+  const checks = [];
+  const retained = await runLaneWorktreeCommand({ ...repo, args: ['release', item.path], write() {}, isInUse: async () => {
+    checks.push(await readFile(lockPath).then(() => true, error => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    }));
+    return checks.length === 2;
+  } });
+  assert.deepEqual(checks, [false, true]);
+  assert.ok(retained.releasedAt);
+  assert.equal(await readFile(join(item.path, 'source.txt'), 'utf8'), 'base\n');
+  assert.deepEqual(await run('list'), [retained]);
+});
+
+test('release preserves a replacement registered while handle observation is outside the lock', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const original = await run('create', 'LANE-REUSED');
+  const lockPath = join(repo.repo, '.git', 'p03-lane-worktrees.json.lock');
+  let replacement;
+  await runLaneWorktreeCommand({ ...repo, args: ['release', original.path], write() {}, isInUse: async () => {
+    await assert.rejects(readFile(lockPath), { code: 'ENOENT' });
+    await run('remove', original.path);
+    replacement = await runLaneWorktreeCommand({ ...repo, args: ['create', original.lane], write() {},
+      now: () => new Date(Date.parse(original.createdAt) + 1_000),
+    });
+    return false;
+  } });
+  assert.ok(replacement);
+  assert.equal(replacement.path, original.path);
+  assert.deepEqual(await run('list'), [replacement]);
+  assert.equal(await readFile(join(replacement.path, 'source.txt'), 'utf8'), 'base\n');
+});
+
 test('a pressure sweep only archives and removes a tree released by its lane', async (t) => {
   const repo = await fixture(t);
   let blockedPath;
