@@ -1462,7 +1462,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         await seoDatabase.incumbentQueryFixture.run(sqlite.db);
         const reportReads = sqlite.statements.length;
         const report = await reportSearch(gscReportInput.parse({ siteId: site.id }), context, sqlite.db, site);
-        expect(report.opportunities.strikingDistance).toMatchObject([{ key: 'growth', position: 11 }]);
+        expect(report).toMatchObject({ opportunities: { strikingDistance: [{ key: 'growth', position: 11 }] } });
         expect(sqlite.statements.length - reportReads).toBeLessThanOrEqual(7);
         await sqlite.db.execute('UPDATE crawls SET started_at = ?, finished_at = ? WHERE id = ?',
             [Date.now() - 15 * 86_400_000, Date.now() - 15 * 86_400_000, second.crawlId]);

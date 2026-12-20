@@ -12,7 +12,7 @@ import type { Page } from '../crawler.js';
 import type { diffCrawl } from '../history.js';
 import type { projectCrawl } from '../crawlRepository.js';
 import type { AuditResult } from '../manifest.js';
-import type { reportSearch } from '../gsc.js';
+import type { SeoReport } from '../gsc.js';
 import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTimeUtc, formatSeoWeekdayDayUtc } from './seoIntlCache.js';
 
 export type SeoCrawl = ReturnType<typeof projectCrawl>;
@@ -20,7 +20,7 @@ export type SeoCrawlList = Readonly<{
   items: readonly SeoCrawl[];
   searchSyncedAt: number | null;
 }>;
-export type SeoReport = Awaited<ReturnType<typeof reportSearch>>;
+export type { SeoReport };
 export type SeoDiff = Awaited<ReturnType<typeof diffCrawl>>;
 export type SeoSeverity = Finding['severity'];
 export type SeoAuditRead = AuditResult;

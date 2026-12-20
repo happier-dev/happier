@@ -16,6 +16,7 @@ import {
   Text,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { SeoDeployComparisonReport } from '../gsc.js';
 import type { Site } from '../sites.js';
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import {
@@ -95,7 +96,7 @@ function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): Seo
 
 function DeploySearchImpact({ crawlId, read }: Readonly<{
   crawlId: string;
-  read: (crawlId: string, signal: AbortSignal) => Promise<SeoReport['deployComparison']>;
+  read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
 }>) {
   const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId], true);
   if (comparison.kind === 'loading') return <LoadingState title="Reading Search impact" />;
@@ -189,7 +190,7 @@ export function SeoSiteSurface(
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
   const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
-    const report = await exec<Pick<SeoReport, 'deployComparison'>>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
+    const report = await exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
       connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
       ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
     }, signal);

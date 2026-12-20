@@ -330,6 +330,10 @@ type DeployChange = { url: string; impressionsDelta: number }
     | { url: string; status: 'not_in_top_rows'; beforeImpressions: number; impressionsDelta: null };
 type DeployComparison = { status: 'awaiting_final_data'; changes: [] }
     | { status: 'comparable'; before: Window; after: Window; incomplete: boolean; changes: DeployChange[] };
+
+export type SeoReport = Awaited<ReturnType<typeof projectSearchReport>>;
+export type SeoDeployComparisonReport = { deployComparison: DeployComparison };
+
 async function getLatestFinalDate(db: DaemonDatabase, siteId: string, property: string, signal: AbortSignal) {
     const [{ latest }] = await db.query<{ latest: string | null }>(GSC_LATEST_FINAL_SQL, [siteId, property], { signal });
     return latest;
@@ -538,7 +542,7 @@ function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readClou
             .sort((a, b) => a.startedAt - b.startedAt || a.crawlId.localeCompare(b.crawlId)) };
 }
 
-async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site) {
+async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site): Promise<SeoReport | SeoDeployComparisonReport> {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
@@ -588,7 +592,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         unobserved, deploys, latestFinalDate }, search);
 }
 
-export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site) {
+export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site): Promise<SeoReport | SeoDeployComparisonReport> {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
