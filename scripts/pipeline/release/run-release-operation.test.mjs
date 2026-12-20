@@ -205,6 +205,25 @@ test('materialize reads the exact admitted source from a shallow control checkou
     });
   }
 
+  await t.test('a blob-filtered control produces a complete candidate for a nested transport clone', async () => {
+    const root = join(dir, 'partial-worker');
+    const output = join(dir, 'partial-candidate');
+    const nested = join(dir, 'eas-candidate');
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    git(dir, 'clone', '--filter=blob:none', '--branch=dev', pathToFileURL(origin).href, root);
+    git(root, 'fetch', '--no-tags', 'origin', sourceSha);
+    assert.match(git(root, 'rev-list', '--objects', '--missing=print', sourceSha), /^\?[a-f0-9]{40}$/mu);
+
+    await materialize(root, sourceSha, output, process.env, true);
+
+    assert.equal(git(root, 'rev-parse', 'HEAD'), controlSha);
+    assert.equal(git(root, 'rev-parse', '--is-shallow-repository'), 'false');
+    assert.equal(git(output, 'rev-parse', 'HEAD'), sourceSha);
+    assert.equal(git(output, 'status', '--porcelain'), '');
+    git(dir, 'clone', '--no-checkout', '--no-hardlinks', '--depth=1', pathToFileURL(output).href, nested);
+    assert.equal(git(nested, 'show', 'HEAD:payload'), 'candidate');
+  });
+
   await t.test('a full local checkout keeps its history', async () => {
     const root = join(dir, 'full-worker');
     git(dir, 'clone', '--branch=dev', '--single-branch', pathToFileURL(origin).href, root);

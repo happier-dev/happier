@@ -44,15 +44,25 @@ function hasCommit(root, sha) {
 }
 
 export async function materialize(root, sha, directory, env, withGit) {
-  // Only an already-shallow worker limits depth; a full checkout must stay full.
-  const fetchCommit = (cwd) => runReleaseProcess('git', ['fetch', '--no-tags',
-    ...(git(cwd, 'rev-parse', '--is-shallow-repository') === 'true' ? ['--depth=1'] : []), 'origin', sha], { cwd, env });
-  if (!hasCommit(root, sha)) await fetchCommit(root);
+  const fetchCommit = (cwd, shallow = git(cwd, 'rev-parse', '--is-shallow-repository') === 'true') =>
+    runReleaseProcess('git', ['fetch', '--no-tags', ...(shallow ? ['--depth=1'] : []), 'origin', sha], { cwd, env });
   const windowsSnapshot = process.platform === 'win32' && !withGit;
-  if (withGit || windowsSnapshot) {
-    await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
-    // Git uses a transport clone for shallow sources, which can omit FETCH_HEAD.
-    if (!hasCommit(directory, sha)) await fetchCommit(directory);
+  const needsGit = withGit || windowsSnapshot;
+  const partialControl = needsGit && git(root, 'config', '--type=bool', '--default=false', '--get', 'remote.origin.promisor') === 'true';
+  if (!partialControl && !hasCommit(root, sha)) await fetchCommit(root);
+  if (needsGit) {
+    if (partialControl) {
+      // A shared clone cannot retrieve missing blobs promised by its control checkout.
+      // Fetch the complete exact source tree so EAS can clone the candidate over file://.
+      const origin = git(root, 'remote', 'get-url', 'origin');
+      await runReleaseProcess('git', ['init', '--quiet', directory], { cwd: root, env });
+      await runReleaseProcess('git', ['remote', 'add', 'origin', origin], { cwd: directory, env });
+      await fetchCommit(directory, true);
+    } else {
+      await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
+      // Git uses a transport clone for shallow sources, which can omit FETCH_HEAD.
+      if (!hasCommit(directory, sha)) await fetchCommit(directory);
+    }
     // Git for Windows can materialize symlink blobs as files without symlink privileges.
     const config = windowsSnapshot ? ['-c', 'core.symlinks=false', '-c', 'core.autocrlf=false'] : [];
     await runReleaseProcess('git', [...config, 'switch', '--detach', sha], { cwd: directory, env });
