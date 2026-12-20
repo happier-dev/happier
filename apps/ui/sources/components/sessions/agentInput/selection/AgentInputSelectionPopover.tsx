@@ -18,6 +18,8 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     onRequestClose: () => void;
     maxHeightCap?: number;
     maxWidthCap?: number;
+    /** `shift`: keeps its whole content height and slides inside the window when no side of its anchor holds it (`Popover`'s `fit`). */
+    fit?: 'shift';
     /** The room the content needs to show whole, when known up front (see `useAgentInputPopoverLayout`). */
     contentRoom?: number;
     /**
@@ -108,6 +110,7 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             maxWidthCap={props.maxWidthCap}
             placementMinSpace={popoverLayout.placementMinSpace}
             flip={popoverLayout.flip}
+            {...(props.fit ? { fit: props.fit } : {})}
             horizontalBoundaryRef={popoverLayout.horizontalBoundaryRef}
             // Every composer picker is a phone panel: it spans the screen above its chip, and a + menu row's
             // picker pushes inside the menu, where there is no room beside it.

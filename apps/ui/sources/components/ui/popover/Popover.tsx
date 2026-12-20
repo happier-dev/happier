@@ -293,7 +293,10 @@ type PopoverCommonProps = Readonly<{
      * What a top/bottom popover does when neither side of its anchor holds `maxHeightCap`.
      * `shrink` (default, menus and pickers) takes the larger side and scrolls inside it. `shift` keeps
      * a designed panel at its full size (up to the boundary) and slides it inside the boundary, over its
-     * trigger if it must, so a surface opened mid-page is never cramped into the leftover room.
+     * trigger if it must, so a surface opened mid-page is never cramped into the leftover room. Without a
+     * `maxHeightCap` its own size is its measured content (a menu whose rows are known only once drawn, the
+     * composer's + menu): it is never cut to one side's room, opens on the side that holds it whole, and slides
+     * only when neither does.
      * With a bottom placement, 'shift-to-top' places the panel at the top of its boundary when
      * the space below its anchor cannot hold it.
      */
@@ -1196,11 +1199,14 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         if (!anchorRectState || measuredSurfaceHeight === null) return computed.placement;
         const shiftedPanel = computed.placement === 'bottom' && props.fit === 'shift';
         const flippedFromBottom = computed.placement === 'top' && (placement === 'bottom' || placement === 'auto-vertical');
-        if (!shiftedPanel && !flippedFromBottom) return computed.placement;
+        // A panel above its trigger, sized by its content (no designed height), moves below when only that side holds it.
+        const contentSizedAbove = computed.placement === 'top' && props.fit === 'shift' && maxHeightCapProp === undefined;
+        if (!shiftedPanel && !flippedFromBottom && !contentSizedAbove) return computed.placement;
         const boundary = boundaryRectState ?? getFallbackBoundaryRect({ windowWidth, windowHeight });
         const fitsBelow = anchorRectState.y + anchorRectState.height + gap + measuredSurfaceHeight <= boundary.y + boundary.height;
-        if (flippedFromBottom) return fitsBelow ? 'bottom' : 'top';
         const fitsAbove = anchorRectState.y - gap - measuredSurfaceHeight >= boundary.y;
+        if (contentSizedAbove) return !fitsAbove && fitsBelow ? 'bottom' : 'top';
+        if (flippedFromBottom) return fitsBelow ? 'bottom' : 'top';
         return !fitsBelow && fitsAbove ? 'top' : 'bottom';
     })();
     const popoverMotionDirection = resolveOverlayMotionDirectionFromPlacement(shownPlacement);
@@ -1271,7 +1277,6 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         const carried = resolvePaddingEdges([{ paddingVertical: vertical }, containerStyle]);
         return Math.max(0, Math.min(vertical, carried.top));
     }, [computed.placement, containerStyle, edgePadding]);
-
 
     const keyboardHeightRef = React.useRef(0);
     // The shell's floating bottom chrome (tab bar, docked band) covers the page and reserves nothing, so the popover
@@ -1655,8 +1660,12 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 && (resolvedPlacement === 'top' || resolvedPlacement === 'bottom')
                 && Math.max(availableTop, availableBottom) < preferredRoom;
             const pinsToBoundaryTop = props.fit === 'shift-to-top' && placement === 'bottom' && !spansPhone;
+            // A shifting panel sized by its content has no designed height to choose sides by: it is never cut to
+            // one side's room, and the measured content picks its side and slides it (`shownPlacement`).
+            const keepsContentHeight = props.fit === 'shift' && maxHeightCapProp === undefined && !spansPhone
+                && (resolvedPlacement === 'top' || resolvedPlacement === 'bottom');
             const placementUsed = shiftsToFit || pinsToBoundaryTop ? 'bottom' : resolvedPlacement;
-            const maxHeightAvailable = shiftsToFit || pinsToBoundaryTop
+            const maxHeightAvailable = shiftsToFit || pinsToBoundaryTop || keepsContentHeight
                 ? effectiveBoundaryRect.height
                 : resolvedPlacement === 'bottom'
                     ? availableBottom
@@ -1760,7 +1769,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         } else {
             scheduleFrame(() => { void measureWithRetries(0); });
         }
-    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, facingPaneRef, gap, keyboardBottomInsetProp, maxHeightCap, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
+    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, facingPaneRef, gap, keyboardBottomInsetProp, maxHeightCap, maxHeightCapProp, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
 
     React.useLayoutEffect(() => {
         if (!open) return;

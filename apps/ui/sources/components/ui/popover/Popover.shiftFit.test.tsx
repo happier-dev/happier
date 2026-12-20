@@ -216,6 +216,22 @@ describe('Popover: a designed panel keeps its size when neither side of its trig
     expect(maxHeight).toBe(660);
   });
 
+  it('keeps a menu with no designed height whole when neither side of its trigger holds it (the Home + menu)', async () => {
+    // The composer mid-window on Home: 392 above and 360 below a trigger at 400, the menu 574 tall. It slides inside
+    // the window at its own height, its foot on the window's foot, instead of hiding its last rows behind a scroll.
+    const { maxHeight, panelTop } = await renderPanel('shift', { placement: 'top', anchorTop: 400, contentHeight: 574, cap: 'default', minSpace: 320 });
+    expect(maxHeight).toBe(800);
+    expect(panelTop).toBe(800 - 574);
+  });
+
+  it('opens a menu with no designed height below its trigger when only that side holds it whole', async () => {
+    // 342 above (enough for the usual menu room) and 410 below a trigger at 350: the 400-tall menu fits only below.
+    const { maxHeight, panelTop, direction } = await renderPanel('shift', { placement: 'top', anchorTop: 350, contentHeight: 400, cap: 'default', minSpace: 320 });
+    expect(maxHeight).toBe(800);
+    expect(panelTop).toBe(350 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
   it('still prefers the side with the usual 400 of room when no cap is given', async () => {
     // Auto placement: below the trigger there is 660 and above 92 - 8; the roomy side is chosen as before.
     const { maxHeight } = await renderPanel(undefined, { cap: 'default', placement: 'bottom', anchorTop: 600, flip: true });
