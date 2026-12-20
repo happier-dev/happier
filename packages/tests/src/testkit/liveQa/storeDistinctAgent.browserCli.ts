@@ -6,12 +6,13 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { chromium } from '@playwright/test';
+import { chromium, type Route } from '@playwright/test';
 import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import {
@@ -37,6 +38,7 @@ const appSha = values['app-sha'] ?? '';
 assert.match(serverId, /^srv_[A-Za-z0-9_-]+$/);
 assert.match(appSha, /^[a-f0-9]{40}$/i);
 assert(values.opencode?.startsWith('/'));
+await access(values.opencode, constants.X_OK);
 
 type Row = Record<string, unknown>;
 const record = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
@@ -152,14 +154,18 @@ async function replay() {
             }));
             assert(created.ok && 'environmentId' in created && created.environmentId);
             const environmentId = created.environmentId;
-            cleanup.unshift(['remove inert Environment', async () => {
+            let retired = false;
+            const retire = async () => {
+                if (retired) return;
                 const read = DeploymentActionOutputSchemasV1[getEnvironment].parse(await side.action(getEnvironment, { serverId, environmentId }));
                 assert(read.ok && read.environment.owner.kind === 'account' && read.environment.owner.accountId === side.accountId);
                 const removed = DeploymentActionOutputSchemasV1[deleteEnvironment].parse(await side.action(deleteEnvironment,
                     { serverId, environmentId, expectedRevision: read.environment.revision, requestKey: randomUUID() }));
                 assert(removed.ok);
-            }]);
-            return { environmentId, projectSourceId: created.projectSourceId, name };
+                retired = true;
+            };
+            cleanup.unshift(['remove inert Environment', retire]);
+            return { environmentId, projectSourceId: created.projectSourceId, name, retire };
         };
         const foreign = await inertEnvironment(owner);
         const visitorRows = [];
@@ -305,14 +311,15 @@ async function replay() {
         const inventoryPath = '/v1/deployments/environments';
         const inventoryRoute = (url: URL) => url.origin === home && url.pathname === inventoryPath;
         const cursors: string[] = [];
-        await page.route(inventoryRoute, route => {
+        const onePage = (route: Route) => {
             if (route.request().method() !== 'GET') return route.fallback();
             const url = new URL(route.request().url());
             const cursor = url.searchParams.get('cursor');
             if (cursor) cursors.push(cursor);
             url.searchParams.set('limit', '5');
             return route.continue({ url: url.href });
-        });
+        };
+        await page.route(inventoryRoute, onePage);
         const installed = '/plugins?view=installed';
         const appRow = (id: string) => page.getByTestId(/^store\.installed\.section\.app\.row\./)
             .filter({ visible: true }).and(page.locator(`[data-testid$=":${id}"]`));
@@ -346,6 +353,58 @@ async function replay() {
         assert.equal(exact.environment.controllerMachineId, visitor.machineId);
         note('agent-selected-environment-reopened', { environmentId: own.environmentId, firstPage: firstIds.size,
             nextPage: 1, sameAccount: true, exactMachine: visitor.machineId });
+
+        phase = 'retire the visitor Environments and prove the same Account is empty';
+        await page.unroute(inventoryRoute, onePage);
+        for (const environment of visitorRows) await environment.retire();
+        const read = async (status: number) => {
+            const received = reads(status, inventoryPath);
+            void received.catch(() => {});
+            await open(installed);
+            return received;
+        };
+        const empty = await (await read(200)).json();
+        assert.deepEqual(empty.items, []);
+        assert.equal(empty.nextCursor, null);
+        assert.notEqual(empty.coverage, 'partial');
+        const browse = visible('store.installed.empty').getByText('Browse the Store', { exact: true });
+        await browse.or(visible('store.installed.search')).first().waitFor();
+        assert.equal(await page.getByTestId(/^store\.installed\.section\.app\.row\./).filter({ visible: true }).count(), 0);
+
+        phase = 'retain incomplete coverage for the same empty, signed inventory';
+        const partial = async (route: Route) => {
+            if (route.request().method() !== 'GET') return route.fallback();
+            const response = await route.fetch();
+            if (!response.ok()) return route.fulfill({ response });
+            await route.fulfill({ json: { ...await response.json(), coverage: 'partial' }, headers: { 'Access-Control-Allow-Origin': app } });
+        };
+        await page.route(inventoryRoute, partial);
+        const incomplete = await (await read(200)).json();
+        assert.deepEqual(incomplete.items, empty.items);
+        assert.equal(incomplete.coverage, 'partial');
+        await visible('store.installed.coverage.incomplete').getByText(/\bApps\b/i).first().waitFor();
+        await page.unroute(inventoryRoute, partial);
+
+        phase = 'distinguish unavailable from empty and retry through the live inventory owner';
+        const unavailable = (route: Route) => route.request().method() !== 'GET' ? route.fallback() : route.fulfill({
+            status: 503, json: { ok: false, error: 'deployment_unavailable' }, headers: { 'Access-Control-Allow-Origin': app },
+        });
+        await page.route(inventoryRoute, unavailable);
+        await read(503);
+        const unavailableApps = visible('store.installed.coverage.unavailable').getByText(/\bApps\b/i).first();
+        await unavailableApps.waitFor();
+        const retry = visible('store.installed.coverage.unavailable.retry');
+        await retry.waitFor();
+        await page.unroute(inventoryRoute, unavailable);
+        const recoveredRead = reads(200, inventoryPath);
+        void recoveredRead.catch(() => {});
+        await retry.click();
+        const recovered = await (await recoveredRead).json();
+        assert.deepEqual(recovered.items, empty.items);
+        assert.notEqual(recovered.coverage, 'partial');
+        await unavailableApps.waitFor({ state: 'hidden' });
+        await browse.or(visible('store.installed.search')).first().waitFor();
+        note('same-account-coverage-recovered', { empty: true, incomplete: true, unavailable: true, retry: 200 });
     } catch (error) {
         note('stopped', { phase, errorType: error instanceof Error ? error.name : 'unknown' });
         process.exitCode = 1;
