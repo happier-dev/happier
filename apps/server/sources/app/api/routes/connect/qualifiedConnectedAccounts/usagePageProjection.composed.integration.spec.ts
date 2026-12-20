@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Session } from 'node:inspector/promises';
@@ -614,7 +615,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 expect(published.statusCode, published.body).toBe(200);
             }
             const starts: number[] = [];
-            const releaseHistory = Promise.withResolvers<void>();
+            const releaseHistory = createDeferred<void>();
             const request = async (url: string, init?: RequestInit) => {
                 const parsed = new URL(url, 'https://test.invalid');
                 const query = JSON.parse(parsed.searchParams.get('query') ?? '{}');

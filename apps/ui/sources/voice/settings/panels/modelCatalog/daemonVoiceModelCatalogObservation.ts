@@ -157,13 +157,17 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
     }
     function startInventory(client: CatalogClient, follow: DaemonVoiceInferenceClient['followModelInventory']) {
         const controller = new AbortController();
-        const first = Promise.withResolvers<readonly DaemonVoiceInferenceModelStatus[] | null>();
-        const request = { controller, initial: first.promise, received: false };
+        type InitialInventory = readonly DaemonVoiceInferenceModelStatus[] | null;
+        let settleInitial!: (statuses: InitialInventory) => void;
+        const initial = new Promise<InitialInventory>((resolve) => {
+            settleInitial = resolve;
+        });
+        const request = { controller, initial, received: false };
         inventory = request;
         const account = target.account ?? captureActiveServerAccountScopeCurrentness();
         const retirement = account.onRetire(() => controller.abort());
         const current = () => inventory === request && !controller.signal.aborted && targetIsCurrent();
-        controller.signal.addEventListener('abort', () => first.resolve(null), { once: true });
+        controller.signal.addEventListener('abort', () => settleInitial(null), { once: true });
         publish({ ...snapshot, loading: snapshot.statuses.length === 0 });
         const scope = target.machineId ? { machineId: target.machineId } : undefined;
         void follow.call(client, scope, controller.signal, update => {
@@ -175,19 +179,19 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             }
             request.received = true;
             publishFullInventory(update.models);
-            first.resolve(update.models);
+            settleInitial(update.models);
         }).then(statuses => {
             if (!current()) return;
             if (request.received) throw createDaemonVoiceInferenceClientError('machine_unreachable');
             // Older answering daemons return the regular finite status result.
             finiteInventory = true;
-            first.resolve(statuses);
+            settleInitial(statuses);
             publishFullInventory(statuses);
         }).catch((error: unknown) => {
             if (!current()) return;
             publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error), loading: false });
         }).finally(() => {
-            first.resolve(null);
+            settleInitial(null);
             retirement.dispose();
         });
     }

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { randomUUID } from 'node:crypto';
 import { Server, type Socket } from 'socket.io';
 import { io as connect } from 'socket.io-client';
@@ -78,13 +79,13 @@ it('republishes settled Idle after a second publisher loss and delivers the next
     const presence = createSessionPublisherPresence();
     const disconnects: Promise<unknown>[] = [];
     const connections = [
-        Promise.withResolvers<Socket>(),
-        Promise.withResolvers<Socket>(),
-        Promise.withResolvers<Socket>(),
+        createDeferred<Socket>(),
+        createDeferred<Socket>(),
+        createDeferred<Socket>(),
     ] as const;
-    const allowFirstReconnect = Promise.withResolvers<void>();
-    const allowSecondReconnect = Promise.withResolvers<void>();
-    const lostIdle = Promise.withResolvers<void>();
+    const allowFirstReconnect = createDeferred<void>();
+    const allowSecondReconnect = createDeferred<void>();
+    const lostIdle = createDeferred<void>();
     // Keep each reconnect behind its predecessor's committed disconnect transition.
     const reconnectGates = [undefined, allowFirstReconnect.promise, allowSecondReconnect.promise];
     let connectionCount = 0;
@@ -194,7 +195,7 @@ it('republishes settled Idle after a second publisher loss and delivers the next
         await completed;
 
         // This time there is no queued Activity write or new Agent observation to replay.
-        const secondDisconnected = Promise.withResolvers<void>();
+        const secondDisconnected = createDeferred<void>();
         second.once('disconnect', () => secondDisconnected.resolve());
         second.conn.close();
         await secondDisconnected.promise;

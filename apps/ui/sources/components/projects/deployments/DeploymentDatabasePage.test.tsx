@@ -2922,7 +2922,7 @@ describe('Environment → Data → Database page (P9)', () => {
   });
 
   it('only previews a database redeploy when the chosen app has no runtime link', async () => {
-    const consumerRead = Promise.withResolvers<void>();
+    const consumerRead = createDeferred<void>();
     const view = await renderDatabase({ storedDefinition: true, connectConsumerUnlinked: true, deferConnectConsumer: consumerRead.promise });
     try {
       expect(await view.settle(`${page}.connect`)).not.toBeNull();

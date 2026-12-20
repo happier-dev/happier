@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -514,7 +515,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
   });
 
   it('waits for the Discussion Storage page to be shown before reading names from an arriving continuation', async () => {
-    const continuation = Promise.withResolvers<void>();
+    const continuation = createDeferred<void>();
     const disconnect = await serve({ offWindowReadable: true, holdContinuation: continuation.promise });
     try {
       const href = buildDiscussionStorageRouteHref({ serverId: source().scope.serverId, discussionId: DISCUSSION });

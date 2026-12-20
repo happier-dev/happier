@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
@@ -121,7 +122,7 @@ it('matches saved and linked provider names from one catalogue and opens the key
         }));
         const saved = { target: { kind: 'connection', ownerAccountId: placement.accountId, connectionId: 'local-stock' },
             label: 'Local stockroom', engine: 'sqlite', origin: { label: 'Saved connection' }, placement, capabilities: [] };
-        const reply = Promise.withResolvers<Awaited<ReturnType<PluginSurfaceContributedActionTransport>>>();
+        const reply = createDeferred<Awaited<ReturnType<PluginSurfaceContributedActionTransport>>>();
         const execute = vi.fn<PluginSurfaceContributedActionTransport>(() => reply.promise);
         const openSurface = vi.fn<PluginSurfaceOpenHandler>(async () => ({ ok: true }));
         let activate: (() => Promise<PluginSearchActivationOutcome>) | undefined;

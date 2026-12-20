@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createDeferred } from '@/testkit/createDeferred';
 import { webcrypto } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -47,7 +48,7 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   const exactAsset = new URL(exactPath, encrypted ? HAPPIER_COMMUNITY_CATALOG_URL : origin).href;
   const commentsUrl = new URL("/v1/public-shares/link/comments", origin).href;
   const requests: { url: string; credentials?: RequestCredentials; guestHeader: string | null }[] = [];
-  const assetReply = Promise.withResolvers<Response>();
+  const assetReply = createDeferred<Response>();
   const comments = await Promise.all([
     comment("parent", [{ t: "text", text: "Ready?" }]),
     comment("reply", [{ t: "text", text: "Ready " }, sticker(publicPack, "ship-it"),

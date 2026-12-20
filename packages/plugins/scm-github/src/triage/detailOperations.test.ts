@@ -1028,10 +1028,13 @@ describe('GitHub changed-files plane', () => {
     const currentBase = 'a'.repeat(40);
     const currentHead = 'b'.repeat(40);
     const mergeBase = 'c'.repeat(40);
-    const endpoints = Promise.withResolvers<StubHttpResponse>();
+    let settleEndpoints!: (value: StubHttpResponse) => void;
+    const endpoints = new Promise<StubHttpResponse>((resolve) => {
+      settleEndpoints = resolve;
+    });
     const stub = createStubGithubTransport({ respond: request => {
       const { pathname } = new URL(request.url);
-      if (pathname.endsWith('/pulls/1284')) return endpoints.promise;
+      if (pathname.endsWith('/pulls/1284')) return endpoints;
       if (pathname.endsWith(`/compare/${BASE_SHA}...${HEAD_SHA}`)) {
         return jsonResponse({
           base_commit: { sha: BASE_SHA },
@@ -1057,7 +1060,7 @@ describe('GitHub changed-files plane', () => {
       await vi.waitFor(() => expect(stub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
         .toEqual(['1284', `${BASE_SHA}...${HEAD_SHA}`]));
     } finally {
-      endpoints.resolve(jsonResponse({
+      settleEndpoints(jsonResponse({
         ...GITHUB_PULL_REQUEST_RESPONSE,
         changed_files: 1,
         base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: currentBase },
@@ -1072,10 +1075,13 @@ describe('GitHub changed-files plane', () => {
 
     // Membership failure still fails closed and discards the preloaded comparison payload.
     const unrelated = 'd'.repeat(40);
-    const mismatchEndpoints = Promise.withResolvers<StubHttpResponse>();
+    let settleMismatchEndpoints!: (value: StubHttpResponse) => void;
+    const mismatchEndpoints = new Promise<StubHttpResponse>((resolve) => {
+      settleMismatchEndpoints = resolve;
+    });
     const mismatchStub = createStubGithubTransport({ respond: request => {
       const { pathname } = new URL(request.url);
-      if (pathname.endsWith('/pulls/1284')) return mismatchEndpoints.promise;
+      if (pathname.endsWith('/pulls/1284')) return mismatchEndpoints;
       if (pathname.endsWith(`/compare/${BASE_SHA}...${unrelated}`)) {
         return jsonResponse({
           base_commit: { sha: BASE_SHA },
@@ -1099,7 +1105,7 @@ describe('GitHub changed-files plane', () => {
       await vi.waitFor(() => expect(mismatchStub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
         .toEqual(['1284', `${BASE_SHA}...${unrelated}`]));
     } finally {
-      mismatchEndpoints.resolve(jsonResponse({
+      settleMismatchEndpoints(jsonResponse({
         ...GITHUB_PULL_REQUEST_RESPONSE,
         changed_files: 1,
         base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: currentBase },
@@ -1113,10 +1119,13 @@ describe('GitHub changed-files plane', () => {
   });
 
   it('reads the first comparison file page while the merge-base response is pending', async () => {
-    const mergeBase = Promise.withResolvers<StubHttpResponse>();
+    let settleMergeBase!: (value: StubHttpResponse) => void;
+    const mergeBase = new Promise<StubHttpResponse>((resolve) => {
+      settleMergeBase = resolve;
+    });
     const stub = createStubGithubTransport({ respond: request => {
       const { pathname } = new URL(request.url);
-      if (pathname.includes('/compare/')) return mergeBase.promise;
+      if (pathname.includes('/compare/')) return mergeBase;
       if (pathname.endsWith('/pulls/1284')) return jsonResponse({ ...GITHUB_PULL_REQUEST_RESPONSE, changed_files: 1 });
       if (pathname.endsWith('/files')) return jsonResponse([githubChangedFile({ filename: 'first.ts' })]);
       return undefined;
@@ -1126,7 +1135,7 @@ describe('GitHub changed-files plane', () => {
       await vi.waitFor(() => expect(stub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
         .toEqual(['1284', `${BASE_SHA}...${HEAD_SHA}`, 'files']));
     } finally {
-      mergeBase.resolve(jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: 'c'.repeat(40) } }));
+      settleMergeBase(jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: 'c'.repeat(40) } }));
     }
     expect(await opening).toMatchObject({ kind: 'changedFiles', rows: [{ path: 'first.ts' }],
       comparison: { beforeOid: 'c'.repeat(40), freshness: 'current', inventory: 'complete' } });

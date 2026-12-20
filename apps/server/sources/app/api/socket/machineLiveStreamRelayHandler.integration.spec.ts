@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import {
@@ -3163,8 +3164,8 @@ describe('machineLiveStreamRelayHandler', () => {
       verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID };
     const viewer = createFakeSocket({ emit: vi.fn(), id: 'viewer-socket-1' });
     viewer.data = { clientType: 'user-scoped' };
-    const modeStarted = Promise.withResolvers<void>();
-    const pendingMode = Promise.withResolvers<'plain'>();
+    const modeStarted = createDeferred<void>();
+    const pendingMode = createDeferred<'plain'>();
     let holdMode = false;
     const ctx = {
       io: { to: () => ({ emit }) },

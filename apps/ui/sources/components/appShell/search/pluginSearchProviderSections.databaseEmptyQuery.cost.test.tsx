@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -307,9 +308,9 @@ describe('Command Palette database catalogue empty-query gate', () => {
         const { origin, projection, placement } = createWorkbenchFixture();
         type TransportOutcome = Awaited<ReturnType<PluginSurfaceContributedActionTransport>>;
         const deferreds = [
-            Promise.withResolvers<TransportOutcome>(),
-            Promise.withResolvers<TransportOutcome>(),
-            Promise.withResolvers<TransportOutcome>(),
+            createDeferred<TransportOutcome>(),
+            createDeferred<TransportOutcome>(),
+            createDeferred<TransportOutcome>(),
         ];
         const signals: Array<AbortSignal | undefined> = [];
         let callIndex = 0;

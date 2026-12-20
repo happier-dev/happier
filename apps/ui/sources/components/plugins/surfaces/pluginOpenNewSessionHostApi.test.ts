@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
 import { TriagePrepareReviewWorkspaceResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import type {
@@ -246,7 +247,7 @@ describe('openNewSession Host API producer', () => {
 });
 
 it('waits for the exact Side Chat result and carries its refusal to the plugin', async () => {
-    const pending = Promise.withResolvers<{ status: 'unavailable'; reason: 'route_claim_refused' }>();
+    const pending = createDeferred<{ status: 'unavailable'; reason: 'route_claim_refused' }>();
     const handler = createPluginOpenSideChatHostApiHandler({
         ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => undefined,
         sideChat: { serverId: accountLifetime.scope.serverId, open: () => pending.promise,

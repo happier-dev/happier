@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildConnectedServicesAccountChangeV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionFollowSourceChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, readSessionTranscriptRevisedV1, readSessionUsageAccountingChangedV1 } from '@happier-dev/protocol/changes';
 
@@ -89,8 +90,8 @@ describe("terminal AccountChange publication on SQLite", () => {
         }), { singleStatementRead: true });
         const row = (accountId: string, entityId: string, cursor: number, previousCursor: number | null) =>
             ({ accountId, entityId, cursor, hint: { workflowRun: { ...hint.workflowRun, previousCursor } } });
-        const held = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const held = createDeferred<void>();
+        const release = createDeferred<void>();
         const emit = vi.spyOn(eventRouter, "emitUpdate");
         const first = inTx(async tx => {
             const publications = await markAccountProjectionChanges(tx, "account", new Map([

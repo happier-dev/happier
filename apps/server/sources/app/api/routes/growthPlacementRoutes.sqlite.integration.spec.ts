@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import fastifyRateLimit from '@fastify/rate-limit';
 import fastify from 'fastify';
@@ -814,7 +815,7 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
             expect(await db.repeatKey.count({ where })).toBe(1);
 
             // Simulate process loss by leaving the issued grant behind without invoking its revocation callback.
-            const finished = Promise.withResolvers<void>();
+            const finished = createDeferred<void>();
             const worker = startRetentionWorker({
                 readEnv: async () => ({}),
                 reclaimStorage: async () => finished.resolve(),

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
@@ -1851,7 +1852,7 @@ describe('Growth worker SQLite execution', () => {
                 scheduledAt: due, nextRunAt: due } },
         } });
 
-        const viewRead = Promise.withResolvers<void>();
+        const viewRead = createDeferred<void>();
         let viewReads = 0;
         let deliveryReadsWhileViewPending = 0;
         const stopObserving = observeSqliteRequests({ async before({ model, action, args, transactionId }) {

@@ -392,7 +392,12 @@ export function createHealthCheckSourceAdapter(now: () => number = Date.now,
         async checkNow({ sourceInstanceId, checkId }, context, observerSignal) {
             const signal = AbortSignal.any([context.signal, observerSignal]);
             signal.throwIfAborted();
-            const { promise, resolve, reject } = Promise.withResolvers<HealthCheckResultV1>();
+            let resolve!: CheckNowRequest['resolve'];
+            let reject!: CheckNowRequest['reject'];
+            const promise = new Promise<HealthCheckResultV1>((resolveCheck, rejectCheck) => {
+                resolve = resolveCheck;
+                reject = rejectCheck;
+            });
             const request: CheckNowRequest = { checkId, resolve, reject,
                 read: () => context.services.healthChecks.read({ sourceInstanceId, checkIds: [checkId] }, { signal }) };
             const checks = queued.get(sourceInstanceId) ?? new Set<CheckNowRequest>();

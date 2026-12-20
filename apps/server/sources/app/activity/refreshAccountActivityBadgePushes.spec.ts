@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createDbMocks, createDbTransactionMock, inTxPostgresControlStatementMock, installDbModuleMock } from "../api/testkit/dbMocks";
@@ -464,7 +465,7 @@ describe("refreshAccountActivityBadgePushes", () => {
 
         schedule(1);
         await vi.advanceTimersByTimeAsync(1_000);
-        const delivery = Promise.withResolvers<void>();
+        const delivery = createDeferred<void>();
         sendPushNotificationsAsyncSpy.mockImplementationOnce(async (chunk) => {
             await delivery.promise;
             return chunk.map(() => ({ status: "ok" }));

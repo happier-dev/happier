@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -57,7 +58,7 @@ export async function createSourceProducedMcpEventFixture(input: Readonly<{
         cursor: 'after-incident-42', hasMore: false,
     }));
     const transport = createMcpClientSep3415Transport(client);
-    const admission = Promise.withResolvers<Sep3415AdmittedOccurrenceInput>();
+    const admission = createDeferred<Sep3415AdmittedOccurrenceInput>();
     const manager = createSep3415EventObserverManager({
         resolveTransport: () => transport,
         checkpointStore: {

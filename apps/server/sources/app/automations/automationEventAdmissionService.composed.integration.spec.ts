@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -4694,7 +4695,7 @@ describe("Automation Event admission", () => {
         const routeErrors: string[] = [];
         const results: Array<ReturnType<typeof AutomationEventAdmitHttpResultV1Schema.parse>["results"][number]> = [];
         const checkpointWrites: Array<string | null> = [];
-        const firstResponseLost = Promise.withResolvers<void>();
+        const firstResponseLost = createDeferred<void>();
         const manager = createSep3415EventObserverManager({
             resolveTransport: () => transport,
             checkpointStore: {

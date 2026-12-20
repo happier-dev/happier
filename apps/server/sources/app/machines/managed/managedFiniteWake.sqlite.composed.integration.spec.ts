@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -1299,7 +1300,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
         const method = `${test.guest.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
         const methodRoom = `rpc:${test.account.id}:${method}`;
-        const firstDiscovery = Promise.withResolvers<void>();
+        const firstDiscovery = createDeferred<void>();
         const deliveries: string[] = [];
         let guestReady = false;
         const guest = createFakeSocket({ id: 'waking-guest', data: { clientType: 'machine-scoped', userId: test.account.id,

@@ -1,6 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -170,7 +171,7 @@ describe('launch Account inventories', () => {
     });
 
     it('waits for the initial Session page before requesting Machines for empty-roster guidance', async () => {
-        const roster = Promise.withResolvers<Response>();
+        const roster = createDeferred<Response>();
         const launch = await coldLaunch(<GettingStartedGuidance />, async input => {
             if (new URL(input).pathname === '/v2/sessions') return roster.promise;
             return undefined;

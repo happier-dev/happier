@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -233,7 +234,7 @@ describe('sync catch-up visibility gate', () => {
     it('projects Cloud observation outcomes and refreshes Home while the vendor read is held', async () => {
         const method = `${SESSION_ID}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`;
         const observations: SocketRpcRequestPayload[] = [];
-        const heldObservation = Promise.withResolvers<void>();
+        const heldObservation = createDeferred<void>();
         const replies = [
             { status: 'unavailable', code: 'target_unavailable' },
             { status: 'unavailable', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE },

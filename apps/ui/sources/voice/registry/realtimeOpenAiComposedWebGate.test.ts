@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { waitForTestEvent } from '@/dev/testkit';
@@ -516,7 +517,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const secretRef = formatSharedSavedSecretRefV1(secretId);
     const bearer = 'loopback-test-bearer';
     const handshakes: Readonly<{ url: string | undefined; protocol: string | undefined }>[] = [];
-    const connected = Promise.withResolvers<WebSocket>();
+    const connected = createDeferred<WebSocket>();
     const wire: string[] = [];
     server.on('connection', (socket, request) => {
       connected.resolve(socket);

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { randomBytes } from "node:crypto";
@@ -294,8 +295,8 @@ it("does not admit handlers when the sign-in is revoked before its socket joins 
     if (!(io instanceof SocketServer)) throw new Error("Expected the live Socket.IO server");
     const adapter = io.sockets.adapter;
     const addAll = adapter.addAll;
-    const joining = Promise.withResolvers<void>();
-    const releaseJoin = Promise.withResolvers<void>();
+    const joining = createDeferred<void>();
+    const releaseJoin = createDeferred<void>();
     const room = getSignInRevocationSocketRoom(account.id, signInId);
     adapter.addAll = function (socketId, rooms) {
         if (!rooms.has(room)) return addAll.call(this, socketId, rooms);

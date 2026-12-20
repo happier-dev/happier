@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -208,7 +209,7 @@ describe('PlanFundingScreen', () => {
     await vi.waitFor(() => expect(reopened.getCurrent().offers).toEqual([changed]));
     expect(offerReads).toBe(3);
 
-    const restoredOffers = Promise.withResolvers<Response>();
+    const restoredOffers = createDeferred<Response>();
     offers = () => restoredOffers.promise;
     try {
       await act(async () => retireActiveServerAccountScopeLifetime());

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
     PluginUiJsonValueV1,
@@ -138,7 +139,7 @@ function connectClient(input: Readonly<{
 
 describe('hosted-web surface context over the real bridge and public client (§3.2, §3.3)', () => {
     it.each([false, true, undefined])('carries the effect evidence of a hosted Action refusal (%s)', async effectAttempted => {
-        const reply = Promise.withResolvers<PluginUiJsonValueV1>();
+        const reply = createDeferred<PluginUiJsonValueV1>();
         const { client, handler } = await connectClient({
             surface: createHostSurface({ themeProfileIndex: 0, locale: 'en' }),
             methods: ['executeAction'],

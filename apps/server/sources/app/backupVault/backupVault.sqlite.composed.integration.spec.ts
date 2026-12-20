@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Expo } from 'expo-server-sdk';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
@@ -497,8 +498,8 @@ describe('Backup Vault B2 admission', () => {
     it('finishes pending Backup Vault cleanup before measuring another Account’s Vault storage', async () => {
         await markBackupVaultAttached(accountId);
         await markBackupVaultAttached(otherId);
-        const costRead = Promise.withResolvers<void>();
-        const finishCostRead = Promise.withResolvers<void>();
+        const costRead = createDeferred<void>();
+        const finishCostRead = createDeferred<void>();
         let erasureReady = false;
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -1060,8 +1061,8 @@ describe('Backup Vault B2 admission', () => {
                 ttsPerMillionCharacters: 10 }, storageUsdPerGiBMonth: 1 }),
         });
         const cleanupAt = new Date();
-        const deleteStarted = Promise.withResolvers<void>();
-        const finishDelete = Promise.withResolvers<void>();
+        const deleteStarted = createDeferred<void>();
+        const finishDelete = createDeferred<void>();
         const files = [
             { fileName: `${prefix}data/pack`, fileId: 'pack-v1', action: 'upload', contentLength: 25 },
             { fileName: `${prefix}config`, fileId: 'config-v1', action: 'upload', contentLength: 1 },

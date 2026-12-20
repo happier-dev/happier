@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { createDbMocks, installDbModuleMock } from "@/app/api/testkit/dbMocks";
@@ -153,7 +154,7 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
     it("keeps the earliest committed deadline from a wake during a sweep and replaces it with an earlier one", async () => {
         const { startHostedVoiceLeaseSweeper } = await import("./hostedVoiceLeaseSweeper");
         const startedAt = Date.now();
-        const firstRead = Promise.withResolvers<null>();
+        const firstRead = createDeferred<null>();
         dbMocks.db.voiceSessionLease.findMany.mockResolvedValue([]);
         dbMocks.db.voiceSessionLease.findFirst.mockReturnValueOnce(firstRead.promise).mockResolvedValue(null);
 

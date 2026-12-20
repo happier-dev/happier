@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
@@ -299,8 +300,8 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                     const { runWithServerHttpBaseUrl } = await vi.importActual<typeof import('../../../../../cli/src/api/client/serverHttpBaseUrl')>(
                         '../../../../../cli/src/api/client/serverHttpBaseUrl');
                     const guest = await ApiClient.create({ token: guestToken, encryption: null });
-                    const atIngress = Promise.withResolvers<void>();
-                    const release = Promise.withResolvers<void>();
+                    const atIngress = createDeferred<void>();
+                    const release = createDeferred<void>();
                     const send = axios.post.bind(axios);
                     const hold = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
                         if (new URL(url).pathname === '/v1/machines' && body?.id === machineId) {

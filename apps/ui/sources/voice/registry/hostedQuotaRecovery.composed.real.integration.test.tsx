@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { randomUUID } from 'node:crypto';
 import fastifyRateLimit from '@fastify/rate-limit';
 import * as React from 'react';
@@ -40,7 +41,7 @@ let originalPermissions: PropertyDescriptor | undefined;
 let permissionsReplaced = false;
 const app = createAuthenticatedTestApp();
 const admissions: number[] = [];
-const initialBalanceResponse = Promise.withResolvers<Readonly<{ status: number; body: string }>>();
+const initialBalanceResponse = createDeferred<Readonly<{ status: number; body: string }>>();
 let accountId: string;
 const observed: { dock?: ReturnType<typeof import('@/components/voice/surface/useVoiceSurfaceModel').useVoiceSurfaceModel> } = {};
 const start = 'voice-setup.step.first_turn.phrase';
