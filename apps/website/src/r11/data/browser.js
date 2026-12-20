@@ -1,6 +1,6 @@
 // Round 11 · Browser Preview v1. Copy: the locked Neon Copy Sheet r11/copy/browser.md, verbatim.
 // Accuracy: r11/briefs/browser-complete-inventory.md. Framed as Happier 0.3 preview / development.
-// Pinned Chrome-for-Testing (never Playwright, never system Chrome).
+// Pinned Chrome-for-Testing for managed previews, with optional companion extension pairing.
 // Four honest render engines, private loopback tunnels, Antigravity everywhere, zero personal data.
 import R10_BROWSER from '../engines/diagram/browser.data.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
@@ -411,9 +411,9 @@ export default {
       title: 'What runs the browser, and how your previews stay private',
       rows: [
         {
-          title: 'Its own browser, separate from yours',
+          title: 'The managed browser and your paired Chrome',
           claim: 'A verified Chrome, downloaded when you first need it',
-          body: 'Your agent never drives your everyday Chrome. Happier downloads a verified copy of Chrome for testing the first time you need it and controls it over a private channel, so no other app on your machine can connect to it.',
+          body: 'Happier downloads its managed Chrome the first time you need it and controls it over a private channel. When you pair the Happier extension, a Session can also work in its tab group in your signed-in Chrome.',
           specs: [
             ['Platforms', 'macOS, Windows and Linux, including Linux on ARM'],
             ['Connection', 'Private channel to the browser process; no open debug port'],
@@ -485,8 +485,8 @@ export default {
       title: 'Questions about Browser Preview',
       items: [
         [
-          'Does Happier use Playwright or my system Chrome?',
-          'Neither. Happier downloads a verified copy of Chrome for testing and controls it over a private channel with no open debugging ports.',
+          'Which browser does Happier use?',
+          'For managed previews, Happier downloads a verified copy of Chrome for testing and controls it over a private channel with no open debugging ports. You can also pair the Happier extension to work in a Session tab group in your signed-in Chrome.',
         ],
         [
           'How can my phone open localhost:5173 on my laptop without ngrok or open ports?',
