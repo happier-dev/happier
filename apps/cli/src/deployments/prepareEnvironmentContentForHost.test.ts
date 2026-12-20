@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -12,7 +13,9 @@ import { createOwnServerEnvironmentConfigurationV1, DeploymentEnvironmentContent
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
+import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
@@ -221,7 +224,7 @@ describe('opened Environment content preparation', () => {
             accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
             machineId: 'controller', installationId: 'installed-controller', actionId: 'action.invoke',
             requestId: 'funnel-set-1', requestEnvelopeDigest: 'F'.repeat(43),
-            target: { kind: 'machine', machineId: 'controller' }, accountEncryptionMode: mode,
+            target: { kind: 'machine', machineId: 'controller' }, accountEncryptionMode: mode, admittedMachineRole: 'use',
             deploymentReadAdmission: {
                 actionId: 'action.invoke',
                 action: { pluginId: 'happier.telemetry', localId: 'funnel/set' },
@@ -241,6 +244,51 @@ describe('opened Environment content preparation', () => {
             input: { ...input, patch: { telemetryFunnel: { expectedRevision: 1, steps: nextSteps }, protection: 'production' } },
             context: { externalActionExecutionAuthorization: funnelSetAuthorization } });
         expect(widenedFunnelPatch).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+        if (mode === 'plain') {
+            const serverId = 'collector-profile';
+            const daemon = createDaemonDeploymentActionDeps({
+                ...host, serverId, machineId: 'controller',
+                resolveRequesterIdentity: async () => { throw new Error('Expected the signed admission to supply the Machine role'); },
+                runtime: { async acquire() { throw new Error('Funnel settings cannot start a deployment'); } },
+            });
+            // Reuse the real Account Artifact owner. The signed Home HTTP transport is the test boundary.
+            const context = { serverId, serverIdentityId: 'home', externalActionExecutionAuthorization: { ...funnelSetAuthorization,
+                requesterAccountProjection: {
+                    accountId: 'owner', serverId, accountEncryptionMode: mode,
+                    projectAccountRowCipher: createProjectAccountRowCipherV1({ mode }),
+                    isCurrent: async () => true,
+                    readArtifact: async () => null,
+                },
+                requesterHttpProjection: {
+                    accountId: 'owner', serverId, serverIdentityId: 'home', serverHttpBaseUrl: host.serverHttpBaseUrl,
+                    accountEncryptionMode: mode, isCurrent: async () => true,
+                    createRequestHeaders: async () => ({ 'x-requester-proof': 'signed-funnel-set' }),
+                },
+            } } satisfies ActionExecutorContext;
+            const update = { ...input, serverId, patch: { telemetryFunnel: { expectedRevision: 1, steps: nextSteps } } };
+            const before = updates.length;
+            for (const outsideScope of [
+                { ...update, serverId: 'different-home' },
+                { ...update, environmentId: 'other-environment' },
+                { ...update, patch: { ...update.patch, protection: 'production' as const } },
+                { ...update, patch: { ownServer: { rollout: 'startFirst' as const } } },
+            ]) {
+                await expect(daemon.deploymentAction!('deployments.environments.update', outsideScope, context))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+            }
+            expect(updates).toHaveLength(before);
+            // The prepared candidate check above must not supply the Daemon's private write.
+            created.delete(funnelCandidateId);
+            const result = await daemon.deploymentAction!('deployments.environments.update', update, context);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, environmentId: input.environmentId });
+            expect(updates.slice(before)).toEqual([expect.objectContaining({ patch: {}, contentArtifactId: funnelCandidateId })]);
+            const daemonFunnel = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(funnelCandidateId, {
+                prepareRecipients: false, includeSharedAudience: false,
+            }));
+            expect(parseInlineBody(daemonFunnel)).toHaveProperty('telemetryFunnel', {
+                revision: 2, steps: nextSteps, funnels: [{ ...funnels[0], steps: nextSteps }, funnels[1]],
+            });
+        }
         detail.content.ownServer = createOwnServerEnvironmentConfigurationV1({ serviceExports: [] });
         for (const [index, privatePatch] of [
             { definition: originalDefinitionInput }, { ownServer: { serviceExports: [] } },

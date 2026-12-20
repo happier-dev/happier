@@ -204,7 +204,7 @@ import { createOwnServerDomainActions, createOwnServerDomainContentWriter,
 import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './targets/ownServer/ownServerDomainNative';
 import { createContributedDomainActionsForHost, createDeploymentProviderDomainSettlementForHost } from './targets/contributedDomainActionsForHost';
 import { resolveDeploymentDefinitionRoleForHost, admitUseDeploymentDefinition, assertDeploymentHttpAuthorityForHost,
-    assertDeploymentContentAuthorityForHost } from './deploymentDefinitionAdmission';
+    assertDeploymentContentAuthorityForHost, isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
 import { createDeploymentRestartActionForHost } from './actions/restart';
 import { createDeploymentDataSizeActionForHost } from './actions/dataSize';
 import { isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -2651,8 +2651,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (actionId === 'deployments.environments.update' || (actionId === 'deployments.environments.create'
                 && ('contentArtifactId' in input || !('mode' in input) || input.mode !== 'preview'))) {
-                try { await requireDefinitionManage(context,
-                    actionId === 'deployments.environments.create' ? 'deployment_access_denied' : 'action_forbidden'); }
+                try {
+                    if (await definitionRole(context) !== 'manage'
+                        && !(actionId === 'deployments.environments.update' && isAdmittedTelemetryFunnelUpdate(context, input))) {
+                        return refuse(actionId === 'deployments.environments.create' ? 'deployment_access_denied' : 'action_forbidden');
+                    }
+                }
                 catch (error) { return failure(errorCode(error), error); }
             }
             if (actionId === 'deployments.environments.update' && 'cloudflareWorkerBuilds' in input) {

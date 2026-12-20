@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecutorContext, DeploymentActionInputV1 } from '@happier-dev/protocol';
 import type { DeploymentContentV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { isDeepStrictEqual } from 'node:util';
@@ -9,6 +9,9 @@ import type { DeploymentSourceRequesterIdentityResolver } from './readDeployment
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { normalizeAdmittedHomeServerIdV1 } from '@happier-dev/protocol/actions/executor/deploymentHomeAdmission';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 
 const refuse = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }); };
@@ -27,6 +30,22 @@ export async function assertDeploymentContentAuthorityForHost(context: ActionExe
     await assertDeploymentHttpAuthorityForHost(context);
     if (context.externalActionExecutionAuthorization && !context.externalActionExecutionAuthorization.requesterAccountProjection)
         return refuseDeploymentAuthorization('requester_account_projection_missing');
+}
+
+/** Use the verified Funnel root only for its named Environment's private Funnel update. */
+export function isAdmittedTelemetryFunnelUpdate(context: ActionExecutorContext, input: DeploymentActionInputV1): boolean {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const admission = binding?.deploymentReadAdmission;
+    return binding?.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && admission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && 'telemetryCollector' in admission
+        && formatQualifiedPluginActionId(admission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1
+        && 'environmentId' in input
+        && admission.telemetryCollector.environmentIds.length === 1
+        && admission.telemetryCollector.environmentIds[0] === input.environmentId
+        && admission.telemetryCollector.serverId === normalizeAdmittedHomeServerIdV1(input.serverId, context)
+        && 'patch' in input && !!input.patch && 'telemetryFunnel' in input.patch
+        && input.patch.telemetryFunnel !== undefined && Object.keys(input.patch).length === 1;
 }
 
 /** Consume Home's effective grant, never the role selected by an operation projection. */
