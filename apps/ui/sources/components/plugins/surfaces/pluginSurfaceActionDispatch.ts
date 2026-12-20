@@ -2310,8 +2310,7 @@ async function executeClientContributedAction(
                     action: identity, execution: current.action.execution, input: actionInput, signal,
                     activeOwnHostedUi: activeOwnMountedUi,
                     ...(confirmedInvocation ? { confirmedInvocation } : {}),
-                    context: { ...context, presentUserConfirmation: undefined, surface: invocationSurface,
-                        ...(context.actionCaller?.kind === 'plugin' ? {} : { authority: invocationAuthority }) },
+                    context: contributedRelayContext({ ...context, presentUserConfirmation: undefined }, invocationSurface, invocationAuthority),
                     executeLocal: () => executeHandler(messageAction) });
             };
             const reference = current.binding.messageActionReference;
@@ -2697,6 +2696,12 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
         : context;
 }
 
+/** Carry the resolved host authority alongside the exact mounted plugin caller. */
+function contributedRelayContext(context: ActionExecutorContext, surface: PluginSurfaceActionInvocationSurface,
+    authority: ActionRequiredAuthority): ActionExecutorContext {
+    return { ...context, surface, ...(context.actionCaller?.kind === 'plugin' ? {} : { authority }) };
+}
+
 /** Admit a borrowed host Resource without invoking the read effect. */
 export async function preparePluginSurfaceHostRead(input: DispatchPluginSurfaceActionInput,
     actionId: ActionId): Promise<PluginSurfaceActionDispatchOutcome> {
@@ -2833,12 +2838,13 @@ async function executeContributedAction(
         const accountId = lifetime?.scope.accountId ?? context.expectedAccountId ?? context.runtimeAccountId;
         if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
         try {
+            const authority = await contributedInvocationAuthority(input, serverId);
             input.onInvocationAdmitted?.();
             const result = await executeContributedActionAtRuntimeHost({ accountScope: { serverId, accountId },
                 action: identity, execution: declaredAction.execution, input: selected.input, useSelectedHost: true,
                 activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction.context, declaredAction),
                 signal: input.signal ?? new AbortController().signal,
-                context: { ...context, surface: input.invocationSurface ?? 'ui' },
+                context: contributedRelayContext(context, input.invocationSurface ?? 'ui', authority),
                 executeLocal: () => { throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' }); } });
             return { ok: true, result: projectNativeJsonValueForTransport(result) };
         } catch (error) { return clientActionPreparationFailure(error); }
@@ -2939,8 +2945,7 @@ async function executeContributedAction(
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
                     ...(portableMachinePlacement || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
                     signal: input.signal ?? new AbortController().signal,
-                    context: { ...context, surface: input.invocationSurface ?? 'ui',
-                        ...(context.actionCaller?.kind === 'plugin' ? {} : { authority }) },
+                    context: contributedRelayContext(context, input.invocationSurface ?? 'ui', authority),
                     executeLocal: () => { throw new PluginError({ code: 'plugin_surface_account_action_unavailable' }); } });
                 const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
                 if (!readOnly && lifetime?.isCurrent() !== false) {

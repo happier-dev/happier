@@ -28,7 +28,7 @@ import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui
 import {
     buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
 import {
-    formatQualifiedPluginActionId} from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+    formatQualifiedPluginActionId, parseQualifiedPluginActionId} from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
     ApprovalRequestV2Schema,
     type ApprovalRequest} from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -1674,6 +1674,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         { name: 'prompts for a contributed control whose Action does not declare a mounted review', change: 'contributed-control' },
         { name: 'runs a contributed Action with its declared exact mounted review and no second prompt', change: 'reviewed-control' },
         { name: 'refuses a declared mounted review when preparation changes the reviewed input', change: 'changed-control' },
+        { name: 'addressed daemon default review', change: 'addressed-default' },
+        { name: 'addressed daemon Ask first review', change: 'addressed-ask' },
         { name: 'COORD R2 confirms an explicitly Ask-gated Account Action through the runtime relay', change: 'ask-control' },
         { name: 'cancels a mounted daemon Action after its carried Ask', change: 'ask-stop' },
         { name: 'COORD R2 leaves a declined carried review editable without executing the Action', change: 'ask-cancel' },
@@ -1693,21 +1695,23 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const { createExternalActionRuntime, publishAccountExternalActionRuntime } = await import('../../../../../cli/src/daemon/externalActions/externalActionRuntime.testkit');
+        const { createCommittedContributedActionDefinitionLister } = await import('../../../../../cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
         const { createDaemonExternalActionContributedInvoker } = await import('../../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker');
         const { executeExternalAction } = await import('../../../../../cli/src/daemon/externalActions/executeExternalAction');
         const { createTargetActionCurrentIntentAdapter } = await import('../../../../../cli/src/session/actions/approvals/targetActionCurrentIntent');
         const { createPluginUiPrivatePresentationHost } = await import('./pluginUiPrivatePresentationHost');
         const home = rpcHomes.get('server-client-action')!;
         const lifetime = clientAccountLifetime(home.id);
+        const addressed = change === 'addressed-default' || change === 'addressed-ask';
         const askStop = change === 'ask-stop';
         const mountedReview = change === 'reviewed-control' || change === 'changed-control';
-        const machineExecution = mountedReview || askStop;
+        const machineExecution = mountedReview || askStop || addressed;
         const usesInlineReview = mountedReview || change === 'contributed-control';
         const pluginId = 'acme.reviewed-picker';
         const localId = 'assign';
         const input = { issue: 'ISSUE-42', assignee: 'alice' };
-        const carriedReview = change === 'ask-control' || change === 'ask-cancel' || change === 'ask-retired' || askStop;
-        const isControl = change === 'contributed-control' || carriedReview || mountedReview;
+        const carriedReview = addressed || change === 'ask-control' || change === 'ask-cancel' || change === 'ask-retired' || askStop;
+        const isControl = change === 'contributed-control' || (carriedReview && !addressed) || mountedReview;
         const previous = getStorage().getState();
         let effects = 0;
         let secondArtifacts = 0;
@@ -1726,7 +1730,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             ...(mountedReview ? { confirmation: { title: 'Assign reviewer?', mountedReview: 'exact_input' as const } } : {}),
             ...(askStop ? { operation: { version: 1 as const, cancellation: 'supported' as const, visibility: 'activity' as const,
                     progress: 'indeterminate' as const, presentation: { onStart: 'activity' as const } } } : {}),
-            ...(carriedReview || change === 'hosted-web' || change === 'react-native'
+            ...(change === 'addressed-default' ? { confirmation: { title: 'Assign reviewer?' } } : {}),
+            ...((carriedReview && change !== 'addressed-default') || change === 'hosted-web' || change === 'react-native'
                 ? { confirmationWhen: { presentUserUi: false } } : {}),
         };
         const stop = new AbortController();
@@ -1796,7 +1801,10 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({ invokeContributedAction: invoke,
             // Trigger the receiving executor's real carried review. This models
             // an Ask discovered after the originating UI has dispatched.
-            ...(carriedReview ? { readActionsSettings: () => askSettings } : {}),
+            ...(carriedReview && change !== 'addressed-default' ? { readActionsSettings: () => askSettings } : {}),
+            ...(addressed ? { listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+                tryAcquireRuntimeRegistryLease: () => ({ registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {} }),
+            }) } : {}),
         }));
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
             serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'machine-local',
@@ -1938,8 +1946,31 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             queueMicrotask(change === 'decline' || change === 'ask-cancel' ? cancel : confirm);
         };
         accountBrowserRelay.enabled = true;
-        const withdrawProjection = isControl ? publishCommittedAppShellPluginUiProjection(() => projection) : () => {};
+        const withdrawProjection = isControl || addressed ? publishCommittedAppShellPluginUiProjection(() => projection) : () => {};
         onTestFinished(withdrawProjection);
+        if (addressed) {
+            const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const execute = createFrontDoorUiActionExecutor(undefined, {
+                serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+            });
+            try {
+                const refusal = await execute('action.invoke', { action: { pluginId, localId }, input }, {
+                    externalActionTarget: { kind: 'machine', machineId: machine.id },
+                }).then(() => null, (error: unknown) => error);
+                expect(receivedAuthority).toBe('present_user');
+                expect(carriedRequests).toHaveLength(2);
+                expect(carriedRequests[0]?.result).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+                expect(carriedRequests[1]?.reviewDigest).toEqual(expect.any(String));
+                expect({ confirmations, effects, secondArtifacts }).toEqual({ confirmations: 1, effects: 1, secondArtifacts: 0 });
+                expect(refusal).toBeNull();
+            } finally {
+                accountBrowserRelay.enabled = false;
+                nestedActionConfirmation.onShow = null;
+                lifetime.retire();
+                getStorage().setState(previous, true);
+            }
+            return;
+        }
         if (askStop) {
             const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
             const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -4491,6 +4522,51 @@ describe('Account Action placement through the executable dispatcher', () => {
         expect(triageTaskWriteInvocationFailureV1(createPluginSurfaceActionFailureError(outcome)))
             .toMatchObject(kind === 'refused' ? { kind, reason: code, retryable: false, requestId }
                 : { kind, failure: { class: 'unknown', code, requestId } });
+    });
+
+    it('preserves the Source refusal for addressed Capture Detail without a collector Machine grant', async () => {
+        const { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { ExternalActionExecutionAuthorizationRequestV1Schema } =
+            await import('@happier-dev/protocol/actions/externalActionApi');
+        const home = rpcHomes.get('server-client-action')!;
+        const source = { kind: 'environment', serverId: home.serverIdentityId, environmentId: 'source-only-environment' } as const;
+        const lifetime = clientAccountLifetime(home.id);
+        const machineId = 'collector-without-machine-grant';
+        const authorizations: unknown[] = [];
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname === '/v1/actions/action.invoke/execution-authorization') {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const { envelope } = request;
+                authorizations.push({ machineId: request.machineId, admission: envelope.v === 2 ? envelope.deploymentReadAdmission : null });
+                return Response.json({ error: 'credential_scope_denied', requestId: envelope.requestId }, { status: 403 });
+            }
+            return createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+        });
+        const reads = [
+            { actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'query-id' } },
+            { actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'log-id', kind: 'log' } },
+            { actionId: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, input: { source, traceId: 'trace-id' } },
+        ] as const;
+        for (const { actionId, input } of reads) {
+            const outcome = await dispatchPluginSurfaceActionImpl({
+                action: parseQualifiedPluginActionId(actionId)!,
+                input,
+                invocationSurface: 'ui',
+                actionAccountLifetime: lifetime,
+                contributedAction: { machineId, serverId: home.id },
+                hostAction: { execute: async () => { throw new Error('No local Action effect'); }, context: {
+                    serverId: home.id, serverIdentityId: home.serverIdentityId, runtimeAccountId: home.accountId,
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                } },
+            });
+            expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, code: 'credential_scope_denied' });
+        }
+        expect(authorizations).toEqual(reads.map(({ actionId }) => ({ machineId, admission: {
+            actionId: 'action.invoke', action: parseQualifiedPluginActionId(actionId),
+            telemetryCollector: { serverId: source.serverId, environmentIds: [source.environmentId] },
+        } })));
     });
 
     it('lets the daemon Environment admission request UI confirmation without a second UI policy read', async () => {

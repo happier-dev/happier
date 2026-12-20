@@ -1245,7 +1245,7 @@ export async function machinePluginStructuredMessageActionExecute(
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
         const environmentIssues = telemetryCarrier?.kind === 'environmentIssues';
-        const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'savedCheck' && !payload.invocation
+        const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'nativeRead' && !payload.invocation
             || telemetryCarrier?.kind === 'issueOccurrences' && opts.presentedByPerson === true;
         if (!machineRequest && (!(environmentDatabase || environmentTelemetry) || payload.executionSurface !== 'ui'
             || payload.selectedActionInputCarrier !== undefined || payload.resolveClientMessageContext

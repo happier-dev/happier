@@ -43,10 +43,10 @@ function acquireUnpinnedEnvironmentCarrierAction(
     } else {
         const carrier = readEnvironmentTelemetryActionCarrier(admission, input.input);
         const context = input.hostAction?.context;
-        const nativeSavedCheck = carrier?.kind === 'savedCheck' && context && (input.originSurface ?? input.invocationSurface) === 'ui'
+        const nativeRead = carrier?.kind === 'nativeRead' && context && (input.originSurface ?? input.invocationSurface) === 'ui'
             && !input.admissionOnly && !input.callerPluginId && !input.callerBinding && !input.invocation && !input.resourceCaller
             && isPresentUserHostInvocation(context);
-        if (!nativeSavedCheck && carrier?.kind !== 'environmentIssues' && !(carrier?.kind === 'issueOccurrences' && isPresentedPluginSurfaceActionControl(input))) return null;
+        if (!nativeRead && carrier?.kind !== 'environmentIssues' && !(carrier?.kind === 'issueOccurrences' && isPresentedPluginSurfaceActionControl(input))) return null;
         metadata = carrier && 'metadata' in carrier ? carrier.metadata : declaredDatabaseAction;
     }
     if (!metadata) return null;

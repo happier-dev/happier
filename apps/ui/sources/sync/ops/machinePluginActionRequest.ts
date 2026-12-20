@@ -1,6 +1,8 @@
 import { EnvironmentSavedHealthReadActionMetadataV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema, type DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
-import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+    TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { isEnvironmentIssuesReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -19,20 +21,24 @@ export type MachinePluginActionExecuteOptions = Readonly<Omit<DaemonPluginStruct
     isCurrent?: () => boolean;
 }>;
 
-/** Local routing for an exact mounted Issue or saved Check read. Home admits the requester. */
+/** Local routing for an exact mounted Issue, native Capture Detail or saved Check read. Home admits the requester. */
 export function readEnvironmentTelemetryActionCarrier(admission: DeploymentReadAdmissionV1 | undefined, input: unknown) {
     if (!admission) return undefined;
     if ('savedHealthWatcher' in admission) {
         const { environmentId, serverId } = admission.savedHealthWatcher;
-        return { kind: 'savedCheck' as const, environmentId, serverId, metadata: EnvironmentSavedHealthReadActionMetadataV1 };
+        return { kind: 'nativeRead' as const, environmentId, serverId, metadata: EnvironmentSavedHealthReadActionMetadataV1 };
     }
     if (!('telemetryCollector' in admission)) return undefined;
     const [environmentId] = admission.telemetryCollector.environmentIds;
     const { serverId } = admission.telemetryCollector;
     if (isEnvironmentIssuesReadAdmissionV1(admission)) return { kind: 'environmentIssues' as const, environmentId, serverId };
-    if (isTerminalDeploymentTelemetryReadAdmissionV1(admission)) return { kind: 'savedCheck' as const, environmentId, serverId };
-    if (admission.telemetryCollector.environmentIds.length !== 1
-        || formatQualifiedPluginActionId(admission.action) !== TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1) return undefined;
+    if (isTerminalDeploymentTelemetryReadAdmissionV1(admission)) return { kind: 'nativeRead' as const, environmentId, serverId };
+    if (admission.telemetryCollector.environmentIds.length !== 1) return undefined;
+    const actionId = formatQualifiedPluginActionId(admission.action);
+    if (actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1 || actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) {
+        return { kind: 'nativeRead' as const, environmentId, serverId, metadata: databaseActionMetadata[actionId] };
+    }
+    if (actionId !== TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1) return undefined;
     const { issueId, fingerprint } = readRecord(input);
     return typeof issueId === 'string' && issueId.length > 0 && fingerprint === undefined
         ? { kind: 'issueOccurrences' as const, environmentId, serverId } : undefined;
