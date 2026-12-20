@@ -77,6 +77,15 @@ const CROPPED_TRUST_FOLDER_DIALOG = [
   '  2. No, exit',
 ].join('\n');
 
+// Reconstructed from the 35-row native capture, including the Happier footer.
+const VISIBLE_TRUST_FOLDER_ROWS = Array<string>(35).fill('');
+VISIBLE_TRUST_FOLDER_ROWS[2] = ' Trust this folder';
+VISIBLE_TRUST_FOLDER_ROWS[6] = ' Files may run code';
+VISIBLE_TRUST_FOLDER_ROWS[8] = ' ❯ No, exit';
+VISIBLE_TRUST_FOLDER_ROWS[9] = '   Yes, I trust this folder';
+VISIBLE_TRUST_FOLDER_ROWS[11] = ' Enter to confirm · Esc to cancel';
+VISIBLE_TRUST_FOLDER_ROWS[34] = ' happier claude';
+
 describe('Claude unified recognized dialog registry', () => {
   it('presents the exact current provider-owned usage-limit choices', () => {
     const visible = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(CURRENT_USAGE_LIMIT_DIALOG));
@@ -277,6 +286,32 @@ describe('Claude unified recognized dialog registry', () => {
     });
   });
 
+  it('recognizes the visible workspace trust dialog while No is focused', () => {
+    const state = parseClaudeScreenState(VISIBLE_TRUST_FOLDER_ROWS.join('\n'));
+
+    expect(state.trustFolderPromptVisible).toBe(true);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(resolveClaudeUnifiedVisibleDialog(state)).toMatchObject({
+      kind: 'recognized',
+      dialogId: 'trust_folder',
+      options: expect.arrayContaining([
+        expect.objectContaining({
+          choice: 'trust_once',
+          answer: { kind: 'selection', targetLabel: 'Yes, I trust this folder' },
+        }),
+      ]),
+    });
+  });
+
+  it('does not offer workspace trust when only the exit choice is captured', () => {
+    const rows = [...VISIBLE_TRUST_FOLDER_ROWS];
+    rows[9] = '';
+    const state = parseClaudeScreenState(rows.join('\n'));
+
+    expect(state.trustFolderPromptVisible).toBe(false);
+    expect(resolveClaudeUnifiedVisibleDialog(state)?.dialogId).not.toBe('trust_folder');
+  });
+
   it('recognizes the live cropped trust screen from its exact numbered choices', () => {
     expect(resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(CROPPED_TRUST_FOLDER_DIALOG))).toMatchObject({
       kind: 'recognized',
@@ -316,5 +351,33 @@ describe('Claude unified recognized dialog registry', () => {
     ' ❯ No, exit\n\n Enter to confirm · Esc to cancel\n─────────\n❯ \n─────────',
   ])('does not request exit confirmation attention for %j', (text) => {
     expect(resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(text))).toBeNull();
+  });
+
+  it('uses the labels on a cropped trust chooser with the exit option first', () => {
+    expect(resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      '❯ 1. No, exit',
+      '  2. Yes, I trust this folder',
+    ].join('\n')))).toMatchObject({
+      dialogId: 'trust_folder',
+      options: [
+        { choice: 'trust_once', answer: { kind: 'literal', text: '2' } },
+        { choice: 'always_trust_happier_workspaces', answer: { kind: 'literal', text: '2' } },
+        { choice: 'reject_once', answer: { kind: 'literal', text: '1' } },
+        { choice: 'always_reject_happier_workspaces', answer: { kind: 'literal', text: '1' } },
+      ],
+    });
+  });
+
+  it('offers only the terminal when the trust selection is incomplete', () => {
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      'Quick safety check: Is this a project you created or one you trust?',
+      '',
+      '❯ No, exit',
+    ].join('\n')));
+
+    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
+    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+      happierDialog: { action: 'open_terminal' },
+    });
   });
 });
