@@ -19,12 +19,12 @@ async function withTempDir(t) {
   return dir;
 }
 
-async function writeSkiaPackage({ projectDir, script }) {
+async function writeSkiaPackage({ projectDir, script, packageFields = { skia: { version: 'm999' } } }) {
   const packageDir = join(projectDir, 'node_modules', '@shopify', 'react-native-skia');
   await mkdir(join(packageDir, 'scripts'), { recursive: true });
   await writeFile(
     join(packageDir, 'package.json'),
-    JSON.stringify({ name: '@shopify/react-native-skia', skia: { version: 'm999' } }),
+    JSON.stringify({ name: '@shopify/react-native-skia', ...packageFields }),
     'utf-8',
   );
   await writeFile(join(packageDir, 'scripts', 'install-skia.mjs'), script, 'utf-8');
@@ -117,6 +117,32 @@ test('ensureReactNativeSkiaIosBinaries skips the installer when iOS xcframeworks
 
   assert.equal(result.repaired, false);
   assert.equal(result.packageDir, packageDir);
+});
+
+test('iOS native preparation leaves npm-supplied Skia binaries to CocoaPods', async (t) => {
+  const projectDir = await withTempDir(t);
+  const packageDir = await writeSkiaPackage({
+    projectDir,
+    script: 'throw new Error("legacy installer should not run");\n',
+    packageFields: { dependencies: { 'react-native-skia-apple-ios': '154.0.0' } },
+  });
+
+  const result = await ensureReactNativeSkiaIosBinaries({ projectDir, env: {}, quiet: true });
+
+  assert.deepEqual(result, { repaired: false, packageDir });
+});
+
+test('Android native preparation leaves npm-supplied Skia binaries to Gradle', async (t) => {
+  const projectDir = await withTempDir(t);
+  const packageDir = await writeSkiaPackage({
+    projectDir,
+    script: 'throw new Error("legacy installer should not run");\n',
+    packageFields: { dependencies: { 'react-native-skia-android': '154.0.0' } },
+  });
+
+  const result = await ensureReactNativeSkiaAndroidBinaries({ projectDir, architectures: ['arm64-v8a'], env: {}, quiet: true });
+
+  assert.deepEqual(result, { repaired: false, packageDir, architectures: ['arm64-v8a'] });
 });
 
 test('ensureReactNativeSkiaAndroidBinaries downloads only requested Android ABI artifacts', async (t) => {
