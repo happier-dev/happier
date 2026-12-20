@@ -282,7 +282,7 @@ import { isRecord, readNonEmptyString, readRecord } from '@happier-dev/protocol/
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 
-import { captureLazyActionAccountContext, captureApprovalSettlementAccount, isCompletedHomeOpenApproval, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+import { captureLazyActionAccountContext, captureApprovalSettlementAccount, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
@@ -1894,8 +1894,7 @@ function deferActionPort<T>(create: () => T): () => T {
         if (acquired && !writeAttempted && !written.ok) written = await attemptWrite(null);
       } catch (error) {
         if (settlement || !accountContext || request.v !== 2
-          || !(error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed')
-          || !isCompletedHomeOpenApproval(request, basis)) throw error;
+          || !(error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed')) throw error;
         // The incumbent write may be the first to observe external vault replacement.
         // Settle the already executed claim through its CAS, without replaying the Action.
         settlement = await captureApprovalSettlementAccount(accountContext, request, basis, 'after_scope_refusal');

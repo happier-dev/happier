@@ -1405,7 +1405,7 @@ export async function withActionAccountRequestSignal<TResult>(
     finally { merged.dispose(); retirement.dispose(); }
 }
 
-export function isCompletedHomeOpenApproval(request: ApprovalRequest, writeBasis: DecryptedArtifact | null): boolean {
+function isCompletedHomeOpenApproval(request: ApprovalRequest, writeBasis: DecryptedArtifact | null): boolean {
     const continuationCompleted = request.actionId === 'account.home_continuation.invoke' && request.status === 'executed'
         && request.execution?.ok === true && typeof request.execution.result === 'object' && request.execution.result !== null
         && 'status' in request.execution.result && request.execution.result.status === 'completed';
@@ -1432,8 +1432,10 @@ export async function captureApprovalSettlementAccount(
     const intentEnded = original.accountOnlyLifetime.isCurrent() && original.invocationSignal?.aborted === true
         && (request.status === 'executed' || request.status === 'failed' || request.status === 'outcome_unknown');
     // The transport can refuse a stale generation before the local lifetime observes it.
-    const homeOpenAck = (!original.accountLifetime.isCurrent() || trigger === 'after_scope_refusal')
+    const afterScopeRefusal = trigger === 'after_scope_refusal';
+    const homeOpenAck = (afterScopeRefusal || !original.accountLifetime.isCurrent())
         && isCompletedHomeOpenApproval(request, writeBasis);
+    if (afterScopeRefusal && !homeOpenAck) return null;
     // The original context keeps the encryption it was captured with; the Account and this request are Plain now.
     // A decided request no longer holds its input, so its result says what happened.
     const settingsOutcome = request.actionId === 'settings.invoke' && request.status === 'executed' && request.execution?.ok === true
