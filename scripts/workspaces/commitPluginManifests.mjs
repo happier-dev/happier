@@ -29,13 +29,20 @@ export function selectBundledManifestChecks(paths, { includeOutputChanges = true
     }
     return [];
   }));
-  const sharedRoots = new Set(changedPaths.flatMap(path => {
+  const sharedRoots = new Set();
+  let generatorChanged = false;
+  for (const path of changedPaths) {
+    // CLI runtime modules can be imported by the writer or a plugin. Resolve
+    // those edges like shared workspace source, keeping projections explicit.
+    if (path.startsWith('apps/cli/src/plugins/runtime/')) {
+      sharedRoots.add('apps/cli');
+      continue;
+    }
     const root = /^(packages\/[^/]+)\/(?:src\/|scripts\/|package\.json$)/u.exec(path)?.[1];
-    return root && root !== 'packages/plugins' ? [root] : [];
-  }));
-  const generatorChanged = changedPaths.some(path =>
-    !path.startsWith('packages/') && !BUNDLED_MANIFEST_ASSET.test(path)
-    && BUNDLED_MANIFEST_GRAPH.commitInputs.paths.some(matches => matches.test(path)));
+    if (root && root !== 'packages/plugins') sharedRoots.add(root);
+    if (!path.startsWith('packages/') && !BUNDLED_MANIFEST_ASSET.test(path)
+      && BUNDLED_MANIFEST_GRAPH.commitInputs.paths.some(matches => matches.test(path))) generatorChanged = true;
+  }
   return { selected, sharedRoots, generatorChanged };
 }
 

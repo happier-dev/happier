@@ -125,7 +125,7 @@ export async function withCommitPreparation(options, run, publication) {
     throw Object.assign(new Error('publication_intake_closed: controller move ' + cutover + ', retry after reopening'),
       { code: 'publication_intake_closed', cutover });
   }
-  const refusal = options.beforeQueue?.();
+  const refusal = await options.beforeQueue?.();
   if (refusal) return refusal;
   // The scoped lock and either seat describe one wait to the publisher.
   let reported = false;

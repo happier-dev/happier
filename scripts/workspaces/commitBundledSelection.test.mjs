@@ -104,7 +104,11 @@ test('shared source only selects plugins whose imports reach it, including remov
     },
   }));
   write('apps/cli/package.json', JSON.stringify({ name: '@happier-dev/cli', dependencies: { [sharedSpecifier]: 'workspace:*' } }));
-  write(launcher, "importCanonicalWorkspaceModule('@happier-dev/shared', 'generator');");
+  const activation = 'apps/cli/src/plugins/runtime/activation.ts';
+  const reader = 'apps/cli/src/plugins/runtime/reader.ts';
+  write(activation, 'export const active = true;');
+  write(reader, 'export const decode = Boolean;');
+  write(launcher, "import '../../src/plugins/runtime/reader.js'; importCanonicalWorkspaceModule('@happier-dev/shared', 'generator');");
   write(used, 'export const value = true;');
   write(unused, 'export type UnusedAtRuntime = boolean;');
   write(global, "export { read as value } from '../../plugin-sdk/src/protocol/accountNotice.js';");
@@ -124,6 +128,8 @@ test('shared source only selects plugins whose imports reach it, including remov
   assert.deepEqual(await selected(base, used), ['plugins-one']);
   assert.deepEqual(await selected(base, unused), []);
   assert.deepEqual(await selected(base, global), ['plugins-one', 'plugins-two']);
+  assert.deepEqual(await selected(base, activation), []);
+  assert.deepEqual(await selected(base, reader), ['plugins-one', 'plugins-two']);
   const plugin = 'packages/plugins/one/src/manifest.ts';
   const selectMixed = async (value, statement) => {
     write(notice, noticeSource('type Header, ', 'Base & Header', value, statement));

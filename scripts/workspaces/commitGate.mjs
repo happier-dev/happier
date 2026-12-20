@@ -545,6 +545,18 @@ async function publishFrozenCommit({
     return { head, tree, regenerateSchema };
   };
   let preflight;
+  const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
+    .some(({ path }) => packetPaths.has(path));
+  let syntaxHead;
+  const checkAuthoredSyntax = async (head, tree) => {
+    const started = performance.now();
+    const syntax = await commitSourceSyntax({ repo, base: head, tree });
+    reportCommitPublicationSegment('replay-check', {
+      candidate, head, tree, check: 'authored-syntax', elapsedMs: Math.round(performance.now() - started),
+    });
+    if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
+    syntaxHead = head;
+  };
   const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
@@ -564,12 +576,10 @@ async function publishFrozenCommit({
     // renderer's delta still needs parsing on this pass. Replays use the normal gate.
     let syntaxBase = head;
     if (render && !replay.checked && !preparedRuntime && !intervening) {
-      const started = performance.now();
-      const syntax = await commitSourceSyntax({ repo, base: head, tree });
-      reportCommitPublicationSegment('replay-check', {
-        candidate, head, tree, check: 'authored-syntax', elapsedMs: Math.round(performance.now() - started),
-      });
-      if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
+      if (!syntaxHead || retainedOutputs.length || packetMoved(syntaxHead, head)) {
+        const failure = await checkAuthoredSyntax(head, tree);
+        if (failure) return failure;
+      }
       syntaxBase = tree;
     }
     let runtime = preparedRuntime;
@@ -910,22 +920,24 @@ async function publishFrozenCommit({
     const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths, render });
     if (blocked) return blocked;
   }
-  const beforeQueue = () => {
+  const beforeQueue = async () => {
     if (dry || !render) return;
     // Replay overlapping packets before admission. Only a Git tree survives
     // the wait. A different parent or retained output requires a fresh replay.
     const head = readHead();
-    if (head !== base && commitChangedPaths({ repo, base, tree: head, git })
-      .some(({ path }) => packetPaths.has(path))) {
+    if (excludedOutputs.length || packetMoved(base, head)) {
       const dir = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
       const cleanup = registerCommitIndexScratch(dir);
       try {
         preflight = replayCandidate(head, [], { ...process.env, GIT_INDEX_FILE: join(dir, 'index') });
-        if (preflight.gate && head === readHead()) return checkTooling(head, 'preflight') ?? preflight;
+        if (preflight.gate) return head === readHead() ? checkTooling(head, 'preflight') ?? preflight : undefined;
       } finally {
         cleanup();
       }
     }
+    // Disjoint packets have the same authored bytes on the original base.
+    const failure = await checkAuthoredSyntax(preflight?.head ?? base, preflight?.tree ?? originalTree);
+    if (failure && head === readHead()) return checkTooling(head, 'preflight') ?? failure;
   };
   try {
     if (!usesRollingWriter) return await run();

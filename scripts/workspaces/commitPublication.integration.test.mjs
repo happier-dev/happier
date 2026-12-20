@@ -324,6 +324,8 @@ for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fail
     if (outcome === 'authored syntax fails' || outcome === 'generated syntax fails') {
       const result = await publish();
       assert.equal(result.gate?.check, 'syntax');
+      assert.equal(existsSync(commitGateLockPath(repo) + '.prepare'), outcome === 'generated syntax fails',
+        'only syntax errors introduced by generation should consume preparation admission');
       assert.ok(result.gate.findings.some(finding => finding.includes(
         outcome === 'authored syntax fails' ? 'Duplicate import binding: t' : approval)));
       assert.equal(git('rev-parse', ref), base);
@@ -1051,6 +1053,8 @@ test('only a single bundled plugin source change can share quick preparation cap
   assert.equal(await scope([source, source.replace('design', 'other')]), 'full');
   assert.equal(await scope([source, 'packages/protocol/src/index.ts']), 'full');
   assert.equal(await scope(['packages/agents/src/manifest.ts']), 'scoped');
+  assert.equal(await scope(['apps/cli/src/plugins/runtime/lifecycle/activation/configuration.ts']), 'scoped');
+  assert.equal(await scope(['apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs']), 'full');
   assert.equal(await scope([source.replace('design', 'draft')]), 'full');
   assert.equal(await scope([source.replace('design', 'retired')]), 'full');
   assert.equal(await scope(['apps/ui/sources/views/example.ts']), 'none');
