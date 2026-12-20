@@ -867,6 +867,23 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
 });
 
+const pinnedDesignCommit = 'f263c872e7ca1d41581cfee762df0017ce9018cc';
+it.each([
+    { name: 'omits the Git commit a Design System is pinned to', version: pinnedDesignCommit, stated: false,
+        payload: { kind: 'designSystem', state: 'listing', itemId: 'warm',
+            ref: { kind: 'gitTree', repo: 'happier-dev/designs', path: 'warm', commit: pinnedDesignCommit, treeSha: pinnedDesignCommit } } },
+    { name: 'states a published version that reads like a commit', version: '20261220', stated: true,
+        payload: { kind: 'designSystem', state: 'published', version: '20261220', contentBase64: 'IyBXYXJt' } },
+])('a Design System listing $name', async ({ version, stated, payload }) => {
+    const { answer, sourceId } = await setup(`design-version-${stated}`, 'workflow', undefined, undefined, ['designSystem']);
+    answer(`/v1/community-index/listings/warm/versions/${version}`, { body: { fetchedAt: 1, payload,
+        summary: { sourceId, kind: 'designSystem', itemId: 'warm', title: 'Warm', version } } });
+    const reference = { type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm', version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
+    expect(screen.getTextContent().includes(version)).toBe(stated);
+});
+
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {
     dialogs.confirm.mockResolvedValue(accepted);
     const { answer, serve, sourceId, sourceUrl, serverUrl, serverIdentityId } = await setup(`extension-${accepted}`, 'browserExtension');

@@ -29,6 +29,7 @@ import { StoreAgentListing, type StoreAgentListingState } from './StoreAgentList
 import { StorePluginListing, type StorePluginListingState } from './StorePluginListing';
 import { resolveStoreContributionRoute } from './catalog/useStoreOpenReference';
 import { getStoreKindBinding } from './catalog/storeKinds';
+import { storeListingVersion } from './catalog/storeListingVersion';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import type { SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StoreSoftwareRouteListing } from './StoreSoftwarePage';
@@ -73,8 +74,8 @@ function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
 
 /** What the listing states below its content: its version and date, terms, where it comes from and its source. */
 function storeListingFactRows(item: RegistryItemV1, sourceTitle: string | undefined): StoreListingFactRow[] {
-    const { summary, payload } = item;
-    const version = 'version' in payload && payload.version ? String(payload.version) : summary.version;
+    const { summary } = item;
+    const version = storeListingVersion(item);
     const { repository, website } = summary.links ?? {};
     return [
         ...(version ? [{ key: 'version', label: t('common.version'), value: version }] : []),
