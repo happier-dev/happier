@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
 import { readReviewArtifact, waitForReviewRun } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
-import { enrollOpenCode, setupOpenCode } from '../../../src/testkit/uiE2e/reviewProviderFixture.mjs';
+import { enrollOpenCode, reviewReply, setupOpenCode } from '../../../src/testkit/uiE2e/reviewProviderFixture.mjs';
 
 await replayReviewJourney('P03-F1', async fixture => {
   const { action, browser, cwd, daemonState, homeId, open, testDir } = fixture;
@@ -11,9 +11,8 @@ await replayReviewJourney('P03-F1', async fixture => {
   const vendorCalls = [];
   const selected = await enrollOpenCode(fixture, ({ model }) => {
     vendorCalls.push(model);
-    return JSON.stringify({ summary: 'A Review result from the selected Provider', reviewOutcome: 'complete',
-      findings: [{ title: 'Validate the total before rendering', filePath: 'README.md', startLine: 1, endLine: 1,
-        severity: 'medium', category: 'bug', summary: 'The total is accepted without validation.' }] });
+    return reviewReply([{ title: 'Validate the total before rendering', filePath: 'README.md', startLine: 1,
+      summary: 'The total is accepted without validation.' }]);
   });
   const roleId = randomUUID();
   await action('roles.create', { roleId, role: { name: 'Disposable OpenCode reviewer',

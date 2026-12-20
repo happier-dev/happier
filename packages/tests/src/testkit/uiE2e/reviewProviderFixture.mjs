@@ -61,9 +61,8 @@ export async function enrollReviewProvider(fixture, { engineId, modelId, respond
     manualModels: [{ id: modelId }],
   });
   assert.equal(created.status, 'success');
-  assert.equal((await action('providers.connections.enabled.set', {
-    action: 'setEnabled', scope: 'machine', enabled: true, connectionId, ...machine,
-  })).status, 'success');
+  assert.equal(created.connection.connectionId, connectionId);
+  assert.equal(created.connection.authorized, true);
   const projection = await action('providers.models.projection', { agentTargetKey, ...machine });
   assert.equal(projection.status, 'success');
   const group = projection.groups.find(row => row.connectionId === connectionId);
@@ -81,10 +80,11 @@ export async function enrollReviewProvider(fixture, { engineId, modelId, respond
   return { engineId, ref: match.ref, modelId, providerConnectionId: connectionId };
 }
 
-export function reviewReply(findings) {
+export async function reviewReply(findings) {
+  const { ReviewModelFindingSchema } = await fromRepo('packages/protocol/src/reviews/ReviewFinding.ts');
   return JSON.stringify({ summary: 'Synthetic upstream review of the test repository.',
-    reviewOutcome: 'complete', findings: findings.map((finding, i) => ({
-      id: `review-finding-${i}`, severity: 'medium', category: 'bug',
+    reviewOutcome: 'complete', findings: findings.map((finding, i) => ReviewModelFindingSchema.parse({
+      id: `review-finding-${i}`, severity: 'medium', category: 'correctness',
       endLine: finding.startLine, summary: finding.title, ...finding,
     })) });
 }
