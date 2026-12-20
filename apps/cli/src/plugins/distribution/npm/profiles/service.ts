@@ -106,20 +106,20 @@ function replacePause(
   return reason ? [...retained, { origin, reason, updatedAtMs: now }] : retained;
 }
 
-function assertDeterministicProfiles(profiles: readonly PersistedNpmRegistryProfile[]): void {
+function hasDeterministicProfiles(profiles: readonly PersistedNpmRegistryProfile[]): boolean {
   const origins = new Set<string>();
   const scopes = new Set<string>();
   let defaultCount = 0;
   for (const profile of profiles) {
-    if (origins.has(profile.origin)) throw new Error('profile_conflict');
+    if (origins.has(profile.origin)) return false;
     origins.add(profile.origin);
     if (profile.useAsDefault) defaultCount += 1;
     for (const scope of profile.scopes) {
-      if (scopes.has(scope)) throw new Error('profile_conflict');
+      if (scopes.has(scope)) return false;
       scopes.add(scope);
     }
   }
-  if (defaultCount > 1) throw new Error('profile_conflict');
+  return defaultCount <= 1;
 }
 
 function toResolverProfiles(profiles: readonly PersistedNpmRegistryProfile[]): readonly NpmRegistryProfile[] {
@@ -137,10 +137,8 @@ function toResolverProfiles(profiles: readonly PersistedNpmRegistryProfile[]): r
 }
 
 /**
- * What one availability check records on its profile and source. Shared by
- * `test` and by `login`, whose sign-in runs the same check on the new
- * credential so a signed-in profile is usable (or truthfully refused) without a
- * caller chaining a separate `test`.
+ * What one availability check records on its profile and source. Add and
+ * sign-in include the check in their own write so callers can use its outcome.
  */
 function recordCheck(
   current: NpmRegistryProfileFile,
@@ -308,59 +306,73 @@ export function createNpmRegistryProfileService(params: Readonly<{
     return await runProbe(profile, authorizationHeader, signal);
   }
 
-  async function mutateParsed(
+  async function replayMutation(
+    current: NpmRegistryProfileFile,
     request: DaemonNpmRegistryProfileMutationRequestV1,
+  ): Promise<DaemonNpmRegistryProfileMutationResponseV1 | null> {
+    const prior = current.mutations.find((entry) => entry.mutationId === request.mutationId);
+    if (!prior) return null;
+    return prior.fingerprint === mutationFingerprint(request)
+      ? { status: 'success', snapshot: await project(current) }
+      : rpcError('invalid_request', { currentRevision: current.revision });
+  }
+
+  async function mutateProfile(
+    request: Extract<DaemonNpmRegistryProfileMutationRequestV1, { action: 'add' | 'update' }>,
+  ): Promise<DaemonNpmRegistryProfileMutationResponseV1> {
+    const current = await store.read();
+    const replay = await replayMutation(current, request);
+    if (replay) return replay;
+    if (current.revision !== request.expectedRevision) return rpcError('revision_conflict', { currentRevision: current.revision });
+
+    const existing = current.profiles.find((entry) => entry.profileId === request.profileId);
+    if (request.action === 'add' ? existing : !existing) return rpcError('profile_conflict');
+    const originChanged = existing !== undefined && existing.origin !== request.profile.origin;
+    const profile: PersistedNpmRegistryProfile = {
+      profileId: request.profileId,
+      ...request.profile,
+      credentialSecretRef: originChanged ? null : existing?.credentialSecretRef ?? null,
+      machineNpmConfig: originChanged ? undefined : existing?.machineNpmConfig,
+      credentialRevision: (existing?.credentialRevision ?? 0) + (originChanged ? 1 : 0),
+      availability: originChanged ? 'sign_in_required' : existing?.availability ?? 'unknown',
+      lastSuccessfulCheckAtMs: originChanged ? null : existing?.lastSuccessfulCheckAtMs ?? null,
+      updatedAtMs: now(),
+    };
+    const profiles = existing
+      ? current.profiles.map((entry) => entry.profileId === request.profileId ? profile : entry)
+      : [...current.profiles, profile];
+    if (!hasDeterministicProfiles(profiles)) return rpcError('profile_conflict');
+    const withoutNewOriginPause = replacePause(current, profile.origin, null, profile.updatedAtMs);
+    let proposed = {
+      ...current,
+      profiles,
+      pausedSources: originChanged
+        ? [...withoutNewOriginPause.filter((entry) => entry.origin !== existing.origin),
+            { origin: existing.origin, reason: 'profile_removed' as const, updatedAtMs: now() }]
+        : withoutNewOriginPause,
+    };
+    // Probe outside the authority lock. The revisioned write commits the profile,
+    // check, and add receipt together, or rejects the whole proposal.
+    if (request.action === 'add' && params.probe) {
+      proposed = recordCheck(proposed, profile.profileId, profile.origin, await runProbe(profile, undefined), now(), null);
+    }
+    const commit = () => applyStoreMutation(request, () => proposed);
+    const result = request.action === 'add' ? await withAuthority(commit) : await commit();
+    if ('status' in result) return result;
+    if (originChanged && existing.credentialSecretRef) {
+      await credentials.delete(existing.credentialSecretRef).catch(() => undefined);
+    }
+    return { status: 'success', snapshot: await project(result) };
+  }
+
+  async function mutateParsed(
+    request: Exclude<DaemonNpmRegistryProfileMutationRequestV1, { action: 'add' | 'update' }>,
     signInCheck: ProbeResult | null = null,
     signIn?: SignIn,
   ): Promise<DaemonNpmRegistryProfileMutationResponseV1> {
-    if (request.action === 'add' || request.action === 'update') {
-      const priorProfile = request.action === 'update'
-        ? (await store.read()).profiles.find((entry) => entry.profileId === request.profileId) ?? null
-        : null;
-      const result = await applyStoreMutation(request, (current) => {
-        const existing = current.profiles.find((entry) => entry.profileId === request.profileId) ?? null;
-        if ((request.action === 'add' && existing) || (request.action === 'update' && !existing)) throw new Error('profile_conflict');
-        const originChanged = existing !== null && existing.origin !== request.profile.origin;
-        const nextProfile: PersistedNpmRegistryProfile = {
-          profileId: request.profileId,
-          ...request.profile,
-          credentialSecretRef: originChanged ? null : existing?.credentialSecretRef ?? null,
-          machineNpmConfig: originChanged ? undefined : existing?.machineNpmConfig,
-          credentialRevision: originChanged ? (existing?.credentialRevision ?? 0) + 1 : existing?.credentialRevision ?? 0,
-          availability: originChanged ? 'sign_in_required' : existing?.availability ?? 'unknown',
-          lastSuccessfulCheckAtMs: originChanged ? null : existing?.lastSuccessfulCheckAtMs ?? null,
-          updatedAtMs: now(),
-        };
-        const profiles = existing
-          ? current.profiles.map((entry) => entry.profileId === request.profileId ? nextProfile : entry)
-          : [...current.profiles, nextProfile];
-        assertDeterministicProfiles(profiles);
-        const withoutNewOriginPause = current.pausedSources.filter((entry) => entry.origin !== nextProfile.origin);
-        return {
-          ...current,
-          profiles,
-          pausedSources: existing && existing.origin !== nextProfile.origin
-            ? [
-                ...withoutNewOriginPause.filter((entry) => entry.origin !== existing.origin),
-                { origin: existing.origin, reason: 'profile_removed' as const, updatedAtMs: now() },
-              ]
-            : withoutNewOriginPause,
-        };
-      });
-      if ('status' in result) return result;
-      if (priorProfile?.credentialSecretRef && priorProfile.origin !== request.profile.origin) {
-        await credentials.delete(priorProfile.credentialSecretRef).catch(() => undefined);
-      }
-      return { status: 'success', snapshot: await project(result) };
-    }
-
     const before = await store.read();
-    const priorMutation = before.mutations.find((entry) => entry.mutationId === request.mutationId);
-    if (priorMutation) {
-      return priorMutation.fingerprint === mutationFingerprint(request)
-        ? { status: 'success', snapshot: await project(before) }
-        : rpcError('invalid_request', { currentRevision: before.revision });
-    }
+    const replay = await replayMutation(before, request);
+    if (replay) return replay;
     const profile = before.profiles.find((entry) => entry.profileId === request.profileId) ?? null;
     if (!profile) return rpcError('not_found', { currentRevision: before.revision });
 
@@ -450,20 +462,14 @@ export function createNpmRegistryProfileService(params: Readonly<{
     if (!parsed.success) return rpcError('invalid_request');
     const request = parsed.data;
     if (request.action === 'test') return await mutateParsed(request);
+    if (request.action === 'add') return await mutateProfile(request);
     if (request.action !== 'login') {
-      const result = await withAuthority(async () => await mutateParsed(request));
+      const result = await withAuthority(async () => request.action === 'update'
+        ? await mutateProfile(request)
+        : await mutateParsed(request));
       if (result.status === 'success' && (request.action === 'logout' || request.action === 'remove' || request.action === 'update')) {
         browserLogins.get(request.profileId)?.controller.abort();
         browserLogins.delete(request.profileId);
-      }
-      if (result.status === 'success' && request.action === 'add' && params.probe) {
-        // A saved profile is usable only once its check has recorded availability. The add owner settles it with `test`'s own
-        // check, outside the authority lock like `test`. A refused or unreachable registry is recorded, never an add failure.
-        await mutateParsed({
-          action: 'test', machineId: request.machineId, profileId: request.profileId,
-          expectedRevision: result.snapshot.revision, mutationId: `registry-test-${randomUUID()}`,
-        });
-        return { status: 'success', snapshot: await project(await store.read()) };
       }
       return result;
     }

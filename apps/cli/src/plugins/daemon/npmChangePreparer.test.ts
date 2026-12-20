@@ -1915,7 +1915,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       happyHomeDir,
       probe: async () => ({ status: 'available' }),
     });
-    await otherRegistryProfiles.mutate({
+    const added = await otherRegistryProfiles.mutate({
       action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'mutation-add-other-registry',
       profileId: 'registry_other',
       profile: {
@@ -1923,10 +1923,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         useAsDefault: false, allowPrivateNetwork: false,
       },
     });
-    await otherRegistryProfiles.mutate({
-      action: 'test', machineId: 'machine-1', expectedRevision: 1, mutationId: 'mutation-test-other-registry',
-      profileId: 'registry_other',
-    });
+    expect(added).toMatchObject({ status: 'success', snapshot: { profiles: [{ availability: 'available' }] } });
     const reboundSource = await publishMarketplaceUserBindingFixture({ sourceUrl: marketplaceSource.sourceUrl, registryProfileId: 'registry_other' });
     activeClient = channelFixture.client;
     activeMarketplaceFixture = channelFixture;
@@ -2265,7 +2262,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       happyHomeDir,
       probe: async () => ({ status: 'available' }),
     });
-    await profiles.mutate({
+    const added = await profiles.mutate({
       action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'mutation-add-private',
       profileId: 'registry_private',
       profile: {
@@ -2273,14 +2270,12 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         useAsDefault: false, allowPrivateNetwork: false,
       },
     });
-    await profiles.mutate({
-      action: 'login', machineId: 'machine-1', expectedRevision: 1, mutationId: 'mutation-login-private',
+    if (added.status !== 'success') throw new Error('Expected the private registry to be saved');
+    const loggedIn = await profiles.mutate({
+      action: 'login', machineId: 'machine-1', expectedRevision: added.snapshot.revision, mutationId: 'mutation-login-private',
       profileId: 'registry_private', credential: { kind: 'bearer_token', secret: 'boundary-secret' },
     });
-    await profiles.mutate({
-      action: 'test', machineId: 'machine-1', expectedRevision: 2, mutationId: 'mutation-test-private',
-      profileId: 'registry_private',
-    });
+    if (loggedIn.status !== 'success') throw new Error('Expected the private registry login to succeed');
     const marketplaceSource = await publishMarketplaceUserBindingFixture({
       sourceUrl: 'https://catalog.example/private.json',
       registryProfileId: 'registry_private',
@@ -2343,10 +2338,10 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     // The finite candidate already holds verified bytes. Changing credentials
     // affects the next acquisition, not this reviewed installation.
-    await profiles.mutate({
-      action: 'logout', machineId: 'machine-1', expectedRevision: 3, mutationId: 'mutation-logout-private',
+    await expect(profiles.mutate({
+      action: 'logout', machineId: 'machine-1', expectedRevision: loggedIn.snapshot.revision, mutationId: 'mutation-logout-private',
       profileId: 'registry_private',
-    });
+    })).resolves.toMatchObject({ status: 'success' });
     await expect(prepared.apply({
       optionalSelections: [],
     })).resolves.toMatchObject({ kind: 'committed' });
@@ -2485,7 +2480,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       happyHomeDir,
       probe: async () => ({ status: 'available' }),
     });
-    await profiles.mutate({
+    const added = await profiles.mutate({
       action: 'add',
       machineId: 'machine-1',
       expectedRevision: 0,
@@ -2499,6 +2494,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         allowPrivateNetwork: false,
       },
     });
+    if (added.status !== 'success') throw new Error('Expected the first registry to be saved');
     const service = createDaemonPluginChangeService({
       prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
@@ -2526,17 +2522,18 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     if (requested.kind !== 'reviewRequired') throw new Error('Expected inferred-profile installation review');
 
-    await profiles.mutate({
+    const removed = await profiles.mutate({
       action: 'remove',
       machineId: 'machine-1',
-      expectedRevision: 1,
+      expectedRevision: added.snapshot.revision,
       mutationId: 'mutation-remove-inferred-private-a',
       profileId: 'registry_private_a',
     });
-    await profiles.mutate({
+    if (removed.status !== 'success') throw new Error('Expected the first registry to be removed');
+    await expect(profiles.mutate({
       action: 'add',
       machineId: 'machine-1',
-      expectedRevision: 2,
+      expectedRevision: removed.snapshot.revision,
       mutationId: 'mutation-add-inferred-private-b',
       profileId: 'registry_private_b',
       profile: {
@@ -2546,7 +2543,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         useAsDefault: false,
         allowPrivateNetwork: false,
       },
-    });
+    })).resolves.toMatchObject({ status: 'success' });
 
     await expect(service.decidePluginChange({
       pendingChangeId: requested.pendingChangeId,
