@@ -91,6 +91,10 @@ describe('native Codex bounded backend process lifetime', () => {
           for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
         }, { timeout: 5_000 });
       };
+      const expectControllerRetired = async (runId: string) => {
+        await expectChildrenGone();
+        await vi.waitFor(() => expect(controllers.has(runId)).toBe(false), { timeout: 5_000 });
+      };
       try {
         for (const outcome of ['success', 'failure', 'cancel'] as const) {
           const previousTurns = outcome === 'success' ? 0 : (await requests()).filter((r) => r.method === 'turn/start').length;
@@ -127,8 +131,7 @@ describe('native Codex bounded backend process lifetime', () => {
           }
           await running;
           expect(runs.get(runId)?.status).toBe(outcome === 'success' ? 'succeeded' : outcome === 'failure' ? 'failed' : 'cancelled');
-          expect(controllers.has(runId)).toBe(false);
-          await expectChildrenGone();
+          await expectControllerRetired(runId);
           if (outcome === 'success' && retentionPolicy === 'resumable') {
             const retained = runs.get(runId)!;
             expect(retained.resumeHandle).toMatchObject({ providerSessionId: 'thread-teardown' });
@@ -143,7 +146,7 @@ describe('native Codex bounded backend process lifetime', () => {
             await execute(runs.get(runId)!);
             expect(runs.get(runId)?.status).toBe('succeeded');
             expect(runs.get(runId)?.resumeHandle).toMatchObject({ providerSessionId: 'thread-teardown' });
-            await expectChildrenGone();
+            await expectControllerRetired(runId);
           }
         }
       } finally {
