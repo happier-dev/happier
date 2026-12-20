@@ -3213,8 +3213,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           } else if (startDocuments.parent) {
             const { agentTarget, executionTarget } = startDocuments.parent;
             const target = agentTarget && parseBackendTargetKeyV2(buildBackendTargetKeyV2(agentTarget));
+            if (!input.agentTarget && target?.kind === 'backend') {
+              return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'selection_unavailable');
+            }
             applyStartInput({ ...input,
-              agentTarget: input.agentTarget ?? target, executionTarget: input.executionTarget ?? executionTarget });
+              agentTarget: input.agentTarget ?? (target?.kind === 'agent' ? target : undefined),
+              executionTarget: input.executionTarget ?? executionTarget });
           }
         }
         if (spokenModelName) {

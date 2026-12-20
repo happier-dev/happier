@@ -646,6 +646,8 @@ describe('session.spawn_new canonical execution', () => {
       expected: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review-bot' } },
     { observed, label: 'qualified plugin routing', inherited: { kind: 'backend', backendId: 'acme.agents/reviewer', sourceKind: 'built_in' },
       expected: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } },
+    { observed, label: 'unresolvable legacy routing', inherited: { kind: 'backend', backendId: 'retired-backend', sourceKind: 'built_in' },
+      expected: null },
   ] as const))('resolves inherited Machine and Agent choices before parsing an installed Session spawn ($label, observed=$observed)', async ({ observed, inherited, expected }) => {
     // Native Session creation is the process boundary; inheritance and admission stay real.
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
@@ -669,6 +671,11 @@ describe('session.spawn_new canonical execution', () => {
       sessionInputSource: { sourceSessionId: 'parent-session', sourceTurnId: 'parent-turn-1', via: 'action' },
       sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
     });
+    if (expected === null) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'selection_unavailable' } });
+      expect(sessionSpawnNew).not.toHaveBeenCalled();
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
     expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({
       executionTarget: { serverId: 'server-1', machineId: 'parent-machine' },
