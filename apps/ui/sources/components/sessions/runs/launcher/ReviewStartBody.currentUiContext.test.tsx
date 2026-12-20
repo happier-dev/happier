@@ -105,11 +105,6 @@ it('edits the mounted Review controls through semantic commands and the existing
         .findByType(Switch).props.value).toBe(true);
     await screen.update(<Surface overlay />);
     await vi.waitFor(() => expect(commands().some(row => row.description === 'launcher-test.menu')).toBe(true));
-    expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.edit'))).toBe(false);
-    await screen.pressByTestIdAsync('contextual-start-change-who');
-    expect(screen.findByTestId('contextual-start-done-who')).not.toBeNull();
-    await screen.pressByTestIdAsync('contextual-start-done-who');
-    expect(screen.findByTestId('contextual-start-change-who')).not.toBeNull();
     await screen.update(<Surface />);
     expect(await invoke('review.start.steps.add')).toMatchObject({ ok: true });
     expect(await invoke('review.start.step.1.kind', { value: 'review' })).toMatchObject({ ok: true });
@@ -117,7 +112,6 @@ it('edits the mounted Review controls through semantic commands and the existing
         .props.items.find((item: { id: string }) => item.id === 'review').checked).toBe(true);
     expect(await invoke('review.start.step.1.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(screen.getTextContent()).toContain('Codex');
-    expect(await invoke('review.start.step.0.who.edit')).toMatchObject({ ok: true });
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });

@@ -115,7 +115,8 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape', target: { tagName: 'INPUT' } }); });
     expect(screen.findByTestId('start-draft')).toBeTruthy();
     expect(screen.findByTestId('inline-model-recipe')).toBeNull();
-    expect(shownIds(screen)).toEqual(['model:0']);
+    // The open list keeps the chosen reviewer, then the people it can still add.
+    expect(shownIds(screen)).toEqual(['model:0', 'people']);
     await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape', target: { tagName: 'INPUT' } }); });
     expect(screen.findByTestId('start-draft')).toBeNull();
     await screen.unmount();
@@ -156,16 +157,18 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       return <Composer source={current} />;
     }
     const screen = await renderScreen(<MixedWho />);
+    const chosen = () => [...(screen.findAllByType(SelectionList)
+      .find((node) => node.props.testID === 'contextual-start-who')!.props.selection.selectedIds as Iterable<string>)].sort();
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Alice'));
     expect(screen.getTextContent()).toContain('session 0');
-    expect(screen.getTextContent()).not.toContain('Bob');
+    expect(chosen()).toEqual(['account:alice', 'session:0']);
     await screen.pressByTestIdAsync('chosen-person-alice');
-    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Alice'));
+    await vi.waitFor(() => expect(chosen()).toEqual(['session:0']));
     expect(screen.getTextContent()).toContain('session 0');
     await screen.unmount();
   });
 
-  it('in single-choice form draws no boxes, takes one tile and folds back to it until Change', async () => {
+  it('in single-choice form draws no boxes and marks the one tile taken in the open list', async () => {
     function SingleWho() {
       const [chosen, setChosen] = React.useState('model:0');
       const base = source({ models: 3, sessions: 1, bots: 0, selected: [chosen] });
@@ -178,46 +181,40 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     }
     const screen = await renderScreen(<SingleWho />);
     expect(screen.getTextContent()).toContain('model 0');
-    expect(screen.getTextContent()).not.toContain('model 2');
-    await screen.pressByTestIdAsync('contextual-start-change-who');
+    expect(screen.getTextContent()).toContain('model 2');
     const boxes = screen.findAll((node) => typeof node.type === 'string'
       && String(node.props.testID ?? '').includes(':option-checkbox:'));
     expect(boxes).toHaveLength(0);
     const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
     expect(list().props.selection).toEqual({ kind: 'single', selectedId: 'model:0' });
     await screen.pressByTestIdAsync('pick-model:2');
-    // The one choice replaces the last, and the list folds back to it.
-    expect(screen.getTextContent()).toContain('model 2');
-    expect(screen.getTextContent()).not.toContain('model 0');
+    // The one choice replaces the last; the list stays open with every tile.
+    expect(screen.getTextContent()).toContain('model 0');
     expect(list().props.selection).toEqual({ kind: 'single', selectedId: 'model:2' });
-    expect(screen.findByTestId('contextual-start-change-who')).not.toBeNull();
     await screen.unmount();
   });
 
-  it('keeps chosen agents collapsed above the question until Change is pressed', async () => {
+  it('keeps the Who list open with the chosen agents marked in it, with no Done or Change link (lab pcWho)', async () => {
     const screen = await renderScreen(<Composer source={source({ models: 3, sessions: 1, bots: 0, selected: ['model:1'] })} />);
-    expect(screen.getTextContent()).toContain('model 1');
-    expect(screen.getTextContent()).not.toContain('model 0');
-    expect(screen.getTextContent()).not.toContain('model 2');
-    await screen.pressByTestIdAsync('contextual-start-change-who');
     expect(screen.getTextContent()).toContain('model 0');
+    expect(screen.getTextContent()).toContain('model 1');
     expect(screen.getTextContent()).toContain('model 2');
-    await screen.pressByTestIdAsync('contextual-start-done-who');
-    expect(screen.getTextContent()).not.toContain('model 0');
-    expect(screen.getTextContent()).not.toContain('model 2');
+    expect(screen.findByTestId('contextual-start-change-who')).toBeNull();
+    expect(screen.findByTestId('contextual-start-done-who')).toBeNull();
     await screen.unmount();
   });
-  it('shows every chosen kind after Done even when the choices were narrowed to People', async () => {
+  it('shows every chosen kind again when the list returns from People to All', async () => {
     const base = source({ models: 1, sessions: 1, bots: 0, selected: ['model:0', 'account:alice'] });
     const current: ContextualStartSource = { ...base, search: { value: '', onChange: () => undefined },
       sections: [{ category: 'person', section: { kind: 'static', id: 'people', options: [
         { id: 'account:alice', label: 'Alice', onSelect: () => undefined },
       ] } }, ...base.sections.slice(1)] };
     const screen = await renderScreen(<Composer source={current} />);
-    await screen.pressByTestIdAsync('contextual-start-change-who');
+    // The filters stand above the list while it is open.
+    expect(screen.findByTestId('contextual-start-who-filter:person')).not.toBeNull();
     await screen.pressByTestIdAsync('contextual-start-who-filter:person');
     expect(screen.getTextContent()).not.toContain('model 0');
-    await screen.pressByTestIdAsync('contextual-start-done-who');
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     expect(screen.getTextContent()).toContain('model 0');
     expect(screen.getTextContent()).toContain('Alice');
     await screen.unmount();
@@ -233,7 +230,6 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
         })}
       />,
     );
-    await screen.pressByTestIdAsync('contextual-start-change-who');
     // Two rows of three tiles: what is chosen, then the mixed picks; Show all stays a row under them.
     expect(shownIds(screen)).toEqual([
       'session:4',

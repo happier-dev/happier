@@ -458,7 +458,6 @@ function selectedAgentIds(): readonly string[] {
     return [...whoList().props.selection.selectedIds].filter(id => engines.has(id));
 }
 async function showAgentChoices() {
-    if (screen.findByTestId('contextual-start-change-who')) await screen.pressByTestIdAsync('contextual-start-change-who');
     if (screen.findByTestId('second-opinion.reviewers-more')) await screen.pressByTestIdAsync('second-opinion.reviewers-more');
 }
 function roleLabel() { return screen.root.findAll(node => node.props.testID === 'contextual-start-who-accessory'
