@@ -90,21 +90,27 @@ metadata document the connection uses.
 
 #### Connect from Cursor, Grok Bot, Codex CLI, or Claude Code
 
-On a 0.3 development Home, open **API tokens → Connect an assistant** and copy your Home’s MCP address. For Cursor, add the address as a remote server in `mcp.json` and follow Cursor’s sign-in prompt. For Grok Bot, enter a public HTTPS address in the remote connector and choose OAuth if the connector offers it. [Cursor MCP configuration](https://cursor.com/docs/mcp) · [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp)
+Open your client's recipe on the **Connect an assistant** page and use the address shown there.
 
-For Codex CLI or Claude Code, use the commands for your client, then approve the connection in Happier. Replace the example address with the one you copied.
+**Cursor.** Copy the entry into `mcp.json`. Open Cursor’s MCP settings, connect Happier, and approve the request in your browser. If your client needs bearer authentication, follow the [Cursor token setup](#cursor). See [Cursor MCP configuration](https://cursor.com/docs/mcp).
+
+**Grok Bot.** Add a remote connector using the public HTTPS address. Choose OAuth if the connector offers it, then sign in and approve the request in Happier. For bearer authentication, follow the [Grok Bot token setup](#grok-bot). See [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp).
+
+**Codex CLI.** Copy the commands from the recipe, or replace the example address with your Home’s address. If adding the server starts sign-in, finish it in Happier. Otherwise, run the second command to sign in.
 
 ```sh
 codex mcp add happier --url 'https://api.your-home.example/mcp'
 codex mcp login happier
 ```
 
+**Claude Code.** Copy the commands from the recipe, or replace the example address with your Home’s address. Approve the request in Happier when it opens.
+
 ```sh
 claude mcp add --transport http happier 'https://api.your-home.example/mcp'
 claude mcp login happier
 ```
 
-Use the bearer-token examples below when a client needs a token.
+When either CLI needs to sign in again, repeat its login command. The terminal recipes also offer **Use a token instead**.
 
 #### Other assistants
 
@@ -131,7 +137,7 @@ Then choose what the assistant can do:
 | Choice | What the assistant can do |
 | --- | --- |
 | **Read only** | Look things up through Actions that change nothing, but not Actions that return your files, clipboard, downloads or screen. This is selected first. |
-| **Limited** | Only the Actions in an approval profile you choose. |
+| **Limited** | The Actions, Sessions and models you choose. |
 | **Full access** | Every Action you can use, still limited by your Account settings. |
 
 **Read only** follows Happier's built-in profile, so read Actions Happier adds
@@ -141,12 +147,16 @@ connected MCP server. A plugin's read Action joins only when the plugin
 declares that the Action returns none of that content. To allow one of the left
 out Actions, use a profile that selects it by name.
 
-**Limited** uses an approval profile from **Settings → Actions**. A profile
-either lists the Actions it allows, with every other Action off, including ones
-Happier adds later, or follows your Account settings with exceptions. Each rule
-is Allowed, Ask first or Off. You can only choose a profile that nobody else can
-edit or has edited. If someone else can edit a profile, make a copy of it and
-choose the copy.
+Under **Limited**, pick Actions for this connection or choose a saved profile.
+You can also limit the Sessions and models the assistant can use. Choose a saved
+profile that only you can edit and that nobody else has edited. To use the rules
+from a shared profile, make a copy and choose the copy.
+
+In **Settings → Actions**, search or filter the Account's Action list and open
+an Action to see its settings. To edit a saved profile, open it and use
+**Add Actions** or change the rules already listed. **Default for other Actions**
+sets whether unlisted Actions follow your Account settings or stay off, including
+Actions Happier adds later.
 
 Your Account settings still apply under every choice. An Action your Account
 turns off stays off for the assistant, and one that asks first still asks. An
@@ -202,9 +212,10 @@ Happier sign-in and transcripts.
 
 ### Manage or revoke a connection
 
-Each connection appears in your API tokens list under the name the app gave.
-Open it to see what it can do, change its access, or turn **Allow encrypted
-content** on or off. Changing a connection's access keeps the assistant signed
+Choose **Manage connections** from **Connect an assistant** to return to the
+API tokens list. Each connection appears under the name the app gave. Open it
+to see what it can do, change its access, or turn **Allow encrypted content**
+on or off. Changing a connection's access keeps the assistant signed
 in. Embeds made from it stop working and need new credentials from Embeds.
 
 When you change the rules of a profile an assistant uses, Happier stops that
@@ -216,9 +227,10 @@ let someone else edit it, calls return `credential_grant_unavailable` until you
 choose a profile for the connection. Embeds made from the connection stop working
 in both cases. Renaming a profile stops nothing.
 
-To disconnect an assistant, revoke its connection like any API token. Its next
-call gets HTTP `401`, and the assistant shows that it needs to sign in again.
-Signing in again creates a new connection.
+To disconnect an assistant, find **Disconnect** on its connection page and
+choose **Revoke** followed by the app's name. Its next call gets HTTP `401`.
+Signing in again creates a new connection. On an expired connection, choose
+**Reconnect** to return to the setup recipes.
 
 ### Authenticate with an Account API token
 
