@@ -57,11 +57,11 @@ export function StorageFirstReadFailureSection(props: Readonly<{
       text={t('artifacts.browser.storageView.say.failedBody')}
       trailing={<>
         <TextLinkButton testID={`${testID}:retry`} tone="strong" label={title} onPress={onRetry} />
-        {failure ? <> <TextLinkButton
+        {failure ? <TextLinkButton
           testID={`${testID}:first-failed:details`}
           label={t('approvals.technicalDetails')}
           onPress={() => showActionFailureDetails(presentArtifactActionFailure(failure, ''))}
-        /></> : null}
+        /> : null}
       </>}
     />
   );

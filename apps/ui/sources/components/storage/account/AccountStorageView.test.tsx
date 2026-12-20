@@ -790,6 +790,10 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('storage:retry')).not.toBeNull());
         const details = screen.findHostByTestId('storage:first-failed:details');
         expect(details).not.toBeNull();
+        // iOS exposes the sentence Text as one static element. Its recovery controls need their own targets.
+        expect(screen.findHostByTestId('storage:say')?.findAll(node =>
+          node.props.testID === 'storage:retry' || node.props.testID === 'storage:first-failed:details',
+        )).toEqual([]);
         expect(screen.findHostByTestId('storage:collection:stage')).toBeNull();
         expect(screen.findHostByTestId('storage:items:none')).toBeNull();
         const { Modal } = await import('@/modal');
