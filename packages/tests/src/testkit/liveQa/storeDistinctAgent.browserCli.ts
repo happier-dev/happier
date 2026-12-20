@@ -177,6 +177,17 @@ async function replay() {
         const own = visitorRows.find(item => !firstIds.has(item.environmentId));
         assert(own);
 
+        phase = 'narrow the signed list to the selected Project on the same Account and Machine';
+        const otherProject = visitorRows.find(item => firstIds.has(item.environmentId));
+        assert(own.projectSourceId && otherProject?.projectSourceId);
+        assert.notEqual(own.projectSourceId, otherProject.projectSourceId);
+        const projectPage = DeploymentActionOutputSchemasV1[listEnvironments].parse(await visitor.action(listEnvironments,
+            { serverId, machineId: visitor.machineId, projectSourceId: own.projectSourceId }));
+        assert(projectPage.ok);
+        assert.deepEqual(projectPage.items.map(item => item.id), [own.environmentId]);
+        assert.equal(projectPage.nextCursor, null);
+        note('signed-project-scope', { projectSourceId: own.projectSourceId, environmentId: own.environmentId });
+
         phase = 'connect DeepSeek on the visitor Account';
         process.stdin.setEncoding('utf8');
         let credential = '';
