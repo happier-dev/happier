@@ -26,8 +26,9 @@ enabled, and an online Machine with your chosen Agent installed.
   connect Vercel and select the team. In **New session**, choose a model from
   that Connected Account. The Agent uses a local Session credential while the
   broker sends requests under the selected Vercel team.
-- **Use a Gateway API key** if a Sandbox needs native credential delivery or
-  your Team needs direct sharing. Create a Gateway-only key in the
+- **Use a Gateway API key** for a personal [DeepSec Review](/agents/deepsec),
+  native Sandbox credential delivery, or direct Team sharing. Create a
+  Gateway-only key in the
   [Vercel AI Gateway dashboard](https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway).
   Open **Settings → Providers**, add a **Vercel AI Gateway** connection and bind
   the key from Saved Secrets. Select your Machine and test the connection to
@@ -67,8 +68,9 @@ its own saved policy.
 [Provider ordering](https://vercel.com/docs/ai-gateway/models-and-providers/provider-filtering-and-ordering)
 [Model fallbacks](https://vercel.com/docs/ai-gateway/models-and-providers/model-fallbacks)
 
-Requests identify Happier through Vercel's optional
+Compatible native requests can identify Happier through Vercel's optional
 [app-attribution headers](https://vercel.com/docs/ai-gateway/ecosystem/app-attribution).
+DeepSec Reviews use the selected Gateway key on harnesses that omit this attribution.
 Vercel owns Gateway billing, budgets, routing and upstream availability.
 In 0.3 development, the connection detail's **Usage** section shows eligible
 remaining USD credits and lifetime spend, with the observation date and a

@@ -33,6 +33,12 @@ function isConfigObject(value: JsonValue | undefined): value is Readonly<Record<
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isHappierAttribution(name: string, value: unknown): boolean {
+  const header = name.toLowerCase();
+  return (header === 'http-referer' && value === 'https://happier.dev')
+    || (header === 'x-title' && value === 'Happier');
+}
+
 export function resolveDeepSecProviderRoute(input: Readonly<{
   protocol: string;
   normalizedUrl: string | null;
@@ -43,7 +49,7 @@ export function resolveDeepSecProviderRoute(input: Readonly<{
   }
   if (!input.normalizedUrl || !input.model.trim()) throw new Error('DeepSec Provider binding requires an endpoint and model');
   const url = new URL(input.normalizedUrl);
-  // DeepSec 2.3.10 codex-sdk.ts appends /v1 unless the supplied URL ends in
+  // DeepSec 2.3.16 codex-sdk.ts appends /v1 unless the supplied URL ends in
   // /v1. Refuse endpoints it would silently rewrite, including query strings.
   if (!/\/v1\/?$/.test(url.pathname) || url.search || url.hash) {
     throw new PluginError({ code: 'deepsec_provider_endpoint_unsupported', message: 'DeepSec Responses endpoint must end in /v1 without a query or fragment' });
@@ -67,13 +73,20 @@ export function readDeepSecProviderLaunch(binding: Pick<AgentSessionProviderBind
   const unsupported = () => new PluginError({ code: 'deepsec_provider_transport_unsupported',
     message: 'DeepSec cannot preserve the selected runner Provider transport. Choose another model access route.' });
   if (binding.upstream.protocol === 'anthropic' && binding.materialization.kind === 'spawnEnv') {
-    if (!binding.upstream.normalizedUrl || values.ANTHROPIC_CUSTOM_HEADERS
-      || !(values.ANTHROPIC_API_KEY || values.ANTHROPIC_AUTH_TOKEN)) throw unsupported();
-    const route: DeepSecProviderRoute = { agent: 'claude', provider: 'anthropic', model: binding.model.id,
-      baseUrl: binding.upstream.normalizedUrl };
+    const baseUrl = binding.upstream.normalizedUrl;
+    if (!baseUrl || !(values.ANTHROPIC_API_KEY || values.ANTHROPIC_AUTH_TOKEN)) throw unsupported();
+    // DeepSec 2.3.16's buildClaudeEnv forwards these headers only on its recognized Gateway URLs.
+    const gatewayBase = baseUrl.replace(/\/+$/, '');
+    const forwardsHeaders = gatewayBase === 'https://ai-gateway.vercel.sh' || gatewayBase === 'https://ai-gateway.vercel.sh/v1';
+    const customHeaders = values.ANTHROPIC_CUSTOM_HEADERS ?? '';
+    if (!forwardsHeaders && customHeaders.split('\n').filter(line => line.trim()).some(line => {
+      const separator = line.indexOf(':');
+      return separator < 0 || !isHappierAttribution(line.slice(0, separator).trim(), line.slice(separator + 1).trim());
+    })) throw unsupported();
+    const route: DeepSecProviderRoute = { agent: 'claude', provider: 'anthropic', model: binding.model.id, baseUrl };
     return { route, environment: buildDeepSecLaunchEnvironment({ ...nativeValues,
       ANTHROPIC_API_KEY: values.ANTHROPIC_API_KEY ?? '', ANTHROPIC_AUTH_TOKEN: values.ANTHROPIC_AUTH_TOKEN ?? '',
-      ANTHROPIC_BASE_URL: route.baseUrl }) };
+      ANTHROPIC_BASE_URL: route.baseUrl, ANTHROPIC_CUSTOM_HEADERS: forwardsHeaders ? customHeaders : '' }) };
   }
   const route = resolveDeepSecProviderRoute({ ...binding.upstream, model: binding.model.id });
   let key = values.OPENAI_API_KEY;
@@ -81,8 +94,12 @@ export function readDeepSecProviderLaunch(binding: Pick<AgentSessionProviderBind
     const { modelProvider, config } = binding.materialization.engineConfig;
     if (typeof modelProvider !== 'string' || !isConfigObject(config)) throw unsupported();
     const provider = config[`model_providers.${modelProvider}`];
-    if (!isConfigObject(provider)
-      || typeof provider.env_key !== 'string' || provider.http_headers || provider.env_http_headers) throw unsupported();
+    if (!isConfigObject(provider) || typeof provider.env_key !== 'string') throw unsupported();
+    // The pinned Codex SDK generates its own config and drops the host's header maps.
+    const { http_headers: headers, env_http_headers: envHeaders } = provider;
+    if (headers !== undefined && (!isConfigObject(headers)
+      || Object.entries(headers).some(([name, value]) => !isHappierAttribution(name, value)))) throw unsupported();
+    if (envHeaders !== undefined && (!isConfigObject(envHeaders) || Object.keys(envHeaders).length > 0)) throw unsupported();
     key = values[provider.env_key];
   } else if (binding.materialization.kind !== 'spawnEnv') throw unsupported();
   if (!key?.trim()) throw unsupported();

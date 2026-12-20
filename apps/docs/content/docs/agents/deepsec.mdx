@@ -50,9 +50,14 @@ model and account. Happier prepares that runner's Provider, Connected Account or
 admitted Machine login once and passes it to DeepSec.
 
 The **Codex harness with OpenAI Responses** requires a credentialed endpoint
-ending in `/v1`, with no query or fragment. No-auth connections and additional
-public headers are unsupported. The **Claude harness** supports the selected
-runner's Anthropic key or token and endpoint; custom headers are unsupported.
+ending in `/v1` without a query or fragment. The **Claude harness** uses the
+selected runner's Anthropic key or token and endpoint. You can select your
+personal [Vercel AI Gateway](/agents/vercel-ai-gateway) connection on either
+compatible runner. Happier omits its optional attribution where DeepSec's
+harness cannot forward it. If your Provider requires a header the harness
+cannot send, choose a different connection. DeepSec 2.3.16 forwards Claude
+custom headers at `https://ai-gateway.vercel.sh` and
+`https://ai-gateway.vercel.sh/v1`.
 
 The selected key is passed only to the review process, not saved into shared
 native configuration. If you explicitly choose a conflicting harness, Happier
@@ -79,7 +84,9 @@ The per-engine `thinkingLevel` option selects DeepSec's reasoning effort. Every
 paid DeepSec review requires cost acknowledgement before it starts, including
 small changes and repository audits. Happier does not calculate a dollar
 estimate. `confirmedCostWarning` carries consent for that start, never a saved
-preference; a new review or round asks again.
+preference. A new review or round asks again. The Run result displays usage
+when DeepSec reports it. Token and cost figures come from DeepSec's native
+receipt.
 
 For direct reviews, DeepSec exits with status 1 when it produces findings.
 Happier preserves those findings as completed only when the requested findings

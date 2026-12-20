@@ -1800,8 +1800,12 @@ accounts; use separate members of the Review roster for those selections.
 
 DeepSec uses the same host materialization. Its native Codex harness accepts
 credentialed OpenAI Responses endpoints ending in `/v1` without a query or
-fragment; headers that its SDK cannot preserve are refused. Its Claude harness
-consumes the runner's supported Anthropic key/token and endpoint environment.
+fragment. DeepSec 2.3.16 builds its own Codex configuration and omits the host
+header maps. Its Claude harness consumes the runner's supported Anthropic
+key, token and endpoint environment, and forwards custom headers only at its
+recognized Vercel Gateway base URLs. The adapter can omit Happier's own
+optional attribution on both harnesses. It returns a typed refusal when it
+cannot carry any other requested header.
 An admitted Claude home without a supported token is refused because DeepSec's
 Claude SDK cannot preserve that home; it never substitutes the Machine login.
 Secrets remain in the child environment. Each Run blanks competing credential

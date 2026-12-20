@@ -508,15 +508,20 @@ describe('activate', () => {
     expect(process?.env).toMatchObject({ CODEX_HOME: '/selected/codex', OPENAI_API_KEY: '', AI_GATEWAY_API_KEY: '' });
     expect(process?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--ai-api-key-env', 'OPENAI_API_KEY']));
   });
-  it('translates the host Codex Provider config while retaining its projected native home', async () => {
+  it.each([
+    { endpoint: 'https://selected.example/codex/v1' },
+    { endpoint: 'https://ai-gateway.vercel.sh/codex/v1',
+      httpHeaders: { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' } },
+  ])('runs an admitted Codex Provider at $endpoint with its projected native home', async ({ endpoint, httpHeaders }) => {
     const fixture = createRuntimeContext({ checkReadiness: async request => ({ launchable: request.candidates.map(agentId => ({ agentId })) }) });
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open({ ...createOpenRequest(),
       runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       providerBinding: { connectionId: 'host-provider', model: { id: 'selected-model', name: 'Selected' },
-        upstream: { protocol: 'openai-responses', normalizedUrl: 'https://selected.example/codex/v1', credential: 'apiKey' },
+        upstream: { protocol: 'openai-responses', normalizedUrl: endpoint, credential: 'apiKey' },
         materialization: { v: 1, kind: 'engineConfig', engineConfig: { modelProvider: 'selected', config: {
-          'model_providers.selected': { base_url: 'https://selected.example/codex/v1', env_key: 'HOST_PROVIDER_KEY', wire_api: 'responses' },
+          'model_providers.selected': { base_url: endpoint, env_key: 'HOST_PROVIDER_KEY', wire_api: 'responses',
+            ...(httpHeaders ? { http_headers: httpHeaders } : {}) },
         } } } },
       launchEnvironment: { values: { HOST_PROVIDER_KEY: 'host-provider-secret', CODEX_HOME: '/host/codex' }, unset: [] },
     }, fixture.context);
@@ -525,7 +530,7 @@ describe('activate', () => {
     await opened.dispose();
     expect(events.at(-1)?.kind).toBe('run-complete');
     const process = fixture.run.mock.calls.find(([request]) => request.args?.[0] === 'process')?.[0];
-    expect(process?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--ai-base-url', 'https://selected.example/codex/v1', '--model', 'selected-model']));
+    expect(process?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--ai-base-url', endpoint, '--model', 'selected-model']));
     expect(process?.env).toMatchObject({ OPENAI_API_KEY: 'host-provider-secret', CODEX_HOME: '/host/codex', AI_GATEWAY_API_KEY: '' });
     expect(JSON.stringify(events)).not.toContain('host-provider-secret');
     expect(JSON.stringify(process?.args)).not.toContain('host-provider-secret');
