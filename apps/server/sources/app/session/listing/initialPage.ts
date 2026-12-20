@@ -189,50 +189,58 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
     const readAdmission = params.source
         ? { source: params.source }
         : { authentication: params.authentication };
-    const [pinnedRows, attentionPage, activeRows] = await Promise.all([
-        pinnedSessionIds.length > 0
-            ? measureQuery(() => findV2SessionListRows({
-                userId: params.userId,
-                where: conjoinSessionListWhereInputs(
-                    params.where,
-                    { id: { in: [...pinnedSessionIds] } },
-                ),
-                orderBy: { id: "desc" },
-                take: pinnedSessionIds.length,
-                rowAdmission: params.rowAdmission,
-                ...readAdmission,
-            }))
-            : Promise.resolve([]),
-        params.includeAttentionRows
-            ? createV2SessionAttentionPage({
-                userId: params.userId,
-                where: params.where,
-                candidateLimit: attentionRowsLimit,
-                authentication: params.authentication,
-                ...(params.source ? { source: params.source } : {}),
-                attentionWhere: params.attentionWhere,
-                rowAdmission: params.attentionRowAdmission,
-                timing: params.timing,
-            })
-            : Promise.resolve({
-                rows: [] as V2SessionListRowCompat[],
-                attentionNextCursor: null,
-                attentionHasNext: false,
-            }),
-        includeActiveRows
-            ? measureQuery(() => findV2SessionListRows({
-                userId: params.userId,
-                where: conjoinSessionListWhereInputs(
-                    params.where,
-                    createLegacyActiveSessionListWhere(params.now ?? Date.now()),
-                ),
-                orderBy: V2_ACTIVE_SESSION_LIST_ORDER_BY,
-                take: activeRowsLimit,
-                rowAdmission: params.rowAdmission,
-                ...readAdmission,
-            }))
-            : Promise.resolve([]),
-    ]);
+    const pageRowById = new Map(params.pageRows.map((row) => [row.id, row]));
+    const missingPinnedSessionIds = pinnedSessionIds.filter((id) => !pageRowById.has(id));
+    // Run sequentially on the shared snapshot transaction rather than queueing Promise.all on one connection.
+    const fetchedPinnedRows = missingPinnedSessionIds.length > 0
+        ? await measureQuery(() => findV2SessionListRows({
+            userId: params.userId,
+            where: conjoinSessionListWhereInputs(
+                params.where,
+                { id: { in: [...missingPinnedSessionIds] } },
+            ),
+            orderBy: { id: "desc" },
+            take: missingPinnedSessionIds.length,
+            rowAdmission: params.rowAdmission,
+            ...readAdmission,
+        }))
+        : [];
+    const pinnedRows = [
+        ...pinnedSessionIds.flatMap((id) => {
+            const row = pageRowById.get(id);
+            return row ? [row] : [];
+        }),
+        ...fetchedPinnedRows,
+    ];
+    const attentionPage = params.includeAttentionRows
+        ? await createV2SessionAttentionPage({
+            userId: params.userId,
+            where: params.where,
+            candidateLimit: attentionRowsLimit,
+            authentication: params.authentication,
+            ...(params.source ? { source: params.source } : {}),
+            attentionWhere: params.attentionWhere,
+            rowAdmission: params.attentionRowAdmission,
+            timing: params.timing,
+        })
+        : {
+            rows: [] as V2SessionListRowCompat[],
+            attentionNextCursor: null,
+            attentionHasNext: false,
+        };
+    const activeRows = includeActiveRows
+        ? await measureQuery(() => findV2SessionListRows({
+            userId: params.userId,
+            where: conjoinSessionListWhereInputs(
+                params.where,
+                createLegacyActiveSessionListWhere(params.now ?? Date.now()),
+            ),
+            orderBy: V2_ACTIVE_SESSION_LIST_ORDER_BY,
+            take: activeRowsLimit,
+            rowAdmission: params.rowAdmission,
+            ...readAdmission,
+        }))
+        : [];
     const page = params.page ?? measurePage(() => createV2SessionListRowPage({
         rows: params.pageRows,
         limit: params.limit,
