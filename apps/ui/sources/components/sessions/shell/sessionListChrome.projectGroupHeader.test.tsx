@@ -634,7 +634,7 @@ describe('ProjectGroupHeader menu items', () => {
         const header = (memberCount: number | undefined) => (
             <SessionSectionHeader
                 title="Payments"
-                icon={null}
+                icon="rocket"
                 memberCount={memberCount}
                 collapsed={false}
                 item={{ type: 'header', title: 'Payments', headerKind: 'folder', folderId: 'folder_pay', folderDepth: 0, serverId: 'server_a' }}
@@ -648,6 +648,8 @@ describe('ProjectGroupHeader menu items', () => {
         );
         const empty = await renderScreen(header(0));
         expect(empty.getTextContent()).toContain('sessionsList.sectionDropHint');
+        expect(empty.getTextContent()).not.toContain('0');
+        expect(empty.findAllByProps({ name: 'rocket' })).not.toHaveLength(0);
         standardCleanup();
         // A folder holding only folders is not an empty place: its subfolders are where sessions go (lab fFolders).
         const parent = await renderScreen(React.cloneElement(header(0), { hasFolders: true }));

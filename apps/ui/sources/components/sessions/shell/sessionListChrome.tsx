@@ -737,7 +737,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                count={props.hasVisibleRun ? undefined : props.memberCount}
+                count={props.hasVisibleRun || props.memberCount === 0 ? undefined : props.memberCount}
                 // A folder is one block with its rows; a person's section heads its rows like every section label.
                 {...(treeIndentPx > 0 ? { level: 'subgroup' as const } : {})}
                 first={props.first}
