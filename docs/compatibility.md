@@ -695,6 +695,12 @@ titles. Older branch and commit Reviews still open with the existing comparison 
 Earlier strict 0.3 development readers reject a header carrying the field.
 Reload matching 0.3 readers and writers together under the unpublished direct cut.
 
+New rounds return `no_changes_in_scope` when the head moved and the selected
+scope has no changes. Earlier 0.3 readers that support new-commit rounds accept
+the code in Action failures and Workflow progress. Their App shows a generic
+error for a direct refusal and settles a failed Workflow prepare without a
+scope-specific message. Released 0.2 has no `review.new_round` Action.
+
 Workflow replay carries the existing `review_reviewer_retry_unavailable` refusal
 through the closed Workflow failure envelope. Matching 0.3 Protocol and UI
 readers reload together under the unpublished direct cut; earlier development

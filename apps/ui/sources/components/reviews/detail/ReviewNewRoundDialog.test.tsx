@@ -2,10 +2,12 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
-import { ReviewNewRoundDialog } from './ReviewNewRoundDialog';
+import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { t } from '@/text';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -20,6 +22,24 @@ it('returns the typed prepare refusal after Workflow admission', () => {
   } });
   expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: 'baseline_not_ancestor' });
   expect(projectReviewNewRoundWorkflowResult([])).toBeNull();
+});
+
+it('handles a scope refusal from a newer producer in Action replies and Workflow progress', () => {
+  const errorCode = 'future_review_scope_refusal';
+  const failureCause = { phase: 'review.prepare_round', errorClass: 'RpcError', errorCode, httpStatus: null };
+  const action = ActionExecuteFailureSchema.parse({ ok: false, errorCode, error: errorCode, failureCause });
+  const onRangeRefusal = vi.fn();
+  expect(action.errorCode).toBe(errorCode);
+  expect(projectReviewNewRoundStart(action, onRangeRefusal)).toEqual({ ok: false, message: t('common.error') });
+  expect(onRangeRefusal).not.toHaveBeenCalled();
+
+  const index = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+  const prepare = WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: 1, progress: {
+    kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+    invocationPath: { blockId: 'prepare', scope: [] }, reason: { code: errorCode, failureCause },
+  } });
+  expect(prepare.progress.reason?.failureCause?.errorCode).toBe(errorCode);
+  expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null });
 });
 
 function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {
