@@ -131,6 +131,18 @@ describe('definition flow projection', () => {
     expect(node?.labelDetail?.startsWith(t('workflows.page.inspector.ifSentence', { condition: '' }).trim())).toBe(true);
     expect(node?.labelDetail).toContain('Check the fix');
   });
+  it('reads a compound condition on the editor map as its first arm and how many more, as its heading does', () => {
+    const arm = (value: string) => ({ kind: 'compare' as const, operator: 'eq' as const,
+      left: { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['action'] },
+      right: { kind: 'literal' as const, value } });
+    const projection = projectWorkflowFlow(definition([{ ...step('check'), name: 'Check the event' },
+      { kind: 'if', id: 'gate', name: 'Review an active pull request',
+        when: { kind: 'any', conditions: [arm('opened'), arm('reopened'), arm('synchronize')] }, then: [], otherwise: [] }]));
+    const detail = projection.nodesById.get('gate')?.labelDetail;
+    expect(detail).toContain('opened');
+    expect(detail).not.toContain('synchronize');
+    expect(detail).toContain(t('workflows.page.inspector.conditionMore', { count: 2 }));
+  });
   it('uses five authored steps for a release with three lanes and a repeated issue check', () => {
     const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
     const source = definition([wait('scope'), { kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [

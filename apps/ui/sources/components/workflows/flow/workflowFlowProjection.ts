@@ -8,7 +8,7 @@ import {
   type WorkMapProjectionNodeV1,
 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { t } from '@/text';
-import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
+import { resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
 import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
@@ -79,11 +79,12 @@ export function projectWorkflowFlow(
       return name;
     },
     condition: (block, context) => {
-      const runHeadline = options.presentation === 'run' ? resolveWorkflowConditionHeadline(context, block.when, 'run') : null;
+      const presentation = options.presentation === 'run' ? 'run' : 'authoring';
       const named = Boolean(block.name?.trim());
       // A Run with a named condition keeps the expression in Steps. Authoring carries it on the map.
-      if (named && runHeadline !== null) return undefined;
-      const condition = runHeadline?.sentence ?? formatWorkflowConditionSentence(context, block.when);
+      if (named && presentation === 'run') return undefined;
+      // The card says the condition as its heading does: a compound one as its first arm and how many more.
+      const condition = resolveWorkflowConditionHeadline(context, block.when, presentation).sentence;
       return named ? t('workflows.page.inspector.ifSentence', { condition }) : condition;
     },
     laneCount: (count) => t('workflows.page.inspector.laneCount', { count }),
