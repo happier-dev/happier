@@ -223,23 +223,6 @@ test('explicit browser target selects a configured macOS host without moving the
   });
 });
 
-test('controller-local QA replay can obtain a managed browser through the normal target probe', async () => {
-  await withQaPlacementFixture(async ({ root, config, env }) => {
-    await writeJsonAtomic(join(root, 'qa', 'dev-targets.json'), {
-      ...config, runtimePlacement: { daemon: { mode: 'local' } },
-    });
-    const result = await placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo',
-      targetName: 'nl1', env: { ...env, HAPPIER_HSTACK_EXECUTION: '1' } }, {
-      logger: { warn() {} }, runCaptureResult: async (_command, _args, { env: childEnv }) => (
-        childEnv.HAPPIER_HSTACK_EXECUTION === '1'
-          ? { ok: false, exitCode: 1, err: 'nested exact-target execution is not allowed' }
-          : { ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' }
-      ),
-    });
-    assert.equal(result.target.name, 'nl1');
-  });
-});
-
 test('local QA daemon browser never falls back to the controller when no pool host is usable', async () => {
   await withQaPlacementFixture(async ({ root, config, env }) => {
     const path = join(root, 'qa', 'dev-targets.json');

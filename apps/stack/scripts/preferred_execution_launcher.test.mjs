@@ -4108,6 +4108,26 @@ test('QA host observations bypass sync and heavyweight owners while browser plac
     const policy = await resolvePackageCommandPolicy(command, { repoRoot, cwd: repoRoot });
     assert.equal(policy.workspaceSync, '1', 'only exact read-only programs can skip source synchronization');
   }
+  const controller = await installNativeAdmissionFixture({ root: join(fixture.root, 'controller-admission') });
+  await controller.setMemoryObservation({ availableMemoryKiB: 28311552, totalMemoryKiB: 28311552 });
+  const control = await controller.brokerStatus();
+  const admittedProbe = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runAdmissionCommand } from ${JSON.stringify(pathToFileURL(controller.admissionClientPath).href)};
+    process.exitCode = await runAdmissionCommand({
+      root: ${JSON.stringify(controller.admissionRoot)}, className: 'native-source-test',
+      floorKiB: 1048576, machine: 'fixture',
+      repoDir: ${JSON.stringify(repoRoot)}, cacheBaseDir: ${JSON.stringify(fixture.root)},
+      command: '/bin/sh', args: ${JSON.stringify([launcher, '--local', '--local-reason=observe a managed QA host',
+        '--', '/bin/sh', '-c', '[ -n "$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT$HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN" ] || exit 93; exec "$@"', 'probe',
+        launcher, '--allow-target', '--target=starved', '--', 'node', '-e', HOST_OBSERVATION_PROGRAMS.identity])}, env: process.env,
+    });
+  `], fixture.invocation);
+  assert.equal(admittedProbe.status, 0, admittedProbe.stderr);
+  assert.equal(JSON.parse(admittedProbe.stdout.trim().slice('HSTACK_QA_HOST='.length)).remote, true);
+  await waitForRuntime(async () => (await controller.brokerStatus()).activeCount === 0, () => 'controller admission did not settle');
+  assert.equal((await controller.brokerStatus()).sampleCount, control.sampleCount + 2,
+    'only the enclosing controller run acquires and releases admission');
+
   const producer = join(fixture.root, 'stacks', 'producer');
   await mkdir(producer, { recursive: true });
   await writeFile(join(producer, 'dev-targets.json'), JSON.stringify(fixture.config));

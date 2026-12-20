@@ -1156,9 +1156,19 @@ if [ "$list_execution_workers" = 0 ]; then
   # An already-placed child or explicitly local publisher may operate on a
   # temporary repository. A controller's Git worker query only selects a
   # target, so allow it even when the caller already runs through hstack.
-  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] || {
-    [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ] && [ "$select_git_worker" = 0 ];
+  run_in_placed_context=0
+  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ]; then
+    run_in_placed_context=1
+  elif [ "$select_git_worker" = 0 ] && {
+    [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ] ||
+      [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ];
   }; then
+    resolve_command_policy "$@"
+    # Canonical host observations can reach configured hosts from the
+    # controller without acquiring another slot or preparing a worker tree.
+    if [ "$policy_commandClass" != host-observation ]; then run_in_placed_context=1; fi
+  fi
+  if [ "$run_in_placed_context" = 1 ]; then
     if [ -n "$explicit_target" ]; then
       refuse_admitted_worker_redispatch
       printf '%s\n' '[preferred-execution] nested exact-target execution is not allowed' >&2
