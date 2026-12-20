@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
 
 const statement = 'SELECT label FROM public.dbw_invoices WHERE id = 1';
 const supabase = { pluginId: 'happier.deploy.supabase', localId: 'supabase' };
@@ -78,29 +77,6 @@ async function replaySupabaseReadRebind(resources, fixture) {
         const name = /^[A-Za-z0-9_]{1,60}$/u.test(error?.name ?? '') ? error.name : 'Error';
         throw new Error('R2 ' + step + ' failed (' + name + ')');
     }
-}
-
-function connectedAccount(resources, command) {
-    const root = new URL('../../../../../', import.meta.url);
-    const register = fileURLToPath(new URL('packages/cli-common/registerSourceRuntime.mjs', root));
-    const driver = fileURLToPath(new URL('./databaseWorkbench.supabaseConnect.child.mjs', import.meta.url));
-    return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['--conditions=happier-source', '--import', register, driver], {
-            cwd: fileURLToPath(root), env: { ...resources.env,
-                TSX_TSCONFIG_PATH: fileURLToPath(new URL('apps/cli/tsconfig.runtime.json', root)) }, stdio: ['pipe', 'pipe', 'ignore'],
-        });
-        let output = '';
-        child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
-        child.stdin.on('error', reject);
-        child.on('error', reject);
-        child.on('close', code => {
-            if (code !== 0) return reject(new Error('Disposable Supabase Account connection failed'));
-            try { resolve(JSON.parse(output.trim().split('\n').at(-1))); }
-            catch { reject(new Error('Disposable Supabase Account connection returned no receipt')); }
-        });
-        child.stdin.end(JSON.stringify({ ...command, home: resources.home, accountId: resources.accountId,
-            profile: resources.signed.serverId, machineId: resources.signed.machineId, service: supabase }));
-    });
 }
 
 async function replaySupabaseLastLook(resources, { projectSourceId, environmentId, linkId, marker }) {
@@ -191,7 +167,7 @@ async function replay(resources, fixture, { rebindOnly, lastLook }) {
 
     let failed = false;
     try {
-        ({ connection: owned.connection } = await connectedAccount(resources, { operation: 'connect', providerAccountId, token }));
+        ({ connection: owned.connection } = await databaseWorkbenchConnectedAccount(resources, supabase, { operation: 'connect', providerAccountId, token }));
         assert.deepEqual(owned.connection.service, supabase);
         const created = await action('deployments.environments.create', { serverId, name, requestKey: randomUUID(),
             newProject: { name, requestKey: randomUUID(), owner: { kind: 'account', accountId } },
@@ -244,7 +220,7 @@ async function replay(resources, fixture, { rebindOnly, lastLook }) {
         throw error;
     } finally {
         const cleanup = [retire()];
-        if (owned.connection) cleanup.push(cleanup[0].catch(() => undefined).then(() => connectedAccount(resources, {
+        if (owned.connection) cleanup.push(cleanup[0].catch(() => undefined).then(() => databaseWorkbenchConnectedAccount(resources, supabase, {
             operation: 'revoke', connection: owned.connection,
         })));
         const results = await Promise.allSettled(cleanup);

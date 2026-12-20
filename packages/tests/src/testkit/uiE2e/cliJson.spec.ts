@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -50,6 +50,36 @@ afterEach(() => {
 });
 
 describe('runCliJson', () => {
+    it('records a qualified Action label without requiring nested artifact directories', async () => {
+        const testDir = await mkdtemp(join(tmpdir(), 'happier-cli-json-qualified-action-'));
+        const label = 'happier.database/actions/statement/run';
+        try {
+            const result = await runCliJson({
+                testDir,
+                cliHomeDir: join(testDir, 'cli-home'),
+                serverUrl: 'http://127.0.0.1:4011',
+                webappUrl: 'http://127.0.0.1:19006',
+                env: { NODE_ENV: 'test' },
+                label,
+                args: ['actions', 'invoke', label, '--json'],
+            });
+
+            expect(result).toEqual({ ok: true, kind: 'result', data: { answer: 42 } });
+            const files = (await readdir(testDir)).sort();
+            expect(files).toEqual([
+                expect.stringMatching(/\.result\.json$/u),
+                expect.stringMatching(/\.stderr\.log$/u),
+                expect.stringMatching(/\.stdout\.log$/u),
+            ]);
+            expect(JSON.parse(await readFile(join(testDir, files[0]), 'utf8'))).toMatchObject({
+                label,
+                outcome: { ok: true, resultKind: 'result' },
+            });
+        } finally {
+            await rm(testDir, { recursive: true, force: true });
+        }
+    });
+
     it('launches the CLI from the resolved snapshot cwd', async () => {
         const testDir = await mkdtemp(join(tmpdir(), 'happier-cli-json-cwd-'));
         const cliHomeDir = resolve(testDir, 'cli-home');
