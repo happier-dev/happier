@@ -89,6 +89,7 @@ let actionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHt
 let turnIndex = 0;
 let streamMode: 'speech' | 'tool' | 'status' | 'cancelled' = 'speech';
 let playbackStarted: Promise<void> | undefined;
+let beforeCancellation: (() => Promise<void>) | undefined;
 const observedStatuses: unknown[] = [];
 const streamEvents = new Map<string, ExecutionRunTurnStreamEvent[]>();
 const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
@@ -139,6 +140,7 @@ async function answerVoiceAgentRpc(method: string, input: unknown): Promise<unkn
     const events = streamEvents.get(request.streamId);
     if (!events) throw new Error('Requested unknown Voice stream');
     const event = events[request.cursor];
+    if (event?.t === 'voice_output' && event.output.kind === 'turn_cancelled') await beforeCancellation?.();
     return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId: request.streamId,
       events: event ? [event] : [], nextCursor: request.cursor + 1,
       done: request.cursor >= events.length - 1,
@@ -246,6 +248,7 @@ function registerStreamingPlaybackHooks(platform: 'ios' | 'web' = 'ios', ttsProv
     turnIndex = 0;
     streamMode = 'speech';
     playbackStarted = undefined;
+    beforeCancellation = undefined;
     observedStatuses.length = 0;
     streamEvents.clear();
     account = await serveAccountHomes({ homes: [{ key: 'voice', serverUrl: 'https://streaming-voice.test', serverIdentityId: 'srv_streaming-voice',
@@ -504,7 +507,12 @@ describe.each([
       // Only the browser output boundary is replaced: the daemon client, both
       // playback queues, durable input admission and lifecycle caller stay real.
       vi.stubGlobal('AudioContext', class extends TestVoiceAudioContext {
-        readonly decodeAudioData = vi.fn(async (_bytes: ArrayBuffer) => ({ duration: 4.8 }));
+        readonly decodeAudioData = vi.fn(async (_bytes: ArrayBuffer) => {
+          if (failure === 'playback_start') {
+            await vi.waitFor(() => expect(speechBoundary.daemonStreamStartRpc).toHaveBeenCalledTimes(2));
+          }
+          return { duration: 4.8 };
+        });
         constructor() {
           super();
           const createSource = this.createBufferSource.getMockImplementation()!;
@@ -528,7 +536,12 @@ describe.each([
             throw Object.assign(new Error(errorCode), { name: 'OperationError' });
           });
         });
-      } else encodedAudio.start.mockRejectedValueOnce(Object.assign(new Error(errorCode), { name: 'OperationError' }));
+      } else {
+        encodedAudio.start.mockImplementationOnce(async () => {
+          await vi.waitFor(() => expect(speechSynthesizeRpc).toHaveBeenCalledTimes(2));
+          throw Object.assign(new Error(errorCode), { name: 'OperationError' });
+        });
+      }
     }
 
     const settings = buildAccountSettings(provider);
@@ -577,6 +590,11 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     const releaseFirst = speechBoundary.holdNextPlayback('encoded');
     streamMode = 'cancelled';
     playbackStarted = releaseFirst.started;
+    // Deliver the remote cancel after the local queue actually has active
+    // audio and an admitted successor to cancel.
+    beforeCancellation = () => vi.waitFor(() => {
+      expect(readBundledSpeech()).toEqual(['Active first.', 'Queued second.']);
+    });
     const events: string[] = [];
     const stopNativePlayback = encodedAudio.stop.getMockImplementation();
     encodedAudio.stop.mockImplementation(async () => {

@@ -486,8 +486,6 @@ export function createVoiceToolHandlers(
         return jsonError('server_target_mismatch', 'server_target_mismatch');
       }
     }
-    const useAwareness = actionId === 'session.list' && input !== null
-      && input.view === undefined && input.includeLastMessagePreview !== true;
     const hasNaturalSessionReference = Boolean(
       normalizeId(input?.sessionId) || normalizeId(input?.sessionTitle),
     );
@@ -505,8 +503,7 @@ export function createVoiceToolHandlers(
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
     ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
-      : useAwareness ? { ...input, view: 'awareness' }
-        : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
+      : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
     if (useBoundMemoryProject) {
       const projectRef = currentAddress
         && (!ctx?.serverId || areServerProfileIdentifiersEquivalent(ctx.serverId, currentAddress.serverId))
@@ -517,9 +514,6 @@ export function createVoiceToolHandlers(
         }, { canonicalResult });
       }
       actionInput = { ...input, query: { ...memoryQuery, scope: { type: 'project', projectRef } } };
-    }
-    if (useAwareness && actionInput && typeof actionInput === 'object') {
-      Reflect.deleteProperty(actionInput, 'includeLastMessagePreview');
     }
     if (actionId === SETTINGS_LIST_ACTION_ID_V1 && input) {
       const budget = voiceToolDiscoveryResultByteBudget(ctx?.callId);

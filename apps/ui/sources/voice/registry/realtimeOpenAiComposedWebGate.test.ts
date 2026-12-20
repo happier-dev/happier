@@ -1265,6 +1265,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     voiceRequest.mockImplementation(path => {
       if (path === '/v1/voice/token') return mint();
       if (path === '/v1/voice/session/complete') return complete();
+      if (path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
     const providerId = openAiEntry().providerId;
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);

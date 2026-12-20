@@ -96,7 +96,7 @@ export type LocalVoiceTtsProviderController = Readonly<{
 
 export type LocalVoiceTtsController = Readonly<{
     speak: (ctx: LocalVoiceTtsRequest) => Promise<void>;
-    prepare: (ctx: LocalVoiceTtsRequest) => PreparedLocalVoiceSpeech;
+    prepare: (ctx: LocalVoiceTtsRequest, onPlaybackReady?: () => void) => PreparedLocalVoiceSpeech;
     say: (ctx: Pick<LocalVoiceTtsRequest, 'text' | 'onSpeaking'> & { signal?: AbortSignal; source?: VoiceReadAloudSource }) => Promise<Readonly<{ status: 'completed' | 'cancelled' }>>;
     stopSay: () => boolean;
     readSay: () => import('@happier-dev/plugin-ui').VoiceReadAloudPhase;

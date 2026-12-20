@@ -250,7 +250,11 @@ async function dispatchVoiceTextTurn(
       let queuedChunkCount = 0;
       let nextChunkIndex = 0;
       const pendingChunks: string[] = [];
-      type SpeechChunk = { text: string; prepared?: ReturnType<typeof prepareAssistantSpeech> };
+      type SpeechChunk = {
+        text: string;
+        prepared?: ReturnType<typeof prepareAssistantSpeech>;
+        playbackReady?: boolean;
+      };
       const speechChunks = new Set<SpeechChunk>();
       let clearStreamingStopper = () => {};
       const stopStreamingSpeech = () => {
@@ -268,18 +272,28 @@ async function dispatchVoiceTextTurn(
       };
       const prefetchSpeech = () => {
         if (canonicalTurnCancelled || params.signal?.aborted || streamingPlaybackError !== null) return;
-        // Two resident sentences: the playing head and one synthesized successor.
-        let resident = 0;
-        for (const chunk of speechChunks) {
-          if (resident++ === 2) break;
-          chunk.prepared ??= prepareAssistantSpeech({
-            sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
-            onSpeaking: () => {
-              seedReplyTtsGuard(chunk.text);
-              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
-            },
-          });
+        const chunks = speechChunks.values();
+        const head = chunks.next().value;
+        if (!head) return;
+        prepareChunk(head);
+        // A synthesis refusal ends the queue. Once the head reaches audio
+        // output, prepare one successor while that audio plays.
+        if (head.playbackReady) {
+          const successor = chunks.next().value;
+          if (successor) prepareChunk(successor);
         }
+      };
+      const prepareChunk = (chunk: SpeechChunk) => {
+        chunk.prepared ??= prepareAssistantSpeech({
+          sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
+          onSpeaking: () => {
+            seedReplyTtsGuard(chunk.text);
+            voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
+          },
+        }, () => {
+          chunk.playbackReady = true;
+          prefetchSpeech();
+        });
       };
 
       const beginOutputTurn = (turnId: string) => {

@@ -122,7 +122,9 @@ describe('voiceAgentPrompt', () => {
     const prompt = buildVoiceClientToolAgentPrompt({ actionSpecs: specs,
       availableToolNames: [...specs.map(spec => spec.bindings!.voiceClientToolName!), 'action_execute'] });
     const documented = [...prompt.matchAll(/^- ([A-Za-z0-9_]+):/gm)].map(match => match[1]);
-    expect(documented).toEqual(expect.arrayContaining(tools.filter(name => name !== 'settings_invoke')));
+    const discoveredSettingsWrites = ['settings_set', 'settings_invoke'];
+    expect(documented).toEqual(expect.arrayContaining(tools.filter(name => !discoveredSettingsWrites.includes(name))));
+    for (const name of discoveredSettingsWrites) expect(documented).not.toContain(name);
     const local = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1' });
     // VOICE-TOOL-SIZE-1113: non-hot-path inputs are read through spec discovery.
     const hotPathNames = new Set(listVoiceActionBlockSpecs().filter(isVoicePromptHotPathSpec)
