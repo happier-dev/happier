@@ -248,7 +248,8 @@ import { assertMemoryHomeV1, readMemoryWriteAdmissionV1, bindMemoryWriteApproval
 
 import { InputOptionsConsumerV1Schema, inputOptionsConsumerActionId } from '../inputs/inputOptionsConsumer.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../inputs/inputRecords.js';
-import { isAccountEncryptionDowngradeSettingsInvocationV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from './settings/settingsDeclarations.js';
+import { SETTINGS_SET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
+import { isAccountEncryptionDowngradeSettingsInvocationV1, readBuiltInSettingDeclarationV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from './settings/settingsDeclarations.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { ModelFavoriteMutationV1Schema } from '../providers/modelFavoritesV1.js';
 import {
@@ -1446,6 +1447,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     input: unknown,
   ): Extract<ActionExecuteResult, Readonly<{ ok: false }>> | null {
     const caller = ctx.actionCaller?.kind;
+    // The mounted editor retains its private operands in this Account app. A
+    // terminal-authenticated UI cannot act as the person who could resume them.
+    if (spec.id === SETTINGS_SET_ACTION_ID_V1
+      && readBuiltInSettingDeclarationV1(readRecord(input).anchor)?.storage?.owner === 'voiceSettingsEditBinding'
+      && (ctx.surface !== 'ui' || !isPresentUserHostInvocation(ctx))) {
+      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+    }
     if (spec.id === CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1
       && (ctx.externalActionCredential || caller === 'plugin' || caller === 'workflowRun' || caller === 'automationRun')) {
       return { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',

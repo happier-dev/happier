@@ -4,10 +4,36 @@ import { getActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { resolveInvocationAuthority } from './invocationAuthority.js';
 
 const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'settings.set': { enabled: true } } });
 
 describe('declared settings Actions', () => {
+  it('refuses a terminal-authenticated browser’s private Voice edit before approval, and admits the Account browser', async () => {
+    const writes: unknown[] = [];
+    // The Settings host owns the captured editor intent and the actual write.
+    const executor = createActionExecutor({
+      settingsDeclarationAction: async ({ input }) => {
+        writes.push(input);
+        return { anchor: input.anchor, value: input.value };
+      },
+    } as ActionExecutorDeps);
+    const input = { anchor: 'voiceConversations.edit', value: null };
+    const surface = 'ui';
+    const context = {
+      surface, actionsSettings, actionCaller: { kind: 'host' },
+      authority: resolveInvocationAuthority({ credential: 'terminal', surface }),
+    } as const;
+    expect(await executor.prepare('settings.set', input, context)).toMatchObject({
+      kind: 'settled', result: { ok: false, errorCode: 'present_user_required' },
+    });
+    expect(writes).toEqual([]);
+    expect(await executor.execute('settings.set', input, {
+      ...context, authority: resolveInvocationAuthority({ credential: 'account', surface }),
+    })).toEqual({ ok: true, result: input });
+    expect(writes).toEqual([input]);
+  });
+
   // No per-setting surface gate: former person-only settings (showToolCalls) follow the
   // same per-Action default Ask and user waiver as every other Settings write.
   it.each([
