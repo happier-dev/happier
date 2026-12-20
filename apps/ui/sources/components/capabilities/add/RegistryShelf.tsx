@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import {
   HappierRegistryShelf, HappierRegistryShelfAddControl,
+  HAPPIER_ICON_BUTTON_HIT_PAD, HAPPIER_ICON_BUTTON_SIZE,
   type RegistryShelfProps, type RegistryShelfProjection, type RegistryShelfUnavailable,
   type RegistryShelfHost, type RegistryShelfAddState, type RegistryShelfAddControlProps,
 } from '@happier-dev/plugin-ui/presentation';
@@ -69,6 +70,12 @@ export const RegistryShelf = React.memo(function RegistryShelf<Item>(props: Regi
   return <HappierRegistryShelf {...props} host={shelfHost} />;
 }) as <Item>(props: RegistryShelfProps<Item>) => React.ReactElement;
 
+export function registryShelfAddControlEndInset(state: RegistryShelfAddState): number {
+  if (state === 'added') return HAPPIER_ICON_BUTTON_HIT_PAD;
+  if (state === 'failed') return 0;
+  return (HAPPIER_ICON_BUTTON_SIZE - ICON_SIZE.sm) / 2;
+}
+
 export const RegistryShelfAddControl = React.memo(function RegistryShelfAddControl(props: RegistryShelfAddControlProps) {
   const { theme } = useUnistyles();
   return <HappierRegistryShelfAddControl {...props} host={{
@@ -77,7 +84,8 @@ export const RegistryShelfAddControl = React.memo(function RegistryShelfAddContr
     renderRetry: input => <RoundButton {...input} size="small" display="secondary" />,
     // The row's quiet end mark (DESIGN "Healthy state is quiet"): the list-row glyph step in tertiary ink, on the
     // plain button's full hit area, so it never outweighs the name beside it (DESIGN-ACCEPT-STORE-S10-1218 fix 3).
-    renderAdd: ({ title, ...input }) => <IconButton {...input} variant="plain" tooltip={title} iconSize={ICON_SIZE.sm}
+    renderAdd: ({ title, ...input }) => <IconButton {...input} size={HAPPIER_ICON_BUTTON_SIZE}
+      variant="plain" tooltip={title} iconSize={ICON_SIZE.sm}
       icon={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />} />,
   }} />;
 });

@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import {
@@ -18,6 +18,12 @@ import {
 } from '@/dev/testkit/render/measureWebLayout';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () =>
+  (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock(),
+);
+vi.mock('@/dev/reactNativeReanimatedStub', async () =>
+  (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock(),
+);
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
@@ -40,6 +46,8 @@ const ENTRIES: readonly Entry[] = [
   { id: 'static', group: 'starters', title: 'Static website' },
   { id: 'expo', group: 'starters', title: 'Expo blank' },
 ];
+const textActionKey = 'expo';
+const iconHitPadding = 4;
 const AXIS = [
   { key: 'apps', title: 'Apps' },
   { key: 'starters', title: 'Starters' },
@@ -69,9 +77,11 @@ function Directory() {
           <View testID={`mark:${entry.id}`} style={{ width: 26, height: 26 }} />
         ),
         facts: () => ({}),
-        // An icon button: its 20 px glyph inside the button's own 4 px hit padding.
-        action: (entry) => (
-          <View style={{ padding: 4 }}>
+        actionContentEndInset: (entry) => entry.id === textActionKey ? 0 : iconHitPadding,
+        action: (entry) => entry.id === textActionKey ? (
+          <Text testID="start" style={{ fontSize: 24 }}>Start</Text>
+        ) : (
+          <View style={{ padding: iconHitPadding }}>
             <View
               testID={`plus:${entry.id}`}
               style={{ width: 20, height: 20 }}
@@ -124,7 +134,8 @@ it.each([
     );
     const layout = await measureWebLayout(host, {
       viewport: { width: width + 200, height: 1200 },
-      texts: ['Apps', 'Starters'],
+      texts: ['Apps', 'Starters', 'Start'],
+      edgeProbeTestIds: ['start'],
       settle: (replay) => act(replay),
     });
     const titleLeft = layout
@@ -141,7 +152,7 @@ it.each([
       Math.abs(layout.rect('dir:group:starters:action').right - allRight),
     ).toBeLessThanOrEqual(0.5);
     const marks = ENTRIES.map((entry) => layout.rect(`mark:${entry.id}`).left);
-    const pluses = ENTRIES.map(
+    const pluses = ENTRIES.filter((entry) => entry.id !== textActionKey).map(
       (entry) => layout.rect(`plus:${entry.id}`).right,
     );
     // The first column's marks start on the title edge; the last column's "+" glyphs end on the All edge.
@@ -155,6 +166,10 @@ it.each([
     expect(lastColumnPluses.length).toBeGreaterThan(0);
     for (const left of firstColumnMarks)
       expect.soft(Math.abs(left - titleLeft)).toBeLessThanOrEqual(1);
+    const start = layout.rect('start');
+    expect(start.receivesPointerAtEdges?.right).toBe(true);
+    expect(start.clipped).not.toBe(true);
+    expect(Math.abs(start.right - allRight)).toBeLessThanOrEqual(1);
     for (const right of lastColumnPluses)
       expect.soft(Math.abs(right - allRight)).toBeLessThanOrEqual(1);
   },

@@ -20,7 +20,7 @@ import {
 import { HAPPIER_PICKS_SOURCE_ID, type RegistrySourceDescriptorV1, type RegistryKindV1 } from '@happier-dev/protocol/registries';
 import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 
-import { RegistryShelfAddControl } from '@/components/capabilities/add/RegistryShelf';
+import { RegistryShelfAddControl, registryShelfAddControlEndInset } from '@/components/capabilities/add/RegistryShelf';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -1164,6 +1164,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
         facts: (row) => row.facts ?? {},
         // The + is its own target: it opens the same Add owner the row does, never a second Add.
         // A row with nothing to add opens its own page: it points onward, as a navigation row does.
+        actionContentEndInset: row => row.addable === false ? 0
+          : registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
         action: (row) => row.addable === false ? (
           <Icon name="caret-right" size={ITEM_CHEVRON_SIZE.comfortable} color={onwardColor} />
         ) : (

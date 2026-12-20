@@ -902,7 +902,10 @@ including when independent accessories arrive or leave. `CatalogDirectory.tsx`
 owns the keyed, row-major page cells across column-count changes. Directory
 cells and a row's own accessory cells are different ancestor levels; neither
 changes the selection, focus or virtualizer owner. Public List, Item and
-HappierList entrypoints retain that layering.
+HappierList entrypoints retain that layering. In 0.3 development,
+`CollectionAnatomy.actionContentEndInset` lets a padded directory action align
+its visible content to the section edge. The control supplies its own inset.
+Text actions use a zero inset and stay inside the row's clip.
 
 In unreleased 0.3 development, custom tree adapters using [`useHappierTreeInteraction`](../packages/plugin-ui/src/presentation/navigation/treeInteraction.ts) forward row focus through `onFocusChange(key, true)` and blur through `onFocusChange(key, false)`; [`HappierTreeRow`](../packages/plugin-ui/src/presentation/navigation/TreeRow.tsx) supplies `onFocus` and `onBlur` for that binding. The logical roving tab stop survives focus moving to an editor, but a ref rebind repairs physical focus only while the tree row still owns it. The public `Tree` component wires these events itself.
 

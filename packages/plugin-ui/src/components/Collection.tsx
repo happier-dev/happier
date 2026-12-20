@@ -422,6 +422,8 @@ export type CollectionAnatomy<Item> = Readonly<{
    * card's or row's, never inside it, and never opens the item.
    */
   action?: (item: Item) => ReactNode;
+  /** End padding inside a directory action's own box. Collection aligns the visible content to the section edge. */
+  actionContentEndInset?: (item: Item) => number;
   /** The composed row name ("Pull request #2481, Review requested"). */
   accessibilityLabel: (item: Item) => string;
   accessibilityHint?: (item: Item) => string | undefined;
@@ -2351,9 +2353,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(slotted && actions.accessory !== undefined
       ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
       {listAction === null ? null : <View style={stage.directoryRow !== null
-        // A directory's action ends on the row's inset (the page text edge). It does not reach a hit pad further:
-        // a text action ("Start") has none, and its last letter was cut by the column's clip.
-        ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium }
+        ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium - (anatomy.actionContentEndInset?.(item) ?? 0) }
         : stage.ruledInsetPx === null ? listActionStyle : { marginRight: stage.ruledInsetPx - theme.spacing.medium }}>{listAction}</View>}
       {beneath === null ? rowAccessory : null}
       {disclosureIndicator}

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Collection, type CollectionAnatomy, type CollectionGroupAction, useHappierCollection } from '@happier-dev/plugin-ui';
 
-import { RegistryShelfAddControl } from '@/components/capabilities/add/RegistryShelf';
+import { RegistryShelfAddControl, registryShelfAddControlEndInset } from '@/components/capabilities/add/RegistryShelf';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -138,6 +138,7 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
         ...(showKind ? { kindLabel: (row: Row) => storeKindWord(row.kind) } : {}),
         mark: row => <StoreDiscoverItemMark item={row} />,
         facts: () => ({}),
+        actionContentEndInset: row => registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
         action: row => row.reference.type === 'agentContribution' ? null : (
             <RegistryShelfAddControl
                 testID={`${testID}.${row.id}.add`}
