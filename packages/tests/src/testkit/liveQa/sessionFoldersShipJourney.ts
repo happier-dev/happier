@@ -21,7 +21,7 @@ import type { TestAuth } from '../auth';
 
 export async function runSessionFoldersShipJourney({
   page, appUrl, homeUrl, bundleUrl, serverId, recovery, machineId, machineLabel, workspace,
-  connectionId, screenshotDirectory, invokeCli,
+  connectionId, screenshotDirectory, invokeCli, registerStartedSession,
 }: Readonly<{
   page: Page;
   appUrl: URL;
@@ -35,6 +35,7 @@ export async function runSessionFoldersShipJourney({
   connectionId: string;
   screenshotDirectory: string;
   invokeCli: (args: string[]) => Promise<{ ok: boolean }>;
+  registerStartedSession: (sessionId: string) => void;
 }>): Promise<void> {
   const { accountSigningSeed, accountMachineKey } = recovery;
   page.on('pageerror', error => console.log('Page error', error.message.slice(0, 250)));
@@ -520,8 +521,10 @@ export async function runSessionFoldersShipJourney({
       if (openFromReceipt) await openStarted.click({ timeout: 30_000 });
       await page.waitForURL(isSession, { timeout: 30_000, waitUntil: 'commit' });
       sessionId = new URL(page.url()).pathname.split('/')[2];
+      registerStartedSession(sessionId);
     } catch (error) {
       const born = (await listOwnSessions()).filter(item => !knownSessionIds.has(item.id));
+      for (const { id } of born) registerStartedSession(id);
       const placements = await Promise.all(born.map(async item => ({
         id: item.id,
         folderId: (await readAssignment(item.id))?.folderId ?? null,

@@ -24,6 +24,7 @@ import {
     AccountErasureResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasure';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { isSessionStopConfirmed, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../../../../../apps/stack/scripts/runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
@@ -230,6 +231,15 @@ async function replay(config: ReturnType<typeof configuration>) {
             page, appUrl: app, homeUrl: home, bundleUrl: bundle, serverId, recovery: auth, machineId,
             machineLabel: hostname(), workspace, connectionId: provider.connectionId, screenshotDirectory: evidence,
             invokeCli: args => cli('session', args),
+            registerStartedSession: sessionId => cleanup.unshift({
+                label: 'authored Session stop',
+                done: async () => {
+                    const reply = await cli('stop-session', ['session', 'stop', sessionId, '--json']);
+                    const result = SessionStopResultSchema.safeParse(reply.data);
+                    assert.ok(reply.ok && result.success && result.data.sessionId === sessionId && isSessionStopConfirmed(result.data),
+                        'Verify the authored Session stopped before removing its Provider');
+                },
+            }),
         });
     } catch (error) {
         replayFailed = true;
