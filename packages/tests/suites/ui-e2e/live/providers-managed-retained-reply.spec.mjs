@@ -8,7 +8,9 @@ import { parseArgs, promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 // Run through hstack-exec from the installed checkout. Supply a disposable,
-// signed CLI Home with a current managed Session and pipe its pairing input.
+// signed CLI Home with a current Session and pipe its pairing input.
+// --cursor-billing requires a fresh native Cursor Luna Session on a disposable
+// Account whose provider refuses the turn until a payment method is added.
 const repo = pathToFileURL(`${resolve('.')}/`);
 const { values } = parseArgs({ options: {
   app: { type: 'string' }, home: { type: 'string' }, 'canonical-home': { type: 'string' },
@@ -16,7 +18,7 @@ const { values } = parseArgs({ options: {
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
   resume: { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
-  'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' },
+  'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
 
 let stage = 'preflight';
@@ -35,8 +37,12 @@ async function runJourney() {
   const app = new URL(values.app);
   const home = new URL(values.home);
   const canonicalHome = new URL(values['canonical-home'] ?? home);
-  assert.equal(app.protocol, 'https:');
-  assert.equal(home.protocol, 'https:');
+  const cursorBilling = values['cursor-billing'] === true;
+  for (const endpoint of [app, home]) {
+    const localBrowserBed = cursorBilling && endpoint.protocol === 'http:'
+      && (endpoint.hostname === '127.0.0.1' || endpoint.hostname === 'localhost' || endpoint.hostname.endsWith('.localhost'));
+    assert.ok(endpoint.protocol === 'https:' || localBrowserBed, 'Use an admitted HTTPS bed or the local Cursor QA bed');
+  }
   assert.ok(isAbsolute(values['cli-entry']) && isAbsolute(values['cli-home']));
   assert.match(values['app-revision'], /^[a-f0-9]{40}$/u);
   const { stack, machine: machineId, session: sessionId, model: modelId } = values;
@@ -48,7 +54,7 @@ async function runJourney() {
   const resume = values.resume === true;
   const agentMcp = values['agent-mcp'] === true;
   const effort = values.effort === true;
-  const mountedActionCount = [resume, agentMcp, effort].filter(Boolean).length;
+  const mountedActionCount = [resume, agentMcp, effort, cursorBilling].filter(Boolean).length;
   assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
   if (mountedActionCount) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
@@ -78,7 +84,8 @@ async function runJourney() {
     ], { env: { PATH: path, HAPPIER_HOME_DIR: values['cli-home'], HAPPIER_NO_BROWSER_OPEN: '1' } });
     const envelope = JSON.parse(stdout.trim().split('\n').at(-1));
     assert.equal(envelope.ok, true, `${id} must succeed`);
-    const data = envelope.data?.execution?.result ?? envelope.data?.result ?? envelope.data;
+    const data = id === 'session.input.result.get' && envelope.data?.localId ? envelope.data
+      : envelope.data?.execution?.result ?? envelope.data?.result ?? envelope.data;
     return { data, requestId };
   }
   const session = { sessionId };
@@ -88,6 +95,57 @@ async function runJourney() {
   const active = await status();
   assert.equal(active.data.session?.machineId, machineId);
   assert.equal(active.data.session?.active, true);
+  if (cursorBilling) {
+    stage = 'signed-cursor-billing-failure';
+    const issueCode = 'cursor_payment_method_required';
+    const dashboard = 'https://cursor.com/dashboard';
+    const marker = `QACURSOR${randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase()}`;
+    const message = `Reply with the single word ${marker}. Use no tools.`;
+    const localId = randomUUID();
+    const send = await action('session.message.send', { ...session, localId, message, reply: 'wait', timeoutSeconds: 100 });
+    assert.equal(send.data.outcome?.kind, 'failed');
+    assert.equal(send.data.outcome.runtimeIssueV1?.code, issueCode);
+    const [result, transcript, controls] = await Promise.all([
+      action('session.input.result.get', { ...session, localId }),
+      action('session.transcript.get', { ...session, roles: ['user', 'assistant'], includeRaw: true, includeMeta: true, limit: 20 }, false),
+      status(),
+    ]);
+    assert.equal(result.data.localId, localId);
+    assert.equal(result.data.turnStatus, 'failed');
+    assert.equal(result.data.result?.kind, 'failed');
+    const matchingIssue = issue => issue?.code === issueCode && issue.source === 'agent_status_error'
+      && issue.usageLimit?.quotaScope === 'account' && issue.usageLimit.limitCategory === 'plan_invalid'
+      && issue.usageLimit.action?.kind === 'open_url' && issue.usageLimit.action.url === dashboard;
+    assert.ok(matchingIssue(result.data.result.runtimeIssueV1), 'Signed input must preserve the billing repair');
+    assert.equal(controls.data.observedControls?.model?.id, 'gpt-6-luna');
+    assert.equal(modelId, 'gpt-6-luna');
+    assert.equal(controls.data.observedControls.model.reasoningEffort, 'none');
+    const rows = transcript.data.items;
+    assert.ok(rows.some(row => row.role === 'user' && row.text === message));
+    const assistant = rows.filter(row => row.role === 'assistant' && row.text?.trim());
+    assert.equal(assistant.length, 1, 'A fresh failed turn must have one issue and no ordinary assistant reply');
+    assert.equal(assistant[0].raw?.meta?.source, 'runtime');
+    assert.ok(matchingIssue(assistant[0].raw.meta.runtimeIssueV1), 'Persisted failure must carry the billing repair');
+
+    await withMountedSession(async page => {
+      stage = 'mounted-cursor-billing-repair';
+      await page.getByText(message, { exact: true }).filter({ visible: true }).last().waitFor();
+      await page.getByTestId('transcript-event-runtime-issue').filter({ visible: true }).last().waitFor();
+      const repair = page.getByTestId('transcriptEvent.openUrlAction').filter({ visible: true }).last();
+      await repair.waitFor({ state: 'visible' });
+      const context = page.context();
+      await context.route(dashboard, route => route.fulfill({ status: 200, body: 'QA destination' }));
+      const sessionUrl = page.url();
+      const [tab] = await Promise.all([context.waitForEvent('page'), repair.click()]);
+      await tab.waitForURL(dashboard);
+      await tab.close();
+      assert.equal(page.url(), sessionUrl);
+      await repair.waitFor({ state: 'visible' });
+    });
+    console.log(JSON.stringify({ journey: 'providers-cursor-billing-repair', appRevision: values['app-revision'],
+      serverId, sessionId, machineId, modelId, effort: 'none', localId, failure: issueCode }));
+    return;
+  }
   const binding = await action('providers.binding.status', { ...session, machineId });
   assert.equal(binding.data.status, 'current');
 
@@ -208,7 +266,7 @@ async function runJourney() {
   async function withMountedSession(exercise) {
     stage = 'managed-browser-start';
     const route = new URL(`/session/${encodeURIComponent(sessionId)}`, app);
-    route.search = new URLSearchParams({ serverId, server: home.origin, happier_hmr: '0' }).toString();
+    if (!cursorBilling) route.search = new URLSearchParams({ serverId, server: home.origin, happier_hmr: '0' }).toString();
     const env = { PATH: path };
     const { target, authority } = await resolveControlledQaBrowserTarget({ stackName: stack, targetName: values['browser-target'], env });
     const browserLifecycle = new EventEmitter();
