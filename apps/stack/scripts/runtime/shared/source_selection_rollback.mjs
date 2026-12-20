@@ -22,9 +22,12 @@ export function sourceRecordReferencePaths(selection) {
     .filter(path => typeof path === 'string');
 }
 
-/** Runs inside native dispatch before any checkout code can be imported. */
-export function readPlacedStackControl({ stackBaseDir, component, rollback }, { readFileSync, existsSync, join }) {
-  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
+/**
+ * Runs inside native dispatch before any checkout code can be imported. It is
+ * shipped as source text, so it uses only its arguments; callers pass
+ * `sourceRoot` from `resolveStackSourceRuntimeDir`.
+ */
+export function readPlacedStackControl({ sourceRoot, component, rollback }, { readFileSync, existsSync, join }) {
   function read(name) {
     try { return JSON.parse(readFileSync(join(sourceRoot, name), 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }

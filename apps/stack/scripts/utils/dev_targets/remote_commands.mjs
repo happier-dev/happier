@@ -1,4 +1,5 @@
 import { readPlacedStackControl } from '../../runtime/shared/source_selection_rollback.mjs';
+import { resolveStackSourceRuntimeDir } from '../../runtime/shared/runtime_paths.mjs';
 import { RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
 import { projectRemoteGuestCliPayloadEnvironment } from '../../runtime/shared/source_bundle_record.mjs';
 export { projectRemoteGuestCliPayloadEnvironment };
@@ -3160,7 +3161,8 @@ function resolveRemoteStackStartInvocation(target, {
 function remoteStackControlDirectory(target, { stackBaseDir, runtimeMode, controlComponent, sourceSelectionRollback }) {
   const mirror = JSON.stringify(target.repoDir);
   if (runtimeMode !== 'source-snapshot') return mirror;
-  return `((${readPlacedStackControl.toString()})(${JSON.stringify({ stackBaseDir, component: controlComponent,
+  return `((${readPlacedStackControl.toString()})(${JSON.stringify({ sourceRoot: resolveStackSourceRuntimeDir(stackBaseDir),
+    component: controlComponent,
     rollback: sourceSelectionRollback })}, { readFileSync: require('node:fs').readFileSync,
     existsSync: require('node:fs').existsSync, join: require('node:path').join })?.root ?? ${mirror})`;
 }

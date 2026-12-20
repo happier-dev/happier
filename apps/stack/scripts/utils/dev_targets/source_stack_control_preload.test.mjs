@@ -200,7 +200,8 @@ test('placed tooling publishes a missing dependency identity once and retains th
     await releasePendingSourceSelection({ stackBaseDir, reclaim: false });
     assert.ok((await reclaim(false)).sharedRoots.includes(retained.root));
     await assert.rejects(stat(retained.root), { code: 'ENOENT' });
-    assert.equal(readPlacedStackControl({ stackBaseDir, component: 'daemon' }, { readFileSync, existsSync, join }), null);
+    assert.equal(readPlacedStackControl({ sourceRoot: join(stackBaseDir, 'source-runtime'), component: 'daemon' },
+      { readFileSync, existsSync, join }), null);
   }
 });
 
