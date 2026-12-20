@@ -298,89 +298,91 @@ export function DesignSaveToLibrary({
         </ModalCardFooterActions>
       }>
       <Stack>
-        <Field label="Save to">
-          {catalog === null && !failed ? (
-            <span className="dce-fbox quiet">
-              <i className="dce-spin" />
-              Reading your design systems…
-            </span>
-          ) : mode === 'existing' && destinations?.length ? (
-            <DesignMenu
-              label="Save to"
-              triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
-              role="dialog"
-              onOpen={() => setDestinationQuery('')}
-              triggerClassName="dce-fbox"
-              menuClassName="dce-libdest"
-              trigger={
-                <>
-                  <span className="v">
-                    {destination?.title ?? 'Choose…'}
-                    {destination?.context ? (
-                      <em> · {destination.context}</em>
-                    ) : null}
-                  </span>
-                  <DesignIcon name="chevD" size={12} />
-                </>
-              }
-            >
-              {(close) => (
-                <>
-                  <input
-                    type="search"
-                    className="dce-fbox"
-                    aria-label="Search libraries"
-                    placeholder="Search libraries"
-                    value={destinationQuery}
-                    autoFocus
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                      }
-                    }}
-                    onChange={(event) => setDestinationQuery(event.currentTarget.value)}
-                  />
-                  <div role="radiogroup" aria-label="Design systems">
-                    {visibleDestinations.map((row) => (
-                      <button
-                        key={row.artifactId ?? row.title}
-                        type="button"
-                        role="radio"
-                        aria-checked={row.artifactId === destination?.artifactId}
-                        className="dce-mi2"
-                        onClick={() => {
-                          close();
-                          setDestination(row);
-                        }}
-                      >
-                        <span className="t">
-                          {row.title}
-                          {row.context ? <em> · {row.context}</em> : null}
-                        </span>
-                      </button>
-                    ))}
-                    {visibleDestinations.length === 0 ? <span role="status">No matching libraries</span> : null}
-                  </div>
-                </>
-              )}
-            </DesignMenu>
-          ) : null}
-          {catalog === null && failed ? <Button title="Retry" variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
-          {catalog ? (
-            <Stack gap="small">
-              {mode !== 'existing' ? (
-                <Button title="Use existing library" variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
-              ) : null}
-              {mode !== 'new' ? (
-                <Button title="New library" variant="secondary" disabled={saving} onPress={() => setMode('new')} />
-              ) : null}
-              {mode !== 'fork' && catalog.forkSources.length > 0 ? (
-                <Button title="Fork a library" variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
-              ) : null}
-            </Stack>
-          ) : null}
-        </Field>
+        <div className="dce-lib-destination">
+          <Field label="Save to">
+            {catalog === null && !failed ? (
+              <span className="dce-fbox quiet">
+                <i className="dce-spin" />
+                Reading your design systems…
+              </span>
+            ) : mode === 'existing' && destinations?.length ? (
+              <DesignMenu
+                label="Save to"
+                triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
+                role="dialog"
+                onOpen={() => setDestinationQuery('')}
+                triggerClassName="dce-fbox"
+                menuClassName="dce-libdest"
+                trigger={
+                  <>
+                    <span className="v">
+                      {destination?.title ?? 'Choose…'}
+                      {destination?.context ? (
+                        <em> · {destination.context}</em>
+                      ) : null}
+                    </span>
+                    <DesignIcon name="chevD" size={12} />
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <input
+                      type="search"
+                      className="dce-fbox"
+                      aria-label="Search libraries"
+                      placeholder="Search libraries"
+                      value={destinationQuery}
+                      autoFocus
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }
+                      }}
+                      onChange={(event) => setDestinationQuery(event.currentTarget.value)}
+                    />
+                    <div role="radiogroup" aria-label="Design systems">
+                      {visibleDestinations.map((row) => (
+                        <button
+                          key={row.artifactId ?? row.title}
+                          type="button"
+                          role="radio"
+                          aria-checked={row.artifactId === destination?.artifactId}
+                          className="dce-mi2"
+                          onClick={() => {
+                            close();
+                            setDestination(row);
+                          }}
+                        >
+                          <span className="t">
+                            {row.title}
+                            {row.context ? <em> · {row.context}</em> : null}
+                          </span>
+                        </button>
+                      ))}
+                      {visibleDestinations.length === 0 ? <span role="status">No matching libraries</span> : null}
+                    </div>
+                  </>
+                )}
+              </DesignMenu>
+            ) : null}
+            {catalog === null && failed ? <Button title="Retry" variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
+            {catalog ? (
+              <Stack gap="small">
+                {mode !== 'existing' ? (
+                  <Button title="Use existing library" variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
+                ) : null}
+                {mode !== 'new' ? (
+                  <Button title="New library" variant="secondary" disabled={saving} onPress={() => setMode('new')} />
+                ) : null}
+                {mode !== 'fork' && catalog.forkSources.length > 0 ? (
+                  <Button title="Fork a library" variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
+                ) : null}
+              </Stack>
+            ) : null}
+          </Field>
+        </div>
         {mode === 'fork' ? (
           <Field label="Library to fork" required>
             <select aria-label="Library to fork" className="dce-fbox" value={forkFromId} required disabled={saving}
@@ -657,6 +659,8 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-fbox.quiet{color:var(--dce-text2)}
 .dce-fbox .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-fbox em,.dce-libdest em{font-style:normal;color:var(--dce-text3)}
+/* The open picker needs to paint above its sibling fields in the hosted form. */
+.dce-lib-destination:has(.dce-libdest){position:relative;z-index:1}
 .dce-libdest{max-height:240px;overflow-y:auto;max-width:100%;width:var(--dce-menu-w,360px);padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-libdest .dce-mi2[aria-checked=true]{font-weight:var(--dce-medium);background:var(--dce-row-sel)}
 .dce-libparams{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}

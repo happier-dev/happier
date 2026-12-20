@@ -8,6 +8,8 @@
  */
 /** Core host geometry, not ordinary plugin author presentation choices. */
 export { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
+/** Core and hosted guest frames use the same pinned question-header geometry. */
+export { HappierPinnedQuestionHeaderControls } from '../presentation/layout/ModalHeader.js';
 /** Host-owned sectioned page rails use Timeline's heading and row presentation. */
 export { TimelineHeading, TimelineRow } from '../components/Timeline.js';
 /** A host selection bar drawn outside `List.SelectionActionBar` declares itself, so the list draws no second one. */

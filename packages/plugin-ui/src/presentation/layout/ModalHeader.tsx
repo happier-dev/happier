@@ -1,6 +1,6 @@
 import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
 import type { ReactNode } from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 
 import {
   useOptionalHappierUiTheme,
@@ -73,6 +73,38 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
     }),
   }),
 });
+
+/** Keeps the question header's controls at their resting positions while its words scroll. */
+export function HappierPinnedQuestionHeaderControls(props: Readonly<{
+  leading?: ReactNode;
+  close: ReactNode;
+  compact: boolean;
+  backingColor?: string;
+}>) {
+  const { compact, backingColor } = props;
+  const metrics = HAPPIER_MODAL_HEADER_METRICS.question;
+  const backing = backingColor === undefined ? null : (
+    <View testID="modal-card-header-control-ground" pointerEvents="none"
+      style={[StyleSheet.absoluteFill, { borderRadius: 999, backgroundColor: backingColor }]} />
+  );
+  return (
+    <View testID="modal-card-header-controls" pointerEvents="box-none" style={{
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      zIndex: 1,
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      paddingTop: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx + (compact ? metrics.compact.closeTopPx : metrics.closeInsetPx),
+      paddingLeft: compact ? metrics.compact.backLeftPx : metrics.closeInsetPx,
+      paddingRight: compact ? metrics.compact.closeRightPx : metrics.closeInsetPx,
+    }}>
+      {props.leading ? <View>{backing}{props.leading}</View> : <View pointerEvents="none" />}
+      {props.close ? <View>{backing}{props.close}</View> : null}
+    </View>
+  );
+}
 
 /**
  * `band`: the task-modal title band (title on the left, close beside it).

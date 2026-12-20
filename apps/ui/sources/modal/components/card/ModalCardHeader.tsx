@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import type { StyleProp, ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_BALANCED_TEXT_WRAP, HAPPIER_MODAL_HEADER_METRICS, HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { HappierPinnedQuestionHeaderControls } from '@happier-dev/plugin-ui/advanced';
+import { HAPPIER_BALANCED_TEXT_WRAP, HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -13,7 +14,6 @@ import { ModalBackButton } from './ModalBackButton';
 import { ModalCloseButton } from './ModalCloseButton';
 import type { ModalCardFlowBack } from './ModalCardFooterActions';
 import { SheetHeadBand } from './SheetHeadBand';
-import { SHEET_GRABBER_ZONE_PX } from './sheetDragDismiss';
 
 type ModalCardHeaderProps = Readonly<{
     /** `question`: a flow sheet's head (brand band, top slot, the step's question centred). Absent, the title band. */
@@ -59,21 +59,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     subtitle: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
-    },
-    controls: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        zIndex: 1,
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        pointerEvents: 'box-none',
-    },
-    controlGround: {
-        ...StyleSheet.absoluteFill,
-        borderRadius: 999,
-        pointerEvents: 'none',
     },
     question: {
         ...Typography.variant('display'),
@@ -154,25 +139,13 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
     );
 }
 
-/**
- * A scrolled question head's way back and close, pinned to the sheet: the head stands under the grabber's zone and
- * these keep the places `HappierModalHeader` gives them there. Once the body has scrolled under them, each stands on a
- * round of the sheet's own paint, so the rows passing beneath never meet the glyph.
- */
-function ModalCardHeaderControls(props: Readonly<{ leading: React.ReactNode; close: React.ReactNode; compact: boolean; scrolled: boolean }>) {
+function ModalCardHeaderControls({ scrolled, ...props }: Readonly<{
+    leading: React.ReactNode;
+    close: React.ReactNode;
+    compact: boolean;
+    scrolled: boolean;
+}>) {
     const { theme } = useUnistyles();
-    const styles = stylesheet;
     const sheetPaint = useGlassSurfaceColor(theme.colors.edge.floatingFill, 'floating', false);
-    const metrics = HAPPIER_MODAL_HEADER_METRICS.question;
-    const ground = props.scrolled ? <View testID="modal-card-header-control-ground" style={[styles.controlGround, { backgroundColor: sheetPaint }]} /> : null;
-    return (
-        <View testID="modal-card-header-controls" style={[styles.controls, {
-            paddingTop: SHEET_GRABBER_ZONE_PX + (props.compact ? metrics.compact.closeTopPx : metrics.closeInsetPx),
-            paddingLeft: props.compact ? metrics.compact.backLeftPx : metrics.closeInsetPx,
-            paddingRight: props.compact ? metrics.compact.closeRightPx : metrics.closeInsetPx,
-        }]}>
-            {props.leading ? <View>{ground}{props.leading}</View> : <View />}
-            {props.close ? <View>{ground}{props.close}</View> : null}
-        </View>
-    );
+    return <HappierPinnedQuestionHeaderControls {...props} backingColor={scrolled ? sheetPaint : undefined} />;
 }
