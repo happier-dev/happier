@@ -6,6 +6,7 @@ import axios from 'axios';
 import type { ResolvedConnectedAccountDescriptorContribution } from '@/plugins/projection/registry/types';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { parseConnectArgs } from './connect/parseConnectArgs';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), prompt: vi.fn(), promptSecret: vi.fn(async () => 'github_pat_secret'), openBrowser: vi.fn(async () => true) }));
 
@@ -21,6 +22,33 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
 }));
 vi.mock('@/terminal/prompts/promptInput', () => ({ promptSecretInput: boundary.promptSecret, promptInput: boundary.prompt }));
 vi.mock('@/ui/openBrowser', () => ({ openBrowser: boundary.openBrowser }));
+
+it('shows the typed provider refusal and repair from the settled Connect attempt', async () => {
+  const { continueConnectedAccountAuthentication } = await import('./connect');
+  const service = { pluginId: 'happier.agent.kilo', localId: 'kilo-cloud' };
+  const repair = 'Use a Kilo API key with access to Cloud Agents.';
+  const authenticate = vi.fn<Parameters<typeof continueConnectedAccountAuthentication>[0]['client']['authenticate']>()
+    .mockResolvedValue({
+      status: 'rejected', attemptId: 'attempt-1', code: 'kilo_cloud_invalid_token',
+      diagnostic: { code: 'kilo_cloud_invalid_token', severity: 'error', message: repair },
+    });
+  await expect(continueConnectedAccountAuthentication({
+    client: { authenticate, control: vi.fn(), readContributions: vi.fn(), dispose: vi.fn() },
+    described: {
+      status: 'described', service, accounts: [], occurrenceId: 'occurrence-1',
+      sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'archive' },
+      operationTransport: { kind: 'v4' },
+      descriptor: { id: service.localId, title: 'Kilo Cloud', authentication: { defaultModeId: 'token', modes: [
+        { id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+          fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string' } }] },
+      ] } },
+    },
+    intent: { kind: 'connect', service, modeId: 'token' },
+    initial: { status: 'awaitingManual', attemptId: 'attempt-1' },
+    options: parseConnectArgs(['--token', '--no-open']).options,
+  })).rejects.toThrow(/kilo_cloud_invalid_token.*Use a Kilo API key with access to Cloud Agents\./su);
+  expect(authenticate).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'cancel' }));
+});
 
 describe('connect authentication consumer lifetime', () => {
   let taskDirectory: string;
