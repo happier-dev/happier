@@ -70,10 +70,15 @@ async function openMenu(
     count: number;
     selectedId?: string | null;
     search?: boolean;
+    measureWebRows?: boolean;
     onSelect?: (id: string) => void;
   }>,
 ) {
   const scrollTo = vi.fn();
+  const contentTop = 100;
+  const content = {
+    getBoundingClientRect: () => ({ left: 0, top: contentTop, width: 280, height: params.count * SUBTITLED_ROW }),
+  };
   const { DropdownMenu } = await import('./DropdownMenu');
   const items = files(params.count);
   const screen = await renderScreen(
@@ -87,10 +92,24 @@ async function openMenu(
       trigger={null}
     />,
     {
-      createNodeMock: (node) =>
-        node.props && 'keyboardShouldPersistTaps' in node.props
-          ? { scrollTo }
-          : null,
+      createNodeMock: (node) => {
+        if (node.props && 'keyboardShouldPersistTaps' in node.props) {
+          return params.measureWebRows ? { scrollTo, getInnerViewNode: () => content } : { scrollTo };
+        }
+        if (!params.measureWebRows) return null;
+        const row = /^dropdown-option-file-(\d+):scroll-frame$/.exec(String(node.props?.testID ?? ''));
+        if (!row) return null;
+        const offsetTop = Number(row[1]) * SUBTITLED_ROW;
+        return {
+          offsetTop,
+          offsetHeight: SUBTITLED_ROW,
+          parentElement: null,
+          hasAttribute: () => false,
+          getAttribute: () => null,
+          querySelectorAll: () => [],
+          getBoundingClientRect: () => ({ left: 0, top: contentTop + offsetTop, width: 280, height: SUBTITLED_ROW }),
+        };
+      },
     },
   );
   const scroller = screen.root.findAll(
@@ -207,6 +226,7 @@ describe('DropdownMenu with a very long list', () => {
     const { screen, scrollTo, press } = await openMenu({
       count: LARGE,
       onSelect,
+      measureWebRows: true,
     });
     await press('End');
     expect(mountedRowIds(screen)).toContain(`file-${LARGE - 1}`);
@@ -236,6 +256,7 @@ describe('DropdownMenu with a very long list', () => {
     const { screen, scrollTo } = await openMenu({
       count: LARGE,
       selectedId: 'file-40000',
+      measureWebRows: true,
     });
     expect(mountedRowIds(screen)).toContain('file-40000');
     // The row reports where it sits; the registry then scrolls the menu to it.

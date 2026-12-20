@@ -278,10 +278,8 @@ describe('SelectableMenuResults', () => {
     });
 
     it('registers row layouts for the dropdown scroll owner', async () => {
-        const registerItemLayout = vi.fn((key: string) => (event: unknown) => {
-            void key;
-            void event;
-        });
+        const layoutHandler = vi.fn();
+        const registerItemLayout = vi.fn(() => layoutHandler);
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
 
         const screen = await renderScreen(<SelectableMenuResults
@@ -301,7 +299,8 @@ describe('SelectableMenuResults', () => {
 
         rowFrame?.props?.onLayout?.({ nativeEvent: { layout: { y: 64, height: 40 } } });
 
-        expect(registerItemLayout).toHaveBeenCalledWith('a');
+        expect(registerItemLayout).toHaveBeenCalledWith('a', expect.any(Object));
+        expect(layoutHandler).toHaveBeenCalledWith({ nativeEvent: { layout: { y: 64, height: 40 } } });
     });
 
     it('opens submenu rows through a row-edge anchor without selecting the parent item', async () => {

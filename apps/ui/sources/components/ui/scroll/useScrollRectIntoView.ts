@@ -1,6 +1,8 @@
 import * as React from 'react';
 import type { ScrollView } from 'react-native';
 
+import { measureDomRectInWindow, measureLayoutRelativeTo } from '../popover/measure';
+
 type NativeLayoutEvent = Readonly<{
     nativeEvent?: Readonly<{
         layout?: Readonly<{
@@ -19,10 +21,11 @@ type NativeScrollEvent = Readonly<{
 }>;
 
 export type ScrollItemLayoutHandler = (event: NativeLayoutEvent) => void;
+export type ScrollItemLayoutRegistrar = (key: string, anchor?: React.RefObject<unknown>) => ScrollItemLayoutHandler;
 
 export type ScrollRectIntoViewRegistry = Readonly<{
     scrollRef: React.RefObject<ScrollView | null>;
-    registerItemLayout: (key: string) => ScrollItemLayoutHandler;
+    registerItemLayout: ScrollItemLayoutRegistrar;
     onViewportLayout: (event: NativeLayoutEvent) => void;
     onContentSizeChange: (width: number, height: number) => void;
     onScroll: (event: NativeScrollEvent) => void;
@@ -121,7 +124,10 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
     /** Rest on a whole row (`resolveScrollOffsetForVisibleRect`'s `rowStarts`, taken from the registered items). */
     snapToRowStarts?: boolean;
 }>): ScrollRectIntoViewRegistry {
-    const [itemLayoutsRef] = React.useState(() => ({ current: new Map<string, ScrollRect>() }));
+    const [itemLayouts] = React.useState(() => new Map<string, Readonly<{
+        layout: ScrollRect;
+        anchor?: React.RefObject<unknown>;
+    }>>());
     const activeKeyRef = React.useRef<string | null>(params.activeKey);
     const metricsRef = React.useRef<ScrollMetrics>({
         offsetY: 0,
@@ -167,43 +173,60 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         const activeKey = activeKeyRef.current;
         if (activeKey === null) return;
         if (params.once === true && settledActiveKeyRef.current === activeKey) return;
-        const rect = itemLayoutsRef.current.get(activeKey);
-        if (!rect) return;
+        const item = itemLayouts.get(activeKey);
+        const scrollView = scrollRef.current;
+        if (!item || !scrollView?.scrollTo) return;
         if (metricsRef.current.viewportHeight <= 0 || metricsRef.current.contentHeight <= 0) return;
-        const nextOffset = resolveScrollOffsetForVisibleRect({
-            rect,
-            metrics: metricsRef.current,
-            padding: params.padding,
-            alignment: params.alignment,
-            ...(params.snapToRowStarts ? { rowStarts: Array.from(itemLayoutsRef.current.values(), (item) => item.y) } : {}),
-        });
-        if (nextOffset === null) {
-            // Already in view counts as revealed: once the person scrolls on, the row does not pull them back.
+
+        const reveal = (rect: ScrollRect) => {
+            if (activeKeyRef.current !== activeKey || scrollRef.current !== scrollView) return;
+            if (params.once === true && settledActiveKeyRef.current === activeKey) return;
+            const nextOffset = resolveScrollOffsetForVisibleRect({
+                rect,
+                metrics: metricsRef.current,
+                padding: params.padding,
+                alignment: params.alignment,
+                ...(params.snapToRowStarts ? { rowStarts: Array.from(itemLayouts.values(), ({ layout }) => layout.y) } : {}),
+            });
+            if (nextOffset !== null) {
+                scrollView.scrollTo({ y: nextOffset, animated: params.animated ?? true });
+            }
+            // Once the person scrolls on, the revealed row does not pull them back.
             if (params.once === true) settledActiveKeyRef.current = activeKey;
+        };
+
+        if (!item.anchor) {
+            reveal(item.layout);
             return;
         }
-        const scrollView = scrollRef.current;
-        if (!scrollView?.scrollTo) return;
-        scrollView.scrollTo({
-            y: nextOffset,
-            animated: params.animated ?? true,
-        });
-        if (params.once === true) {
-            settledActiveKeyRef.current = activeKey;
-        }
-    }, [params.alignment, params.animated, params.once, params.padding, params.snapToRowStarts]);
 
-    const registerItemLayout = React.useCallback((key: string): ScrollItemLayoutHandler => {
+        // A grouped row's layout is relative to its immediate parent. Compare
+        // the active row and the scroll content in the same coordinate space.
+        const row = item.anchor.current;
+        const content = scrollView.getInnerViewRef?.() ?? scrollView.getInnerViewNode?.();
+        if (!row || !content) return;
+        const rowRect = measureDomRectInWindow(row);
+        const contentRect = rowRect ? measureDomRectInWindow(content) : null;
+        if (rowRect && contentRect) {
+            reveal({ y: rowRect.y - contentRect.y, height: rowRect.height });
+            return;
+        }
+        void measureLayoutRelativeTo(row, content).then((rect) => {
+            if (rect && item.anchor?.current === row) reveal(rect);
+        });
+    }, [itemLayouts, params.alignment, params.animated, params.once, params.padding, params.snapToRowStarts, scrollRef]);
+
+    const registerItemLayout = React.useCallback<ScrollItemLayoutRegistrar>((key, anchor) => {
         return (event) => {
             const layout = readLayout(event);
             if (!layout) return;
-            const previous = itemLayoutsRef.current.get(key);
-            if (previous?.y === layout.y && previous.height === layout.height) return;
-            itemLayoutsRef.current.set(key, layout);
+            const previous = itemLayouts.get(key);
+            if (previous?.layout.y === layout.y && previous.layout.height === layout.height && previous.anchor === anchor) return;
+            itemLayouts.set(key, { layout, ...(anchor ? { anchor } : {}) });
             bumpRevision();
             ensureActiveItemVisible();
         };
-    }, [bumpRevision, ensureActiveItemVisible]);
+    }, [bumpRevision, ensureActiveItemVisible, itemLayouts]);
 
     const onViewportLayout = React.useCallback((event: NativeLayoutEvent) => {
         const height = event.nativeEvent?.layout?.height;

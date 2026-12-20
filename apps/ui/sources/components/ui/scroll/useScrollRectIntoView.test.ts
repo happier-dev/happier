@@ -101,6 +101,61 @@ it('reveals an empty-string row key instead of treating it as no active row', as
     await hook.unmount();
 });
 
+it('reveals an active row from its position inside the scroll content across nested groups', async () => {
+    const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'worktree', once: true, animated: false }));
+    const offsets: number[] = [];
+    const boxAt = (top: number, height: number) => ({
+        getBoundingClientRect: () => ({ left: 0, top, width: 120, height }),
+    });
+    const rowAnchor = { current: boxAt(620, 40) };
+    const scroll = hook.getCurrent();
+    scroll.scrollRef.current = {
+        getInnerViewNode: () => boxAt(100, 800),
+        scrollTo: ({ y }: { y: number }) => offsets.push(y),
+    } as unknown as import('react-native').ScrollView;
+
+    await act(async () => {
+        scroll.onViewportLayout({ nativeEvent: { layout: { height: 100 } } });
+        scroll.onContentSizeChange(120, 800);
+        // The row is 24 px into its own group but 520 px into the scrolling content.
+        scroll.registerItemLayout('worktree', rowAnchor)({ nativeEvent: { layout: { y: 24, height: 40 } } });
+    });
+    expect(offsets).toEqual([468]);
+
+    await act(async () => {
+        scroll.onScroll({ nativeEvent: { contentOffset: { y: 650 } } });
+        scroll.onContentSizeChange(120, 850);
+    });
+    expect(offsets).toEqual([468]);
+    await hook.unmount();
+});
+
+it('waits for native row geometry in scroll-content coordinates before revealing it', async () => {
+    const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'worktree', once: true, animated: false }));
+    const content = {};
+    const offsets: number[] = [];
+    const rowAnchor = {
+        current: {
+            measureLayout: (relativeTo: unknown, measured: (x: number, y: number, width: number, height: number) => void) => {
+                if (relativeTo === content) measured(0, 520, 120, 40);
+            },
+        },
+    };
+    const scroll = hook.getCurrent();
+    scroll.scrollRef.current = {
+        getInnerViewRef: () => content,
+        scrollTo: ({ y }: { y: number }) => offsets.push(y),
+    } as unknown as import('react-native').ScrollView;
+
+    await act(async () => {
+        scroll.onViewportLayout({ nativeEvent: { layout: { height: 100 } } });
+        scroll.onContentSizeChange(120, 800);
+        scroll.registerItemLayout('worktree', rowAnchor)({ nativeEvent: { layout: { y: 24, height: 40 } } });
+    });
+    expect(offsets).toEqual([468]);
+    await hook.unmount();
+});
+
 it('keeps the scroller position when the same scroller is attached again, and starts a new scroller at its top', async () => {
     const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: null, animated: false }));
     const scroller = { scrollTo: () => {} } as unknown as import('react-native').ScrollView;

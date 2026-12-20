@@ -10,7 +10,7 @@ import { ItemGroupSelectionContext } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import type { SelectableMenuCategory, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuItemSource } from './selectableMenuTypes';
 import { Text } from '@/components/ui/text/Text';
-import type { ScrollItemLayoutHandler, ScrollViewportSource } from '@/components/ui/scroll/useScrollRectIntoView';
+import type { ScrollItemLayoutHandler, ScrollItemLayoutRegistrar, ScrollViewportSource } from '@/components/ui/scroll/useScrollRectIntoView';
 import { MENU_ROW_METRICS, MENU_ROW_SHAPE } from '@/components/ui/lists/itemDensityMetrics';
 import { MenuGroupSeparator } from '@/components/ui/lists/MenuGroupSeparator';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
@@ -534,7 +534,7 @@ type SelectableMenuResultsProps = {
     itemProps?: Partial<
         Omit<ItemProps, 'title' | 'subtitle' | 'icon' | 'rightElement' | 'selected' | 'disabled' | 'showChevron' | 'showDivider' | 'onPress'>
     >;
-    registerItemLayout?: (key: string) => ScrollItemLayoutHandler;
+    registerItemLayout?: ScrollItemLayoutRegistrar;
     /** Shared DropdownMenu keyboard policy, delegated through each focusable row. */
     onKeyDown?: (event: unknown) => void;
     /**
@@ -730,7 +730,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
     const rowLayoutHandlers = React.useMemo(() => new Map<string, ScrollItemLayoutHandler | undefined>(), [measuring, recordRowHeight, registerItemLayout, rowStructure]);
     const getRowLayoutHandler = (itemId: string, itemIndex: number): ScrollItemLayoutHandler | undefined => {
         if (rowLayoutHandlers.has(itemId)) return rowLayoutHandlers.get(itemId);
-        const registered = registerItemLayout?.(itemId);
+        const registered = registerItemLayout?.(itemId, getRowAnchorRef(itemId));
         const handler: ScrollItemLayoutHandler | undefined = measuring
             ? (event) => {
                 registered?.(event);
