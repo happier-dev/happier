@@ -28,7 +28,7 @@ import { useMachinePoolAddOption } from '@/components/settings/machines/collecti
 import { useMachinesSettingsViewModel } from '@/components/settings/machines/machinesSettingsViewModel';
 import { MachinePoolsSection } from '@/components/settings/machines/sections/MachinePoolsSection';
 import { MachineSummaryCustomizePanel } from '@/components/machines/summary/MachineSummaryCustomizePanel';
-import { MachineSummaryColumnCaptions, MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
+import { MachineReportingColumnCaptions, MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
 import type { MachineSummaryMetric } from '@/components/machines/summary/machineSummaryStripModel';
 import { MachineSummaryFreshnessLine } from '@/components/machines/summary/MachineSummaryFreshnessLine';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
@@ -383,7 +383,7 @@ const WorkingTotal = React.memo(function WorkingTotal() {
     );
 });
 
-type RosterHeading = Readonly<{ title: string; count: string | number; rule: boolean }>;
+type RosterHeading = Readonly<{ title: string; count: string | number; rule: boolean; readingTargets?: readonly MachineResourceKey[] }>;
 type RosterCell = Readonly<{ key: string; heading?: RosterHeading }> & (
     Readonly<{ kind: 'attention'; last: boolean }> | Readonly<{ kind: 'machine'; row: MachineCollectionRow }>
 );
@@ -395,6 +395,10 @@ const rosterGeometry: PageCollectionGeometry = {
 const readRosterKey = (cell: RosterCell) => cell.key;
 const ignoreRosterHandle = () => {};
 const NO_RANKED_KEYS: readonly string[] = [];
+
+function readPopoverRowMachineId(row: MachineCollectionRow): string {
+    return row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '';
+}
 
 /** Heading and first row share a cell so the Tab bridge sees one logical sequence of controls. */
 const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonly<{
@@ -450,6 +454,10 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
                 title: section.archived ? t('managedCleanup.archiveTitle') : section.title ?? t('settingsOverview.machineOnline'),
                 count: searching ? t('allMachines.matchCount', { count: section.rows.length, total: sectionTotals.get(section.key) ?? section.rows.length }) : section.rows.length,
                 rule: precedesOrdinary || sectionIndex > 0,
+                readingTargets: section.rows.flatMap(row => {
+                    const machineId = readPopoverRowMachineId(row);
+                    return row.online && machineId ? [{ serverId: row.serverId, machineId }] : [];
+                }),
             };
             return section.rows.map((row, index) => ({
                 key: machineCollectionRowKey(row), kind: 'machine', row, heading: index === 0 ? heading : undefined,
@@ -465,7 +473,8 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
             {cell.heading ? <>
                 {cell.heading.rule ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                 <CollectionListGroupLabel first title={cell.heading.title} count={cell.heading.count}
-                    trailing={cell.kind === 'machine' ? <MachineSummaryColumnCaptions metrics={metrics} /> : undefined} />
+                    trailing={metrics.length > 0 && cell.heading.readingTargets?.length
+                        ? <MachineReportingColumnCaptions machines={cell.heading.readingTargets} metrics={metrics} /> : undefined} />
             </> : null}
             {cell.kind === 'attention'
                 ? <MachineNeedsYouRosterRow rowKey={cell.key} reader={reader} first={cell.heading !== undefined}
@@ -521,7 +530,7 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const { theme } = useUnistyles();
     const { onOpen } = props;
     const row = props.row;
-    const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '';
+    const machineId = readPopoverRowMachineId(row);
     const showsWorking = row.reason == null && row.online;
     const working = useMachineWorkingCount({ serverId: row.serverId, machineId }, props.presented && showsWorking && Boolean(machineId));
     const onlineWord = t('settingsOverview.machineOnline');

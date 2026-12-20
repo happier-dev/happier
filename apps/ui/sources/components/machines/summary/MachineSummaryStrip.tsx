@@ -13,7 +13,8 @@ import { CapacityRing } from '@/components/ui/progress/CapacityRing';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import { useAnyMachineResourceSummary, type MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
 import { t } from '@/text';
 import { vitalsAreaWash } from '@/components/machines/vitals/vitalsFormat';
 import { describeMachineSummaryCaption } from './MachineSummaryCaption';
@@ -21,6 +22,7 @@ import { describeMachineSummaryCaption } from './MachineSummaryCaption';
 import {
     buildMachineSummaryInstruments,
     fitMachineSummaryMetrics,
+    hasMachineSummaryColumnReading,
     resolveMachineResourceToneColor,
     selectMeasuredMachineSummaryMetrics,
     type MachineSummaryInstrument,
@@ -518,6 +520,17 @@ export const MachineSummaryColumnCaptions = React.memo(function MachineSummaryCo
             ))}
         </View>
     );
+});
+
+/** A group of live columns has captions once one of its rows can show a selected reading. */
+export const MachineReportingColumnCaptions = React.memo(function MachineReportingColumnCaptions(props: Readonly<{
+    machines: readonly MachineResourceKey[];
+    metrics: readonly MachineSummaryMetric[];
+}>) {
+    const { machines, metrics } = props;
+    const matches = React.useCallback((summary: MachineResourceSummaryV1) => hasMachineSummaryColumnReading(summary, metrics), [metrics]);
+    const hasReadings = useAnyMachineResourceSummary(machines, matches);
+    return hasReadings ? <MachineSummaryColumnCaptions metrics={metrics} /> : null;
 });
 
 /**

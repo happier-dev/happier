@@ -111,6 +111,22 @@ export function formatMachineMemoryPressureSource(source: MachineMemoryPressureS
     return source === undefined ? null : t(MEMORY_PRESSURE_SOURCE_KEYS[source]);
 }
 
+function readDisplayedMemoryPressure(memory: MachineResourceSummaryV1['memory']): 'critical' | 'elevated' | null {
+    return memory.tone !== 'calm' && (memory.pressure === 'critical' || memory.pressure === 'elevated') ? memory.pressure : null;
+}
+
+/** Whether a selected column has a figure or meter in the row, without building any chart series. */
+export function hasMachineSummaryColumnReading(summary: MachineResourceSummaryV1, metrics: readonly MachineSummaryMetric[]): boolean {
+    return metrics.some(metric => {
+        switch (metric) {
+            case 'cpu': return summary.cpu.busyPct !== null;
+            case 'memory': return summary.memory.availableBytes !== null || readDisplayedMemoryPressure(summary.memory) !== null;
+            case 'disk': return summary.disk.availableBytes !== null;
+            case 'network': return false;
+        }
+    });
+}
+
 /**
  * The instruments of one summary, by the value convention (R7, R9, MPG-20): CPU percent in use; memory and
  * disk free, with the pressure word when memory is not calm; bars and rings fill by used; network is the
@@ -122,9 +138,9 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
     const memory = summary.memory;
     const memoryUsed = memory.availableBytes !== null && memory.totalBytes !== null && memory.totalBytes > 0
         ? Math.max(0, Math.min(1, 1 - memory.availableBytes / memory.totalBytes)) : null;
-    const pressureWord = memory.pressure === 'critical' ? t('machineVitals.memory.levels.critical')
-        : memory.pressure === 'elevated' ? t('machineVitals.memory.levels.elevated') : null;
-    const pressured = pressureWord !== null && memory.tone !== 'calm';
+    const pressure = readDisplayedMemoryPressure(memory);
+    const pressureWord = pressure === 'critical' ? t('machineVitals.memory.levels.critical')
+        : pressure === 'elevated' ? t('machineVitals.memory.levels.elevated') : null;
     const memoryFree = memory.availableBytes !== null ? formatHappierDataBytes(memory.availableBytes, { kind: 'memory' }) : null;
     const memoryExact = memoryFree === null ? null : memory.availableBytes !== null && memory.totalBytes !== null
         ? t('machineSummary.exact.memory', { free: memoryFree, used: formatHappierDataBytes(Math.max(0, memory.totalBytes - memory.availableBytes), { kind: 'memory' }) })
@@ -149,12 +165,12 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
             metric: 'memory',
             // Memory under pressure says how full it is, in tone (the tone is the pressure, never a word in the
             // number's place); a calm one, or one without a pressure signal, says its free memory (OWNER-UI-1115B B1).
-            figure: pressured ? (memoryUsed !== null ? `${Math.round(memoryUsed * 100)}%` : pressureWord) : memoryFree,
+            figure: pressureWord !== null ? (memoryUsed !== null ? `${Math.round(memoryUsed * 100)}%` : pressureWord) : memoryFree,
             used: memoryUsed,
             line: withoutLoneSamples(memoryInUseLine(memory.series)),
             tone: memory.tone,
             exact: memoryExact === null ? null
-                : [pressured ? pressureWord : null, memoryExact, formatMachineMemoryPressureSource(memory.pressureSource)].filter(Boolean).join(', '),
+                : [pressureWord, memoryExact, formatMachineMemoryPressureSource(memory.pressureSource)].filter(Boolean).join(', '),
         },
         disk: {
             metric: 'disk',
