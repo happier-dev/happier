@@ -16,7 +16,7 @@ const owner = join(import.meta.dirname, 'controller_coalescing.mjs');
 async function exactSocketPeer(t) {
   const fixture = await createTempFixture(t, { prefix: 'exact-ack-custody-' });
   const { controllerAddress } = await import('./controller_coalescing.mjs');
-  const socketPath = controllerAddress(fixture.root);
+  const socketPath = controllerAddress(fixture.root, { exact: true });
   await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
 
   // Only the Unix peer is substituted. Run the actual live submitter through
@@ -274,6 +274,123 @@ process.send({ code: result.code, releases }, () => process.disconnect());
   await controller.close();
 });
 
+test('a later exact arrival reopens a retired worker while an older phase waits on a peer', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'exact-worker-recovery-' });
+  const carrierPath = fixture.path('carrier');
+  const sockets = new Set();
+  const carrier = createServer(socket => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('close', () => sockets.delete(socket));
+  });
+  const connections = on(carrier, 'connection', { signal: t.signal });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    carrier.close();
+  });
+  carrier.listen(carrierPath);
+  await once(carrier, 'listening', { signal: t.signal });
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
+const { createConnection } = require('node:net');
+const socket = createConnection(${JSON.stringify(carrierPath)}, () => {
+  const name = process.argv.includes('primary') ? 'primary' : 'peer';
+  socket.write(JSON.stringify({ name }) + '\\n');
+  process.stdin.pipe(socket);
+});
+socket.pipe(process.stdout, { end: false });
+socket.on('error', () => { process.exitCode = 1; });
+socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); });
+` });
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${binDir}:${originalPath}`;
+  t.after(() => { process.env.PATH = originalPath; });
+
+  const endpoint = name => ({ name, connection: { alias: name, cliHomeDir: fixture.root,
+    executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'] } });
+  const primary = endpoint('primary');
+  const peer = endpoint('peer');
+  const transfers = [];
+  const submit = (id, arrivedAt, workers) => {
+    const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+      request: { id, phase: 'GREEN', arrivedAt, workers, admission: {} },
+      preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
+    });
+    // The test may fail before it reaches every caller's result.
+    void result.catch(() => {});
+    return result;
+  };
+  async function nextCarrier() {
+    const { value: [socket] } = await connections.next();
+    const lines = createInterface({ input: socket, signal: t.signal })[Symbol.asyncIterator]();
+    const next = async () => {
+      const { value, done } = await lines.next();
+      assert.equal(done, false, 'the scope closed before sending the expected frame');
+      return JSON.parse(value);
+    };
+    return { socket, name: (await next()).name, next,
+      send: frame => socket.write(`${JSON.stringify(frame)}\n`) };
+  }
+  const baseline = (scope, watchId) => scope.send({
+    kind: 'baseline', offerVersion: 2, capacityWatchId: watchId, capacityWatchSequence: 0,
+  });
+  async function offer(scope, arrivedAt, watchId) {
+    const event = await scope.next();
+    assert.equal(event.kind, 'offer');
+    assert.equal(event.capacityWatchId, watchId);
+    assert.equal(event.arrivedAt, arrivedAt);
+    return event.attemptId;
+  }
+  const park = (scope, attemptId) => scope.send({ kind: 'settled', attemptId, status: 75,
+    code: 'HSTACK_MEMORY_BUSY', preGrant: true, capacityWatchArmed: true, capacityReason: 'memory',
+    capacityWatchSequence: 0 });
+  const grant = (scope, attemptId) => scope.send({
+    kind: 'grant', attemptId, slotId: attemptId, admittedAt: 1700000000100,
+  });
+  async function transfer(scope, attemptId) {
+    scope.send({ kind: 'transfer', attemptId });
+    assert.deepEqual(await scope.next(), { kind: 'payload', attemptId, launch: 'exit 0' });
+  }
+
+  const original = submit('older', 1700000000000, [primary, peer]);
+  const scopes = [await nextCarrier(), await nextCarrier()];
+  const first = scopes.find(scope => scope.name === 'primary');
+  const alternate = scopes.find(scope => scope.name === 'peer');
+  assert.ok(first && alternate);
+  baseline(first, 'expired-watch');
+  park(first, await offer(first, 1700000000000, 'expired-watch'));
+  baseline(alternate, 'peer-watch');
+  park(alternate, await offer(alternate, 1700000000000, 'peer-watch'));
+
+  const pinned = submit('pinned-before-loss', 1700000000001, [primary]);
+  park(first, await offer(first, 1700000000001, 'expired-watch'));
+  const admitted = submit('admitted-before-loss', 1700000000002, [primary]);
+  const admittedAttempt = await offer(first, 1700000000002, 'expired-watch');
+  grant(first, admittedAttempt);
+  await transfer(first, admittedAttempt);
+  first.socket.end();
+  assert.deepEqual(await admitted, { worker: 'primary', status: 255, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
+  assert.equal((await pinned).code, 'worker-exact-scope-ended');
+
+  const fresh = submit('fresh', 1700000000003, [primary]);
+  const reopened = await Promise.race([nextCarrier(), fresh]);
+  assert.equal(reopened.name, 'primary', `the new arrival must open a scope: ${reopened.code ?? reopened.name}`);
+  baseline(reopened, 'recovered-watch');
+  const olderAttempt = await offer(reopened, 1700000000000, 'recovered-watch');
+  grant(reopened, olderAttempt);
+  const freshAttempt = await offer(reopened, 1700000000003, 'recovered-watch');
+  await transfer(reopened, olderAttempt);
+  reopened.send({ kind: 'settled', attemptId: olderAttempt, status: 0 });
+  grant(reopened, freshAttempt);
+  await transfer(reopened, freshAttempt);
+  reopened.send({ kind: 'settled', attemptId: freshAttempt, status: 0 });
+  assert.deepEqual(await original, { worker: 'primary', status: 0 });
+  assert.deepEqual(await fresh, { worker: 'primary', status: 0 });
+  assert.deepEqual(transfers, ['admitted-before-loss', 'older', 'fresh']);
+});
+
 async function readWireRecords(path) {
   // A read can end inside the next append. Only a newline commits a record.
   const lines = (await readFile(path, 'utf8')).split('\n');
@@ -292,7 +409,9 @@ test('a live worker trace exposes only complete records and rejects malformed li
   await assert.rejects(readWireRecords(path), SyntaxError);
 });
 
-async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = false, mixedOffersOnly = false, lostGrantOnly = false } = {}) {
+async function exerciseExactWorkerPool(t, {
+  outputOnly = false, ioPlacement = false, mixedOffersOnly = false, lostGrantOnly = false, retiredScopeOnly = false,
+} = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
   const { brokerAddress } = await import('../proc/admission_socket.mjs');
@@ -310,6 +429,7 @@ async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = fa
   const dockerPayload = 'packages/tests/scripts/run-extended-db-docker.mjs';
   const missingTool = 'happier-exact-fixture-tool-uninstalled';
   const releaseDiskMarker = fixture.path('release-disk');
+  const failFirstWatch = fixture.path('fail-first-watch');
   const diskInitiallyRoomy = fixture.path('disk-initially-roomy');
   const payloadRuns = fixture.path('payload-runs');
   const payloadGate = gates.path('g');
@@ -755,6 +875,14 @@ async function main() {
       : command.startsWith('git-upload-pack ') ? 'git-query' : 'worker-command');
     process.execve('/bin/bash', ['/bin/bash', '-c', command], env);
   }
+  if (${retiredScopeOnly} && worker.name === 'nl3' && existsSync(${JSON.stringify(failFirstWatch)})) {
+    unlinkSync(${JSON.stringify(failFirstWatch)});
+    record('watch-rejected');
+    process.stdout.write(JSON.stringify({
+      kind: 'unknown', code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE', terminal: true,
+    }) + '\\n');
+    return;
+  }
   env.NODE_OPTIONS += ' --import=' + pathToFileURL(worker.proxyHook).href;
   const scope = spawn('/bin/bash', ['-c', command], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   record('scope-start', { workerPid: scope.pid });
@@ -893,7 +1021,7 @@ exit 97
     }
   }
   const getStatus = () => {
-    const result = spawnSync(process.execPath, [owner, '--status', fixture.root], { env, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [owner, '--status', fixture.root, '--exact'], { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -1070,6 +1198,32 @@ ${diagnostics.join('\n')}`);
     socket.end();
     assert.deepEqual(await larger.closed, [0, null], larger.output.join(''));
     await waitForWire(rows => rows.filter(row => row.kind === 'scope-closed').length === workers.length);
+    return;
+  }
+
+  if (retiredScopeOnly) {
+    await writeFile(failFirstWatch, '');
+    await setAvailable(workers[0], 768 * 1024);
+    const olderPayload = payloadFor(0);
+    const older = await submit(0);
+    await older.beforeExit(waitForWire(rows => rows.some(row => row.kind === 'watch-rejected')
+      && rows.some(row => row.worker === 'nl1' && row.kind === 'settlement-forwarded')), 'the old watch refusal and peer wait');
+
+    const fresh = await startOnSameWorker(t, 1);
+    fresh.socket.end();
+    assert.deepEqual(await fresh.closed, [0, null], fresh.output.join(''));
+
+    // Let the older caller finish even if the recovered worker passed it over.
+    await setAvailable(workers[0], 8 * gib);
+    const { socket } = await older.beforeExit(olderPayload, 'the older caller’s payload');
+    socket.end();
+    assert.deepEqual(await older.closed, [0, null], older.output.join(''));
+
+    const trace = await readWire();
+    const arrivals = new Map(trace.filter(row => row.kind === 'offer').map(row => [row.attemptId, row.arrivedAt]));
+    assert.deepEqual(trace.filter(row => row.kind === 'grant').map(row => [row.worker, arrivals.get(row.attemptId)]),
+      [['nl3', arrival], ['nl3', arrival + 1]]);
+    assert.equal(await readFile(payloadRuns, 'utf8'), 'GREEN\nGREEN\n');
     return;
   }
 
@@ -2049,6 +2203,9 @@ test('100 exact submitters share worker scopes and transfer only after a real gr
 test('a lost native grant retries an eligible peer at the original arrival',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { lostGrantOnly: true }));
 
+test('a watch rejected before its baseline recovers with both arrivals in order',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { retiredScopeOnly: true }));
+
 test('a mixed exact capacity wake retries only fitting arrivals while an old worker stays broad',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { mixedOffersOnly: true }));
 
@@ -2060,7 +2217,7 @@ test('interchangeable exact work prefers the less-stalled eligible worker before
 
 const incumbentController = process.env.HAPPIER_TEST_V3_CONTROLLER_PATH;
 for (const historical of [false, true]) test(historical
-  ? 'a v3 incumbent rejects scoped exact before offer and drains its ordinary work before the successor takes over'
+  ? 'a v3 incumbent keeps its ordinary callers while current exact work uses an independent resident'
   : 'an ordinary controller caller after a source edit receives the edited failing test result', {
   timeout: 15000, skip: process.platform !== 'linux' || (historical && !incumbentController),
 }, async t => {
@@ -2068,23 +2225,33 @@ for (const historical of [false, true]) test(historical
   const fixture = await createTempFixture(t, { prefix: 'ce-' });
   const payload = fixture.path('edited.test.mjs');
   const gatePath = fixture.path('s');
-  const scopeTrace = fixture.path('scope-starts');
+  const exactGatePath = fixture.path('x');
   const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
-const { appendFileSync } = require('node:fs');
+const { createConnection } = require('node:net');
 const { createInterface } = require('node:readline');
-appendFileSync(${JSON.stringify(scopeTrace)}, 'scope\\n');
-const send = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
-send({ kind: 'baseline', capacityWatchId: 'fixture-capacity-watch', capacityWatchSequence: 0, offerVersion: 2 });
-const input = createInterface({ input: process.stdin });
-input.on('line', line => {
-  const { kind, attemptId } = JSON.parse(line);
-  if (kind === 'offer') send({ kind: 'settled', attemptId, status: 64,
-    code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true });
+const scope = createConnection(${JSON.stringify(exactGatePath)});
+scope.on('end', () => {
+  const send = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+  send({ kind: 'baseline', capacityWatchId: 'fixture-capacity-watch', capacityWatchSequence: 0, offerVersion: 2 });
+  const input = createInterface({ input: process.stdin });
+  input.on('line', line => {
+    const { kind, attemptId } = JSON.parse(line);
+    if (kind === 'offer') send({ kind: 'settled', attemptId, status: 64,
+      code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true });
+  });
 });
 ` });
-  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}`, NODE_OPTIONS: undefined,
+  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}`,
     NODE_TEST_CONTEXT: undefined, HAPPIER_TEST_NODE: process.execPath, HAPPIER_TEST_PAYLOAD: payload,
     HAPPIER_TEST_GATE: gatePath, HAPPIER_STACK_STORAGE_DIR: fixture.root };
+  const previousPath = process.env.PATH;
+  process.env.PATH = env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  const exactGate = createServer();
+  const exactStarted = once(exactGate, 'connection', { signal: t.signal });
+  exactGate.listen(exactGatePath);
+  await once(exactGate, 'listening', { signal: t.signal });
+  t.after(() => exactGate.close());
   const connections = [];
   const gate = createServer(socket => { connections.push(socket); });
   await new Promise(resolveListen => gate.listen(gatePath, resolveListen));
@@ -2131,8 +2298,8 @@ test('edited contract', async () => {
   await writeFile(payload, source(false));
   const joiner = start();
   assert.equal(await joiner.joined, true);
-  const readStatus = () => {
-    const observed = spawnSync(process.execPath, [owner, '--status', fixture.root], { env, encoding: 'utf8' });
+  const readStatus = (...args) => {
+    const observed = spawnSync(process.execPath, [owner, '--status', fixture.root, ...args], { env, encoding: 'utf8' });
     assert.equal(observed.status, 0, observed.stderr);
     return JSON.parse(observed.stdout);
   };
@@ -2147,56 +2314,47 @@ test('edited contract', async () => {
     request: { id, phase: 'GREEN', arrivedAt, workers: [worker], admission: {} },
     preparePayload: () => assert.fail('an ineligible worker cannot request the exact payload'),
   });
-  const exact = await runExact('plain-bootstrap');
-  if (historical) {
-    assert.equal(before.pendingExact, undefined);
-    assert.deepEqual(exact, { code: 'worker-controller-exact-unsupported' });
-    await assert.rejects(stat(scopeTrace), { code: 'ENOENT' });
-  } else {
-    assert.equal(exact.status, 64, JSON.stringify(exact));
-    assert.equal(exact.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
-    assert.equal(await readFile(scopeTrace, 'utf8'), 'scope\n');
-  }
+  const exact = runExact('plain-bootstrap');
+  void exact.catch(() => {});
+  const [scope] = await exactStarted;
+  t.after(() => scope.destroy());
+
+  const exactStatus = readStatus('--exact');
+  assert.match(exactStatus.socketPath, /\/v4-/u);
+  assert.notEqual(exactStatus.pid, before.pid);
+  assert.equal(exactStatus.pendingExact, 1);
+  assert.equal(exactStatus.runningDispatches, 0);
   const during = readStatus();
   assert.equal(during.pid, before.pid);
   assert.deepEqual(during.dispatchPids, before.dispatchPids);
   assert.equal(during.queuedFollowers, 1);
   assert.equal(connections.length, 1);
-  const directory = historical && watch(dirname(before.socketPath));
-  const changes = directory && on(directory, 'change', { signal: t.signal });
+
+  const directory = watch(dirname(exactStatus.socketPath));
+  const changes = on(directory, 'change', { signal: t.signal });
   try {
-    connections[0].write('finish');
-    const leaderResult = await leader.result;
-    await joiner.started;
-    connections[1].write('finish');
-    const joinerResult = await joiner.result;
-    assert.deepEqual([leaderResult.code, joinerResult.code], [0, 1]);
-    assert.match(joinerResult.stdout, /ERR_ASSERTION/);
-    assert.equal(connections.length, 2, 'the later caller must execute the edited source');
-    if (!historical) return;
+    scope.end();
+    const result = await exact;
+    assert.equal(result.status, 64, JSON.stringify(result));
+    assert.equal(result.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
     for (;;) {
-      try { await stat(before.socketPath); }
+      try { await stat(exactStatus.socketPath); }
       catch (error) { if (error.code === 'ENOENT') break; throw error; }
       await changes.next();
     }
   } finally {
-    directory && directory.close();
-    if (changes) await changes.return();
+    directory.close();
+    await changes.return();
   }
-
-  const successor = start();
-  await successor.started;
-  const upgraded = readStatus();
-  assert.equal(upgraded.socketPath, before.socketPath);
-  assert.notEqual(upgraded.pid, before.pid);
-  assert.deepEqual([upgraded.runningDispatches, upgraded.attachedCallers, upgraded.queuedFollowers], [1, 1, 0]);
-  assert.deepEqual([upgraded.pendingExact, upgraded.exactWorkers, upgraded.exactAttempts], [0, 0, 0]);
-  const newExact = await runExact('after-drain');
-  assert.equal(newExact.status, 64, JSON.stringify(newExact));
-  assert.equal(newExact.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
-  assert.equal(await readFile(scopeTrace, 'utf8'), 'scope\n');
-  connections[2].write('finish');
-  assert.equal((await successor.result).code, 1);
+  assert.equal(readStatus().pid, before.pid, 'ordinary callers keep the v3 resident while v4 exits');
+  connections[0].write('finish');
+  const leaderResult = await leader.result;
+  await joiner.started;
+  connections[1].write('finish');
+  const joinerResult = await joiner.result;
+  assert.deepEqual([leaderResult.code, joinerResult.code], [0, 1]);
+  assert.match(joinerResult.stdout, /ERR_ASSERTION/);
+  assert.equal(connections.length, 2, 'the later caller must execute the edited source');
 });
 
 for (const cancelFirst of [false, true]) test(`same current-source entry-load requests share one execution${cancelFirst ? ' after one caller leaves' : ' with every caller'}`, {

@@ -13,8 +13,10 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 // Native EOF now owns cancellation, including fallback. Previously loaded
 // producers drain their jobs; new requests reach only this lifetime owner.
-// v3 keys PATH by its resolved tools (see the client); v2 lifetimes drain.
-export const controllerAddress = repo => `/tmp/hstack-coalesce-${process.getuid()}/v3-${digest(realpathSync(repo))}.sock`;
+// Ordinary callers keep the v3 groups. New exact callers get a fresh scope
+// owner while existing exact callers finish on the resident they joined.
+export const controllerAddress = (repo, { exact = false } = {}) =>
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v4' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -182,6 +184,8 @@ function createExactPendingQueue(onIdle) {
   }
 
   async function observe(worker) {
+    worker.retired = false;
+    worker.terminalCause = undefined;
     try {
       const { openDevTargetExactAdmission } = await import('./executor.mjs');
       while (worker.calls.size) {
@@ -310,7 +314,7 @@ function createExactPendingQueue(onIdle) {
         for (const candidate of call.workers.keys()) wake(candidate);
         return;
       }
-      const detachedBeforeOffer = result.code === 'worker-admission-broker-disconnected';
+      const detachedBeforeOffer = !offered || result.code === 'worker-admission-broker-disconnected';
       if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer)) {
         const armed = result.preGrant && result.capacityWatchArmed;
         const staleWatch = result.preGrant && result.code === 'HSTACK_CAPACITY_WATCH_STALE';
@@ -437,7 +441,9 @@ function createExactPendingQueue(onIdle) {
         }
         call.workers.set(worker, { hostMemoryFloorKiB, hostDiskFloorBytes });
         worker.calls.add(call);
-        if (starts) void observe(worker);
+        // Older calls can stay parked on a peer after this scope retires.
+        // A later arrival reopens the worker once its previous scope has ended.
+        if (starts || worker.retired) void observe(worker);
         else wake(worker);
       }
       const result = allUnavailable(call);
@@ -640,7 +646,7 @@ async function connectController(address) {
 }
 
 export async function runScheduledExactPhase({ repo, request, signal, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
-  const address = controllerAddress(repo);
+  const address = controllerAddress(repo, { exact: true });
   let announced = false;
   for (;;) {
     signal?.throwIfAborted();
@@ -762,7 +768,7 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {
     try {
-      const socket = await connect(controllerAddress(process.argv[3]));
+      const socket = await connect(controllerAddress(process.argv[3], { exact: process.argv[4] === '--exact' }));
       readMessages(socket, event => process.stdout.write(JSON.stringify(event.status) + '\n'));
       socket.on('error', () => { process.exitCode = 1; });
       send(socket, { status: true });

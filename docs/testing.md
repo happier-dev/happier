@@ -2566,14 +2566,17 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
-When first enabling scoped exact execution, let the existing v3 controller
-finish its ordinary dispatches and drain on the coordinating primary checkout.
-The `--status` command in `controller_coalescing.mjs` reports a resident PID
-and dispatch counts. Scoped-capable residents also report `pendingExact`,
-`exactWorkers`, and `exactAttempts`. A pre-upgrade resident returns
-`worker-controller-exact-unsupported` before an exact offer. After the old
-socket closes, the next caller starts the upgraded controller at the same
-address. Linked worktrees using the same primary share this transition.
+New scoped exact requests use the v4 controller on the coordinating checkout.
+The v3 controller continues to group ordinary commands and finish previously
+attached exact requests. Each resident exits when its own work finishes, and the
+same worker admission brokers grant work from both. Linked worktrees using the
+same primary share these residents.
+
+Run `node apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs --status <repo> --exact`
+to inspect the v4 exact queue. Omit `--exact` to see the v3 resident, including any
+older exact work still attached. An active controller reports its PID and
+dispatch counts. Scoped-capable residents also report `pendingExact`,
+`exactWorkers`, and `exactAttempts`.
 
 Eligible UI pairs submit RED and GREEN for separate grants. Each phase can
 use any compatible worker and prepares its own checkout after admission.
