@@ -39,10 +39,12 @@ import {
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import {
-    ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    AccountApiTokenChildCreateRequestV1Schema,
     AccountApiTokensCreateActionOutputV1Schema,
+    AccountApiTokensServerErrorV1Schema,
     AccountApiTokensListActionOutputV1Schema,
     accountApiTokenLabelBindingV1,
 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -350,14 +352,24 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
         const current = roots.find(token => token.tokenId === root.token_id);
         if (!current?.grant.oauth) throw new Error('Missing the paired root grant');
         const childId = randomUUID();
-        const embed = await request(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, {
-            tokenId: childId, parentTokenId: root.token_id, expiresAt: new Date(Date.now() + 600_000).toISOString(),
-            embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null },
+        const childRequest = AccountApiTokenChildCreateRequestV1Schema.parse({
+            tokenId: childId,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
             label: sealPrivateLabelV1({ mode: 'plain', binding: accountApiTokenLabelBindingV1(childId), value: 'Connect journey child' }),
-            grant: { ...current.grant, oauth: { resource: current.grant.oauth.resource, scope: current.grant.oauth.scope } },
+            grant: current.grant,
         });
-        expect(embed.status).toBe(200);
-        const child = AccountApiTokensCreateActionOutputV1Schema.parse(await embed.json());
+        const issued = await fetch(new URL(ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, home), {
+            method: 'POST', headers: { authorization: `Bearer ${root.access_token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(childRequest),
+        });
+        const childResponse: unknown = await issued.json();
+        if (!issued.ok) {
+            const refusal = AccountApiTokensServerErrorV1Schema.safeParse(childResponse);
+            console.error('Child creation refused', { status: issued.status, code: refusal.success ? refusal.data.error : undefined });
+        }
+        expect(issued.status).toBe(200);
+        const child = AccountApiTokensCreateActionOutputV1Schema.parse(childResponse);
+        expect(child.apiToken).toMatchObject({ tokenId: childId, parentTokenId: root.token_id, embedConfig: null });
         const childClient = await connectRoot(child.token);
         const childSession = () => childClient.call(ACTION_EXECUTE_TOOL_NAME, { actionId: 'session.list', input: {} });
         const off = async (actionId: 'artifact.list' | 'projects.list') => {
