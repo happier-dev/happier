@@ -58,6 +58,9 @@ await replayReviewJourney('P02-F8', async owner => {
     const search = page.locator(
       'input[data-testid="workflows-runs-search"], input[data-testid="workflow-runs:search"], [data-testid="workflow-runs:search"] input',
     ).filter({ visible: true }).last();
+    const revealSearch = visible(page, 'workflows-runs-search:toggle');
+    await search.or(revealSearch).first().waitFor();
+    if (!await search.isVisible()) await revealSearch.click();
     await search.fill(hunt.title);
     await visible(page, `workflow-runs:row:${item.runId}`).click();
     await page.waitForURL(url => url.pathname === `/workflows/runs/${item.runId}`);
