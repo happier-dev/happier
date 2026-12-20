@@ -1704,6 +1704,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   };
 
   async readFinalReviewFingerprint(reviewBlockIds: ReadonlySet<string>): Promise<string | undefined> {
+    if (reviewBlockIds.size === 0) return undefined;
     const records = await this.listByLifecycle({ runId: this.params.runId,
       lifecycles: ['completed', 'failed', 'cancelled', 'skipped', 'outcome_uncertain', 'needs_attention'] });
     const reviews = records.filter((record) => record.execution?.kind === 'action'
@@ -2892,6 +2893,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const page = WorkflowRunListResultV1Schema.parse(listed.result);
           if (page.runs.length === 0) break;
           for (const priorRun of page.runs) {
+            // Exact reads of failed pre-execution Runs can return a typed refusal.
+            if (!priorRun.availability.inspectExecution && priorRun.state !== 'failed') continue;
             const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
               runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
             }, executeContext);

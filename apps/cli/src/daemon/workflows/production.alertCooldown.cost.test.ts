@@ -240,7 +240,7 @@ function makeCoordinatorForScan(params: Readonly<{
 }
 
 describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
-  it('pages workflow.run.list with limit 20 across K=25 unrooted runs (ceil(26/20)=2 list calls) and stops at the first qualifying root', async () => {
+  it('skips detail requests for 25 cancelled Runs with no execution and opens the newest qualifying root', async () => {
     const qualifyingState = {
       notice: {
         conditionFingerprint: 'metric-condition',
@@ -274,6 +274,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       ...qualifying.run,
       id: makeRunUuid(index + 1),
       state: 'cancelled' as const,
+      availability: { ...qualifying.run.availability, inspectExecution: false },
     }));
     const trailingOlderRuns = [
       stale.run,
@@ -336,8 +337,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       { limit: 20 },
       { limit: 20, cursor: 'offset-20' },
     ]);
-    // Stops immediately at the 26th run; never opens stale/older runs on page 2.
-    expect(openedRunIds).toEqual([...unrootedRuns.map((r) => r.id), qualifying.run.id]);
+    expect(openedRunIds).toEqual([qualifying.run.id]);
     expect(harness.readInitializedRootProgress()).toMatchObject({
       kind: 'available',
       content: { alertConditionStates: qualifyingState },
@@ -446,6 +446,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       ...template,
       id: makeRunUuid(index + 1),
       state: 'cancelled' as const,
+      availability: { ...template.availability, inspectExecution: false },
     }));
     const pagedListRequests: Array<{ limit?: number; cursor?: string }> = [];
     const openedRunIds: string[] = [];
@@ -485,7 +486,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       { limit: 20 },
       { limit: 20, cursor: 'offset-20' },
     ]);
-    expect(openedRunIds).toEqual(unrootedRuns.map((r) => r.id));
+    expect(openedRunIds).toEqual([]);
     const exhaustedRoot = exhaustedHarness.readInitializedRootProgress();
     expect(exhaustedRoot?.kind).toBe('available');
     if (exhaustedRoot?.kind === 'available') {
@@ -547,7 +548,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
           return {
             ok: true as const,
             result: {
-              runs: runs.slice(0, limit),
+              runs: runs.slice(0, limit).map(run => ({ ...run, state: 'failed' })),
               nextCursor: `offset-${limit}`,
               projection: 'membership',
               metadataByRunId: {},
