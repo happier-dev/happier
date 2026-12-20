@@ -47,7 +47,8 @@ import { resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflow
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
-import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '../decisionAuthority.js';
+import { prepareApprovalRequest } from './approvalPreparation.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
@@ -862,6 +863,39 @@ describe('shared Account workflow run owner', () => {
     expect(detail.definition.blocks[0]).toMatchObject({ document: { text: 'guest definition' } });
     await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'existing' });
     expect(guestReads).toBe(1);
+  });
+
+  it('keeps the carried review valid for a saved Wait with no host consequences', async () => {
+    const saved = { definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
+      metadata: { title: 'Saved Wait' }, definition: validateWorkflowDefinition({ version: 1,
+        blocks: [{ kind: 'wait', id: 'hold', name: 'Hold',
+          document: { text: 'Continue?', references: [], attachments: [] } }],
+      }).normalizedDefinition! };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+        throw new Error('Review must not write Run storage');
+      } }),
+      definitions: { get: async () => saved },
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: {
+        project: { ...projectTarget, checkoutRootPath: projectTarget.directory },
+      } }),
+    });
+    const actionId = 'workflow.run.start' as const;
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: 'home', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a',
+        project: { machineId: 'machine-a', directory: '/repo' } } };
+    const prepareReview = (hostReviewedContent?: Awaited<ReturnType<typeof owner.prepareStartApproval>>['approvalPreview']) =>
+      prepareApprovalRequest({ actionId, input, actionArgs: input, context, deps: {},
+        ...(hostReviewedContent === undefined ? {} : { hostReviewedContent }) });
+    const carried = await prepareReview();
+    const host = await owner.prepareStartApproval({ actionId, input, context }, {});
+    const rebuilt = await prepareReview(host.approvalPreview);
+    if (!carried || 'ok' in carried || !rebuilt || 'ok' in rebuilt) throw new Error('Expected both Workflow reviews');
+    expect(computeActionReviewDigestV1(actionId, rebuilt)).toBe(computeActionReviewDigestV1(actionId, carried));
   });
 
   it('holds a new checkout digest for person review before creating a Run', async () => {

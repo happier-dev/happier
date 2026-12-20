@@ -1566,7 +1566,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? [{ action: action.data, role: leaf.blockId, input: step.input }] : [];
       });
       const approvalPreview = await prepareWorkflowRunApprovalPreview(scope, approvalPresentationDeps ?? {}, args.context);
-      return { cloudApproval: { children, approvalPreview, executeAdmittedAction: async request => {
+      return { cloudApproval: { children, ...(approvalPreview ? { approvalPreview } : {}), executeAdmittedAction: async request => {
         deps.assertCurrent?.();
         request.context.signal?.throwIfAborted();
         if (!deps.acquireWorkflowPlacement) throw workflowError('target_unavailable');
@@ -4380,16 +4380,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     deps.assertCurrent?.();
     const prepared = await prepareStart(args, ingressContext, undefined, true, presentationDeps);
     if ('cloudApproval' in prepared) return prepared.cloudApproval;
-    const approvalPreview = await prepareWorkflowRunApprovalPreview(prepared.snapshot, presentationDeps, args.context);
+    const credentialPreview = await prepareWorkflowRunApprovalPreview(prepared.snapshot, presentationDeps, args.context);
+    const approvalPreview = prepared.repositoryReview
+      ? { ...credentialPreview, repositoryWorkflowReview: StrictJsonValueSchema.parse(prepared.repositoryReview) }
+      : credentialPreview;
     const children = readWorkflowApprovedOperationLeaves(prepared.snapshot).flatMap(({ leaf, step }) => {
       const action = ActionIdSchema.safeParse(step.actionId);
       return action.success && !step.binding && hasDurableWorkflowApprovalInput(step)
         ? [{ action: action.data, role: leaf.blockId, input: step.input }] : [];
     });
-    return { children, approvalPreview: {
-      ...approvalPreview,
-      ...(prepared.repositoryReview ? { repositoryWorkflowReview: StrictJsonValueSchema.parse(prepared.repositoryReview) } : {}),
-    }, ...(prepared.repositoryReview ? { requiredByPolicy: true, deciderRequirement: 'person' } as const : {}),
+    return { children, ...(approvalPreview ? { approvalPreview } : {}),
+    ...(prepared.repositoryReview ? { requiredByPolicy: true, deciderRequirement: 'person' } as const : {}),
     executeAdmittedAction: async request => {
       deps.assertCurrent?.();
       try {
