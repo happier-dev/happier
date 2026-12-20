@@ -330,7 +330,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     standardCleanup();
   });
 
-  it('explains that managed PostgreSQL saves a safety backup before replacement and asks people to pause writers', async () => {
+  it('shows what the managed archive applied, what to inspect, and the retained safety backup', async () => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
     const environmentId = 'managed-environment';
@@ -343,7 +343,14 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       operands: { environmentId, targetLinkId, machineId: 'controller', installationId: 'installation',
         expectedRevision: 1, source: { kind: 'repository', snapshotId, backupOperationId: 'backup-op' } },
       onApproval() {},
-      async restore() {
+      async restore(input) {
+        if (input.mode === 'confirm') {
+          return restoreOutputSchema.parse({
+            kind: 'recoveryRequired', verified: false, nextAction: 'inspectManagedDatabase',
+            evidence: { code: 'restore_snapshot_incomplete',
+              safetyBackup: { kind: 'verified', manifests: [manifest(environmentId, safetyId, snapshotTime)] } },
+          });
+        }
         return restoreOutputSchema.parse({ ...result, evidence: { ...result.evidence, native: {
           ...result.evidence.native, prepared: { ...result.evidence.native.prepared,
             destination: { adapter: 'managed-postgres-v1', environmentId, revision: 1, targetLinkId,
@@ -355,6 +362,12 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull();
     expect(screen.getTextContent()).toMatch(/safety backup.*before replacing/i);
     expect(screen.getTextContent()).toMatch(/pause.*writ/i);
+    await screen.pressByTestIdAsync('project-deployments.restore.confirm');
+    expect(screen.findByTestId('project-deployments.restore.result.recoveryRequired')).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text).toMatch(/archive was applied.*objects.*may still/i);
+    expect(text).toMatch(/inspect.*database.*before.*writ/i);
+    expect(text).toMatch(/safety backup.*retained/i);
   });
 
   it('uploads a local backup through encrypted finite transfer before checking its opaque source', async () => {

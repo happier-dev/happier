@@ -1,6 +1,7 @@
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
@@ -197,6 +198,30 @@ export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | nul
     case 'deploy':
       return deployFailureTitle(failure?.phase);
   }
+}
+
+export function presentDeploymentRestoreReceiptGuidance(
+  result: Pick<Exclude<DeploymentBackupRestoreResultV1, { kind: 'prepared' }>, 'kind' | 'nextAction'>,
+  code: string,
+  safetyBackup: unknown,
+) {
+  const snapshotIncomplete = result.kind === 'recoveryRequired' && code === 'restore_snapshot_incomplete';
+  const points: string[] = [];
+  if (result.nextAction === 'inspectManagedDatabase') {
+    points.push(t('projects.deployments.receipt.restoreInspectManagedDatabase'));
+  } else if (result.kind === 'notActivated' && result.nextAction === 'checkServiceHealth') {
+    points.push(t('projects.deployments.restoreCheckWriters'));
+  } else if (result.kind === 'notActivated' && result.nextAction === 'retryFreshDatabaseRestore') {
+    points.push(t('projects.deployments.settingsSections.restoreExtended.freshRetry'));
+  }
+  if (snapshotIncomplete && isRecord(safetyBackup) && safetyBackup.kind === 'verified') {
+    points.push(t('projects.deployments.receipt.restoreSafetyBackupRetained'));
+  }
+  return {
+    title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
+    reason: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
+    points: points.length > 0 ? [points] : undefined,
+  };
 }
 
 const DEPLOYMENT_FAILED_CODE = 'deployment_failed';

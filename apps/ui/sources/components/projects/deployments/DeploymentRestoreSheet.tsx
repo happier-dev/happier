@@ -37,7 +37,7 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import { readDeploymentActionError } from './deploymentActionOutcome';
-import { readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { presentDeploymentRestoreReceiptGuidance, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import {
   isDeploymentRestoreCheckStale,
   readDeploymentRestorePreparation,
@@ -500,6 +500,7 @@ function DeploymentRestoreSheet(
     const evidence = isRecord(result.evidence) ? result.evidence : null;
     const freshTarget = freshRestore && restored ? DeploymentRestoreMysqlDestinationV1Schema.safeParse(evidence?.destination) : null;
     const code = typeof evidence?.code === 'string' ? evidence.code : result.kind;
+    const guidance = presentDeploymentRestoreReceiptGuidance(result, code, evidence?.safetyBackup);
     const fallbackReason = freshRestore
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
@@ -520,9 +521,6 @@ function DeploymentRestoreSheet(
         : result.kind === 'outcome_unknown' ? freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshUnknown'
           : 'projects.deployments.restoreUnknown'
         : 'projects.deployments.restoreRecoveryRequired');
-    const nextStep = result.kind === 'notActivated' ? result.nextAction === 'checkServiceHealth'
-      ? t('projects.deployments.restoreCheckWriters') : result.nextAction === 'retryFreshDatabaseRestore'
-        ? t('projects.deployments.settingsSections.restoreExtended.freshRetry') : undefined : undefined;
     const technicalDetails = failure?.technicalDetails.map(line => `${line.label}: ${line.value}`);
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
@@ -530,9 +528,10 @@ function DeploymentRestoreSheet(
           {attention ? (
             <AttentionBanner
               testID={testID}
-              title={title}
-              description={result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : (failure?.reason ?? undefined)}
-              points={nextStep ? [[nextStep]] : undefined}
+              title={guidance.title ?? title}
+              description={guidance.reason
+                ?? (result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : failure?.reason ?? undefined)}
+              points={guidance.points}
               details={technicalDetails}
               tone="danger"
               announce="alert"

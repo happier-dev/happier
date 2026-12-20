@@ -15788,6 +15788,10 @@ settingsSession: {
             receipt: {
                 homeStorageUnavailable: "此 Home 暫時無法使用。",
                 restoreAmcheckCreateDenied: "備份包含 PostgreSQL 擴充套件 amcheck，而此資料庫的角色無權建立這個擴充套件。請還原到管理員可以安裝 amcheck 的 PostgreSQL 資料庫，或請管理員授予所需權限。",
+                restoreSnapshotIncompleteTitle: "需要檢查還原結果",
+                restoreSnapshotIncompleteReason: "備份封存檔已套用。備份後建立的物件可能仍在資料庫中。",
+                restoreInspectManagedDatabase: "恢復寫入前，請檢查資料庫。",
+                restoreSafetyBackupRetained: "還原前的安全備份已保留。",
             },
             restoreNotActivated: "還原失敗。你的資料未變更。",
             restoreCheckWriters: "請確認寫入資料的服務正在執行。",
