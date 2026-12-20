@@ -208,8 +208,13 @@ describe('declarative plugin roles', () => {
             id: 'com.acme.roles', version: '1.0.0', displayName: 'Review roles',
             roles: { security: role },
         });
-        const manifest = PluginManifestV2Schema.parse(plugin.manifest);
-        expect(manifest.contributes.roles).toEqual([{ id: 'security', ...role }]);
+        const expectedRoles = [{
+            id: 'security', ...role, instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: role.instructions }],
+        }];
+        const admitted = PluginManifestV2Schema.safeParse(plugin.manifest);
+        expect(admitted).toMatchObject({ success: true, data: { contributes: { roles: expectedRoles } } });
+        if (!admitted.success) return;
+        const manifest = admitted.data;
         expect(derivePluginDaemonContributionRegistrationRights(manifest)).toEqual([]);
         const parsed = parsePluginManifest(plugin.manifest);
         expect(parsed.ok).toBe(true);

@@ -1,5 +1,6 @@
 import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
-import type { AgentUiCloudDeclarationV1, PluginRoleDeclarationV1 } from '@happier-dev/protocol';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
+import type { PluginRoleDeclarationInputV1, PluginRoleDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/roles';
 export type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
 import type { PluginMediaSourceContributionV1 } from './mediaSource.js';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
@@ -682,7 +683,7 @@ export interface PluginManifest {
     workItems?: readonly PluginWorkItemsContributionV1[];
     dropTargets?: readonly PluginDropTargetContributionV1[];
     /** Read-only role sources, overridable through the host's Roles settings. */
-    roles?: readonly Readonly<PluginRoleDeclarationV1>[];
+    roles?: readonly Readonly<PluginRoleDeclarationInputV1>[];
     promptAssets?: readonly (Readonly<{
       id: string;
       readonly [key: string]: unknown;
@@ -797,7 +798,7 @@ export type PluginContributes = Readonly<{
   settings: NonNullable<NonNullable<PluginManifest['contributes']>['settings']>;
   events: NonNullable<NonNullable<PluginManifest['contributes']>['events']>;
   executionRunProfiles: NonNullable<NonNullable<PluginManifest['contributes']>['executionRunProfiles']>;
-  roles: NonNullable<NonNullable<PluginManifest['contributes']>['roles']>;
+  roles: readonly Readonly<PluginRoleDeclarationV1>[];
   workflows: NonNullable<NonNullable<PluginManifest['contributes']>['workflows']>;
   subjectKinds: NonNullable<NonNullable<PluginManifest['contributes']>['subjectKinds']>;
   inputTypes: NonNullable<NonNullable<PluginManifest['contributes']>['inputTypes']>;

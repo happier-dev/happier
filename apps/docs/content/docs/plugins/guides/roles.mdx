@@ -31,6 +31,9 @@ roles: {
 },
 ```
 
+A plain string is also accepted as a Session-scoped instruction. Structured
+instructions retain their order.
+
 Pack projects the declaration into the cold manifest. Roles need no activation
 handler, runtime factory or separate registration. The local key becomes the
 host identity `plugin:<pluginId>/security-reviewer`; the role's name and the
@@ -42,8 +45,8 @@ pass the contribution catalog's `roles` family into the existing host
 projection; do not register another role source in `activate(api)`.
 
 Use `runsAs: { kind: 'session' }` for an interactive Session. A background-run
-role also declares its intent. Optional `engine` and `profileId` fields supply
-execution preferences; they do not create an Agent or grant permissions. The
+role also declares its intent. The optional `engine` field supplies execution
+preferences without creating an Agent or granting permissions. The
 workspace-write setting is a ceiling, not a replacement for the Session's
 permission mode.
 

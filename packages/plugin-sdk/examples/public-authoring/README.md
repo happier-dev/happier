@@ -362,10 +362,13 @@ roles: {
 },
 ```
 
+A plain string is also accepted as a Session-scoped instruction. Structured
+instructions retain their order.
+
 The host exposes this read-only source as
 `plugin:<pluginId>/security-reviewer`. Users can override its settings through
 `rolesV1.overrides`, just like built-in roles; the source stays owned by the
-plugin. Optional `engine` and `profileId` fields select execution preferences.
+plugin. The optional `engine` field selects execution preferences.
 Disabling or uninstalling the plugin makes its roles unavailable, and an
 override alone cannot restore the missing source.
 
