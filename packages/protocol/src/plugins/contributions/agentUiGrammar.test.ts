@@ -1,6 +1,5 @@
-import * as z from 'zod/mini';
 import type { core } from 'zod/mini';
-import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { compileProtocolJsonSchema } from '../actions/jsonSchemaCompiler.js';
 import { createPluginManifestJsonSchemaV2 } from '../manifest/jsonSchema.js';
 import { PluginManifestV2Schema } from '../manifest/v2.js';
@@ -437,11 +436,10 @@ describe('Agent UI grammar in the full public Manifest projection', () => {
       { schema: createPluginManifestJsonSchemaV2(), dialect: 'draft-2020-12' },
     ];
     for (const target of ['draft-7', 'draft-2020-12'] as const) {
-      projections.push({ schema: zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target, unrepresentable: 'any' }),
-        dialect: target === 'draft-7' ? 'draft-07' : 'draft-2020-12' });
-      // Custom authoring nodes are intentionally unrepresentable by the strict action helper.
-      expect(() => zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target }))
-        .toThrow(ActionJsonSchemaProjectionError);
+      projections.push({
+        schema: zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target }),
+        dialect: target === 'draft-7' ? 'draft-07' : 'draft-2020-12',
+      });
     }
     const manifestForDeclaration = (ui: unknown) => ({
       schemaVersion: 2, id: 'acme.grammar', version: '0.1.0', displayName: 'Grammar fixture',

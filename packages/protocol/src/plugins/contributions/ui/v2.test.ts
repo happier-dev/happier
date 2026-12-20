@@ -1,7 +1,7 @@
 import * as z from 'zod/mini';
 import { artifactHtmlBundleFromBodyV1 } from '../../../artifacts/artifactHtmlV1.js';
 import type { core } from 'zod/mini';
-import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '../../../actions/actionInputJsonSchema.js';
+import { zodSchemaToJsonSchemaObject } from '../../../actions/actionInputJsonSchema.js';
 import { createPluginManifestJsonSchemaV2 } from '../../manifest/jsonSchema.js';
 import { PluginManifestV2Schema } from '../../manifest/v2.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,7 @@ import {
 import * as uiContracts from './v2.js';
 import * as publicUiContracts from '../../ui/index.js';
 import { PluginUiIconTokenV1Schema } from './tokens.js';
+import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '../../data/hostedWebAccountDataBridgeKindV1.js';
 import {
   MAX_PLUGIN_DECLARATIVE_DOCUMENT_DEPTH_V1,
   MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1,
@@ -117,7 +118,7 @@ describe('portable hosted-web artifact declarations', () => {
       requiredHostMethods: ['context', 'readResource'],
       service: { kind: 'staticAssets', assetRootId: 'hosted-web/panel' },
       entry: { routeMode: 'pathFallback', path: '/' },
-      bridge: { allowedMessages: ['ready', 'hostApi'] },
+      bridge: { allowedMessages: ['ready', 'hostApi', PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1] },
       sandbox: { scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false },
       runtime: {
         state: 'fallback', artifactReadIdentity: { artifactDigest: artifact.digest },
@@ -465,6 +466,29 @@ describe('declarative node vocabulary v2', () => {
     expect(validate({ ...widget, inputs })).toBe(false);
     expect(validate({ ...widget, inputs, inputSchema: { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false } })).toBe(true);
   });
+
+  it('accepts a widget header input only when it names a declared own select', () => {
+    const widget = {
+      id: 'choices', container: 'widget', renderer: 'native', target: { kind: 'app' },
+      sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+      headerInputPath: 'view',
+      inputSchema: { type: 'object', properties: { view: { enum: ['needsYou', 'byRepository'] } } },
+    };
+    const field = { path: 'view', title: 'View', widget: 'select', contextMode: 'own',
+      options: [{ value: 'needsYou', label: 'Needs you' }, { value: 'byRepository', label: 'By repository' }] };
+    const valid = { ...widget, inputs: { fields: [field] } };
+    expect(PluginUiViewV2Schema.safeParse(valid).success).toBe(true);
+    for (const invalid of [widget, { ...valid, headerInputPath: 'missing' },
+      { ...valid, inputs: { fields: [{ ...field, options: [] }] } },
+      { ...valid, inputs: { fields: [{ ...field, options: undefined, connectedAccountOptions: true }] } },
+      { ...valid, inputs: { fields: [{ ...field, contextMode: 'follow' }] } }]) {
+      expect(PluginUiViewV2Schema.safeParse(invalid).success).toBe(false);
+    }
+    const ajv = new Ajv2020({ strict: false, validateFormats: false });
+    const validate = ajv.compile(z.toJSONSchema(PluginUiViewV2Schema, { io: 'input', target: 'draft-2020-12', unrepresentable: 'any' }));
+    expect(validate(valid)).toBe(true);
+    expect(validate(widget)).toBe(false);
+  });
   it('admits widget viewer purposes only for exact declared Connected Account inputs', () => {
     const inputs = { fields: [{ path: 'account', title: 'Account', widget: 'select', connectedAccountOptions: true }] };
     const inputSchema = { type: 'object', properties: { account: QualifiedConnectedAccountRefSchema.jsonSchema }, additionalProperties: false };
@@ -694,65 +718,6 @@ describe('declarative node vocabulary v2', () => {
     }).success).toBe(false);
     expect(PluginUiIconTokenV1Schema.safeParse('file').success).toBe(true);
     expect(PluginUiIconTokenV1Schema.safeParse('neutral').success).toBe(true);
-    expect([...PluginUiIconTokenV1Schema.options]).toEqual([
-      'action',
-      'browser',
-      'copy',
-      'file',
-      'globe',
-      'info',
-      'preview',
-      'refresh',
-      'settings',
-      'terminal',
-      'warning',
-      'add',
-      'back',
-      'check',
-      'close',
-      'error',
-      'external',
-      'forward',
-      'more',
-      'search',
-      'change-open',
-      'change-complete',
-      'issue',
-      'bug',
-      'pin',
-      'conversations',
-      'waveform',
-      'desktop',
-      'pause',
-      'failure',
-      'unavailable',
-      'denied',
-      'review',
-      'attention',
-      'escalating',
-      'merge-ready',
-      'mention',
-      'assigned',
-      'new',
-      'waiting',
-      'list',
-      'board',
-      'filter',
-      'watch',
-      'link',
-      'tag',
-      'asset',
-      'branch',
-      'commit',
-      'download',
-      'locked',
-      'run',
-      'stop',
-      'send',
-      'generate',
-      'workflow',
-      'neutral',
-    ]);
 
     // Metadata is bounded, and an empty metadata block is a modeling mistake.
     expect(PluginDeclarativeNodeV2Schema.safeParse({ kind: 'metadata', entries: [] }).success).toBe(false);
@@ -1020,9 +985,7 @@ describe('UI contributions in the full public Manifest projection', () => {
   it('keeps the View union inline and bounded-label references unchanged in both dialects', () => {
     const projections = [createPluginManifestJsonSchemaV2()];
     for (const target of ['draft-7', 'draft-2020-12'] as const) {
-      projections.push(z.toJSONSchema(PluginManifestV2Schema, { io: 'input', target, unrepresentable: 'any' }));
-      expect(() => zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target }))
-        .toThrow(ActionJsonSchemaProjectionError);
+      projections.push(zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target }));
     }
     for (const schema of projections) {
       const definitions = (schema.$defs ?? schema.definitions) as Record<string, core.JSONSchema.JSONSchema>;

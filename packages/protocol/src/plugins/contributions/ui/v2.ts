@@ -586,6 +586,7 @@ function createPluginUiViewBindingSchemaV2() {
       });
       const session = z.strictObject({
         ...widgetShape('session'), inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema, sessionInputPath: InputPathSchema,
+        headerInputPath: z.optional(InputPathSchema),
       });
       const app = widgetShape('app');
       const project = widgetShape('project');
@@ -595,11 +596,11 @@ function createPluginUiViewBindingSchemaV2() {
         session,
         app: z.union([
           z.strictObject({ ...app, inputs: z.optional(z.never()), inputSchema: zMini.optional(PluginJsonSchemaV2Schema) }),
-          z.strictObject({ ...app, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema }),
+          z.strictObject({ ...app, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema, headerInputPath: z.optional(InputPathSchema) }),
         ]),
         project: z.union([
           z.strictObject({ ...project, inputs: z.optional(z.never()), inputSchema: zMini.optional(PluginJsonSchemaV2Schema) }),
-          z.strictObject({ ...project, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema }),
+          z.strictObject({ ...project, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema, headerInputPath: z.optional(InputPathSchema) }),
         ]),
       } satisfies Record<keyof typeof slot.targets, z.core.$ZodType>;
       return Object.values(byTarget);
@@ -610,6 +611,11 @@ function createPluginUiViewBindingSchemaV2() {
     throw new Error('Plugin UI surface Registry must declare at least two ui.views binding slots.');
   }
   return z.union([first, second, ...remaining]);
+}
+
+export function readPluginWidgetHeaderInputV2(inputs: InputHints | undefined, path: string) {
+  return inputs?.fields.find(field => field.path === path && field.widget === 'select'
+    && field.contextMode === 'own' && field.options?.length);
 }
 
 // Public Widget snapshots reuse the declarative grammar in this module. Wait
@@ -634,6 +640,10 @@ const PluginUiViewV2SchemaRaw = lazyZodSchema(() => {
     if ('sessionInputPath' in view && view.sessionInputPath !== undefined
       && !inputs?.fields.some((field) => field.path === view.sessionInputPath)) {
       ctx.addIssue({ code: "custom", path: ['sessionInputPath'], message: 'The exact Session path must name a declared widget input.' });
+    }
+    if ('headerInputPath' in view && view.headerInputPath !== undefined
+      && !readPluginWidgetHeaderInputV2(inputs, view.headerInputPath)) {
+      ctx.addIssue({ code: "custom", path: ['headerInputPath'], message: 'The header path must name a declared own select input with authored options.' });
     }
   }
   const rendererChain = validatePluginUiRendererChainFieldsV1({
@@ -713,8 +723,8 @@ export type PluginUiViewInlineBindingInputV2 = {
       publicPresentation?: TSlot['role'] extends 'widget' ? WidgetPublicSnapshotPresentationV1 : never;
     }> & (TSlot['role'] extends 'widget' ? Readonly<{ sizeDeclaration: WidgetSizeDeclarationV1 }> : Readonly<{ sizeDeclaration?: never }>) & (TSlot['role'] extends 'widget'
       ? TTarget extends 'session'
-        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
-        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2 }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2 }>)
+        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; headerInputPath?: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
+        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2; headerInputPath?: never }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; headerInputPath?: string }>)
           & Readonly<{ sessionInputPath?: never; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
       : Readonly<{ inputs?: never; inputSchema?: never; sessionInputPath?: never; connectedAccountPurposeBindings?: never }>);
   }[keyof TSlot['targets'] & keyof typeof PluginUiViewTargetSchemaByKindV1];
@@ -771,8 +781,8 @@ export type PluginUiViewInlineBindingV2 = {
       publicPresentation?: TSlot['role'] extends 'widget' ? WidgetPublicSnapshotPresentationV1 : never;
     }> & (TSlot['role'] extends 'widget' ? Readonly<{ sizeDeclaration: WidgetSizeDeclarationV1 }> : Readonly<{ sizeDeclaration?: never }>) & (TSlot['role'] extends 'widget'
       ? TTarget extends 'session'
-        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
-        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2 }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2 }>)
+        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; headerInputPath?: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
+        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2; headerInputPath?: never }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; headerInputPath?: string }>)
           & Readonly<{ sessionInputPath?: never; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
       : Readonly<{ inputs?: never; inputSchema?: never; sessionInputPath?: never; connectedAccountPurposeBindings?: never }>);
   }[keyof TSlot['targets'] & keyof typeof PluginUiViewTargetSchemaByKindV1];

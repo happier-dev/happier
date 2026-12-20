@@ -46,7 +46,7 @@ import { PluginSkillLibraryContentV1Schema } from '../prompts/library/skills/ski
 import { PluginWorkItemsContributionV1Schema } from '../plugins/contributions/workItems.js';
 import { PluginNotificationCategoryContributionV2Schema } from '../plugins/contributions/notifications.js';
 import { PluginSessionInboxResourceBindingV1Schema } from '../plugins/contributions/ui/sessionInbox.js';
-import { PluginCollectionListExtensionV1Schema } from '../plugins/contributions/ui/v2.js';
+import { PluginCollectionListExtensionV1Schema, readPluginWidgetHeaderInputV2 } from '../plugins/contributions/ui/v2.js';
 import { DeploymentTargetContributionV1Schema } from '../plugins/contributions/deploymentTargets.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
 import { HealthCheckKindContributionV1Schema } from '../plugins/contributions/healthCheckKinds.js';
@@ -2188,6 +2188,7 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   'inputs',
   'inputSchema',
   'sessionInputPath',
+  'headerInputPath',
   'connectedAccountPurposeBindings',
   'actions',
   'headerActions',
@@ -2218,6 +2219,7 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   inputs: zMini.optional(InputHintsSchema),
   inputSchema: zMini.optional(PluginJsonSchemaV2Schema),
   sessionInputPath: zMini.optional(InputPathSchema),
+  headerInputPath: zMini.optional(InputPathSchema),
   connectedAccountPurposeBindings: z.optional(z.array(WidgetConnectedAccountPurposeBindingV1Schema)),
   resources: z.optional(z.array(PluginContributionIdentityV1Schema)),
   sizeDeclaration: zMini.optional(WidgetSizeDeclarationV1Schema),
@@ -2275,7 +2277,7 @@ function refineProjectedUiEntry(
     || value.resources.some(resource => resource.pluginId !== value.pluginId))) {
     context.addIssue({ code: "custom", path: ['resources'], message: 'Widget Resources must name the same declaring plugin.' });
   }
-  if (value.inputs !== undefined || value.inputSchema !== undefined || value.sessionInputPath !== undefined || value.connectedAccountPurposeBindings !== undefined) {
+  if (value.inputs !== undefined || value.inputSchema !== undefined || value.sessionInputPath !== undefined || value.headerInputPath !== undefined || value.connectedAccountPurposeBindings !== undefined) {
     const binding = value.binding;
     if (value.contributionKind !== 'surfacePlacement' || binding?.kind !== 'inline' || binding.role !== 'widget'
       || (value.sessionInputPath !== undefined && binding.targetKind !== 'session')) {
@@ -2286,6 +2288,9 @@ function refineProjectedUiEntry(
     }
     if (value.sessionInputPath !== undefined && !value.inputs?.fields.some((field) => field.path === value.sessionInputPath)) {
       context.addIssue({ code: "custom", path: ['sessionInputPath'], message: 'The exact Session path must name a declared widget input.' });
+    }
+    if (value.headerInputPath !== undefined && !readPluginWidgetHeaderInputV2(value.inputs, value.headerInputPath)) {
+      context.addIssue({ code: "custom", path: ['headerInputPath'], message: 'The header path must name a declared own select input.' });
     }
   }
   if (!hasValidPluginConnectedAccountPurposeBindingsV2(value.inputSchema, value.connectedAccountPurposeBindings ?? [])

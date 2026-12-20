@@ -57,6 +57,7 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         const inputs = InputHintsSchema.safeParse(entry.inputs);
         const inputSchema = PluginJsonSchemaV2Schema.safeParse(entry.inputSchema);
         const sessionInputPath = InputPathSchema.safeParse(entry.sessionInputPath);
+        const headerInputPath = InputPathSchema.safeParse(entry.headerInputPath);
         const defaultHome = PluginUiWidgetHomeV1Schema.safeParse(entry.home);
         const purposeBindings = Array.isArray(entry.connectedAccountPurposeBindings)
             ? entry.connectedAccountPurposeBindings.map(value => WidgetConnectedAccountPurposeBindingV1Schema.safeParse(value)) : [];
@@ -87,6 +88,7 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
             ...(inputs.success ? { inputs: inputs.data } : {}),
             ...(inputSchema.success ? { inputSchema: inputSchema.data } : {}),
             ...(sessionInputPath.success ? { sessionInputPath: sessionInputPath.data } : {}),
+            ...(headerInputPath.success ? { headerInputPath: headerInputPath.data } : {}),
             connectedAccountPurposeBindings: purposeBindings.flatMap(value => value.success ? [value.data] : []),
             connectedAccountDescriptors,
             ...(resources.success ? { resources: resources.data, resourceDeclarations: readResourceDeclarations(resources.data) } : {}),

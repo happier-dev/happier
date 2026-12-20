@@ -787,6 +787,9 @@ function projectGeneratedUiViews(
                 && view.definition.sessionInputPath !== undefined
                 ? { sessionInputPath: view.definition.sessionInputPath }
                 : {}),
+            ...(selectedBinding.kind === 'inline' && selectedBinding.role === 'widget'
+                && 'headerInputPath' in view.definition && view.definition.headerInputPath !== undefined
+                ? { headerInputPath: view.definition.headerInputPath } : {}),
             ...(selectedBinding.kind === 'inline'
                 && selectedBinding.role === 'widget'
                 ? { home: 'home' in view.definition && view.definition.home !== undefined
