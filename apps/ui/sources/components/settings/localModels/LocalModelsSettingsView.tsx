@@ -96,6 +96,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const handleMachineChoice = React.useCallback(() => setTargetScope('machine'), []);
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels, {
         explicitSelection: 'lastKnown',
+        allowSoleCandidate: false,
         onTargetCommitted: handleMachineChoice,
     });
     const presented = useLayoutPresentationActive();
@@ -421,7 +422,7 @@ function LocalModelItem(props: Readonly<{
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
     const installLabel = isUnfinishedInstall(row.state) ? t('common.retry')
-        : size === null ? t('localModels.download')
+        : props.compact || size === null ? t('localModels.download')
             : t('settingsVoice.local.models.downloadSize', { size });
     const use = [taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
     const subtitle = [props.compact && size && !downloading ? `${use} · ${size}` : use,

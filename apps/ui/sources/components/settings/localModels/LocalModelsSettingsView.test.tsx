@@ -122,8 +122,8 @@ describe('LocalModelsSettingsView', () => {
     beforeEach(() => { requests.length = 0; installSignals.length = 0; reply([]); });
     afterEach(async () => { clearMachineRequestReachabilityForTest(); await account.reset(); vi.restoreAllMocks(); });
 
-    it('shows the Available catalog before a Machine is chosen, asks once through the target chip, and reads nothing', async () => {
-        await restore();
+    it.each([true, false])('browses without a daemon read before an explicit choice (second Machine online: %s)', async online => {
+        await restore({ online });
         const tree = await mount();
         // The header's target chip is the one way to choose; no second "Choose a machine" row repeats it.
         expect(byTestId(tree, 'local-models-choose-machine')).toHaveLength(0);
@@ -311,6 +311,20 @@ describe('LocalModelsSettingsView', () => {
         expect(screen.getTextContent()).toContain(t('localModels.installedEmptyTitle'));
         expect(screen.getTextContent()).toContain(t('localModels.installedTitle'));
         expect(screen.getTextContent()).toContain(storageTotal);
+    });
+
+    it('shows the download size once beside a compact model row', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        reply([status(BIREFNET_GENERAL_MODEL_PACK_ID)]);
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
+
+        const pack = getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!;
+        const size = formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' });
+        expect(screen.findHostByTestId(`local-model-${pack.packId}-download`)).not.toBeNull();
+        expect(screen.getTextContent().split(size)).toHaveLength(2);
     });
 
     it('explains device and Machine ownership when the phone target picker opens', async () => {

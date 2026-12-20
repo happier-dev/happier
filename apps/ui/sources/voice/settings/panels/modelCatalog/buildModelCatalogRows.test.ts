@@ -121,8 +121,8 @@ describe('buildModelCatalogRows', () => {
     });
   });
 
-  it('advertises only published built-in packs during normal catalog discovery', () => {
-    const result = buildModelCatalogRows({ statuses: [], selectedSttPackId: null, selectedTtsPackId: null });
+  it.each([false, true])('advertises only published built-in packs while status is unavailable: %s', statusUnavailable => {
+    const result = buildModelCatalogRows({ statuses: [], statusUnavailable, selectedSttPackId: null, selectedTtsPackId: null });
     const catalogSttIds = listModelPackCatalogEntries('stt_sherpa')
       .filter((entry) => entry.publicationStatus === 'published')
       .map((entry) => entry.packId)

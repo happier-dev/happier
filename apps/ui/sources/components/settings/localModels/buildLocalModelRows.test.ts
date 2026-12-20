@@ -41,6 +41,18 @@ describe('buildLocalModelRows', () => {
         expect(unknown.installedBytes).toBeNull();
     });
 
+    it('offers published models when browsing without a target and preserves reported legacy installs', () => {
+        const unpublished = listModelPackCatalogEntries().find(entry => entry.publicationStatus === 'unavailable')!;
+        const browsing = buildLocalModelRows({ statuses: [], catalogOnly: true });
+
+        expect(browsing.available.map(model => model.row.packId)).toContain(BIREFNET_GENERAL_MODEL_PACK_ID);
+        expect(browsing.available.map(model => model.row.packId)).not.toContain(unpublished.packId);
+        expect(browsing.operable).toBe(false);
+
+        const installed = buildLocalModelRows({ statuses: [status(unpublished.packId, { installState: 'installed' })] });
+        expect(installed.installed.map(model => model.row.packId)).toContain(unpublished.packId);
+    });
+
     it('splits every task into installed and available with catalog sizes and the installed footprint', () => {
         const groups = buildLocalModelRows({ statuses: [
             status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }),

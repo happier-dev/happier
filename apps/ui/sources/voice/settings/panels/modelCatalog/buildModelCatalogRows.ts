@@ -194,14 +194,12 @@ export function buildModelCatalogRowsForKind(
     const licenseConsentRequired = status?.licenseReview?.accepted === false;
     const installedByDaemon = status?.installState === 'installed';
     const explicitlySelected = explicitSelectedPackId === entry.packId;
-    if (
-      !statusUnavailable
-      && (!entry.publicationAvailable || status !== undefined)
-      && !runtimeSupported
-      && !licenseConsentRequired
-      && !installedByDaemon
-      && !explicitlySelected
-    ) {
+    // Browsing offers only published packs, even when install state is unknown.
+    // Keep an installed or explicitly selected legacy pack available for recovery.
+    if (!installedByDaemon && !explicitlySelected && (
+      !entry.publicationAvailable
+      || (!statusUnavailable && status !== undefined && !runtimeSupported && !licenseConsentRequired)
+    )) {
       return [];
     }
     const resolved = statusUnavailable
