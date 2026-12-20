@@ -133,9 +133,11 @@ choose the copy.
 Your Account settings still apply under every choice. An Action your Account
 turns off stays off for the assistant, and one that asks first still asks. An
 Action outside the connection's access returns `credential_scope_denied`. An
-Action that asks first returns `approval_required` with the request's `artifactId`
-in the response details. Open the [Inbox](/sessions/inbox-and-approvals) to decide
-and see the result.
+Action that asks first returns `approval_required` once an approval is open.
+OAuth connections and personal access tokens receive the same response details,
+with `status: "open"` and the request ID under both `artifactId` and
+`approvalRequestId`. Open the [Inbox](/sessions/inbox-and-approvals) to decide and
+see the result.
 
 **Approve permission requests** is a separate choice and starts off. Turn it on
 to let the assistant answer permission requests in your sessions. With it off,

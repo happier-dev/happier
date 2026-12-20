@@ -242,10 +242,14 @@ describe("registerRemoteMcpRoutes (integration)", () => {
 
         it("requires approval before looking up or deleting a Session", async () => {
             // No Session exists for this id. A refusal must come from admission, before the effect.
-            expect(await call("session.delete", { sessionId: crypto.randomUUID() })).toMatchObject({
+            const response = await call("session.delete", { sessionId: crypto.randomUUID() });
+            expect(response).toMatchObject({
                 isError: true,
-                value: { errorCode: "approval_required" },
+                value: { errorCode: "approval_required", details: {
+                    approvalRequestId: expect.any(String), artifactId: expect.any(String), status: "open",
+                } },
             });
+            expect(response.value.details.approvalRequestId).toBe(response.value.details.artifactId);
         });
 
         it("leaves Machine approval policy to the receiver when the target is unavailable", async () => {
@@ -1021,12 +1025,14 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 } } });
             }
             // Ask belongs to the receiving Machine, which can read the person's E2EE policy.
-            for (const generic of [false, true]) {
-                expect(await call(token, generic, { actionId: "machines.setup.remove", input: {
-                    homeId: "srv_mcp_test", machineId: machine.id, sources: [{ kind: "direct", setup: {} }],
-                    desiredRevision: 2, removeItemKeys: ["owned-item"], removalPlans: [],
-                } })).toMatchObject({ isError: true, payload: { errorCode: "approval_required",
-                    details: { approvalRequestId: "machine-approval", artifactId: "machine-approval", status: "open" } } });
+            for (const bearer of [token, pat.token]) {
+                for (const generic of [false, true]) {
+                    expect.soft(await call(bearer, generic, { actionId: "machines.setup.remove", input: {
+                        homeId: "srv_mcp_test", machineId: machine.id, sources: [{ kind: "direct", setup: {} }],
+                        desiredRevision: 2, removeItemKeys: ["owned-item"], removalPlans: [],
+                    } })).toEqual({ isError: true, payload: { errorCode: "approval_required", error: "approval_required",
+                        details: { approvalRequestId: "machine-approval", artifactId: "machine-approval", status: "open" } } });
+                }
             }
             const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
             expect(await call(await oauthToken(foreign.id))).toMatchObject({ isError: true,
@@ -1042,21 +1048,21 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         payload: { errorCode: "credential_scope_denied" } });
                 }
             }
-            expect(received).toHaveLength(5);
+            expect(received).toHaveLength(7);
 
             // `token` is limited to this one Machine, so the list runs there, as if it named it (act464).
             expect(await listArtifacts(token)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
-            expect(received).toHaveLength(6);
+            expect(received).toHaveLength(8);
             // Without the person's consent and without one granted Machine, Home still refuses their encrypted
             // list and no Machine is asked.
             expect(await listArtifacts(await oauthToken(accountId))).toMatchObject({ isError: true,
                 payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(6);
+            expect(received).toHaveLength(8);
             // With it, one of their own online Machines answers a call that names none, once.
             const consented = await oauthToken(accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
             expect(await listArtifacts(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
-            expect(received).toHaveLength(7);
+            expect(received).toHaveLength(9);
             expect(received.at(-1)).toMatchObject({ actionId: "artifact.list", executionAuthorization: { binding: {
                 accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
                 grant: { oauth: { encryptedContent: "via_home", encryptedContentProof: "p".repeat(43) } },
@@ -1071,13 +1077,13 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 accessLevel: "admin", createdByAccountId: accountId } });
             const guestConsented = await oauthToken(guest.accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
             expect(await listArtifacts(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(7);
+            expect(received).toHaveLength(9);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(7);
+            expect(received).toHaveLength(9);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));

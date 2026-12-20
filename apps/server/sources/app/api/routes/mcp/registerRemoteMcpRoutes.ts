@@ -332,6 +332,12 @@ function formatMcpToolError(
     };
 }
 
+function formatMcpOpenApproval(artifactId: string) {
+    return formatMcpToolError("approval_required", {
+        details: { approvalRequestId: artifactId, artifactId, status: "open" },
+    });
+}
+
 function formatMcpActionFailure(
     { ok: _ok, errorCode, error, ...details }: ActionExecuteFailure,
     recovery?: Readonly<{ retryWith: "machineId" }>,
@@ -493,13 +499,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                     error: created.error,
                 });
             }
-            return formatMcpToolError("approval_required", {
-                details: {
-                    approvalRequestId: artifactId,
-                    artifactId,
-                    status: "open",
-                },
-            });
+            return formatMcpOpenApproval(artifactId);
         }
         return formatMcpToolError(admission.errorCode,
             request.apiTokenPrincipal && admission.errorCode === "present_user_required"
@@ -615,14 +615,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }).execution;
         if (execution.ok === true) {
             const outcome = execution.result;
-            if (request.apiTokenPrincipal?.grant.oauth && outcome && typeof outcome === "object"
+            if (outcome && typeof outcome === "object"
                 && "kind" in outcome && outcome.kind === "approval_request_created") {
                 const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome);
-                if (approval.success) {
-                    return formatMcpToolError("approval_required", {
-                        details: { ...approval.data, approvalRequestId: approval.data.artifactId, status: "open" },
-                    });
-                }
+                if (approval.success) return formatMcpOpenApproval(approval.data.artifactId);
             }
             return formatMcpToolSuccess(outcome);
         }

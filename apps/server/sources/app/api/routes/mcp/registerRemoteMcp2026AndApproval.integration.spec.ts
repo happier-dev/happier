@@ -452,7 +452,10 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                 const ask = await call(bearer, action.ask, named);
                 expect(ask).toMatchObject({
                     isError: true,
-                    body: { errorCode: "approval_required", details: { artifactId: expect.any(String), status: "open" } },
+                    body: { errorCode: "approval_required", error: "approval_required" },
+                });
+                expect(ask.body.details).toEqual({
+                    artifactId: expect.any(String), approvalRequestId: ask.body.details.artifactId, status: "open",
                 });
                 const artifact = await db.artifact.findUniqueOrThrow({ where: { id: ask.body.details.artifactId } });
                 expect(artifact.accountId).toBe(account.id);
