@@ -21,6 +21,28 @@ function selectionRepo(t) {
   return { git, repo, write };
 }
 
+test('manifest capture resolves tracked roots without enumerating their descendants again', async t => {
+  const { git, repo, write } = selectionRepo(t);
+  const path = 'packages/plugins/one/src/manifest.ts';
+  write(path, 'export const plugin = 1;');
+  write('packages/plugins/one/package.json', JSON.stringify({ name: '@happier-dev/plugins-one' }));
+  const nested = 'apps/stack/scripts/deep/fixture.mjs';
+  write(nested, 'export {};');
+  write('scripts/tool.mjs', 'export {};');
+  write('package.json', '{}');
+  write('patches-old/unrelated.patch', '');
+  git('add', '.');
+  const tree = git('write-tree');
+  const reads = [];
+  const plan = await planBundledManifestCheck({ repo, tree, paths: [path], git(args, input) {
+    const result = execFileSync('git', args, { cwd: repo, input });
+    if (args.includes('ls-tree') && result.toString().split('\0').includes(nested)) reads.push(args);
+    return result;
+  } });
+  assert.deepEqual(plan.capturePaths, ['packages/plugins/one', 'apps/stack/scripts', 'scripts', 'package.json']);
+  assert.ok(reads.length <= 1, 'only workspace discovery needs the full list of descendants');
+});
+
 test('shared manifest scripts only select readers while export changes still select dependents', async t => {
   const { git, repo, write } = selectionRepo(t);
   const path = 'packages/shared/package.json';

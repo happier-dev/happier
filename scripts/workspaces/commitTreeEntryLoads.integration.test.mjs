@@ -1561,6 +1561,7 @@ for (const boardReplay of [false, true]) test(boardReplay
   : 'a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
   const shared = 'packages/protocol/src/shared.ts';
   const board = 'scripts/board/watchBoard.mjs';
+  const message = 'packages/protocol/src/messages/unrelated.ts';
   const cli = 'apps/cli/src/pluginTitle.ts';
   const design = 'packages/plugins/design/src/manifest.ts';
   const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
@@ -1585,6 +1586,8 @@ for (const boardReplay of [false, true]) test(boardReplay
     ...Object.fromEntries(['design', 'reader', 'peer'].map(id =>
       ['packages/plugins/' + id + '/package.json', JSON.stringify({ name: '@happier-dev/plugins-' + id })])),
     [board]: 'export const title = "initial";',
+    [message]: 'export const unrelated = 0;',
+    'pnpm-lock.yaml': 'lockfileVersion: "9.0"',
     'scripts/board/banner.mjs': '',
     [shared]: 'export const value = 0;',
     'apps/cli/src/unrelated.ts': 'export const unrelated = 0;',
@@ -1643,6 +1646,17 @@ for (const boardReplay of [false, true]) test(boardReplay
     assert.deepEqual(new Map(removed.files), expected('local'));
     const afterRemoval = await render(cli, 'export const title = "new local";', removed);
     assert.deepEqual(new Map(afterRemoval.files), expected('new local'));
+    const runs = () => fs.readFileSync(log, 'utf8').trim().split('\n').length;
+    const before = runs();
+    const moved = await render(message, 'export const unrelated = 2;', afterRemoval);
+    assert.equal(runs(), before, 'unread Protocol source must reuse the bundled writer result');
+    const imported = await render(shared, 'export const value = 2;', moved);
+    assert.equal(runs(), before + 1, 'a generator import must invalidate the result');
+    const manifest = await render(design, 'export const title = "updated";', imported);
+    assert.deepEqual(new Map(manifest.files), expected('updated'));
+    assert.equal(runs(), before + 2);
+    await render('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n# changed', manifest);
+    assert.equal(runs(), before + 3, 'a dependency lock change must invalidate the result');
     return;
   }
   const initial = await render(shared, 'export const value = 1;');

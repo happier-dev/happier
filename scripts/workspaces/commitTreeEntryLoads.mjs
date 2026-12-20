@@ -69,6 +69,15 @@ function gitAt(repo) {
   return (args, input) => execFileSync('git', args, { cwd: repo, input, maxBuffer: 2 ** 31, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
+// Include explicitly requested directory entries even when another input is
+// nested inside one. The archive consumes roots, not a recursive file list.
+function trackedCapturePaths(git, tree, inputs) {
+  if (!inputs.length) return [];
+  const names = git(['ls-tree', '-t', '--name-only', '-z', tree, '--', ...inputs]);
+  const tracked = new Set(names.toString().split('\0').filter(Boolean));
+  return inputs.filter(path => tracked.has(path));
+}
+
 /** Workspace packages of a tree, from its Git objects: `{ name -> { root, manifest } }`. */
 function treeWorkspacePackages(git, tree) {
   const treeFiles = git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
@@ -776,10 +785,7 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
   const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   const harnessPaths = ['apps/stack/scripts', 'scripts', '.github/feature-policy',
     'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', 'tsconfig.json', 'patches'];
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...harnessPaths]).toString().split('\0').filter(Boolean);
-  for (const path of harnessPaths) {
-    if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
-  }
+  capturePaths.push(...trackedCapturePaths(git, tree, harnessPaths));
 
   return { capturePaths, selected, inputs: [...capturePaths, ...harnessPaths,
     ...(generatorChanged || sharedRoots.size ? ['packages/plugins'] : [])] };
@@ -1104,8 +1110,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
     ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
     ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
   recordInputs(inputs);
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  const paths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`)));
+  const paths = trackedCapturePaths(git, tree, inputs);
   return await withMountedCommitTree({ repo, tree, installDir, root: defaultRoot(), env, timings: {},
     waitForDependencies: false, paths: cli ? bundledProjectionCapturePaths(git, tree, paths) : paths,
   }, async ({ dir }) => {
@@ -1441,8 +1446,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   const workspaces = standalone.flatMap(({ workspaceInputs = [] }) => workspaceInputs);
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { ...selected, workspaces }),
     ...standalone.flatMap(({ entry, inputs, outputs, capture = [] }) => [entry, ...inputs, ...outputs, ...capture])])];
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  const archivePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(path + '/')));
+  const archivePaths = trackedCapturePaths(git, tree, inputs);
   const timings = {};
   const files = await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
     timings, waitForDependencies: false,
@@ -1588,11 +1592,16 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (selectBundledManifestChecks(moved).generatorChanged
     || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
+  // The Protocol workspace is captured for imports. Let the same dependency
+  // walk as initial selection decide edits, but keep resolution changes direct.
+  const protocolEdits = new Set(changes.filter(({ status, path }) =>
+    status === 'M' && path.startsWith('packages/protocol/src/')).map(({ path }) => path));
   // SDK and Protocol captures include rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
   // Workspace devDependencies also capture test launchers, helpers and E2E suites.
   // Check their source through the same import walk and literal inputs below.
   const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path)
+    && !protocolEdits.has(path)
     && !/^packages\/tests\/(?:scripts|src\/testkit)\//u.test(path)
     && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
   if (recordedGeneratedInputsChanged(direct, other)
@@ -1672,8 +1681,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { translations: true }), ...(plan?.capturePaths ?? []),
     'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',
     PLUGIN_TRANSLATION_KEYS, PLUGIN_TRANSLATION_DIR, 'apps/ui/package.json', uiEntry])];
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  const capturePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`)));
+  const capturePaths = trackedCapturePaths(git, tree, inputs);
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
     timings: {}, waitForDependencies: false, paths: bundledProjectionCapturePaths(git, tree, capturePaths),
   }, async ({ dir }) => {
@@ -1819,9 +1827,8 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
   recordInputs?.(capturePaths);
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);
   const context = { repo, tree, installDir, root: defaultRoot(), env, timings: {}, waitForDependencies: false,
-    paths: capturePaths.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+    paths: trackedCapturePaths(git, tree, capturePaths),
   };
   const run = async dir => {
     const run = (entry, args, options = {}) => probeRuntimeImport({ entrypoint: join(dir, entry),
