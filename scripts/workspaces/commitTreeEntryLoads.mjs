@@ -672,8 +672,8 @@ function generatorReadsPath(generator, path) {
   return generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'");
 }
 
-async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe }) {
-  const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
+async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe,
+  readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const result = new Set();
   const entry = BUNDLED_MANIFEST_GRAPH.entry;
   const pluginRoots = [...bundled.values()].map(({ root }) => root);
@@ -743,7 +743,7 @@ function onlyWorkspaceScriptsChanged(git, base, path, workspaces) {
   }
 }
 
-export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges, observe }) {
+export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges, observe, readView }) {
   const { selected, sharedRoots, generatorChanged, changedPaths } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
   const graph = BUNDLED_MANIFEST_GRAPH;
@@ -767,7 +767,7 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
         affected = bundled.keys();
       } else if (sharedSources.length) {
         affected = await bundledPluginsReadingSharedSource({
-          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0, observe,
+          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0, observe, readView,
         });
       }
       for (const name of affected) selected.add(name.replace(/^@happier-dev\//u, ''));
@@ -1636,10 +1636,14 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   // A new importer of this packet's shared source can change that selection.
   const pluginChanges = moved.filter(isPluginSource);
   if (pluginChanges.length && !previous.selected) return;
+  // Selection and invalidation read the same candidate. Share parsed edges
+  // within this retry, but only retain observations from a full traversal.
+  const observe = previous.selected ? { files: new Set(), missingDirectories: new Set() } : undefined;
+  const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
   let plan;
   if (previous.selected && (pluginChanges.length || previous.selected.size !== bundled.size)) {
-    plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true });
-    if (!plan || plan.selected.symmetricDifference(previous.selected).size) return { plan };
+    plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true, observe, readView });
+    if (!plan || plan.selected.symmetricDifference(previous.selected).size) return { plan, walk: completedBundledWalk(observe) };
     // A strict subset selects a different writer that omits native and Agent
     // projections. Even a clean prior render proves only the old inputs.
     if (recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) return { plan };
@@ -1647,9 +1651,8 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
     if (bundled.size !== plan.selected.size) return { plan };
   }
   if (!bundled.size) return { plan };
-  const observe = !plan && previous.selected ? { files: new Set(), missingDirectories: new Set() } : undefined;
   const affected = await bundledPluginsReadingSharedSource({
-    repo, git, base: previous.sourceTree, tree, paths: moved, bundled, observe,
+    repo, git, base: previous.sourceTree, tree, paths: moved, bundled, readView, observe: plan ? undefined : observe,
   });
   return { plan, reuse: !affected.size, walk: completedBundledWalk(observe) };
 }

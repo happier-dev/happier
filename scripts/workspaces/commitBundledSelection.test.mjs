@@ -152,3 +152,39 @@ test('shared source only selects plugins whose imports reach it, including remov
   git('commit', '-qm', 'remove shared source');
   assert.deepEqual(await selected(git('rev-parse', 'HEAD'), used), ['plugins-one']);
 });
+
+test('shared source selection follows module require and eager readers of deferred modules', async t => {
+  const { git, repo, write } = selectionRepo(t);
+  const shared = 'packages/shared/src/';
+  const descriptors = 'apps/cli/src/cli/commandDescriptors.ts';
+  const lazy = "lazyCommandHandler(() => import('../../../../packages/shared/src/deferred.js'));";
+  write('packages/shared/package.json', '{"name":"@happier-dev/shared"}');
+  write('apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', "import '../../src/cli/commandDescriptors.js';");
+  write(descriptors, lazy);
+  write(shared + 'deferred.ts', "export * from './leaf.js';");
+  for (const leaf of ['leaf', 'required', 'shadowed']) write(shared + leaf + '.ts', 'export const value = true;');
+  for (const id of ['one', 'two']) {
+    write(`packages/plugins/${id}/package.json`, JSON.stringify({ name: `@happier-dev/plugins-${id}` }));
+  }
+  write('packages/plugins/one/src/manifest.ts', String.raw`
+    export const live = \u0072equire('../../../shared/src/required.js');
+    export function load(require: (path: string) => unknown) {
+      return require('../../../shared/src/shadowed.js');
+    }
+  `);
+  git('add', '.');
+  git('commit', '-qm', 'reader graph');
+  const base = git('rev-parse', 'HEAD');
+  for (const leaf of ['leaf', 'required', 'shadowed']) write(shared + leaf + '.ts', 'export const value = false;');
+  git('commit', '-qam', 'change shared values');
+  const selected = async (leaf, tree = git('rev-parse', 'HEAD')) => [
+    ...(await planBundledManifestCheck({ repo, base, tree, paths: [shared + leaf + '.ts'] }))?.selected ?? [],
+  ].sort();
+  assert.deepEqual(await selected('required'), ['plugins-one']);
+  assert.deepEqual(await selected('shadowed'), []);
+  assert.deepEqual(await selected('leaf'), []);
+
+  write(descriptors, lazy + "\nimport '../../../../packages/shared/src/deferred.js';");
+  git('commit', '-qam', 'also read the deferred module eagerly');
+  assert.deepEqual(await selected('leaf'), ['plugins-one', 'plugins-two']);
+});

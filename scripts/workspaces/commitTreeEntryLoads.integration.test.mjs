@@ -1599,12 +1599,16 @@ for (const partial of [false, true]) test((partial ? 'partial' : 'empty')
   const initial = await render(shared, 'export const value = 1;');
   assert.deepEqual(initial.files, []);
   assert.deepEqual([...initial.selected], partial ? ['plugins-design'] : []);
+  // The peer still reads this bridge. Refresh the walk, then reuse it on
+  // further parent moves until the bridge actually connects to our feature.
+  const refreshed = await render(bridge, 'export const peer = 1;', initial);
+  assert.deepEqual([...refreshed.selected], [...initial.selected]);
   const trace = path.join(repo, 'trace');
   const prior = process.env.GIT_TRACE2_EVENT;
   let next;
   try {
     process.env.GIT_TRACE2_EVENT = trace;
-    next = await render(unrelated, 'export const other = 1;', initial);
+    next = await render(unrelated, 'export const other = 1;', refreshed);
     next = await render(unrelated, 'export const other = 2;', next);
   } finally {
     if (prior === undefined) delete process.env.GIT_TRACE2_EVENT;

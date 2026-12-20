@@ -439,16 +439,23 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     return matchPackageExport(exports, subpath);
   };
   // Imports that must resolve, with the named bindings they read from their module.
-  const importsOf = (file, warnOnParseError) => {
-    const source = sourceFile(file, read(file), true);
+  const importsOf = (file, warnOnParseError, withParents = true) => {
+    const source = sourceFile(file, read(file), withParents);
     if (warnOnParseError && source.parseDiagnostics.length) {
       warnOnParseError(file);
       return null;
     }
     const imports = [];
+    // The dependency graph usually needs only forward edges. Attach the
+    // parser's parent links when an import needs its enclosing callback or scope.
+    const ensureParents = () => {
+      if (withParents) return;
+      ts.setParentRecursive(source, false);
+      withParents = true;
+    };
     // A locally bound require (notably createRequire(new URL(...))) has its own base.
     // Only Node's implicit module require resolves from this file.
-    const requireScopes = new Set();
+    let requireScopes;
     const isRequire = name => name && ts.isIdentifier(name) && name.text === 'require';
     const collectRequireBindings = node => {
       if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent) && isRequire(node.name)) {
@@ -465,8 +472,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
         || ts.isNamespaceImport(node) && isRequire(node.name)) requireScopes.add(source);
       ts.forEachChild(node, collectRequireBindings);
     };
-    collectRequireBindings(source);
     const isModuleRequire = node => {
+      if (!requireScopes) {
+        ensureParents();
+        requireScopes = new Set();
+        collectRequireBindings(source);
+      }
       for (let scope = node; scope; scope = scope.parent) if (requireScopes.has(scope)) return false;
       return true;
     };
@@ -491,11 +502,14 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
         const typeNames = node.isTypeOnly ? names : elements.filter(element => element.isTypeOnly).map(name);
         imports.push({ specifier: node.moduleSpecifier.text, names,
           typeNames: node.isTypeOnly || typeNames.length ? typeNames : null });
-      } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
-        || ts.isIdentifier(node.expression) && node.expression.text === 'require' && isModuleRequire(node))
-        && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
-        imports.push({ specifier: node.arguments[0].text, names: [],
-          callback: node.expression.kind === ts.SyntaxKind.ImportKeyword ? callbackOwner(node) : undefined });
+      } else if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
+        const { text: specifier } = node.arguments[0];
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          ensureParents();
+          imports.push({ specifier, names: [], callback: callbackOwner(node) });
+        } else if (isRequire(node.expression) && isModuleRequire(node)) {
+          imports.push({ specifier, names: [], callback: undefined });
+        }
       } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
         let qualifier = node.qualifier;
         while (qualifier && ts.isQualifiedName(qualifier)) qualifier = qualifier.left;
@@ -897,7 +911,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
   const importTargets = (file, runtimeOnly) => {
     if (runtimeOnly && runtimeTargets.has(file)) return runtimeTargets.get(file);
     const targets = [];
-    for (const { specifier, names, typeNames, callback } of importsOf(file).imports) {
+    for (const { specifier, names, typeNames, callback } of importsOf(file, undefined, false).imports) {
       if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
       const target = resolveImport(file, specifier);
       if (target.kind === 'file' || target.kind === 'asset') targets.push(callback ? { ...target, callback } : target);
