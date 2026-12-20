@@ -103,11 +103,12 @@ export function createCliAgentStartContext(
       if (!scopeOnly && !session.backendTarget) return { refusalReason: 'caller_agent_unavailable' } as const;
       const appliedSelectionHasDirectCustody = appliedChildSelection?.status === 'unavailable' && appliedChildSelection.reason === 'direct_custody';
       const directParentCustody = options?.purpose === 'attached_execution_run' && appliedSelectionHasDirectCustody;
-      // The admitted caller Agent still supplies the Role default when a fresh
-      // child explicitly chooses a different target and cannot inherit its launch.
+      // A fresh child with its own model or a different Agent does not need
+      // the caller's applied model. Role defaults still use the caller Agent.
       const useCallerAgentForRoles = !scopeOnly && !workflowStepRoleDefaultEngine && appliedChildSelection?.status !== 'applied'
         && !appliedSelectionHasDirectCustody && session.backendTarget != null && options?.freshSessionTarget !== undefined
-        && buildBackendTargetKeyV2(session.backendTarget) !== buildBackendTargetKeyV2(options.freshSessionTarget);
+        && (options.freshSessionHasAuthoredModel === true
+          || buildBackendTargetKeyV2(session.backendTarget) !== buildBackendTargetKeyV2(options.freshSessionTarget));
       const hasRoleBaseline = !scopeOnly && (appliedChildSelection?.status === 'applied'
         || Boolean(workflowStepRoleDefaultEngine) || useCallerAgentForRoles);
       const attachedReviewRoleId = !scopeOnly && !hasRoleBaseline && !appliedSelectionHasDirectCustody

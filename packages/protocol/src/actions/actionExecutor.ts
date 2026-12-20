@@ -115,7 +115,7 @@ import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
-import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
+import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
@@ -3114,7 +3114,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     options?: Readonly<{ hostInternal: boolean; approvalReplay: boolean }>,
   ): Promise<ActionExecuteFailure | Readonly<{ ok: true; input: unknown; context: ActionExecutorContext;
     agentStartContext?: ActionExecutorContext['agentStartContext'];
-    freshSessionTarget?: SessionSpawnNewActionInputV2['agentTarget'];
+    freshSessionSelection?: Readonly<{
+      freshSessionTarget: NonNullable<SessionSpawnNewActionInputV2['agentTarget']>;
+      freshSessionHasAuthoredModel?: true;
+    }>;
     callerPermission?: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> }>> => {
     const { approvalReplay = false, hostInternal = false } = options ?? {};
     let preparedInput = input;
@@ -3125,8 +3128,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const directSessionStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const parsedStart = startOperand.input;
     const authoredSession = directSessionStart ? parsedStart as SessionSpawnNewActionInputV2 : undefined;
-    const freshSessionTarget = authoredSession?.agentTarget && readSessionSpawnConfigurationSource(authoredSession) !== 'retained'
-      ? authoredSession.agentTarget : undefined;
+    const freshSessionSelection = authoredSession?.agentTarget && readSessionSpawnConfigurationSource(authoredSession) !== 'retained'
+      ? {
+          freshSessionTarget: authoredSession.agentTarget,
+          ...(readSessionSpawnModelChoice(authoredSession, authoredSession.agentTarget) !== undefined
+            ? { freshSessionHasAuthoredModel: true as const } : {}),
+        }
+      : undefined;
     const profileId = typeof parsedStart.profileId === 'string' ? parsedStart.profileId : undefined;
     const discussionStart = isDiscussionInviteActionIdV1(actionId);
     const reservesWorkflowParticipant = readWorkflowDiscussionReservation(actionId, ctx.actionCaller);
@@ -3161,7 +3169,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (roleId || !input.agentTarget || !input.executionTarget) {
         const start = await resolveActionAgentStartContextV1(deps,
           { ...ctx, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
-          undefined, { readBotPause: true, ...(!roleId && freshSessionTarget ? { freshSessionTarget } : {}) });
+          undefined, { readBotPause: true, ...(!roleId ? freshSessionSelection : undefined) });
         if (start && 'ok' in start) return start;
         if (!start) return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable');
         preparedSessionStart = start;
@@ -3231,7 +3239,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ctx = { ...ctx, approvedLaunchProfile: { profileId, revision: launchProfileRevision, ...(nestedStart ? { nested: nestedStart } : {}) } };
     }
     return { ok: true, input: preparedInput, context: ctx, agentStartContext: preparedSessionStart,
-      freshSessionTarget, callerPermission: sessionStartCaller };
+      freshSessionSelection, callerPermission: sessionStartCaller };
   };
 
   const executeCore = async (
@@ -3689,7 +3697,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const directSessionStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     let preparedSessionStart: ActionExecutorContext['agentStartContext'];
     let sessionStartCaller: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> | undefined;
-    let freshSessionTarget: SessionSpawnNewActionInputV2['agentTarget'];
+    let freshSessionSelection: Extract<Awaited<ReturnType<typeof prepareSessionStart>>, { ok: true }>['freshSessionSelection'];
     const startOperand = !existingAdmission ? readSessionStartOperandV1(actionId, parsed.data) : undefined;
     if (startOperand) {
       const prepared = await prepareSessionStart(actionId, parsed.data, ctx, startOperand, executeHostChild,
@@ -3699,7 +3707,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ctx = prepared.context;
       preparedSessionStart = prepared.agentStartContext;
       sessionStartCaller = prepared.callerPermission;
-      freshSessionTarget = prepared.freshSessionTarget;
+      freshSessionSelection = prepared.freshSessionSelection;
     }
     const discussionParticipantLaunch = existingAdmission?.discussionParticipantLaunch
       ?? (directSessionStart && hostInternal ? ctx.reservedDiscussionParticipantLaunch : undefined)
@@ -4122,7 +4130,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         {
           ...(explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
-          ...(!roleSelected && freshSessionTarget ? { freshSessionTarget } : {}),
+          ...(!roleSelected ? freshSessionSelection : undefined),
           ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),
           ...(agentStartAction && !userRoleStart ? { readBotPause: true } : {}),
         });

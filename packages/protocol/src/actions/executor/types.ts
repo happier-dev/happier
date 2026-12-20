@@ -2510,7 +2510,7 @@ export type ActionExecutorDeps = Readonly<{
    * Account work policy. An explicit Run choice is forwarded only when no
    * child consumes a Role snapshot. An attached Run can carry a known direct
    * custody refusal to concrete child selection without an applied baseline.
-   * A fresh, Role-free Session Start may specify its own Agent target.
+   * A fresh, Role-free Session Start can specify its own Agent and model.
    * A single attached Review can identify the Role its native Run consumes.
    */
   resolveAgentStartContext?: (context: ActionExecutorContext,
@@ -2519,6 +2519,7 @@ export type ActionExecutorDeps = Readonly<{
       readBotPause?: true;
       executionRunChildSelection?: ExecutionRunStartRequest['childSelection'];
       freshSessionTarget?: AgentExecutionTargetV1;
+      freshSessionHasAuthoredModel?: true;
       attachedReviewRoleId?: string;
     }>) => Promise<AgentStartContextV1 | ReturnType<typeof actionStartTargetUnavailableV1> | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */

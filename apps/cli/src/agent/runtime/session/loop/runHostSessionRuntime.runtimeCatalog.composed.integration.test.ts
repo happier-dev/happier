@@ -3480,7 +3480,7 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('admits a fresh OpenCode Start from the hosted OpenRouter Codex caller over internal MCP', async () => {
+  it.each(['opencode', 'codex'] as const)('admits a fresh %s Start from the hosted OpenRouter Codex caller over internal MCP', async (targetId) => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions');
@@ -3506,7 +3506,8 @@ describe('runHostSessionRuntime', () => {
     const machineId = 'machine-1';
     const receiverId = 'opencode-machine';
     const callerTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
-    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+    const agentTarget = targetId === 'codex' ? callerTarget
+      : { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
     const directory = '/tmp/workspace';
     const modelSelection = { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
       agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: 'pc_deepseek', modelId: 'deepseek-flash' } };
@@ -3644,10 +3645,11 @@ describe('runHostSessionRuntime', () => {
       try {
         await mcp.mcp.connect(endpoint);
         await client.connect(transport);
-        const start = async (creationKey: string) => {
+        const start = async (creationKey: string, supplyModel = true) => {
           const response = await client.callTool({ name: 'action_execute', arguments: {
             actionId: 'session.spawn_new', input: { creationKey, executionTarget,
-              directory: { kind: 'path', path: directory }, agentTarget, modelSelection, terminal: { mode: 'plain' }, permissionMode: 'default' },
+              directory: { kind: 'path', path: directory }, agentTarget, ...(supplyModel ? { modelSelection } : {}),
+              terminal: { mode: 'plain' }, permissionMode: 'default' },
           } });
           const block = Array.isArray(response.content) ? response.content.find(value => value.type === 'text') : undefined;
           if (block?.type !== 'text') throw new Error('MCP Action returned no text result');
@@ -3660,6 +3662,13 @@ describe('runHostSessionRuntime', () => {
 
         recipient = false;
         V2SessionByIdResponseSchema.parse(readHomeSession());
+        if (targetId === 'codex') {
+          expect(await start('inherit-model', false)).toMatchObject({
+            errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' },
+          });
+          expect(homeAuthorization).not.toHaveBeenCalled();
+          expect(launch).not.toHaveBeenCalled();
+        }
         const result = await start('owner');
         expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
           reason: 'model_transition_unavailable', transitionPhase: 'before_connected_services', transitionReason: 'runtime_model_unconfirmed',

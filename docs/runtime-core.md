@@ -4624,8 +4624,9 @@ and override reads retain `role_source_incomplete` and
 `role_overrides_unavailable`. The diagnostic carries reason codes and phase only,
 and the start-failure projection retains it through RPC normalization.
 
-A fresh Session Start with an explicit different Agent and no selected Role can
-proceed while the caller's applied engine is unconfirmed. The CLI uses the
+A fresh Session Start with no selected Role can proceed while the caller's
+applied engine is unconfirmed when the input selects a different Agent or
+supplies its own model for the same Agent. The CLI uses the
 resolved caller Agent and the effective Agent inventory to prepare Role defaults
 without an applied model. The target uses its authored launch selection and
 the existing Start policy. Requests that inherit the caller's launch or select
