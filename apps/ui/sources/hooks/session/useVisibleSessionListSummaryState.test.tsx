@@ -1,10 +1,12 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { storage } from '@/sync/domains/state/storageStore';
 
-const summaryState = vi.hoisted(() => ({
+const selectionState = vi.hoisted(() => ({
     selection: {
         enabled: true,
         presentation: 'grouped',
@@ -13,76 +15,19 @@ const summaryState = vi.hoisted(() => ({
         explicit: false,
         activeTarget: { kind: 'server', id: 'srv-a', serverId: 'srv-a' },
     } as any,
-    activeIndex: null as SessionListIndexItem[] | null,
-    byServerId: {
-        'srv-a': [
-            {
-                type: 'session',
-                sessionId: 'session-1',
-                storageKind: 'direct',
-                serverId: 'srv-a',
-                serverName: 'Server A',
-            },
-        ] as SessionListIndexItem[],
-    },
-    rowsByServerId: {
-        'srv-a': {
-            'session-1': {
-                id: 'session-1',
-                seq: 0,
-                createdAt: 0,
-                updatedAt: 0,
-                active: false,
-                activeAt: 0,
-                archivedAt: null,
-                pendingVersion: undefined,
-                pendingCount: undefined,
-                metadataVersion: 0,
-                agentStateVersion: 0,
-                metadata: {
-                    path: '',
-                    externalSessionV1: {
-                        v: 1,
-                        agentId: 'codex',
-                        machineId: 'machine-1',
-                        remoteSessionId: 'remote-1',
-                        source: { kind: 'codexHome', home: 'user' },
-                    },
-                },
-                thinking: false,
-                thinkingAt: 0,
-                presence: 0,
-                owner: undefined,
-                accessLevel: undefined,
-                canApprovePermissions: undefined,
-                hasPendingPermissionRequests: undefined,
-                hasPendingUserActionRequests: undefined,
-                hasUnreadMessages: false,
-                keepVisibleWhenInactive: false,
-            } satisfies SessionListRenderableSession,
-        },
-    } as Record<string, Record<string, SessionListRenderableSession>>,
 }));
-
-vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-    const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleMock({
-        importOriginal,
-        overrides: {
-            useSessionListIndexByServerId: () => summaryState.byServerId,
-            useSessionListRowsByServerId: () => summaryState.rowsByServerId,
-        },
-    });
-});
 
 vi.mock('./useSessionListSelectionState', () => ({
-    useSessionListSelectionState: () => summaryState.selection,
+    useSessionListSelectionState: () => selectionState.selection,
 }));
 
+const initialState = storage.getState();
+
 describe('useVisibleSessionListSummaryState', () => {
-    afterEach(() => {
-        standardCleanup();
-        summaryState.selection = {
+    afterEach(async () => {
+        await standardCleanup();
+        storage.setState(initialState, true);
+        selectionState.selection = {
             enabled: true,
             presentation: 'grouped',
             activeServerId: 'srv-a',
@@ -90,36 +35,107 @@ describe('useVisibleSessionListSummaryState', () => {
             explicit: false,
             activeTarget: { kind: 'server', id: 'srv-a', serverId: 'srv-a' },
         };
-        summaryState.activeIndex = null;
-        summaryState.byServerId = {
-            'srv-a': [
-                {
-                    type: 'session',
-                    sessionId: 'session-1',
-                    storageKind: 'direct',
-                    serverId: 'srv-a',
-                    serverName: 'Server A',
-                },
-            ],
-        };
-        summaryState.rowsByServerId = {
-            'srv-a': {
-                'session-1': summaryState.rowsByServerId['srv-a']['session-1'],
-            },
-        };
     });
 
     it('returns the canonical summary together with the current selection', async () => {
+        const directItem: SessionListIndexItem = {
+            type: 'session',
+            sessionId: 'session-1',
+            storageKind: 'direct',
+            serverId: 'srv-a',
+            serverName: 'Server A',
+        };
+        storage.setState({
+            sessionListIndexByServerId: {
+                'srv-a': [directItem],
+            },
+        });
+
         const { useVisibleSessionListSummaryState } = await import('./useVisibleSessionListSummaryState');
         const hook = await renderHook(() => useVisibleSessionListSummaryState('direct'));
         await flushHookEffects();
 
         expect(hook.getCurrent()).toEqual(expect.objectContaining({
-            selection: summaryState.selection,
+            selection: selectionState.selection,
             summary: expect.objectContaining({
                 sessionsReady: true,
                 sessionCount: 1,
             }),
         }));
+    });
+
+    it('does not re-render consumers when sessionListIndexByServerId republishes with unchanged summary counts, and updates when sessionCount changes', async () => {
+        const itemA: SessionListIndexItem = {
+            type: 'session',
+            sessionId: 'session-1',
+            storageKind: 'persisted',
+            serverId: 'srv-a',
+            serverName: 'Server A',
+        };
+        const itemB: SessionListIndexItem = {
+            type: 'session',
+            sessionId: 'session-2',
+            storageKind: 'persisted',
+            serverId: 'srv-a',
+            serverName: 'Server A',
+        };
+        storage.setState({
+            sessionListIndexByServerId: {
+                'srv-a': [itemA, itemB],
+            },
+        });
+
+        const { useVisibleSessionListSummaryState } = await import('./useVisibleSessionListSummaryState');
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useVisibleSessionListSummaryState('all', false);
+        });
+        await flushHookEffects();
+
+        expect(hook.getCurrent().summary).toEqual({ sessionsReady: true, sessionCount: 2 });
+        const settledRenders = renders;
+
+        // Three index publications that reorder/rebuild entries without changing sessionsReady or sessionCount.
+        await act(async () => {
+            storage.setState({
+                sessionListIndexByServerId: {
+                    'srv-a': [itemB, itemA],
+                },
+            });
+        });
+        await act(async () => {
+            storage.setState({
+                sessionListIndexByServerId: {
+                    'srv-a': [{ ...itemA }, { ...itemB }],
+                },
+            });
+        });
+        await act(async () => {
+            storage.setState({
+                sessionListIndexByServerId: {
+                    'srv-a': [{ ...itemB }, { ...itemA }],
+                },
+            });
+        });
+        expect(renders).toBe(settledRenders);
+
+        // Positive control: adding a session changes sessionCount 2 -> 3 and notifies the consumer.
+        const itemC: SessionListIndexItem = {
+            type: 'session',
+            sessionId: 'session-3',
+            storageKind: 'persisted',
+            serverId: 'srv-a',
+            serverName: 'Server A',
+        };
+        await act(async () => {
+            storage.setState({
+                sessionListIndexByServerId: {
+                    'srv-a': [itemA, itemB, itemC],
+                },
+            });
+        });
+        expect(hook.getCurrent().summary).toEqual({ sessionsReady: true, sessionCount: 3 });
+        expect(renders).toBeGreaterThan(settledRenders);
     });
 });

@@ -777,6 +777,13 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             <HubCustomizeButton open={customizeOpen} onOpenChange={next => next ? openCustomize() : closeCustomize()} />
         </View>
     );
+    const listSections = React.useMemo(
+        () => heroComposer || briefOpen
+            ? layout.sections.filter(section => !(heroComposer && section.id === HOME_HUB_COMPOSER_SECTION_ID)
+                && !(briefOpen && section.id === HOME_HUB_ATTENTION_SECTION_ID))
+            : layout.sections,
+        [briefOpen, heroComposer, layout.sections],
+    );
     const sections = (
         <>
             <React.Suspense fallback={null}>
@@ -798,10 +805,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             <HomeHubSectionList
                 // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
                 // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
-                sections={heroComposer || briefOpen
-                    ? layout.sections.filter(section => !(heroComposer && section.id === HOME_HUB_COMPOSER_SECTION_ID)
-                        && !(briefOpen && section.id === HOME_HUB_ATTENTION_SECTION_ID))
-                    : layout.sections}
+                sections={listSections}
                 // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
                 leadCardId={firstRunLeadId}
                 renderSection={(section, index, placement) => {
