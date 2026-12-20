@@ -388,6 +388,7 @@ const requestsDiskWrite = request => {
     || workerDiskAdditionalBytes(diskClass, request.requiredAdditionalBytes) > 0;
 };
 const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.recoveringDisk || slot.diskReservations?.length > 0);
+const releasesDiskSpaceWhenIdle = slot => slot.diskRequest?.resourceClass === 'gate-entry-loads';
 const execFileAsync = promisify(execFile);
 
 function privateDiskScratch(path) {
@@ -986,7 +987,8 @@ export function createAdmissionBroker({ root,
           break;
         case 'disk':
           clearsShortfall = reason.diskGate === 'rotational-writer' ? holdsDiskWrite(slot)
-            : device !== undefined && !slot.diskIdle && slot.diskReservations?.some(entry => entry.device === device
+            : device !== undefined && !(slot.diskIdle && releasesDiskSpaceWhenIdle(slot))
+              && slot.diskReservations?.some(entry => entry.device === device
               && entry.bytes >= reason.requiredBytes - reason.availableBytes);
           break;
       }
@@ -1702,7 +1704,7 @@ export function createAdmissionBroker({ root,
     const running = new Map();
     let recoveringDisk = false;
     for (const slot of slots.values()) {
-      if (slot === item.slot || slot.diskIdle) continue;
+      if (slot === item.slot || (slot.diskIdle && releasesDiskSpaceWhenIdle(slot))) continue;
       recoveringDisk ||= slot.recoveringDisk === true;
       for (const { device, bytes } of slot.diskReservations ?? []) {
         reservations.set(device, (reservations.get(device) ?? 0) + bytes);
@@ -2345,7 +2347,7 @@ export function createAdmissionBroker({ root,
         ...(slot.compilerMemoryMeasurement ? { compilerMemoryMeasurement: true } : {}),
         ...(slot.compilerBudget ? { compilerBudget: true } : {}),
         ...(slot.diskReservations ? { diskReservations: slot.diskReservations,
-          ...(slot.resourceClass === 'gate-entry-loads' && slot.diskRequest.diskScratch ? { diskPhase: true } : {}) } : {}),
+          ...(diskPhaseSupported(slot) && slot.diskRequest.diskScratch ? { diskPhase: true } : {}) } : {}),
         ...(backfill ? { backfill } : {}) });
       // Reuse the normal pre-offer observation for the next fitting job.
       // Refused waiters still share this pass without a census per arrival.
@@ -2370,6 +2372,9 @@ export function createAdmissionBroker({ root,
       }
     }
     refreshWatchers();
+  }
+  function diskPhaseSupported(slot) {
+    return releasesDiskSpaceWhenIdle(slot) || (rotationalDisk && slot.diskRequest?.className === 'validation');
   }
   async function connectSlot(slot) {
     const peer = createConnection(slot.address);
@@ -2397,7 +2402,7 @@ export function createAdmissionBroker({ root,
             const request = metadata.request;
             slot.diskRequest = request && typeof request.repoDir === 'string' && typeof request.className === 'string'
               ? diskSlotRequest(request) : { diskScratch: inheritedDiskScratch(slot.pid) };
-            if (request?.resourceClass === 'gate-entry-loads' && privateDiskScratch(slot.diskRequest.diskScratch)) {
+            if (diskPhaseSupported(slot) && privateDiskScratch(slot.diskRequest.diskScratch)) {
               slot.diskIdle = existsSync(diskIdlePath(slot));
             }
             slot.recoveringDisk = false;
@@ -2561,15 +2566,17 @@ export function createAdmissionBroker({ root,
       if (request.kind === 'slot-disk-phase') {
         const slot = slots.get(request.address);
         try {
-          if (!(slot?.admitted || slot?.recovered) || slot.diskRequest?.resourceClass !== 'gate-entry-loads'
+          if (!(slot?.admitted || slot?.recovered) || !diskPhaseSupported(slot)
             || typeof request.idle !== 'boolean' || !privateDiskScratch(slot.diskRequest.diskScratch)) {
-            send(socket, { kind: 'refused', reason: 'HSTACK_DISK_UNAVAILABLE', cause: 'commit disk slot unavailable' });
+            send(socket, { kind: 'refused', reason: 'HSTACK_DISK_UNAVAILABLE', cause: 'disk phase slot unavailable' });
           } else if (request.idle) {
             if (!slot.diskIdle) writeFileSync(diskIdlePath(slot), '', { flag: 'wx', mode: 0o600 });
             slot.diskIdle = true;
             watchDiskCapacityChanged = true;
-            diskScratchCredits.delete(slot);
-            diskScratchScan?.invalidated.add(slot);
+            if (releasesDiskSpaceWhenIdle(slot)) {
+              diskScratchCredits.delete(slot);
+              diskScratchScan?.invalidated.add(slot);
+            }
             send(socket, { kind: 'admitted' });
             await drain();
           } else {

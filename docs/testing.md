@@ -2528,6 +2528,12 @@ after the broker grants it. A definitive pre-grant refusal can be reconsidered
 when the broker reports relevant capacity. A lost outcome after a possible
 grant is terminal.
 
+On a rotational worker, an exact phase holds the write turn through checkout
+and dependency preparation. It yields the turn before running the test or
+compiler, while its checkout space, memory and CPU reservations remain active
+until the phase exits. Another checkout still has to fit the physical disk
+budget and pass the broker's I/O pressure check.
+
 When first enabling scoped exact execution, let the existing v3 controller
 finish its ordinary dispatches and drain on the coordinating primary checkout.
 The `--status` command in `controller_coalescing.mjs` reports a resident PID

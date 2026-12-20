@@ -9,6 +9,7 @@ import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/d
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { setCommitAdmissionDiskIdle } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
@@ -268,6 +269,9 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           preparationScope, pairedUiAssets, uiAssetPreparation, env, signal });
       }
       try {
+        // Checkout and dependency preparation are complete. Keep the space
+        // and compute grant while letting another rotational checkout start.
+        await setCommitAdmissionDiskIdle(process.env, true);
         const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
           tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount });
         if (workspaceCustody) {

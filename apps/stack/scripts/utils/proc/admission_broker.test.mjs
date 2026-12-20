@@ -6073,6 +6073,41 @@ for (const rotational of [true, false]) {
   });
 }
 
+test('an exact validation yields its rotational write turn while retaining checkout space and compute', linux, async t => {
+  const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true };
+  const { root, broker, memoryReaders } = await fixture(t, diskReaders);
+  const scratch = join(root, 'exact-scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const resourceClass = 'focused-validation';
+  const holder = await (await acquire(root, 10, t, { resourceClass, diskScratch: scratch })).admit();
+  const before = await (await acquire(root, 10, t, { noWait: true })).next();
+  assert.match(before.cause, /rotational disk/u);
+
+  assert.equal(holder.reserved.diskPhase, true);
+  const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
+  assert.equal((await phase.next()).kind, 'admitted');
+
+  const spaceLimited = await (await acquire(root, 10, t, { noWait: true,
+    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next();
+  assert.equal(spaceLimited.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.doesNotMatch(spaceLimited.cause, /rotational disk/u);
+  const next = await (await acquire(root, 10, t, { noWait: true })).admit();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  await next.release();
+
+  await broker.close();
+  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
+  t.after(() => successor.close());
+  await successor.start();
+  await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations,
+    request: { repoDir: root, cacheBaseDir: root, className: 'validation', resourceClass, diskScratch: scratch } });
+  const afterRestart = await (await acquire(root, 10, t, { noWait: true })).admit();
+  await afterRestart.release();
+  await holder.release();
+});
+
 test('an overdue physical disk waiter lets an independent write device start', { ...linux, timeout: 5000 }, async t => {
   const clock = captureRecoveryClock(t);
   const minimumFreeBytes = 20_000_000_000;
