@@ -813,6 +813,8 @@
 | `./actions` | `ProjectDesignSystemAttachmentV1Schema` | value | any |
 | `./actions` | `ProjectExecutionActionInputById` | type | any |
 | `./actions` | `ProjectExecutionActionResultById` | type | any |
+| `./actions` | `ProjectPagesListOutputV1` | type | any |
+| `./actions` | `ProjectPagesListOutputV1Schema` | value | any |
 | `./actions` | `ProjectReadinessActionInputById` | type | any |
 | `./actions` | `ProjectReadinessActionResultById` | type | any |
 | `./actions` | `ProjectSourceV1` | type | any |
