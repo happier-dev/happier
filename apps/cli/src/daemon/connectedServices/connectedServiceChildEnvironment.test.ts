@@ -137,13 +137,13 @@ describe('connectedServiceChildEnvironment', () => {
     });
   });
 
-  it('serializes materialized env keys without values', () => {
-    const serialized = serializeConnectedServiceMaterializedEnvKeys({
-      CLAUDE_CODE_OAUTH_TOKEN: 'secret-token',
-      CLAUDE_CONFIG_DIR: '/tmp/connected-claude',
-    });
+  it('serializes a deduplicated and sorted inventory of materialized env keys', () => {
+    const serialized = serializeConnectedServiceMaterializedEnvKeys([
+      'CLAUDE_CONFIG_DIR',
+      'CLAUDE_CODE_OAUTH_TOKEN',
+      'CLAUDE_CONFIG_DIR',
+    ]);
 
-    expect(serialized).not.toContain('secret-token');
     expect(readConnectedServiceMaterializedEnvKeysFromEnv({
       [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]: serialized ?? undefined,
     })).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR']);

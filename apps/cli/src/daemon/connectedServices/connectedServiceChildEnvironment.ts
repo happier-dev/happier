@@ -179,9 +179,9 @@ export function readConnectedServiceChildMemberLogContextFromEnv(
 }
 
 export function serializeConnectedServiceMaterializedEnvKeys(
-  env: Readonly<Record<string, string>>,
+  environmentKeys: Iterable<string>,
 ): string | null {
-  const keys = Object.keys(env)
+  const keys = Array.from(environmentKeys)
     .map((key) => key.trim())
     .filter(Boolean);
   return keys.length > 0 ? JSON.stringify(Array.from(new Set(keys)).sort()) : null;
@@ -206,13 +206,13 @@ export function readConnectedServiceMaterializedEnvKeysFromEnv(
 }
 
 /**
- * Removes connected-service authority inherited from a parent runtime before
+ * Removes Connected Account and Provider material inherited from a parent runtime before
  * composing a distinct child runtime. The materialized-key marker is the
  * canonical provider-agnostic inventory of credential/config environment
- * owned by that parent selection; the three control values are removed with
+ * owned by those parent selections; the three control values are removed with
  * it so a child cannot reinterpret the parent's selection as its own.
  *
- * A child that explicitly selects a Connected Service receives its freshly
+ * A child that admits a Connected Account or Provider selection receives its freshly
  * materialized environment later in the launch pipeline. Native children keep
  * every unrelated ambient value, including their genuine native credentials.
  */

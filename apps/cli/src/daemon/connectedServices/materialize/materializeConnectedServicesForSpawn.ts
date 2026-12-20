@@ -1267,7 +1267,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       )
       : null;
   const serializedSelections = serializeConnectedServiceChildSelections(params.selectionsByServiceId);
-  const serializedMaterializedEnvKeys = serializeConnectedServiceMaterializedEnvKeys(materializedEnv);
+  const serializedMaterializedEnvKeys = serializeConnectedServiceMaterializedEnvKeys(Object.keys(materializedEnv));
   const targetMaterializedRoot = materialized.targetMaterializedRoot === null ? null : explicitTargetMaterializedRoot
     ?? resolveConnectedServiceTargetMaterializedRoot({
       agentId: params.agentId,

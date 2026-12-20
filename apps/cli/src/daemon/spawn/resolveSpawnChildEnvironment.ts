@@ -44,6 +44,11 @@ import { readWithheldHostEnvironmentNames } from './withheldHostEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
 import {
+  HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
+  readConnectedServiceMaterializedEnvKeysFromEnv,
+  serializeConnectedServiceMaterializedEnvKeys,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import {
   type AgentSpawnQualifiedPurposeBindingSnapshot,
 } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { buildMissingAgentCliCommandErrorMessage } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
@@ -1055,13 +1060,22 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   extraEnvForChild[HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR] = JSON.stringify(
     uniqueExplicitEnvKeysForChild,
   );
+  const providerEnvKeys = Object.keys(providerEnv);
+  // The Session owns both overlays. A distinct Run uses its own admitted binding.
+  if (providerEnvKeys.length > 0) {
+    const materializedKeys = serializeConnectedServiceMaterializedEnvKeys([
+      ...readConnectedServiceMaterializedEnvKeysFromEnv(extraEnvForChild),
+      ...providerEnvKeys,
+    ]);
+    if (materializedKeys) extraEnvForChild[HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY] = materializedKeys;
+  }
 
   return {
     ok: true,
     expandedEnvironmentVariables: extraEnv,
     extraEnvForChild,
     unsetEnvKeys,
-    providerEnvKeys: Object.freeze(Object.keys(providerEnv).concat(providerUnsetEnvKeys)),
+    providerEnvKeys: Object.freeze(providerEnvKeys.concat(providerUnsetEnvKeys)),
     ...(lateProviderMaterialization
       ? { providerBindingLaunchHandoff: lateProviderMaterialization.providerBindingLaunchHandoff }
       : {}),
