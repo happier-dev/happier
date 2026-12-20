@@ -36,7 +36,7 @@ import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/re
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
-import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -1535,6 +1535,156 @@ describe('signed Account Action transport purpose', () => {
       expect(await accountInvoke('POST', ...kvWriteRequest(pluginId))).not.toBe(true);
       expect(await spawn('GET', kvPath(pluginId), undefined, 'session.spawn_new', { pluginId })).not.toBe(true);
       expect(await accountInvoke('GET', ...kvRead(pluginId))).not.toBe(true);
+    });
+
+    it('lists the admitted requester’s Design Work headers on a granted Machine', async () => {
+      const requester = await createRequesterMachine({ fullGrant: true, foreignCustodian: true });
+      const action = { pluginId: 'happier.design', localId: 'work/list' };
+      const restricted = await createRequesterMachine({ foreignCustodian: true, extraActionIds: [formatQualifiedPluginActionId(action)] });
+      const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: {} });
+      const restrictedRoot = await restricted.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: {} });
+      const seed = async (accountId: string, title: string) => await db.artifact.create({ data: {
+        id: crypto.randomUUID(), accountId, kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title }), 'base64'),
+        body: decodeBase64(encodePlainArtifactStoredContent({ body: 'fixture' }), 'base64'),
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      const work = await seed(requester.account.id, 'Requester work');
+      const foreign = await seed(requester.machine.accountId, 'Custodian work');
+
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      artifactsRoutes(app);
+      try {
+        const query = new URLSearchParams({ limit: '10', includeStoredSize: 'true', kinds: JSON.stringify([DESIGN_WORK_ARTIFACT_KIND_V1]) });
+        const path = `/v1/artifacts?${query}`;
+        const response = await app.inject({ method: 'GET', url: path, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...requester.signedHeaders(root, 'GET', path, undefined, 'artifact.list'),
+        } });
+        expect.soft(response.statusCode, response.body).toBe(200);
+        expect.soft(response.json().items?.map((row: { id: string }) => row.id)).toEqual([work.id]);
+
+        const selected = { artifactIds: [work.id, foreign.id], projection: 'headers' };
+        const batchPath = '/v1/artifacts/read';
+        const headers = await app.inject({ method: 'POST', url: batchPath, payload: selected, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...requester.signedHeaders(root, 'POST', batchPath, selected, 'artifact.list'),
+        } });
+        expect.soft(headers.statusCode, headers.body).toBe(200);
+        expect.soft(headers.json()).toMatchObject({ projection: 'headers', items: [
+          { artifactId: work.id, ok: true }, { artifactId: foreign.id, ok: false },
+        ] });
+
+        const bodyPath = `${path}&includeBody=true`;
+        const bodies = await app.inject({ method: 'GET', url: bodyPath, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...requester.signedHeaders(root, 'GET', bodyPath, undefined, 'artifact.list'),
+        } });
+        expect.soft(bodies.statusCode).toBe(401);
+        expect.soft(bodies.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+        const refused = await app.inject({ method: 'GET', url: path, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...restricted.signedHeaders(restrictedRoot, 'GET', path, undefined, 'artifact.list'),
+        } });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('carries an approved Design Mix and Restore through the requester’s Work with a full PAT', async () => {
+      // Live 2026-12-20: approved SDK Mix refused its audience read and Restore its exact revision read.
+      const requester = await createRequesterMachine({ fullGrant: true, foreignCustodian: true });
+      const mix = { pluginId: 'happier.design', localId: 'mix/apply' };
+      const restore = { pluginId: 'happier.design', localId: 'turn/restore' };
+      const scoped = await createRequesterMachine({ foreignCustodian: true,
+        extraActionIds: [formatQualifiedPluginActionId(mix), formatQualifiedPluginActionId(restore), 'artifact.update'] });
+      const seed = async (accountId: string) => await db.artifact.create({ data: {
+        id: crypto.randomUUID(), accountId, kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Work' }), 'base64'),
+        body: decodeBase64(encodePlainArtifactStoredContent({ body: '{"revision":1}' }), 'base64'),
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'), headerVersion: 1, bodyVersion: 1,
+      } });
+      const work = await seed(requester.account.id);
+      // The Machine custodian is another person who admitted the requester to this Machine.
+      const foreign = await seed(requester.machine.accountId);
+      const save = { body: encodePlainArtifactStoredContent({ body: '{"revision":2}' }), expectedBodyVersion: 1 };
+      const approvedSave = { actionId: 'artifact.update', role: 'actions.execute', inputDigest: 'a'.repeat(43) } as const;
+
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      artifactsRoutes(app);
+      const send = (machine: typeof requester, root: Awaited<ReturnType<typeof requester.mint>>, method: 'GET' | 'POST',
+        url: string, effectActionId: string, payload?: unknown, reviewedChild?: ReviewedActionChildHttpProofV1) => app.inject({
+        method, url, ...(payload === undefined ? {} : { payload }), headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...machine.signedHeaders(root, method, url, payload, effectActionId, reviewedChild),
+        } });
+      const grants = (id: string) => `/v1/artifacts/${id}/access/grants`;
+      const revision = (id: string, bodyVersion: number) => `/v1/artifacts/${id}/revisions/${bodyVersion}`;
+      try {
+        // Mix: open the destination's audience, then save the approved revision.
+        const mixRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action: mix, input: {} });
+        const audience = await send(requester, mixRoot, 'GET', grants(work.id), 'artifact.access.grants.list');
+        expect.soft(audience.statusCode, audience.body).toBe(200);
+        expect.soft(audience.json()).toMatchObject({ grants: [] });
+        const saved = await send(requester, mixRoot, 'POST', `/v1/artifacts/${work.id}`, 'artifact.update', save, approvedSave);
+        expect.soft(saved.statusCode, saved.body).toBe(200);
+        expect.soft(saved.json()).toMatchObject({ success: true });
+        expect.soft(await db.artifact.findUnique({ where: { id: work.id }, select: { bodyVersion: true } }))
+          .toEqual({ bodyVersion: 2 });
+
+        // Restore: open the selected retained body revision.
+        const restoreRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action: restore, input: {} });
+        const previous = await send(requester, restoreRoot, 'GET', revision(work.id, 1), 'artifact.get');
+        expect.soft(previous.statusCode, previous.body).toBe(200);
+        expect.soft(previous.json()).toMatchObject({ bodyVersion: 1 });
+        // The artifact.get root reads an exact revision through the same transport.
+        const getRoot = await requester.mint('artifact.get', { artifactId: work.id, revision: { bodyVersion: 1 } });
+        const direct = await send(requester, getRoot, 'GET', revision(work.id, 1), 'artifact.get');
+        expect.soft(direct.statusCode, direct.body).toBe(200);
+
+        // The same reads never open another person's Work; the Artifact routes keep that decision.
+        expect.soft((await send(requester, mixRoot, 'GET', grants(foreign.id), 'artifact.access.grants.list')).statusCode).toBe(404);
+        expect.soft((await send(requester, restoreRoot, 'GET', revision(foreign.id, 1), 'artifact.get')).statusCode).toBe(404);
+        const foreignSave = await send(requester, mixRoot, 'POST', `/v1/artifacts/${foreign.id}`, 'artifact.update', save, approvedSave);
+        expect.soft(foreignSave.statusCode).toBe(404);
+        expect.soft(await db.artifact.findUnique({ where: { id: foreign.id }, select: { bodyVersion: true } }))
+          .toEqual({ bodyVersion: 1 });
+
+        // A read effect spends no other route: restoring or listing history is not artifact.get.
+        const restoreBody = { header: encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Work' }),
+          expectedHeaderVersion: 1, expectedBodyVersion: 2 };
+        for (const [method, url] of [['POST', `${revision(work.id, 1)}/restore`], ['GET', `/v1/artifacts/${work.id}/revisions`]] as const) {
+          const borrowed = await send(requester, restoreRoot, method, url, 'artifact.get', method === 'POST' ? restoreBody : undefined);
+          expect.soft(borrowed.statusCode, url).toBe(401);
+          expect.soft(borrowed.json(), url).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        }
+
+        // A Machine-scoped token gains no Account-wide Artifact read or write.
+        const scopedWork = await seed(scoped.account.id);
+        const scopedMix = await scoped.mint(ACTION_INVOKE_ACTION_ID_V1, { action: mix, input: {} });
+        const scopedRestore = await scoped.mint(ACTION_INVOKE_ACTION_ID_V1, { action: restore, input: {} });
+        for (const refused of [
+          await send(scoped, scopedMix, 'GET', grants(scopedWork.id), 'artifact.access.grants.list'),
+          await send(scoped, scopedMix, 'POST', `/v1/artifacts/${scopedWork.id}`, 'artifact.update', save, approvedSave),
+          await send(scoped, scopedRestore, 'GET', revision(scopedWork.id, 1), 'artifact.get'),
+        ]) {
+          expect.soft(refused.statusCode, refused.body).toBe(403);
+          expect.soft(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+        }
+        expect(await db.artifact.findUnique({ where: { id: scopedWork.id }, select: { bodyVersion: true } }))
+          .toEqual({ bodyVersion: 1 });
+      } finally {
+        await app.close();
+      }
     });
 
     it('serves a token action.invoke root only its requester’s own Collection rows over the real Data routes', async () => {

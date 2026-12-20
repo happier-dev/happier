@@ -3211,6 +3211,40 @@ function readArtifactGetHttpPurpose(proof: Readonly<{ method: string; path: stri
     } catch { return null; }
 }
 
+/** One exact retained body revision, as artifact.get reads it for `revision.bodyVersion`. */
+function isArtifactRevisionGetHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    const match = /^\/v1\/artifacts\/([^/?#]+)\/revisions\/([1-9][0-9]*)$/u.exec(proof.path);
+    if (!match || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    try {
+        const artifactId = decodeURIComponent(match[1]);
+        const bodyVersion = Number(match[2]);
+        return getActionSpec('artifact.get').inputSchema.safeParse({ artifactId, revision: { bodyVersion } }).success
+            && match[1] === encodeURIComponent(artifactId)
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { id: artifactId, bodyVersion }));
+    } catch { return false; }
+}
+
+/** The artifact.get transport: current detail or header reads, or one exact retained body revision. */
+function isArtifactGetHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    return isReadOnlyArtifactHttpPurpose(proof) || isArtifactRevisionGetHttpPurpose(proof);
+}
+
+/** The artifact.list transport: one header page (never bodies) or the selected-header batch. */
+function isArtifactListHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    if (isAccountEncryptionCurrentnessHttpRead(proof) || isArtifactHeadersBatchHttpPurpose(proof)) return true;
+    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    // The Artifact inventory route validates the signed filters and lists for the requester.
+    const url = new URL(proof.path, 'http://home.invalid');
+    return url.pathname === '/v1/artifacts' && !url.searchParams.has('includeBody');
+}
+
+function isArtifactHeadersBatchHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts/read') return false;
+    const read = ArtifactReadHeadersBatchInputV1Schema.safeParse(proof.body);
+    return read.success && sameManagedInput(proof.body, read.data)
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, read.data));
+}
+
 /** The incumbent Artifact codec prepares only its admitted recipient keys. */
 function isArtifactRecipientKeyPreparationHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
     const match = /^\/v1\/artifacts\/([^/?#]+)\/access\/(recipients|key-envelopes)$/u.exec(proof.path);
@@ -5019,8 +5053,9 @@ function isAnalyticsWorkbenchHttpRead(binding: ExternalActionExecutionAuthorizat
 function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
     const { binding, effectActionId } = verified;
     if ('authentication' in binding) return null;
+    const read = readTokenArtifactReadHttpPurpose(effectActionId);
     const invokedChild = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && !!binding.contributedActionId
-        && (effectActionId === 'artifact.get' || effectActionId === 'artifact.create' || effectActionId === 'artifact.update');
+        && (read !== null || effectActionId === 'artifact.create' || effectActionId === 'artifact.update');
     // An unrestricted PAT keeps its Account route rights below.
     const ownCreate = binding.actionId === 'artifact.create' && effectActionId === 'artifact.create'
         && isApiTokenGrantRestrictedV1(binding.grant);
@@ -5030,13 +5065,25 @@ function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof:
     // daemon executes the create it admitted.
     if (ownCreate) return isOrdinaryArtifactCreateHttpPurpose(proof);
     if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
-    if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
+    // A read spends only its own Artifact transport; the credential ceiling below the purpose and the
+    // Artifact routes keep the token's grant and the requester's per-record access.
+    if (read) return read(proof);
     const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
     if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
     if (verified.reviewedChildAdmission?.role !== 'actions.execute') return false;
     if (effectActionId === 'artifact.update') return proof.method.toUpperCase() === 'GET' && isArtifactRecipientKeyPreparationHttpPurpose(proof)
         || isArtifactJsonUpdateHttpPurpose(proof, true);
     return isOrdinaryArtifactCreateHttpPurpose(proof);
+}
+
+/** The Artifact reads an invoked plugin child may sign, each bound to its own Action transport. */
+function readTokenArtifactReadHttpPurpose(effectActionId: string): ((proof: ExternalActionExecutionRequestProof) => boolean) | null {
+    switch (effectActionId) {
+        case 'artifact.get': return isArtifactGetHttpPurpose;
+        case 'artifact.list': return isArtifactListHttpPurpose;
+        case 'artifact.access.grants.list': return isArtifactGrantsReadHttpPurpose;
+        default: return null;
+    }
 }
 
 /** One ordinary Artifact create: never a Review round or an approval Ask. */
@@ -5329,11 +5376,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if ((root === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || isUsageAppCallsReadParentActionIdV1(root)
             && !readUsageAppCallsTokenGrant(verified.binding))
         && verified.effectActionId === root
-        && proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts/read') {
-        const read = ArtifactReadHeadersBatchInputV1Schema.safeParse(proof.body);
-        return read.success && sameManagedInput(proof.body, read.data)
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, read.data));
-    }
+        && proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts/read')
+        return isArtifactHeadersBatchHttpPurpose(proof);
     // The native reader admits exact metadata references before opening content;
     // Artifact routes retain requester Account/content authorization as for receipt observation.
     if (isDeploymentObservationReadActionIdV1(root) && verified.effectActionId === root
@@ -5370,7 +5414,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             { artifactIds });
         return scope !== null && artifactIds.every(id => scope.artifactIds.has(id));
     }
-    if (root === 'artifact.get' && verified.effectActionId === root) return isReadOnlyArtifactHttpPurpose(proof)
+    if (root === 'artifact.get' && verified.effectActionId === root) return isArtifactGetHttpPurpose(proof)
         || isArtifactRecipientKeyPreparationHttpPurpose(proof);
     if (root === 'action.operations.cancel') return verified.signedChildPurpose.requesterOperationRead === 'pendingDeploymentCancel'
         || isExternalActionDeploymentPendingCancelPurpose({
