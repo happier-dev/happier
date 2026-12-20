@@ -3,6 +3,7 @@ import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import 'fake-indexeddb/auto';
 import { t } from '@/text';
 import * as React from 'react';
+import { View } from 'react-native';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,6 +78,13 @@ function AccountModalHost({ children }: React.PropsWithChildren) {
 }
 function renderAccountScreen(element: React.ReactElement) {
     return renderScreen(element, { wrapper: AccountModalHost });
+}
+function LinkedAccountTriggers() {
+    const anchor = React.useRef<View>(null);
+    return <>
+        <AccountTriggersSection answersLink={false} />
+        <View ref={anchor} collapsable={false}><AccountTriggersSection reviewLinkAnchor={anchor} /></View>
+    </>;
 }
 function trigger(id: string, hour = 9) {
     return { id, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
@@ -598,8 +606,10 @@ describe('Account Workflow Library and settings', () => {
         expect(destination.searchParams.get('triggerId')).toBe('t1');
         expect(writes()).toHaveLength(0);
         routeState.params = Object.fromEntries(destination.searchParams);
-        const editor = await renderAccountScreen(<AccountTriggersSection />);
+        const editor = await renderAccountScreen(<LinkedAccountTriggers />);
+        await waitForHomeGovernance(() => expect(editor.findByTestId(`workflows-column:trigger:${set.automationId}:sibling`)).not.toBeNull());
         await waitForHomeGovernance(() => expect(editor.findByTestId('workflows-column-trigger-popover-prompt')?.props.value).toBe('Morning digest'));
+        expect(editor.findAllByType(TriggerPopover)).toHaveLength(1);
         expect(editor.findAllByType(TriggerPopover)[0]?.props.initial?.when)
             .toMatchObject({ kind: 'schedule', expression: '0 9 * * *' });
         expect(home.requestsFor(`/v3/automations/${set.automationId}`)).toHaveLength(1);
@@ -619,7 +629,7 @@ describe('Account Workflow Library and settings', () => {
             expect(historyDestination.searchParams.get('trigger')).toBe(set.automationId);
             expect(historyDestination.searchParams.get('triggerId')).toBe('t1');
             routeState.params = Object.fromEntries(historyDestination.searchParams);
-            const history = await renderAccountScreen(<AccountTriggersSection />);
+            const history = await renderAccountScreen(<LinkedAccountTriggers />);
             await waitForHomeGovernance(() => expect(history.findByTestId(`session-work-trigger-history:${set.automationId}`)).not.toBeNull());
             expect(writes()).toHaveLength(1);
             await history.unmount();

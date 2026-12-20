@@ -84,9 +84,15 @@ const ACCOUNT_TRIGGER_QUERY = { scope: 'account_inline' } as const;
  * preview, each with its exact-Home read and editor scope. The active Home's Account Workflows are
  * Library rows (Q7), drawn by the Library itself through `useAccountWorkflowEditor`.
  */
-export const AccountTriggersSection = React.memo(function AccountTriggersSection(props: Readonly<{ first?: boolean;
-    /** `false` beside the Library home, which answers a `?trigger=` link itself: one popover per link. */
-    answersLink?: boolean }>) {
+type AccountTriggersSectionProps = Readonly<{
+    first?: boolean;
+    /** The companion Column draws rows while the Library handles their links. */
+    answersLink?: boolean;
+    /** The visible Library host that opens an addressed trigger link. List-only callers omit it. */
+    reviewLinkAnchor?: React.RefObject<View | null>;
+}>;
+
+export const AccountTriggersSection = React.memo(function AccountTriggersSection(props: AccountTriggersSectionProps) {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     const serverId = readSessionRouteServerId(params);
     const home = useServerCredentialAccountScopeDisplayBinding(serverId);
@@ -104,14 +110,14 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
     </ServerCredentialAccountScopeBindingProvider> : content;
 });
 
-function AccountTriggersContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
+function AccountTriggersContent(props: AccountTriggersSectionProps & Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }>) {
     const params = useGlobalSearchParams<{ trigger?: string; triggerId?: string; view?: string }>();
-    if (props.answersLink !== false && params.triggerId !== undefined) {
+    if (props.reviewLinkAnchor && params.triggerId !== undefined) {
         const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: params.trigger, triggerId: params.triggerId });
         if (reference.success) {
             const intent = params.view === 'history' ? 'history' : 'review';
             return <AccountTriggerReviewLink key={JSON.stringify([reference.data, intent])} {...reference.data}
-                intent={intent} accountLifetime={props.accountLifetime} />;
+                intent={intent} anchor={props.reviewLinkAnchor} accountLifetime={props.accountLifetime} />;
         }
         return <SurfaceStateCard size="line" kind="unavailable" title={t('workflows.triggers.legacy.notAvailable')} />;
     }
@@ -126,17 +132,17 @@ function AccountTriggerRows(props: Readonly<{ first?: boolean; answersLink?: boo
 const NO_TRIGGER_LIST = { sets: [], retry: () => {}, attachedPage: undefined } as const;
 
 /** A transcript link opens the one saved trigger through the editor's exact read. */
-function AccountTriggerReviewLink({ automationId, triggerId, intent, accountLifetime }: AutomationTriggerReferenceV1 & Readonly<{
+function AccountTriggerReviewLink({ automationId, triggerId, intent, accountLifetime, anchor }: AutomationTriggerReferenceV1 & Readonly<{
     intent: TriggerEditorIntent;
+    anchor: React.RefObject<View | null>;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
-    const anchor = React.useRef<View>(null);
     const { open, popover } = useAccountWorkflowEditor({ accountLifetime, read: NO_TRIGGER_LIST });
     React.useEffect(() => {
         if (accountLifetime === null) return;
         void open({ automationId, triggerId }, anchor, intent);
-    }, [accountLifetime, automationId, intent, open, triggerId]);
-    return <View ref={anchor} collapsable={false}>{popover}</View>;
+    }, [accountLifetime, anchor, automationId, intent, open, triggerId]);
+    return popover;
 }
 
 /** Hydrate an interacted row through its admitted scope; opening the list never inventories private bodies. */

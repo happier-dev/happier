@@ -158,6 +158,7 @@ const isOwnedSavedWorkflow = (row: LibraryRow) => 'definition' in row && row.def
  */
 export function WorkflowsLibraryHome(): React.ReactElement {
     const { theme } = useUnistyles();
+    const libraryFrame = React.useRef<View>(null);
     const router = useRouter();
     const openAgent = useWorkflowAgentAuthoring();
     const columnOwnsCreation = useWorkflowsColumnOwnsCreation();
@@ -426,7 +427,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     return (
         <LibraryRowCommandsContext.Provider value={commands}>
             <AccountWorkflowRowsContext.Provider value={accountRows}>
-                <View style={styles.frame}>
+                <View ref={libraryFrame} collapsable={false} style={styles.frame}>
                 <ItemList pageColumn="wide">
                     {/* The content column sits inside the Collection scope, so its sections and the rows take one inset. */}
                     <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
@@ -458,7 +459,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 empty={empty}
                             />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
-                        <AddressedAccountTriggersSlot />
+                        <AddressedAccountTriggersSlot anchor={libraryFrame} />
                         {repository}
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
                             cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
@@ -552,11 +553,11 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
 }
 
 /** A retained link to another Home's trigger keeps that Home's own list and editor. */
-function AddressedAccountTriggersSlot() {
+function AddressedAccountTriggersSlot({ anchor }: Readonly<{ anchor: React.RefObject<View | null> }>) {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     return readSessionRouteServerId(params) ? (
         <React.Suspense fallback={null}>
-            <LazyAccountTriggersSection />
+            <LazyAccountTriggersSection reviewLinkAnchor={anchor} />
         </React.Suspense>
     ) : null;
 }
