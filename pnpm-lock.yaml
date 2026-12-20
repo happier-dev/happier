@@ -2789,10 +2789,10 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../plugin-sdk
-    devDependencies:
       '@happier-dev/protocol':
         specifier: 0.0.0
         version: link:../protocol
+    devDependencies:
       '@types/react':
         specifier: ~19.3.0
         version: 19.3.3

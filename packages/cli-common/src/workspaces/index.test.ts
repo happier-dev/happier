@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../packageBuildOutputTargets.mjs';
@@ -628,9 +628,10 @@ describe('materializePrepublicationWorkspacePackageRoots', () => {
       dependencies: { '@happier-dev/protocol': '0.0.0' },
       bundledDependencies: ['@happier-dev/protocol'],
     });
+    const uiManifest = readPackageJson(fileURLToPath(new URL('../../../plugin-ui/', import.meta.url)));
     const ui = bundle('@happier-dev/plugin-ui', 'ui', {
-      dependencies: { '@happier-dev/plugin-sdk': '0.0.0', '@happier-dev/protocol': '0.0.0' },
-      bundledDependencies: ['@happier-dev/protocol'],
+      dependencies: uiManifest.dependencies,
+      bundledDependencies: uiManifest.bundledDependencies,
     });
     // Physical distributed package bytes are the boundary. Both root modules
     // exercise Node's real sibling/private dependency resolution after publication.
@@ -643,15 +644,17 @@ describe('materializePrepublicationWorkspacePackageRoots', () => {
     materializePrepublicationWorkspacePackageRoots({ bundles: [sdk, ui, protocol],
       rootPackageNames: ['@happier-dev/plugin-sdk', '@happier-dev/plugin-ui'] });
     for (const entry of [sdk, ui]) {
+      const loaded = spawnSync(process.execPath, ['--input-type=module', '--eval',
+        `const value = await import(${JSON.stringify(pathToFileURL(join(entry.destDir, 'dist/index.js')).href)}); process.stdout.write(JSON.stringify([value.admitted, value.alias]));`],
+      { encoding: 'utf8' });
+      expect(loaded.stdout, loaded.stderr).toBe('["canonical-node","canonical-node"]');
       const installed = readPackageJson(join(entry.destDir, 'node_modules/@happier-dev/protocol'));
       // Node 24 reparses the export map while linking each relative .js import.
       // Keep direct module paths covered by one pattern through author preparation.
       expect(installed.exports).toHaveProperty(['./*'], { types: './dist/*.d.ts', default: './dist/*.js' });
       expect(installed.exports).not.toHaveProperty(['./plugins/contributionIdentity']);
       expect(Object.keys(installed.exports as object).sort()).toEqual(Object.keys(protocolManifest.exports as object).sort());
-      expect(execFileSync(process.execPath, ['--input-type=module', '--eval',
-        `const value = await import(${JSON.stringify(pathToFileURL(join(entry.destDir, 'dist/index.js')).href)}); process.stdout.write(JSON.stringify([value.admitted, value.alias]));`],
-      { encoding: 'utf8' })).toBe('["canonical-node","canonical-node"]');
+
     }
     expect(existsSync(protocol.destDir)).toBe(false);
     expect(readPackageJson(ui.destDir).bundledDependencies).toEqual(['@happier-dev/protocol']);
