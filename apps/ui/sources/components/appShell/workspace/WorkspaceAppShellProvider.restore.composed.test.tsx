@@ -182,6 +182,11 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
     const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
     registerWorkspaceRouteContext(Object.assign(() => import('@/app/(app)/index'), { keys: () => ['./(app)/index.tsx'] }));
     const compact = arrival === 'compact arrival';
+    const previousHref = window.location.href;
+    if (!compact) {
+        navigation.pathname = '/settings/profile';
+        window.history.replaceState(null, '', navigation.pathname);
+    }
     const accountId = compact ? 'first-phone-restore' : 'first-shell-restore';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
     const dimensions = compact ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : null;
@@ -277,6 +282,8 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
         await screen.unmount();
         await (await restoration).dispose();
         dimensions?.mockRestore();
+        navigation.pathname = '/';
+        window.history.replaceState(null, '', previousHref);
     }
 });
 
@@ -339,6 +346,9 @@ it('admits Home with the exact Account’s retained Session rows while Settings 
 });
 
 it('shows the startup state, then the Home Retry, while the first Account waits on a disconnected Sync, and still admits it after', async () => {
+    const previousHref = window.location.href;
+    navigation.pathname = '/session/recovering-session';
+    window.history.replaceState(null, '', navigation.pathname);
     const accountId = 'first-shell-disconnected';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
     const settingsStarted = createDeferred<void>();
@@ -400,6 +410,8 @@ it('shows the startup state, then the Home Retry, while the first Account waits 
         settings.resolve();
         await screen.unmount();
         await (await restoration).dispose();
+        navigation.pathname = '/';
+        window.history.replaceState(null, '', previousHref);
     }
 });
 

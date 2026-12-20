@@ -3,12 +3,16 @@ import { act } from 'react-test-renderer';
 import { expect, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createDeferred, findAllHostTestInstances, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { BrowserIrohHomeCarrier, BrowserIrohHomeCarrierRequest } from '@/sync/runtime/browserIroh/homeCarrier/browserHomeCarrier';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { getHomeHubDefaultLayoutV1, homeHubDefaultWidgetInstanceId } from '@happier-dev/protocol/home';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 const route = vi.hoisted(() => ({ pathname: '/' }));
@@ -62,8 +66,14 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | RefusalFixture = 'blocked',
 ) {
+    if (connection === 'held-settings-machines') {
+        // App boot prepares local draft persistence before rendering the Home composer.
+        await import('fake-indexeddb/auto');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+    }
     const previousHref = window.location.href;
     route.pathname = destination === 'home' ? '/' : '/session/uncached-session';
     window.history.replaceState(null, '', route.pathname);
@@ -83,6 +93,9 @@ export async function expectColdHomeLaunch(
     });
     const { WorkspaceDestinationBody } = await import('./WorkspaceDestinationBody');
     const { DestinationInstanceHost } = await import('./DestinationInstanceHost');
+    const { InboxSummaryBoundary } = await import('@/hooks/inbox/useInboxSummary');
+    const { MachineFleetWidget } = await import('@/components/machines/widgets/MachineFleetWidget');
+    const { sync } = await import('@/sync/sync');
     const { SessionDestinationBody } = await import('@/components/sessions/shell/SessionDestinationBody');
     const { storage } = await import('@/sync/domains/state/storage');
     const { isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -93,9 +106,33 @@ export async function expectColdHomeLaunch(
     const scenario = typeof connection === 'string' ? connection : connection.title;
     const dualCarrier = typeof connection === 'string' && connection.startsWith('dual-carrier');
     const serverUrl = dualCarrier ? window.location.origin : `https://cold-${scenario}-${destination}.example.test`;
+    if (connection === 'held-settings-machines') {
+        window.history.replaceState(null, '', `/?${new URLSearchParams({ server: serverUrl })}`);
+    }
     // Every dual-carrier case saves the same Home at this document's origin.
     const descriptorIdentity = dualCarrier ? 'srv_cold_dual_carrier' : 'srv_cold_' + scenario.replaceAll('-', '_');
     const accountId = `cold-${scenario}-${destination}`;
+    const machineId = 'cold-home-machine';
+    const machineName = 'Cold Home workstation';
+    const machineWidgetId = homeHubDefaultWidgetInstanceId('builtin:machine_fleet');
+    const machineBoundary = connection === 'held-settings-machines' ? createHomeHubArtifactHttpBoundary(accountId, undefined, {
+        // The live fixture has two installations. With only one, Fleet invites a second instead of drawing rows.
+        machines: [
+            createPlainMachineRowFixture({ id: machineId, accountId,
+                machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationId: 'cold-home-installation',
+                    metadata: createMachineMetadataFixture({ host: machineName, displayName: machineName }) }) }),
+            createPlainMachineRowFixture({ id: 'cold-home-review-desk', accountId,
+                machine: createMachineFixture({ id: 'cold-home-review-desk', activeAt: Date.now(), installationId: 'cold-review-installation',
+                    metadata: createMachineMetadataFixture({ host: 'Cold Home review desk' }) }) }),
+        ],
+    }) : null;
+    if (machineBoundary) {
+        const layout = getHomeHubDefaultLayoutV1();
+        machineBoundary.seed({ ...layout, order: [machineWidgetId, ...layout.order.filter(id => id !== machineWidgetId)],
+            items: [{ kind: 'widget', size: 'medium', instance: { v: 1, id: machineWidgetId, definition: { kind: 'builtin', id: 'machine_fleet' }, bindings: {} } },
+                ...layout.items.filter(item => item.kind !== 'widget' || item.instance.id !== machineWidgetId)] });
+    }
+    let machineResponses = 0;
     const token = createAccountTokenForTests(accountId);
     const credentials = { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
@@ -177,7 +214,11 @@ export async function expectColdHomeLaunch(
             {boot ? <AppLaunchState testID="app-boot-loading" />
                 : <AuthProvider initialCredentials={credentials}>
                     <AppShellPluginUiProjectionProvider>
-                        <WorkspaceAppShellProvider><Destination /></WorkspaceAppShellProvider>
+                        <WorkspaceAppShellProvider>
+                            <MainAppTabStateProvider>
+                                {machineBoundary ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
+                            </MainAppTabStateProvider>
+                        </WorkspaceAppShellProvider>
                     </AppShellPluginUiProjectionProvider>
                 </AuthProvider>}
             <CurtainProbe />
@@ -186,9 +227,22 @@ export async function expectColdHomeLaunch(
     }
 
     document.documentElement.classList.add('launch-planet');
+    const machineWidgetFrame = `home-hub.section.${machineWidgetId}`;
+    const homeViewport = { width: 1080, height: 900 };
     const screen = await renderScreen(<App boot />, {
-        createNodeMock: element => (element.props as { testID?: string }).testID === 'launch-curtain'
-            ? { animate: () => ({ finished: fade.promise, cancel() {} }) } : null,
+        createNodeMock: element => {
+            const { testID } = element.props as { testID?: string };
+            if (testID === 'launch-curtain') return { animate: () => ({ finished: fade.promise, cancel() {} }) };
+            if (!machineBoundary) return null;
+            if (testID === 'home-hub') {
+                const content = { getBoundingClientRect: () => ({ left: 0, top: 0, ...homeViewport }) };
+                return { getInnerViewNode: () => content, scrollTo() {}, ...content };
+            }
+            if (testID === machineWidgetFrame) {
+                return { getBoundingClientRect: () => ({ left: 0, top: 320, width: 600, height: 200 }) };
+            }
+            return null;
+        },
     });
     const curtain = () => screen.root.findByType('CurtainProbe').props.state;
     const retry = () => screen.findHostByTestId('home-unreachable-retry');
@@ -202,6 +256,7 @@ export async function expectColdHomeLaunch(
     // and verify each card and action with the initial curtain already gone.
     const coldDocument = curtain() === 'up';
     let unmounted = false;
+    const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
         ...(carrierFailure || dualCarrier ? { prepareHome: async (home: Readonly<{ serverUrl: string }>) => {
@@ -255,6 +310,10 @@ export async function expectColdHomeLaunch(
             if (path === '/health') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') {
+                if (connection === 'slow') {
+                    accountReadStarted.resolve();
+                    await accountRead.promise;
+                }
                 return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
@@ -268,13 +327,18 @@ export async function expectColdHomeLaunch(
                     : undefined));
             }
             if (path === '/v2/account/settings') {
-                if (connection === 'slow') {
+                if (connection === 'held-settings-machines') {
                     accountReadStarted.resolve();
                     await accountRead.promise;
                 }
                 return Response.json({ content: null, version: 0 });
             }
             if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (machineBoundary && (path === '/v1/machines' || path.startsWith('/v1/artifacts'))) {
+                const response = await machineBoundary.request(input, init);
+                if (path === '/v1/machines' && response.status === 200) machineResponses++;
+                return response;
+            }
             return createEmptyAccountBootstrapHttpResponse(path, init);
         },
     });
@@ -491,6 +555,43 @@ export async function expectColdHomeLaunch(
                 return;
             }
         }
+        if (connection === 'held-settings-machines') {
+            await accountReadStarted.promise;
+            let measuredHome = false;
+            await vi.waitFor(async () => {
+                if (!measuredHome) {
+                    const home = screen.findHostByTestId('home-hub');
+                    const frame = screen.findHostByTestId(machineWidgetFrame);
+                    if (home && frame) {
+                        measuredHome = true;
+                        // The renderer has no browser layout engine. Report the visible viewport and widget frame.
+                        await act(async () => {
+                            home.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, ...homeViewport } } });
+                            frame.props.onLayout({ nativeEvent: { layout: { x: 0, y: 320, width: 600, height: 200 } } });
+                        });
+                    }
+                }
+                const demand = inventoryDemand?.mock.calls.filter(([inventories]) => inventories.includes('machines')).length ?? 0;
+                const fleet = screen.root.findAllByType(MachineFleetWidget).length;
+                const frame = Boolean(screen.findHostByTestId(machineWidgetFrame));
+                const body = Boolean(screen.findHostByTestId(`${machineWidgetFrame}.body`));
+                const phase = `frame=${frame}, measured=${measuredHome}, body=${body}, fleet=${fleet}, demand=${demand}`;
+                expect(machineResponses, `Machines response while Settings are held (${phase})`).toBe(1);
+                expect(fleet, `Machine Fleet retained after the response (${phase})`).toBe(1);
+                expect(demand).toBe(1);
+                const [row] = findAllHostTestInstances(screen.root, node => typeof node.props.testID === 'string'
+                    && node.props.testID.endsWith(`.machine.${machineId}`));
+                expect(row, `Machine Fleet row while Settings are held (${phase})`).toBeDefined();
+                // Web middle ellipsis renders a machine's name as adjacent text runs.
+                const visibleText = row ? findAllHostTestInstances(row, node => !node.props['aria-hidden'])
+                    .flatMap(node => node.children.filter(child => typeof child === 'string'))
+                    .join('').replace(/\u00a0/g, ' ') : '';
+                expect(visibleText).toContain(machineName);
+            }, { timeout: 5000 });
+            expect(storage.getState().isDataReady).toBe(false);
+            expect(machineResponses).toBe(1);
+            return;
+        }
         if (connection === 'slow') {
             await accountReadStarted.promise;
             await paint();
@@ -509,7 +610,7 @@ export async function expectColdHomeLaunch(
             expect(authenticatedRequests.every(url => new URL(url).origin === serverUrl)).toBe(true);
             expect(screen.findHostByTestId('home-unreachable')).toBeNull();
         }
-        expect(storage.getState().isDataReady).toBe(true);
+        await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         expect(retry()).toBeNull();
     } finally {
         accountRead.resolve();
@@ -519,6 +620,7 @@ export async function expectColdHomeLaunch(
         carrierVerification.resolve();
         fade.resolve();
         browserCarrierBoundary.acquire.mockReset();
+        inventoryDemand?.mockRestore();
         if (!unmounted) await screen.unmount();
         finishLaunchCurtain();
         await restore.dispose();

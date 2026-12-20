@@ -1573,7 +1573,7 @@ class Sync {
     private sessionListSnapshotGeneration = 0;
     /** Full Session list reads started and not yet settled; a generation bump retires them. */
     private sessionListSnapshotReadsInFlight = 0;
-    private bootstrapForegroundReady: Promise<void> | null = null;
+    private bootstrapForegroundReady: Readonly<{ route: Promise<void>; base: Promise<void> }> | null = null;
     private readonly accountInventoryReaders = new Map<AccountInventory, number>();
     private readonly accountInventoryDemands = new Map<AccountInventory, { demanded: Promise<void>; admit: () => void }>();
     private readonly initialChangesCursor = new InitialChangesCursor();
@@ -3726,7 +3726,7 @@ class Sync {
         this.sessionDraftCollectionObservers.add(observer);
         if (firstObserver) {
             const generation = this.serverScopeGeneration;
-            const routeReady = this.bootstrapForegroundReady ?? Promise.resolve();
+            const routeReady = this.bootstrapForegroundReady?.route ?? Promise.resolve();
             fireAndForget(routeReady.then(() => {
                 if (generation !== this.serverScopeGeneration) return;
                 return this.refreshSessionDraftRepositoryForSync({ observedOnly: true });
@@ -9364,7 +9364,7 @@ class Sync {
                   // Startup reachability and subscription wakes use the same
                   // foreground acquisition as bootstrap before draft/cursor
                   // recovery can compete for list or key-opening work.
-                  await this.bootstrapForegroundReady;
+                  await this.bootstrapForegroundReady?.route;
                   if (!shouldContinue()) return;
                   if (this.embedSessionScope) {
                       const outcome = await this.resumeViaChanges({ accountId: this.serverID, shouldContinue, signal });
@@ -9551,10 +9551,20 @@ class Sync {
       };
 
       /** Background content owners share the routed Session's existing startup phase. */
-      public awaitBootstrapForegroundAcquisition = async (): Promise<boolean> => {
+      public awaitBootstrapForegroundAcquisition = async (target: 'route' | 'machines' = 'route'): Promise<boolean> => {
           const generation = this.serverScopeGeneration;
           const credentials = this.credentials;
-          await this.bootstrapForegroundReady;
+          const ready = this.bootstrapForegroundReady;
+          if (ready) {
+              if (target === 'machines') await ready.base;
+              // A mounted Home widget can read its roster once its Account is captured.
+              // Other paths retain the routed Session's foreground priority.
+              const hasHomeMachineDemand = target === 'machines'
+                  && readCurrentRouteAddress()?.pathname === '/'
+                  && (this.accountInventoryReaders.get('machines') ?? 0) > 0
+                  && !getRouteAnchorSessionAddress();
+              if (!hasHomeMachineDemand) await ready.route;
+          }
           return this.serverScopeGeneration === generation && this.credentials === credentials;
       };
 
@@ -9599,7 +9609,7 @@ class Sync {
       private awaitBootstrapProjectRowsAcquisition = async (): Promise<boolean> => {
           const generation = this.serverScopeGeneration;
           const credentials = this.credentials;
-          await this.bootstrapForegroundReady;
+          await this.bootstrapForegroundReady?.route;
           await this.whenAccountInventoryAdmitted('projectRows');
           return this.serverScopeGeneration === generation && this.credentials === credentials;
       };
@@ -9656,10 +9666,11 @@ class Sync {
               if (cursor !== null && isCurrent() && this.changesCursor === null) this.changesCursor = cursor;
           })();
           if (embedScope) {
-              this.bootstrapForegroundReady = initialBaseReady;
+              const foregroundReady = { route: initialBaseReady, base: initialBaseReady };
+              this.bootstrapForegroundReady = foregroundReady;
               try { await initialBaseReady; }
               finally {
-                  if (this.bootstrapForegroundReady === initialBaseReady) this.bootstrapForegroundReady = null;
+                  if (this.bootstrapForegroundReady === foregroundReady) this.bootstrapForegroundReady = null;
               }
               if (!isCurrent()) return;
               await this.refreshEmbedSessionSnapshot({ followReplacement: true });
@@ -9697,9 +9708,10 @@ class Sync {
           });
           // Bootstrap, mounted list queries, viewport demand and reconnect
           // recovery share one phase. Profile/core readiness stays independent.
-          this.bootstrapForegroundReady = routeReady;
+          const foregroundReady = { route: routeReady, base: initialBaseReady };
+          this.bootstrapForegroundReady = foregroundReady;
           void routeReady.then(() => {
-              if (this.bootstrapForegroundReady === routeReady) this.bootstrapForegroundReady = null;
+              if (this.bootstrapForegroundReady === foregroundReady) this.bootstrapForegroundReady = null;
           });
           const profileReady = initialBaseReady.then(() => {
               if (!isCurrent()) return;
@@ -9736,11 +9748,9 @@ class Sync {
               onError: (error) => { if (isCurrent()) this.reportSyncError(error); },
           });
 
-          // The Machines roster depends on the demanded route and its own inventory
-          // admission, not Profile or core readiness — start it alongside Sessions.
+          // The presenting surface admits the roster. Its read checks the current
+          // route after demand arrives, so a newly opened Session can go first.
           const machinesBootstrap = (async () => {
-              await routeReady;
-              if (!isCurrent()) return;
               await this.whenAccountInventoryAdmitted('machines');
               if (!isCurrent()) return;
               this.selectMachineRefresh();
@@ -11475,7 +11485,7 @@ class Sync {
     };
 
     private fetchMachinesOnce = async (machineIds?: readonly string[], selectionMode?: MachineInventorySelectionMode, signal?: AbortSignal) => {
-        if (!await this.awaitBootstrapForegroundAcquisition()) return;
+        if (!await this.awaitBootstrapForegroundAcquisition(machineIds ? 'route' : 'machines')) return;
         if (!this.credentials) return;
         const credentials = this.credentials;
         const appliedTransportTarget = this.getAppliedTransportTarget();

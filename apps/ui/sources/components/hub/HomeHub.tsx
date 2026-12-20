@@ -72,7 +72,7 @@ import { useHomeHubLayout, type HomeHubLayout } from './layout/useHomeHubLayout'
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -126,6 +126,7 @@ const HOME_LOOK_TARGET: LookTarget = Object.freeze({ surface: 'home' });
 /** Home has no Session of its own: a Session input there is chosen, never borrowed from the page. */
 const HOME_CONTEXT: WidgetSurfaceContext = Object.freeze({});
 const isWorkspaceInputPending = (workspace: WorkspaceNavigationContextValue | null) => workspace?.inputPending === true;
+const isWorkspaceRootHome = (workspace: WorkspaceNavigationContextValue | null) => workspace?.active === true && workspace.launchPathname === '/';
 
 type SlotProps = Readonly<{
     index: number;
@@ -536,9 +537,12 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
-    // The getting-started guidance is Home only while none of the Home's machines runs; with no machine
-    // yet, Home itself is shown and its widgets carry the first steps (58d AF1).
-    const guidanceIsHome = isSessionGettingStartedGuidanceHome(guidance.kind);
+    const rootHome = useOptionalWorkspaceNavigation(isWorkspaceRootHome);
+    const dataReady = useIsDataReady();
+    const presentingVerifiedLayout = Platform.OS === 'web' && rootHome && layout.hasSnapshot;
+    // Keep the verified layout through core restore. The Machines answer can make
+    // guidance choose the daemon setup while the Account's Settings are still loading.
+    const guidanceIsHome = isSessionGettingStartedGuidanceHome(guidance.kind) && (!presentingVerifiedLayout || dataReady);
     const hasLocalLayout = layout.preview && layout.hasSnapshot;
     const home = useActiveServerSnapshot();
     const accountId = localChrome?.profileId ?? (accountScope?.serverId === home.serverId ? accountScope.accountId : null);
@@ -557,7 +561,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const layoutPending = workspacePending || prepainting || layout.preview || retainWarmFrame;
     // Settings › Appearance asks Home to open its own Customize.
     React.useEffect(() => layoutPending ? undefined : subscribeHomeCustomizeRequest(openCustomize), [layoutPending, openCustomize]);
-    const hubShown = warmFrame || (!guidancePending && !guidanceIsHome);
+    const waitsForGuidance = guidancePending && !warmFrame && !presentingVerifiedLayout;
+    const hubShown = !waitsForGuidance && (!guidanceIsHome || warmFrame);
     useCurrentUiContextLocalCommands(!layoutPending && focused && accountScope && hubShown ? [{
         key: `${accountScope.serverId}:${accountScope.accountId}:home-customize`,
         title: `${t(customizeOpen ? 'common.done' : 'homeIndex.customize')}: ${t('common.home')}`,
@@ -596,7 +601,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const planetPane = React.useMemo(() => ({ width: heroFrame.pane.width,
         height: homePlanetDrawnHeight(heroFrame.pane.height, planetFadeTo !== undefined
             ? { to: planetFadeTo } : undefined) }), [heroFrame.pane.height, heroFrame.pane.width, planetFadeTo]);
-    const homeLoading = (!warmFrame && guidancePending) || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
+    const homeLoading = waitsForGuidance || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
     const homeCovered = usePersonalHomeBootstrapCovered();
     const [homePlanetDrawn, setHomePlanetDrawn] = React.useState(false);
     const onHomePlanetDrawn = React.useCallback(() => setHomePlanetDrawn(true), []);

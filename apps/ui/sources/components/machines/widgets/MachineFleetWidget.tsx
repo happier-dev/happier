@@ -198,10 +198,10 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
   const machineListSettled = useIsMachineListSettled(serverId);
   const machineListStatus = useMachineListStatusForServer(serverId);
-  // The fleet draws the active Home's roster: a launch to a surface showing it (Settings Overview, the widget)
-  // reads the roster with it instead of after the destination paints (`useAccountInventoryDemand`).
+  // The fleet can request the live Account inventory even when its widget surface names that Home explicitly.
+  // A fleet for another Home continues to use that Home's own scoped readers.
   const presented = useLayoutPresentationActive();
-  useAccountInventoryDemand(['machines'], presented && !explicitServerId);
+  useAccountInventoryDemand(['machines'], presented, explicitServerId ? accountScope : undefined);
   const managedServerIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
   const managed = useManagedMachineInventory(managedServerIds, undefined, undefined, true);
   const managedMachines = managed.machinesByServerId[serverId];

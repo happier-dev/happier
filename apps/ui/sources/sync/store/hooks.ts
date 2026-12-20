@@ -4902,8 +4902,9 @@ export function useRetainArtifactBodies(
  * draws and reads those at once; a launch otherwise reads them after its destination has painted
  * (`sync.acquireAccountInventories`).
  */
-export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true): void {
-  const lifetime = useActiveServerAccountScopeLifetime(active);
+export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true, scope?: ServerAccountScope | null): void {
+  const activeLifetime = useActiveServerAccountScopeLifetime(active && scope !== null);
+  const lifetime = scope === undefined || areServerAccountScopesEqual(activeLifetime?.scope, scope) ? activeLifetime : null;
   const named = React.useRef(inventories);
   named.current = inventories;
   const key = inventories.join();

@@ -22,15 +22,16 @@ import { readLocalAccountPresentation, subscribeLocalAccountPresentation } from 
 import { isPublicRouteForUnauthenticated, isWelcomeRoute } from '@/auth/routing/authRouting';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import { readWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/webServerUrlOverride';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 
 const workspacePresentationStyle = { flex: 1 } as const;
 
 const selectLaunchPathname = (workspace: WorkspaceNavigationContextValue | null) => workspace?.launchPathname;
 
-/** Above the palette and rail so every workspace launcher reaches the same owner. */
 const EMPTY_RETAINED_ROWS_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([]) });
 
+/** Above the palette and rail so every workspace launcher reaches the same owner. */
 export function WorkspaceAppShellProvider(props: Readonly<{ children: React.ReactNode; browserWindow?: AppWindowRecord | null }>) {
     const { destinations: catalog, ready, accountLifetime } = useCompactAppDestinationCatalog();
     const requestedPresentation = useWorkspacePresentation();
@@ -44,7 +45,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const dataReady = useIsDataReady();
     const appliedLifetime = useActiveServerAccountScopeLifetime();
     const admittedLifetime = React.useRef<NonNullable<typeof accountLifetime> | undefined>(undefined);
-    const warmHomeLifetime = React.useRef<typeof accountLifetime>(null);
+    const earlyHomeLifetime = React.useRef<typeof accountLifetime>(null);
     const prepaintedAccount = React.useRef<(Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'>
         & Readonly<{ catalog: readonly CompactAppDestination[] }>) | null>(null);
     const pathname = useCurrentRoutePathname();
@@ -102,25 +103,31 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         { homeAdmission: true });
     const coldAuthRefusal = (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
         && coldAdmission?.verdict.kind === 'auth_failed';
-    // The existing post-admission Home path can paint retained rows before core acquisition.
-    const mayRestoreWarmHome = Platform.OS === 'web' && !dataReady && presentation !== null
+    // The verified Home can present its own layout and acquire its visible inventories
+    // while core Settings are still loading. Addressed routes keep their normal handoff.
+    const mayRestoreVerifiedRoot = Platform.OS === 'web' && !dataReady && presentation !== null
         && presentation !== 'entry' && props.browserWindow == null && resolveDesktopWindowContext().role === 'primary'
         && pathname === '/' && typeof window !== 'undefined'
-        && window.location.pathname === '/' && !window.location.search && !window.location.hash
+        && window.location.pathname === '/' && !window.location.hash
         && ready && accountScope !== null && accountLifetime !== null && accountLifetime.isCurrent()
         && areServerAccountScopesEqual(accountScope, accountLifetime.scope);
+    // The admitted App can retain a supplied Home in the URL. Its bootstrap hint is not a destination.
+    const mayRestoreShellHome = mayRestoreVerifiedRoot && presentation === 'shell'
+        && (!window.location.search || readWebServerUrlOverrideFromLocation()?.cleanedRelativeUrl === '/');
+    // A compact Web root is still the Sessions tab unless its first-run model chooses Home.
+    const mayRestorePhoneSessions = mayRestoreVerifiedRoot && presentation === 'phone' && !window.location.search;
     const retainedRowsScope = React.useMemo(
-        () => (mayRestoreWarmHome && accountScope
+        () => (mayRestorePhoneSessions && accountScope
             ? {
                 settingsScope: true as const,
                 sessionListRowsByServerId: [accountScope.serverId] as readonly string[],
                 ordinarySessionListMembershipByServerId: [accountScope.serverId] as readonly string[],
             }
             : EMPTY_RETAINED_ROWS_SCOPE),
-        [mayRestoreWarmHome, accountScope?.serverId],
+        [mayRestorePhoneSessions, accountScope?.serverId],
     );
     const hasRetainedRows = useStorage(state => {
-        if (!mayRestoreWarmHome || !accountScope || !areServerAccountScopesEqual(accountScope, state.settingsScope)) return false;
+        if (!mayRestorePhoneSessions || !accountScope || !areServerAccountScopesEqual(accountScope, state.settingsScope)) return false;
         const rows = state.sessionListRowsByServerId[accountScope.serverId];
         return Boolean(rows && state.ordinarySessionListMembershipByServerId[accountScope.serverId]?.some(id => {
             const row = rows[id];
@@ -128,9 +135,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         }));
     }, retainedRowsScope);
     const restoreRetainedHome = !dataReady && accountLifetime !== null && accountLifetime.isCurrent()
-        && (hasRetainedRows || warmHomeLifetime.current === accountLifetime);
+        && (mayRestoreShellHome || hasRetainedRows
+            || earlyHomeLifetime.current === accountLifetime);
     React.useLayoutEffect(() => {
-        warmHomeLifetime.current = restoreRetainedHome ? accountLifetime : null;
+        earlyHomeLifetime.current = restoreRetainedHome ? accountLifetime : null;
     }, [accountLifetime, restoreRetainedHome]);
     // A descriptive unscoped catalog is not the authenticated Account's initial
     // workspace. Registering its navigator before core restoration can lose the
