@@ -175,10 +175,10 @@ async function replay(config: ReturnType<typeof configuration>) {
         await page.getByTestId('newApp.continue').click();
         await page.getByRole('radio', { name: /Vercel/i }).click();
         await page.getByTestId('project-deployments.platform.connect.add').click();
-        await page.getByText('Access token', { exact: true }).click();
+        await page.getByTestId('connected-service-setup:method:token').click();
+        await page.getByTestId('connected-account-configuration:teamId').fill(config.teamId);
+        await page.getByTestId('connected-account-configuration:projectId').fill(config.projectId);
         await page.getByTestId('connected-account-manual:token').fill(token);
-        await page.getByTestId('connected-account-manual:teamId').fill(config.teamId);
-        await page.getByTestId('connected-account-manual:projectId').fill(config.projectId);
         stage = 'hosted Check and confirmation';
         const checked = page.waitForResponse(async response => {
             const url = new URL(response.url());
