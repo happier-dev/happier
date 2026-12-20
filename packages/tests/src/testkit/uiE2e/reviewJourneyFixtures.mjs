@@ -112,6 +112,13 @@ export async function nextDetachedRound(action, previousRunId, reviewId, ordinal
 }
 
 export async function grantReviewView(owner, viewer, reviewId) {
+  for (const account of [owner, viewer]) {
+    const username = `qa${randomUUID().replaceAll('-', '').slice(0, 14)}`;
+    await account.action('account.username.set', { username });
+    const profile = await account.action('account.profile.get', {});
+    assert.equal(profile.id, account.accountId);
+    assert.equal(profile.username, username);
+  }
   await owner.action('friends.add', { uid: viewer.accountId });
   await viewer.action('friends.add', { uid: owner.accountId });
   await owner.action('artifact.access.grants.set', { artifactId: reviewId,
