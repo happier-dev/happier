@@ -10607,8 +10607,8 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       `if [ "$2" = flush ]; then mkdir -p ${posixQuote(join(replica, 'bin'))}; cp ${posixQuote(sourceCommand)} ${posixQuote(join(replica, 'bin/source-relative'))}; fi`,
       `exec ${posixQuote(join(binDir, 'mutagen-base'))} "$@"`,
     ].join('\n'));
-    // The shared SSH fixture decodes custody frames in sh before handing the
-    // resulting argv to this Node transport. Never inject shell code into JS.
+    // The shared SSH fixture restores the frame as custody's final operand.
+    // Unwrap the login, custody and borrowed dependency view's shell operands.
     const transport = join(binDir, 'seeded-transport.cjs');
     await executable(transport, [
       `#!${process.execPath}`,
@@ -10616,8 +10616,16 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       'const args = process.argv.slice(2); const command = args.at(-1) ?? "";',
       'let result;',
       'if (command.includes("remote_execution_custody.sh") && command.includes("./bin/source-relative")) {',
-      `  const decoded = command.replaceAll(${JSON.stringify(`'"'"'`)}, "'");`,
-      `  if (!decoded.includes(${JSON.stringify(`cd -- '/remote/${sibling.split('/').at(-1)}'`)})) process.exit(93);`,
+      `  const unquote = value => value.replaceAll(${JSON.stringify(`'"'"'`)}, "'");`,
+      "  const login = /^exec bash -lc '(.*)'$/s.exec(command);",
+      "  const custody = / bash -c '(.*)'$/s.exec(login ? unquote(login[1]) : '');",
+      "  const script = custody ? unquote(custody[1]) : '';",
+      String.raw`  const borrowed = / exec "\$\{validation_runner\[@\]\}" bash -c '(.*)';$/s.exec(script);`,
+      "  const payload = borrowed ? unquote(borrowed[1]) : script;",
+      `  if (!payload.includes(${JSON.stringify(`cd -- '/remote/${sibling.split('/').at(-1)}';`)}) || !payload.includes("'./bin/source-relative' 'after-seed'")) {`,
+      '    console.error("Expected the seeded replica cwd and relative command in the custody payload");',
+      '    process.exit(93);',
+      '  }',
       `  result = spawnSync('./bin/source-relative', ['after-seed'], { cwd: ${JSON.stringify(replica)}, stdio: 'inherit' });`,
       '} else {',
       `  result = spawnSync(${JSON.stringify(join(binDir, 'ssh-base'))}, args, { stdio: 'inherit' });`,
