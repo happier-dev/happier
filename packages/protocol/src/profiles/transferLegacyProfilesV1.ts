@@ -75,10 +75,6 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   input.assertCurrent();
   if (input.signal?.aborted) return pending('cancelled');
   const ids = listTransferredProfileIdsV1(input.control.record);
-  const transferredIds = new Set(ids);
-  if (catalog.records.some(({ record }) => transferredIds.has(record.id) && hasRetainedProfileAttachmentsV1(record))) {
-    return pending('authority-not-confirmed');
-  }
   const raw = removeTransferredProfileSourcesV1(source.raw, ids);
   if (JSON.stringify(raw) === JSON.stringify(source.raw)) return { status: 'complete' };
   // Only a cleanup that would write needs a fresh destination census.
@@ -88,6 +84,10 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   input.assertCurrent();
   if (input.signal?.aborted) return pending('cancelled');
   if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active' || catalog.control.revision !== input.control.revision) {
+    return pending('authority-not-confirmed');
+  }
+  const transferredIds = new Set(ids);
+  if (catalog.records.some(({ record }) => transferredIds.has(record.id) && hasRetainedProfileAttachmentsV1(record))) {
     return pending('authority-not-confirmed');
   }
   let response: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['replaceSource']>>;

@@ -576,7 +576,7 @@ describe('active Profile source cleanup', () => {
 
   it('cleans only transferred source at the current Settings CAS and then normalizes history', async () => {
     const h = cleanupHarness();
-    expect(await cleanupTransferredProfileSourcesV1(h.input)).toEqual({ status: 'complete' });
+    await expect(cleanupTransferredProfileSourcesV1(h.input)).resolves.toEqual({ status: 'complete' });
     expect(h.read()).toMatchObject({ sourceVersion: 20, historyNormalized: true,
       raw: { profileEnabledById: { anthropic: false }, favoriteProfiles: ['old'], density: 'compact' } });
     expect(h.read().raw).not.toHaveProperty('profiles');
@@ -584,10 +584,39 @@ describe('active Profile source cleanup', () => {
     expect(h.read().control.record.phase).toBe('active');
   });
 
+  it('skips the destination read for an already cleaned source', async () => {
+    const h = cleanupHarness();
+    let destinationReads = 0;
+    await expect(cleanupTransferredProfileSourcesV1({ ...h.input,
+      readSource: async () => ({ raw: { density: 'compact' }, version: 19 }),
+      reloadCatalog: async () => { destinationReads++; return h.input.reloadCatalog(); },
+    })).resolves.toEqual({ status: 'complete' });
+    expect(destinationReads).toBe(0);
+    expect(h.read()).toMatchObject({ sourceVersion: 19, historyNormalized: false });
+  });
+
+  it('keeps predecessor source when the active destination still has retained attachments', async () => {
+    const h = cleanupHarness();
+    const [record] = prepareLegacyProfileRecordsV1({ profiles: [source('old')],
+      promptStacksV1: { v: 1, surfaces: { profilesById: { old: [
+        { id: 'style', ref: { kind: 'doc', artifactId: 'style-doc' }, enabled: true, placement: 'system_append' },
+      ] } } },
+    }).records;
+    expect(record?.promptStack).toHaveLength(1);
+    await expect(cleanupTransferredProfileSourcesV1({ ...h.input,
+      reloadCatalog: async () => {
+        const catalog = await h.input.reloadCatalog();
+        if (catalog.status !== 'ready') throw new Error('test destination is unavailable');
+        return { ...catalog, records: [{ record: record!, revision: 0 }], tombstones: [] };
+      },
+    })).resolves.toEqual({ status: 'cleanup-pending', reason: 'authority-not-confirmed' });
+    expect(h.read()).toMatchObject({ sourceVersion: 19, historyNormalized: false });
+  });
+
   it('never cleans an unconfirmed authority and never rolls active control back after cleanup failures', async () => {
     const inactiveCleanup = cleanupHarness();
-    expect(await cleanupTransferredProfileSourcesV1({ ...inactiveCleanup.input, reloadCatalog: async () => inactive() }))
-      .toMatchObject({ status: 'cleanup-pending', reason: 'authority-not-confirmed' });
+    await expect(cleanupTransferredProfileSourcesV1({ ...inactiveCleanup.input, reloadCatalog: async () => inactive() }))
+      .resolves.toMatchObject({ status: 'cleanup-pending', reason: 'authority-not-confirmed' });
     expect(inactiveCleanup.read()).toMatchObject({ sourceVersion: 19, historyNormalized: false });
     const conflict = cleanupHarness();
     expect(await cleanupTransferredProfileSourcesV1({ ...conflict.input, replaceSource: async () => ({
