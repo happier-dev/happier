@@ -232,6 +232,9 @@ export function createHostWorkbenchClient(
       return result.descriptor;
     },
     readDemandSubscriptionId,
+    writeDemandSubscriptionId(target) {
+      if (isOneTimeConnectionTarget(target)) return demands.get(workbenchTargetKey(target))?.subscriptionId();
+    },
     releaseReadDemand(target) {
       releaseReadDemand(workbenchTargetKey(target));
     },

@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { DatabaseOperationInputV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiSemanticSurfaceAdapter, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
@@ -548,7 +549,7 @@ it.each([false, true])('protects staged changes through the host unsaved owner w
   }
 });
 
-it('sends the one-time URI only on Connect and cannot reattach to a closed demand', async () => {
+it('sends the one-time URI only on Connect and keeps the selected demand through Console and exact Review', async () => {
   const target = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
   const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };
   const credential = { connectionString: 'postgresql://u:CANARY@h/d', placement: descriptor.placement };
@@ -564,6 +565,7 @@ it('sends the one-time URI only on Connect and cannot reattach to a closed deman
   const fixture = await createHostFixture('one-time-operand', {
     async readResource() { return content(); },
     async watchResource() { return { digest: content().digest }; },
+    async setUnsavedChanges() {},
     async executeAction({ input: operand }) {
       const input = DatabaseOperationInputV1Schema.parse(operand);
       executed.push(input);
@@ -583,9 +585,35 @@ it('sends the one-time URI only on Connect and cannot reattach to a closed deman
   } }, { pageLocation: false });
   const signal = new AbortController().signal;
   const list = () => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  const targetKey = workbenchTargetKey(target);
+  const relation = { schema: 'public', name: 'selected' };
+  const instance = createWorkbenchInstance({ client, scope: { kind: 'catalog' }, selectedTarget: descriptor,
+    location: { targetKey, relation, mode: 'data', sort: [], columns: ['id'], page: { rows: 20, offset: 0 }, fkTrail: [] },
+    cataloguePageRows: 20, statementRanges: databaseStatementRangesV1, consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
   try {
     await expect(client.connectOnce(target, () => credential, signal)).resolves.toEqual(descriptor);
     await expect(list()).resolves.toMatchObject({ ok: true });
+    const subscriptionId = (executed[0] as { subscriptionId: string }).subscriptionId;
+    const editor = instance.console(targetKey);
+    await editor.setText('UPDATE selected SET flag = 1');
+    editor.setMode('write');
+    const write = await editor.run().controller.prepare({ signal });
+    expect.soft(DatabaseOperationInputV1Schema.parse(write?.input)).toMatchObject({
+      operation: 'statement.run', target, mode: 'write', subscriptionId,
+    });
+    const change = { targetKey, relation, rowKey: 'row', label: 'Selected row', change: { kind: 'delete' as const,
+      key: [{ column: 'id', value: { type: 'integer' as const, value: '1' } }] } };
+    instance.drafts.stage(instance.draftKey(change), change);
+    const reviewed = instance.review([change]).input;
+    const apply = await instance.apply(relation).controller.prepare({ signal });
+    expect.soft(DatabaseOperationInputV1Schema.parse(apply?.input)).toMatchObject({
+      operation: 'edits.apply', target, subscriptionId, changes: [change.change],
+    });
+    expect(reviewed).toStrictEqual(apply?.input);
+    for (const payload of [write?.input, reviewed, apply?.input]) {
+      expect(payload).not.toHaveProperty('oneTimeConnection');
+      expect(JSON.stringify(payload)).not.toContain('CANARY');
+    }
     client.releaseReadDemand?.(target);
     connected = false;
     await expect(list()).rejects.toMatchObject({ code: 'database_target_unavailable' });
@@ -595,6 +623,7 @@ it('sends the one-time URI only on Connect and cannot reattach to a closed deman
       { operation: 'schemas.list', target, page: { rows: 20 }, subscriptionId: (executed[0] as { subscriptionId: string }).subscriptionId },
     ]);
   } finally {
+    instance.close();
     client.dispose();
     await fixture.dispose();
   }

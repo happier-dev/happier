@@ -54,7 +54,7 @@ export type WorkbenchConsoleHost = Readonly<{
     consoleState(targetKey: string): ReturnType<typeof createConsoleState>;
     target(targetKey: string): DatabaseDescriptorV1;
     statementRanges: WorkbenchOptions['statementRanges'];
-    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId'>;
+    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId' | 'writeDemandSubscriptionId'>;
 }>;
 export function createConsole(instance: WorkbenchConsoleHost, targetKey: string, pageRows?: number) {
     const text = instance.consoleState(targetKey);
@@ -113,9 +113,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 const demandMatches = !savedOperand || workbenchTargetKey(target) === workbenchTargetKey({
                     kind: 'connection', ...savedOperand.connectionRef,
                 });
-                const subscriptionId = demandMatches && (explainMode || mode === 'read')
-                    ? await instance.client.readDemandSubscriptionId?.(target, signal)
-                    : undefined;
+                let subscriptionId: string | undefined;
+                if (!explainMode && mode === 'write') subscriptionId = instance.client.writeDemandSubscriptionId?.(target);
+                else if (demandMatches) subscriptionId = await instance.client.readDemandSubscriptionId?.(target, signal);
                 if (closed || signal.aborted || execution.get('run').running) return null;
                 const demand: Pick<DatabaseReadStatementInputV1, 'subscriptionId'> =
                     subscriptionId === undefined ? {} : { subscriptionId };
@@ -134,7 +134,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 originalRead = undefined;
                 const input = explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
-                    : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands };
+                    : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands, ...demand };
                 return { input: projectNativeJsonValueForTransport(input) };
             },
             onSettled(value) {

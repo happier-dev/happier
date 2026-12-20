@@ -295,7 +295,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                         ...(originalByColumn ? { old: originalByColumn.get(value.column) } : {}) })) };
             });
             return { groups: [{ relation: first.relation, rows }],
-                input: projectStagedApplyInput(target(first.targetKey).target, first.relation, selected) };
+                input: projectStagedApplyInput(client, target(first.targetKey).target, first.relation, selected) };
         },
         target,
         retryReadDemand,
@@ -506,7 +506,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const controlKey = reviewKey(scope);
             let held = applyControls.get(controlKey);
             if (!held) {
-                held = createApplyControl({ drafts, readChanges: () => drafts.changesIn(controlKey), draftKey, target, isClosed: () => closed,
+                held = createApplyControl({ drafts, readChanges: () => drafts.changesIn(controlKey), draftKey, target, client, isClosed: () => closed,
                     blocksApply: () => blocksApply(controlKey),
                     holdPageForWrite: () => {
                         const location = local.get('location');
