@@ -290,6 +290,10 @@ preserves those decoded request/result budgets and derives larger outer HTTP and
 socket ceilings only for authenticated-encryption and JSON framing overhead;
 the exported Protocol constants own those outer carrier limits.
 
+The 0.3 development SDK requests gzip responses on Node.js and decodes them
+before applying its HTTP response size limit. The same client accepts
+uncompressed responses.
+
 When you request `initialMessage`, `sessions.spawn()` resolves only after the
 canonical initial-input disposition is `accepted` or `alreadyAccepted`. If the
 Session was committed but that message is `rejected`, `outcomeUnknown`, or

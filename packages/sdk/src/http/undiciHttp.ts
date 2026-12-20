@@ -3,8 +3,9 @@
 // Loaded lazily on first HTTP exchange so cold `import('@happier-dev/sdk')` does not
 // eagerly parse ~95 undici modules before a client sends a request.
 import type { HttpExchange } from './httpExchange.js';
+import type { Dispatcher } from 'undici/index.js';
 
-type UndiciRuntime = Pick<typeof import('undici/index.js').default, 'Agent' | 'request'>;
+type UndiciRuntime = Pick<typeof import('undici/index.js').default, 'Agent' | 'interceptors' | 'request'>;
 
 let undiciModulePromise: Promise<UndiciRuntime> | undefined;
 
@@ -18,14 +19,15 @@ function loadUndiciModule(): Promise<UndiciRuntime> {
 
 export function createHttpExchange(): HttpExchange {
   let statePromise: Promise<Readonly<{
-    dispatcher: InstanceType<UndiciRuntime['Agent']>;
+    dispatcher: Dispatcher;
     request: UndiciRuntime['request'];
   }>> | undefined;
   let closed = false;
 
   const ensureOpen = () => {
-    statePromise ??= loadUndiciModule().then(({ Agent, request }) => {
-      const dispatcher = new Agent();
+    statePromise ??= loadUndiciModule().then(({ Agent, interceptors, request }) => {
+      // The shared response reader counts decoded bytes. Error bodies also carry typed JSON.
+      const dispatcher = new Agent().compose(interceptors.decompress({ skipErrorResponses: false }));
       if (closed) {
         void dispatcher.destroy();
       }
@@ -39,6 +41,7 @@ export function createHttpExchange(): HttpExchange {
       const { dispatcher, request } = await ensureOpen();
       return await request(url, {
         ...options,
+        headers: { ...options.headers, 'accept-encoding': 'gzip' },
         dispatcher,
         // A valid Session Action can outlast Node fetch's hidden header deadline.
         // Caller cancellation remains the SDK deadline.

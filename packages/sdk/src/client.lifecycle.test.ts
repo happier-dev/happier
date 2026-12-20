@@ -1,15 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { Socket } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import { Server as NotificationServer } from 'socket.io';
 import {
   createActionExecutor,
   ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema,
+  getActionSpec,
   projectSessionSpawnNewApiRequest,
   PublicActionIdSchema,
   type ActionExecutorDeps,
 } from '@happier-dev/protocol/actions';
+import { readHostActionDiscoveryDefinition } from '@happier-dev/protocol/actions/actionCatalog';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
@@ -250,22 +254,85 @@ describe('Happier SDK client lifecycle', () => {
     await expect.poll(() => socketClosed, { interval: 10, timeout: 1_000 }).toBe(true);
   });
 
-  it('recovers after declared and streamed oversized responses on real sockets', async () => {
+  it('transfers fewer bytes for the same Action result and preserves compressed HTTP errors', async () => {
+    const actionSpec = readHostActionDiscoveryDefinition(getActionSpec('session.message.send'), {
+      surface: 'api', includeOutputSchema: true,
+    });
+    const result = { actionSpec };
+    const plain = Buffer.from(JSON.stringify({ v: 1, actionId: 'action.spec.get', execution: { ok: true, result } }));
+    const gzipped = gzipSync(plain);
+    const error = Buffer.from(JSON.stringify({ error: 'invalid_token' }));
+    const gzippedError = gzipSync(error);
+    const responseBytes: number[] = [];
+    const requests: string[] = [];
+    const server = createServer(async (request, response) => {
+      requests.push(Buffer.concat(await request.toArray()).toString('utf8'));
+      // The first reply models an endpoint that does not offer gzip. Later replies negotiate it.
+      const compress = requests.length > 1 && request.headers['accept-encoding'] === 'gzip';
+      const failed = requests.length === 3;
+      const body = failed ? error : plain;
+      const wireBody = compress ? gzipSync(body) : body;
+      responseBytes.push(wireBody.length);
+      response.writeHead(failed ? 401 : 200, {
+        'content-type': 'application/json',
+        'content-length': wireBody.length,
+        ...(compress ? { 'content-encoding': 'gzip' } : {}),
+      });
+      response.end(wireBody);
+    });
+    servers.push(server);
+    server.on('connection', socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP test endpoint.');
+
+    const client = connect({ endpoint: `http://127.0.0.1:${address.port}`,
+      token: 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+    const readSpec = () => client.actions.execute('action.spec.get', { id: 'session.message.send' });
+    try {
+      await expect(readSpec()).resolves.toEqual(result);
+      await expect(readSpec()).resolves.toEqual(result);
+      await expect(readSpec()).rejects.toMatchObject({ code: 'invalid_token', status: 401 });
+      expect(requests.map(request => ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(request)).input)).toEqual([
+        { id: 'session.message.send' }, { id: 'session.message.send' }, { id: 'session.message.send' },
+      ]);
+      expect(responseBytes).toEqual([plain.length, gzipped.length, gzippedError.length]);
+      expect(gzipped.length).toBeLessThan(plain.length);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('recovers after declared, streamed, and decoded oversized responses on real sockets', async () => {
     let requestCount = 0;
+    const oversizedLength = EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES + 1;
     const server = createServer((_request, response) => {
       requestCount += 1;
       response.on('error', () => undefined);
       if (requestCount === 1) {
         response.writeHead(200, {
           'content-type': 'application/json',
-          'content-length': '24000001',
+          'content-length': oversizedLength,
         });
         response.write('{');
         return;
       }
       if (requestCount === 2) {
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(Buffer.alloc(24_000_001, 0x20));
+        response.end(Buffer.alloc(oversizedLength, 0x20));
+        return;
+      }
+      if (requestCount === 3) {
+        const compressed = gzipSync(Buffer.alloc(oversizedLength, 0x20));
+        response.writeHead(200, {
+          'content-type': 'application/json',
+          'content-length': compressed.length,
+          'content-encoding': 'gzip',
+        });
+        response.end(compressed);
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -288,16 +355,22 @@ describe('Happier SDK client lifecycle', () => {
       endpoint: `http://127.0.0.1:${address.port}`,
       token: 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     });
-    await expect(client.actions.execute('machines.list', {})).rejects.toMatchObject({
-      code: 'response_too_large',
-    });
-    await expect(client.actions.execute('machines.list', {})).rejects.toMatchObject({
-      code: 'response_too_large',
-    });
-    await expect(client.actions.execute('machines.list', {})).resolves.toEqual([]);
-
-    await client.close();
-    expect(requestCount).toBe(3);
+    try {
+      await expect(client.actions.execute('machines.list', {})).rejects.toMatchObject({
+        code: 'response_too_large',
+      });
+      await expect(client.actions.execute('machines.list', {})).rejects.toMatchObject({
+        code: 'response_too_large',
+      });
+      await expect(client.actions.execute('machines.list', {})).rejects.toMatchObject({
+        code: 'response_too_large',
+        details: { maxSerializedBytes: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES },
+      });
+      await expect(client.actions.execute('machines.list', {})).resolves.toEqual([]);
+      expect(requestCount).toBe(4);
+    } finally {
+      await client.close();
+    }
   });
 
   it('bounds iterator return and close and releases real sockets when transcript cleanup never responds', async () => {

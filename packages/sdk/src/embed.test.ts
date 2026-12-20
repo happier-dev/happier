@@ -4,21 +4,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // HTTP is the system boundary; SDK grant composition, identity binding and
 // result admission stay real beneath this adapter.
-vi.mock('undici', () => ({
-  default: {
-    Agent: class { async destroy() {} },
-    request: async (url: URL, options: RequestInit) => {
-      // These transport fixtures model a predecessor Home. Current and rotated
-      // Home responses run through the loopback HTTP suite in privacy.test.ts.
-      const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
-        ? new Response(null, { status: 404 }) : await fetch(url, options);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      return { statusCode: response.status, headers: {}, body: {
-        destroy() {}, async *[Symbol.asyncIterator]() { yield bytes; },
-      } };
-    },
-  },
-}));
+vi.mock('undici/index.js', async importOriginal => {
+  const { default: undici } = await importOriginal<typeof import('undici/index.js')>();
+  const request = async (url: URL, options: RequestInit) => {
+    // These transport fixtures model a predecessor Home. Current and rotated
+    // Home responses run through the loopback HTTP suite in privacy.test.ts.
+    const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+      ? new Response(null, { status: 404 }) : await fetch(url, options);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { statusCode: response.status, headers: {}, body: {
+      destroy() {}, async *[Symbol.asyncIterator]() { yield bytes; },
+    } };
+  };
+  return { default: { ...undici, request } };
+});
 
 import { connect } from './index.js';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';

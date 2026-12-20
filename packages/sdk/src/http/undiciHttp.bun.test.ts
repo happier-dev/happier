@@ -19,15 +19,21 @@ const runtimeIt = bunExecutable ? it : it.skip;
 describe('Undici HTTP exchange on Bun', () => {
   // Bun maps a bare `undici` to its builtin, whose Agent has no destroy: the exchange
   // would answer requests and then fail to close.
-  runtimeIt('requests through the declared Undici package and closes', async () => {
+  runtimeIt('negotiates and decodes gzip through the declared Undici package and closes', async () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-sdk-undici-bun-'));
     try {
       const ownerUrl = pathToFileURL(fileURLToPath(new URL('./undiciHttp.ts', import.meta.url))).href;
       const fixturePath = join(tempDir, 'probe.ts');
       await writeFile(fixturePath, [
         "import { createServer } from 'node:http';",
+        "import { gzipSync } from 'node:zlib';",
         `const { createHttpExchange } = await import(${JSON.stringify(ownerUrl)});`,
-        "const server = createServer((_request, response) => response.end('exchange-ok'));",
+        'const server = createServer((request, response) => {',
+        '  const acceptEncoding = request.headers["accept-encoding"];',
+        '  if (acceptEncoding !== "gzip") { response.writeHead(406).end(); return; }',
+        '  response.setHeader("content-encoding", "gzip");',
+        '  response.end(gzipSync("exchange-ok"));',
+        '});',
         "await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));",
         'const result = {};',
         'try {',
