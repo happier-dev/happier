@@ -169,7 +169,7 @@ export async function provisionDatabaseWorkbenchEnvironment(
   const targetLinkId = initial.runtimeTargetLinkId;
   if (!targetLinkId)
     throw new Error('DBW deployment fixture Environment omitted its runtime target');
-  const recordedProject = await deployments.recordInitialDeploy(owner, { environmentId: address.environmentId, targetLinkId });
+  const recordedProject = await deployments.recordInitialDeploy(owner, machine, { environmentId: address.environmentId, targetLinkId });
   const deployed = DeploymentReceiptResultV1Schema.parse(
     await reviewed('deployments.deploy', { ...address, targetLinkId }, true),
   );

@@ -325,7 +325,7 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
     await reviewed(owner, 'machines.access.prepareKeys', machine.target);
     const machineAccess = await asPerson(member, 'machines.access.grants.list', machine.target);
     expect(machineAccess).toMatchObject({ access: { role: 'use', accessState: 'ready' } });
-    await deployments.recordInitialDeploy(owner, { environmentId: address.environmentId, targetLinkId });
+    await deployments.recordInitialDeploy(owner, machine, { environmentId: address.environmentId, targetLinkId });
 
     // G1 control: the member's deploy is admitted and runs natively on the controller.
     const deploy = () =>

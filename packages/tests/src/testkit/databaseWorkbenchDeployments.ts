@@ -19,6 +19,7 @@ const docker = promisify(execFile);
 
 type Fixture = Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
 type Account = Awaited<ReturnType<Fixture['createAccount']>>;
+type Machine = Awaited<ReturnType<Fixture['enrollDaemon']>>;
 
 /** These fixtures do one initial deploy per Environment on their local daemon. */
 export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: string) {
@@ -36,7 +37,7 @@ export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: str
 
   return {
     cleanup,
-    async recordInitialDeploy(account: Account, placement: { environmentId: string; targetLinkId: string }) {
+    async recordInitialDeploy(account: Account, machine: Machine, placement: { environmentId: string; targetLinkId: string }) {
       const target = { serverId: fixture.serverId, ...placement, reason: 'manual' };
       const environmentInstanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost(fixture.serverId, placement.environmentId);
       const project = resolveEnvironmentComposeProjectName({ environmentInstanceId, services: [] });
@@ -47,12 +48,14 @@ export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: str
         const before = await readDatabaseWorkbenchComposeResources(project);
         if (![...before.containers, ...before.networks, ...before.volumes].length) return;
         try {
-          const preview = await account.execute('deployments.teardown', { ...target, mode: 'preview' });
+          const cli = await account.actionsFromEnrolledCli(machine);
+          const context = { externalActionTarget: { kind: 'machine' as const, machineId: machine.target.machineId } };
+          const preview = await cli.execute('deployments.teardown', { ...target, mode: 'preview' }, context);
           if (!preview.ok) throw new Error(`Teardown preview refused (${preview.errorCode})`);
           const inventory = DeploymentTeardownPreviewV1Schema.parse(preview.result);
-          const removed = await account.executeReviewed('deployments.teardown', { ...target, removeEnvironment: true,
+          const removed = await cli.executeReviewed('deployments.teardown', { ...target, removeEnvironment: true,
             volumes: inventory.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name })) },
-          { presentUserConfirmation: { actionId: 'deployments.teardown' } });
+          { ...context, presentUserConfirmation: { actionId: 'deployments.teardown' } });
           if (!removed.ok) throw new Error(`Teardown refused (${removed.errorCode})`);
           const settled = DeploymentTeardownResultV1Schema.parse(removed.result);
           if (!settled.ok || !('state' in settled ? settled.state === 'succeeded' : 'environmentRemoved' in settled)) {

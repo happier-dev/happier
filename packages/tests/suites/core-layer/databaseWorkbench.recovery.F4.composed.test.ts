@@ -178,7 +178,7 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
         }
         const environment = await createEnvironment('R6 recovery source');
         const { environmentId, targetLinkId } = environment;
-        const recordedProject = await deployments.recordInitialDeploy(owner, environment);
+        const recordedProject = await deployments.recordInitialDeploy(owner, machine, environment);
 
         const serving = await owner.executeReviewed('deployments.deploy', { serverId: fixture.serverId, environmentId,
             targetLinkId }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
@@ -421,7 +421,7 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
         // a no-op restore cannot satisfy the recovery assertion.
         const drill = await createEnvironment('R6 isolated recovery drill');
         expect(drill.environmentId).not.toBe(environmentId);
-        const recordedDrillProject = await deployments.recordInitialDeploy(owner, drill);
+        const recordedDrillProject = await deployments.recordInitialDeploy(owner, machine, drill);
         const drillDeploy = await account.executeReviewed('deployments.deploy', { serverId: fixture.serverId, ...drill },
             { presentUserConfirmation: { actionId: 'deployments.deploy' } });
         if (!drillDeploy.ok) throw new Error(`R6 drill native deploy refused (${drillDeploy.errorCode})`);
