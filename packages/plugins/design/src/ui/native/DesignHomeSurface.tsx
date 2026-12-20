@@ -64,6 +64,7 @@ import {
   designStudioSystemsPath,
   designStudioSystemPath,
   designStudioWorkPath,
+  openDesignStudio,
   readDesignSocialDraft,
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
@@ -106,7 +107,6 @@ import {
   designExecute,
   errorText,
   handOffDesignRedesign,
-  openDesignStudio,
   type DesignCreateWorkOptions,
   type RedesignHandoff,
   type RedesignSource,

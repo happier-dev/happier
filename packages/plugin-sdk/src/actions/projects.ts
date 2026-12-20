@@ -1,3 +1,5 @@
+export { ProjectPagesListOutputV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
+export type { ProjectPagesListOutputV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 export { ProjectsListOutputV1Schema } from '@happier-dev/protocol/projects/projectListProjectionV1';
 export {
     ProjectDesignBreakpointsV1Schema,

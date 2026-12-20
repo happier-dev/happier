@@ -4,7 +4,6 @@
 import {
   isPluginError,
   isRecord,
-  type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -18,9 +17,9 @@ import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { fileDesignArtifact } from '../designArtifactFolder.js';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { readDesignHandoff, readableDesignMessage, type DesignHandoff } from '../designMessages.js';
-import { DESIGN_STUDIO_ID } from '../designPage.js';
 import {
   designStudioWorkPath,
+  openDesignStudio,
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
 import { designViewports } from '../editor/designWorkProjection.js';
@@ -59,18 +58,6 @@ export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: Re
     idempotencyKey: `design-redesign:${globalThis.crypto.randomUUID()}`,
   });
   return readDesignHandoff(result);
-}
-
-export function openDesignStudio(
-  hostApi: PluginUiHostApi,
-  subPath: string,
-  launch?: DesignStudioLaunch,
-) {
-  return hostApi.openSurface(
-    DESIGN_STUDIO_ID,
-    launch as JsonValue | undefined,
-    { subPath },
-  );
 }
 
 export type CreatedDesignWork =

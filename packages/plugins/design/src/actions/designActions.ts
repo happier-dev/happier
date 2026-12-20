@@ -99,7 +99,8 @@ async function executeRepoAction(context: WorkActionContext, localId: typeof ids
             { signal: context.signal, machineId, machineAvailability: 'current' }));
     } catch (error) {
         if (isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')) {
-            fail('source_unavailable', 'Open this Project on the Machine with this checkout.');
+            throw new PluginError({ ...error.data, code: 'source_unavailable',
+                message: 'Open this Project on the Machine with this checkout.' });
         }
         throw error;
     }

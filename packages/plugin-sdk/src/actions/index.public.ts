@@ -42,12 +42,14 @@ export {
     readProjectDesignSystemAttachmentV1,
     ProjectSourceV1Schema,
     ProjectsListOutputV1Schema,
+    ProjectPagesListOutputV1Schema,
     WorkspaceAddressV1Schema,
 } from './projects.js';
 export type {
     ProjectDesignSystemAttachmentV1,
     ProjectSourceV1,
     ProjectsListOutputV1,
+    ProjectPagesListOutputV1,
     QualifiedProjectKeyV1,
     WorkspaceAddressV1,
 } from './projects.js';

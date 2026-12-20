@@ -349,3 +349,19 @@ describe('plain Machine target selection', () => {
       target: { serverId: 'home-a', machineId: 'machine-b', directory: '/checkout' }, machineDisplayName: null }).success).toBe(false);
   });
 });
+
+describe('saved Project checkout selection', () => {
+  const request = { hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' }, projectQuery: { kind: 'saved' } };
+  const checkout = { serverId: 'home-a', workspaceId: 'accepted-checkout-b', machineId: 'machine-b', rootPath: '/repo' };
+  it('carries the canonical qualified checkout address without invoking an Action', () => {
+    expect(PluginUiSelectActionInputRequestV1Schema.safeParse(request)).toEqual({ success: true, data: request });
+    const result = { kind: 'projectCheckout', checkout };
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse(result)).toEqual({ success: true, data: result });
+    expect(PluginUiSelectActionInputResultV1Schema.parse({ kind: 'cancelled' })).toEqual({ kind: 'cancelled' });
+  });
+  it('keeps the selection request and checkout identity closed', () => {
+    expect(PluginUiSelectActionInputRequestV1Schema.safeParse({ ...request, machineId: 'substitute' }).success).toBe(false);
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'projectCheckout', checkout: { ...checkout, accountId: 'foreign' } }).success).toBe(false);
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'projectCheckout', checkout: { ...checkout, workspaceId: undefined } }).success).toBe(false);
+  });
+});

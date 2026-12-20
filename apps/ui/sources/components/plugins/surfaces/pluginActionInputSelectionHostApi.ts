@@ -302,7 +302,13 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         try {
                             const candidate = await presentation.result;
                             if (empty) return errorPayload('unavailable', 'saved_projects_empty');
-                            return candidate === null ? { kind: 'cancelled' }
+                            if (candidate === null) return { kind: 'cancelled' };
+                            return parsed.data.hostAction.projection === 'projectCheckout'
+                                ? readBoundedSelectionResult({ kind: 'projectCheckout', checkout: {
+                                    serverId: candidate.serverId,
+                                    workspaceId: 'id' in candidate.projectKey ? candidate.projectKey.id : undefined,
+                                    machineId: candidate.machineId, rootPath: candidate.rootPath,
+                                } })
                                 : readBoundedSelectionResult({ kind: 'sessionPlacement', candidate });
                         } finally {
                             signal?.removeEventListener('abort', cancel);

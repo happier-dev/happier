@@ -4,10 +4,13 @@
  * sub-path, so Back, Forward and a restored page land on the same view.
  */
 import { z } from 'zod/v4';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
+import { DESIGN_STUDIO_ID } from './designPage.js';
 
 export type DesignProjectSystemFlow =
   | 'create'
@@ -31,6 +34,15 @@ const PROJECT_FLOWS: readonly DesignProjectSystemFlow[] = [
   'registry',
   'registry-add',
 ];
+
+export function openDesignStudio(
+  hostApi: Pick<PluginUiHostApi, 'openSurface'>,
+  subPath: string,
+  launch?: DesignStudioLaunch,
+  signal?: AbortSignal,
+) {
+  return hostApi.openSurface(DESIGN_STUDIO_ID, launch as JsonValue | undefined, { subPath, ...(signal ? { signal } : {}) });
+}
 
 export const designStudioWorkPath = (artifactId: string) =>
   `work/${encodeURIComponent(artifactId)}`;

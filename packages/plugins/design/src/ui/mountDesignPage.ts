@@ -7,7 +7,7 @@ import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginErr
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
+import { ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
@@ -16,8 +16,8 @@ import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactRea
 import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
-import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
+import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
@@ -93,12 +93,20 @@ export async function mountDesignPage(context: RenderContext) {
     let retryAction: (() => void) | undefined;
     let retryOpen: (() => void) | undefined;
     let presentation: AbortController | undefined;
+    let repoRecovery: { panel: HTMLElement; lifetime: AbortController } | undefined;
     retry.addEventListener('click', () => retryAction?.());
+
+    function clearRepoRecovery() {
+        repoRecovery?.lifetime.abort();
+        repoRecovery?.panel.remove();
+        repoRecovery = undefined;
+    }
 
     /** The one page status line; the hosted shell's stylesheet places it (centred first paint, or a toast over a page). */
     function showStatus(message: string, recovery?: () => void, busy = false, actionLabel?: string) {
         presentation?.abort();
         presentation = undefined;
+        clearRepoRecovery();
         status.setAttribute('role', recovery && !actionLabel ? 'alert' : 'status');
         status.setAttribute('aria-busy', String(busy));
         status.textContent = message;
@@ -131,6 +139,7 @@ export async function mountDesignPage(context: RenderContext) {
         detachEditor?.();
         detachView?.();
         importDiagnostics?.remove();
+        clearRepoRecovery();
     }, { once: true });
     const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
         hostApi.executeAction(actionId, input, actionOptions);
@@ -347,6 +356,55 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     const checkoutUnavailable = 'Open this Project on the Machine with this checkout.';
+    function showRepoRecovery(ref: DesignRepoRef, recover: () => void) {
+        const checkout = studioProject?.checkout;
+        const project = checkout?.serverId === serverId && checkout.workspaceId === ref.workspaceId && checkout.machineId === ref.machineId
+            ? studioProject : undefined;
+        const panel = document.createElement('section');
+        panel.setAttribute('aria-label', 'Repository checkout');
+        const lifetime = new AbortController();
+        const recoveryOptions = { signal: lifetime.signal };
+        const showRecoveryFailure = (error: unknown) => {
+            if (!lifetime.signal.aborted) unavailable(error, recover);
+        };
+        const description = document.createElement('p');
+        description.textContent = [project?.name, project?.checkout?.rootPath, ref.path, `Machine ${ref.machineId}`]
+            .filter(Boolean).join(' · ');
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.textContent = project ? `Back to ${project.name}` : 'Back to Project';
+        back.addEventListener('click', () => {
+            back.disabled = true;
+            void (async () => {
+                const result = await executeAction('projects.pages.list', {
+                    workspaceRefId: ref.workspaceId, serverId,
+                }, recoveryOptions);
+                if (lifetime.signal.aborted) return;
+                const { pages } = ProjectPagesListOutputV1Schema.parse(result);
+                const destination = pages.find(page => page.kind === 'plugin'
+                    && page.destination.pluginId === DESIGN_PLUGIN_ID && page.destination.localId === DESIGN_PAGE_ID);
+                if (!destination || destination.disabledReason) throw new PluginError({ code: 'source_unavailable',
+                    message: destination?.disabledReason ?? 'The Project Design page could not be opened.' });
+                await executeAction('workspace.tabs.open', { href: destination.href }, recoveryOptions);
+            })().catch(showRecoveryFailure).finally(() => { back.disabled = false; });
+        }, recoveryOptions);
+        const choose = document.createElement('button');
+        choose.type = 'button';
+        choose.textContent = 'Choose checkout';
+        choose.addEventListener('click', () => {
+            choose.disabled = true;
+            void hostApi.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
+                projectQuery: { kind: 'saved' } }, recoveryOptions).then(async (selected) => {
+                if (lifetime.signal.aborted || selected.kind !== 'projectCheckout') return;
+                await openRepoLocation({ ...ref, workspaceId: selected.checkout.workspaceId, machineId: selected.checkout.machineId },
+                    designStudioRepoWorkPath(ref), lifetime.signal);
+            }).catch(showRecoveryFailure).finally(() => { choose.disabled = false; });
+        }, recoveryOptions);
+        panel.append(description, back, choose);
+        retry.after(panel);
+        repoRecovery = { panel, lifetime };
+    }
+
     async function openRepo(ref: DesignRepoRef) {
         openRequest?.abort();
         const request = new AbortController();
@@ -381,15 +439,17 @@ export async function mountDesignPage(context: RenderContext) {
             if (readSignal.aborted) return;
             unavailable(error, recover, isPluginError(error) && error.code === 'source_unavailable'
                 ? checkoutUnavailable : 'The repository design could not be opened.');
+            if (isPluginError(error) && error.code === 'source_unavailable') showRepoRecovery(ref, recover);
         } finally {
             if (openRequest === request) openRequest = undefined;
         }
     }
 
-    async function openRepoCopy(ref: DesignRepoRef, sourceArtifactId: string) {
+    async function openRepoLocation(ref: DesignRepoRef, backLocation: string, locationSignal = signal) {
         const subPath = designStudioRepoWorkPath(ref);
-        const location = await hostApi.replacePageLocation(subPath, { signal, backLocation: designStudioWorkPath(sourceArtifactId) });
-        if (!signal.aborted && location.subPath === subPath) await openRepo(ref);
+        if (surfaceMount.kind === 'destination') return openDesignStudio(hostApi, subPath, undefined, locationSignal);
+        const location = await hostApi.replacePageLocation(subPath, { signal: locationSignal, backLocation });
+        if (!locationSignal.aborted && location.subPath === subPath) await openRepo(ref);
     }
 
     async function open(artifactId: string, input: Readonly<{
@@ -502,7 +562,7 @@ export async function mountDesignPage(context: RenderContext) {
                             anchor ? { ...options, anchor } : options),
                     } : {}),
                     ...(studioProject?.checkout?.serverId === serverId ? {
-                        copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoCopy(ref, artifactId) },
+                        copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoLocation(ref, designStudioWorkPath(artifactId)) },
                     } : {}),
                 }),
                 editorOptions: {

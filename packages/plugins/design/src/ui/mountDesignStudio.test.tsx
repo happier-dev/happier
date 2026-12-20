@@ -10,7 +10,7 @@ import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
+import { ProjectPagesListOutputV1Schema, type ActionExecutionOptions, type ActionsService, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit, SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
@@ -40,7 +40,7 @@ import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
-import { DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
+import { DESIGN_PAGE_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID, DESIGN_STUDIO_ID } from './designPage.js';
 import type { DesignStudioLaunch } from './designStudioRoutes.js';
 import { buildDesignCommentParts } from './editor/designCollaboration.js';
 
@@ -52,7 +52,7 @@ type StudioScenario = Readonly<{
   systemSnapshot?: unknown;
   storeCopy?: boolean;
   projects?: ProjectsListOutputV1['items'];
-  replaceTo?: (subPath: string) => string;
+  replaceTo?: (subPath: string, signal?: AbortSignal) => string | Promise<string>;
   workAction?: (id: string, input: unknown, options?: { file?: Blob }) => Promise<unknown>;
   actionFileUploads?: true;
   chooseArtifactFolder?: (request: unknown) => Promise<unknown>;
@@ -66,6 +66,7 @@ type StudioScenario = Readonly<{
   otherWork?: ReturnType<typeof createPricingWork>;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   resolveExpression?: NonNullable<PluginUiHostApi['resolveExpression']>;
+  selectActionInput?: PluginUiHostApi['selectActionInput'];
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
 
@@ -232,10 +233,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
       throw new Error(id);
     },
   );
-  const replacePageLocation = vi.fn(async (subPath: string) => ({
-    subPath: scenario.replaceTo?.(subPath) ?? subPath,
+  const replacePageLocation = vi.fn(async (subPath: string, options?: { signal?: AbortSignal }) => ({
+    subPath: (await scenario.replaceTo?.(subPath, options?.signal)) ?? subPath,
   }));
-  const openSurface = vi.fn(async () => undefined);
+  const openSurface = vi.fn<PluginUiHostApi['openSurface']>(async () => undefined);
   const openResource = vi.fn(async () => undefined);
   let pushContext:
     | ((surface: { colorScheme: 'light' | 'dark'; postedGifRevision?: number }) => void)
@@ -270,6 +271,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         replacePageLocation,
         openSurface,
         openResource,
+        ...(scenario.selectActionInput ? { selectActionInput: scenario.selectActionInput } : {}),
         ...(scenario.chooseArtifactFolder ? {
           selectActionInput: scenario.chooseArtifactFolder,
           version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['selectActionInput'] }),
@@ -1462,17 +1464,134 @@ it('keeps the repo draft available to copy when checkout write admission refuses
   expect(repoHeadline(studio.root).hasAttribute('contenteditable')).toBe(false);
 });
 
-it('keeps an unavailable repo checkout on its exact route and offers retry', async () => {
-  const studio = await mountStudio({ subPath: REPO_PATH, async workAction() {
+it('keeps offline recovery on the exact checkout and consumes the canonical Project destination', async () => {
+  const project = { projectKey: 'pricing-project', name: 'Pricing', checkout: {
+    serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/projects/pricing',
+  } };
+  const href = '/host-owned-project-destination';
+  const studio = await mountStudio({ subPath: REPO_PATH, launchInput: { project }, async workAction(id, input) {
+    if (id === 'projects.pages.list') {
+      expect(input).toEqual({ workspaceRefId: REPO.workspaceId, serverId: 'home' });
+      // Host transport supplies the real page catalog contract; Design consumes its opaque href.
+      return ProjectPagesListOutputV1Schema.parse({ pages: [{ id: 'other', title: 'Other page', icon: 'edit', kind: 'plugin',
+        href: '/other-project-page', disabledReason: null, destination: { pluginId: 'other.plugin', localId: DESIGN_PAGE_ID } },
+        { id: 'design', title: 'Design', icon: 'edit', kind: 'plugin', href, disabledReason: null,
+        destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PAGE_ID } }] });
+    }
+    if (id === 'workspace.tabs.open') return { ok: true };
     throw new PluginError({ code: 'source_unavailable' });
   } });
   expect(studio.root.querySelector('#status')?.textContent).toContain('Open this Project on the Machine with this checkout');
+  const recovery = studio.root.querySelector('[aria-label="Repository checkout"]');
+  expect(recovery?.textContent).toContain('Pricing');
+  expect(recovery?.textContent).toContain('/projects/pricing');
+  expect(recovery?.textContent).toContain(REPO.path);
+  expect(recovery?.textContent).toContain(`Machine ${REPO.machineId}`);
+  // No discovery or substitute checkout is attempted until the person presses Back.
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read]);
+  await act(async () => button(studio.root, 'Back to Pricing').click());
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === 'workspace.tabs.open').map(([, input]) => input))
+    .toEqual([{ href }]);
   await act(async () => button(studio.root, 'Retry').click());
-  expect(studio.executeAction.mock.calls.map(([id, input]) => [id, input])).toEqual([
-    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }],
-    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }],
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read).map(([, input]) => input)).toEqual([
+    { ref: REPO, includeAssets: 'scene' }, { ref: REPO, includeAssets: 'scene' },
   ]);
 });
+
+it('keeps the unavailable Work ref until an explicit checkout choice and reopens its path in that accepted checkout', async () => {
+  const checkout = { serverId: 'home', workspaceId: 'accepted-b', machineId: 'machine-b', rootPath: '/repo' };
+  const next = { ...REPO, workspaceId: checkout.workspaceId, machineId: checkout.machineId };
+  const choose = vi.fn<PluginUiHostApi['selectActionInput']>()
+    .mockResolvedValueOnce({ kind: 'cancelled' })
+    .mockResolvedValueOnce({ kind: 'projectCheckout', checkout });
+  const studio = await mountStudio({ subPath: REPO_PATH, selectActionInput: choose, async workAction(id, value) {
+    expect(id).toBe(DESIGN_ACTION_IDS.read);
+    const ref = (value as { ref: typeof REPO }).ref;
+    if (ref.workspaceId === REPO.workspaceId) throw new PluginError({ code: 'source_unavailable' });
+    expect(ref).toEqual(next);
+    return repoOpen(repoWork('Chosen checkout Work', 91), '9');
+  } });
+  expect(choose).not.toHaveBeenCalled();
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(1);
+  await act(async () => button(studio.root, 'Choose checkout').click());
+  expect(studio.replacePageLocation).not.toHaveBeenCalled();
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(1);
+  await act(async () => button(studio.root, 'Choose checkout').click());
+  expect(choose).toHaveBeenLastCalledWith({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
+    projectQuery: { kind: 'saved' } }, { signal: expect.any(AbortSignal) });
+  expect(studio.replacePageLocation).toHaveBeenLastCalledWith(
+    `repo-work/${encodeURIComponent(next.workspaceId)}/${encodeURIComponent(next.machineId)}/${encodeURIComponent(next.path)}`,
+    { signal: expect.any(AbortSignal), backLocation: REPO_PATH },
+  );
+  expect(repoHeadline(studio.root).textContent).toBe('Chosen checkout Work');
+});
+
+it.each(['Back result', 'Back failure', 'checkout picker failure', 'checkout route acknowledgment'] as const)(
+  'ignores a stale %s after Retry opens the original Work', async pending => {
+    const href = '/project/design';
+    const checkout = { serverId: 'home', workspaceId: 'accepted-b', machineId: 'machine-b', rootPath: '/repo' };
+    const catalog = Promise.withResolvers<ReturnType<typeof ProjectPagesListOutputV1Schema.parse>>();
+    const picker = Promise.withResolvers<Awaited<ReturnType<PluginUiHostApi['selectActionInput']>>>();
+    const location = Promise.withResolvers<void>();
+    const retriedWork = Promise.withResolvers<ReturnType<typeof repoOpen>>();
+    const back = pending === 'Back result' || pending === 'Back failure';
+    const route = pending === 'checkout route acknowledgment';
+    const selectActionInput: PluginUiHostApi['selectActionInput'] = () => route
+      ? Promise.resolve({ kind: 'projectCheckout', checkout })
+      : picker.promise;
+    let reads = 0;
+    let locationSignal: AbortSignal | undefined;
+    const studio = await mountStudio({ subPath: REPO_PATH, selectActionInput,
+      async replaceTo(subPath, signal) {
+        locationSignal = signal;
+        await location.promise;
+        return subPath;
+      },
+      async workAction(id, value) {
+        if (id === 'projects.pages.list') return catalog.promise;
+        if (id === 'workspace.tabs.open') return { ok: true };
+        expect(id).toBe(DESIGN_ACTION_IDS.read);
+        if (++reads === 1) throw new PluginError({ code: 'source_unavailable' });
+        if ((value as { ref: typeof REPO }).ref.workspaceId === checkout.workspaceId) {
+          return repoOpen(repoWork('Stale checkout Work', 92), '3');
+        }
+        expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
+        return retriedWork.promise;
+      },
+    });
+
+    await act(async () => button(studio.root, back ? 'Back to Project' : 'Choose checkout').click());
+    if (route) expect(studio.replacePageLocation).toHaveBeenCalledOnce();
+    await act(async () => button(studio.root, 'Retry').click());
+    const status = studio.root.querySelector('#status');
+    expect(status?.getAttribute('aria-busy')).toBe('true');
+    const refused = new PluginError({ code: 'source_unavailable' });
+    await act(async () => {
+      switch (pending) {
+        case 'Back result':
+          catalog.resolve(ProjectPagesListOutputV1Schema.parse({ pages: [{ id: 'design', title: 'Design',
+            icon: 'edit', kind: 'plugin', href, disabledReason: null,
+            destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PAGE_ID } }] }));
+          break;
+        case 'Back failure':
+          catalog.reject(refused);
+          break;
+        case 'checkout picker failure':
+          picker.reject(refused);
+          break;
+        case 'checkout route acknowledgment':
+          location.resolve();
+          break;
+      }
+    });
+    expect.soft(status?.getAttribute('aria-busy'), 'the active Retry retains its status').toBe('true');
+    expect.soft(studio.executeAction.mock.calls.filter(([id]) => id === 'workspace.tabs.open'),
+      'the retired panel cannot open a Project tab').toEqual([]);
+    if (route) expect.soft(locationSignal?.aborted, 'the retired panel cancels pending host navigation').toBe(true);
+    await act(async () => retriedWork.resolve(repoOpen(repoWork('Retried original Work', 91), '2')));
+    expect(repoHeadline(studio.root).textContent).toBe('Retried original Work');
+  },
+);
 
 it.each(['project', 'session'] as const)('opens the exact File Tree manifest in the %s Studio destination', async owner => {
   const { workspaceId, machineId, path } = REPO;
@@ -1483,6 +1602,35 @@ it.each(['project', 'session'] as const)('opens the exact File Tree manifest in 
   } });
   expect(repoHeadline(studio.root).textContent).toBe('File Tree work');
   expect(studio.executeAction).toHaveBeenCalledTimes(1);
+});
+
+it.each(['project', 'session'] as const)('reopens an alternate checkout from the %s File Tree in the Studio page', async owner => {
+  const checkout = { serverId: 'home', workspaceId: 'accepted-b', machineId: 'machine-b', rootPath: '/repo' };
+  const expected = { ...REPO, workspaceId: checkout.workspaceId, machineId: checkout.machineId };
+  const viewer = await mountStudio({ fileViewer: { owner, checkout: REPO },
+    // The Details binding can open Studio but has no page-local replacement.
+    replaceTo: () => { throw new PluginError({ code: 'unavailable' }); },
+    selectActionInput: async () => ({ kind: 'projectCheckout', checkout }),
+    async workAction(id, value) {
+      expect(id).toBe(DESIGN_ACTION_IDS.read);
+      expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
+      throw new PluginError({ code: 'source_unavailable' });
+    },
+  });
+  await act(async () => button(viewer.root, 'Choose checkout').click());
+  expect(viewer.openSurface).toHaveBeenCalledOnce();
+  const [destination, input, options] = viewer.openSurface.mock.lastCall!;
+  expect(destination).toBe(DESIGN_STUDIO_ID);
+  expect(input).toBeUndefined();
+  expect(viewer.replacePageLocation).not.toHaveBeenCalled();
+  await viewer.unmount();
+
+  const studio = await mountStudio({ subPath: options?.subPath, async workAction(id, value) {
+    expect(id).toBe(DESIGN_ACTION_IDS.read);
+    expect(value).toEqual({ ref: expected, includeAssets: 'scene' });
+    return repoOpen(repoWork('Alternate checkout Work', 91), '9');
+  } });
+  expect(repoHeadline(studio.root).textContent).toBe('Alternate checkout Work');
 });
 
 it('offers a folder in the selected checkout when saving an Account Work copy to Git', async () => {

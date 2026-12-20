@@ -51,6 +51,7 @@ import {
   designStudioRepoWorkPath,
   designStudioSystemPath,
   designStudioWorkPath,
+  openDesignStudio,
   type DesignProjectSystemFlow,
   type DesignStudioLaunch,
   type DesignStudioProject,
@@ -82,7 +83,6 @@ import {
   createAndOpenDesignWork,
   designExecute,
   errorText,
-  openDesignStudio,
   type DesignCreateWorkOptions,
 } from './designNativeActions.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';

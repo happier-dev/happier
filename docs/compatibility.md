@@ -19597,3 +19597,20 @@ for immediate cancellation and, when the paid period end is known, for scheduled
 cancellation. An explicit `null` means no remaining paid plan. Clients omit the
 comparison when the field for that timing is absent. The strict Home detail
 producer and consumers ship together in the unpublished 0.3 cut.
+
+## Explicit Design checkout recovery (unreleased 0.3)
+
+The existing Plugin UI `selectActionInput` method accepts a closed
+`externalActionTarget` / `projectCheckout` request with the existing saved-Project
+query. The host presents New Session's saved-Project picker and returns the
+person's selected checkout through the existing `WorkspaceAddressV1` grammar.
+Its opaque workspace id comes from the accepted Project row, never its folder
+path or Project anchor. Cancellation leaves the original Design Work reference
+unchanged. Choosing a checkout reopens the same relative Work path there.
+
+Matching development Protocol, SDK and host readers reload together under the
+unpublished direct cut. Older strict readers reject the new request or result
+arm; they must not substitute a checkout. The existing Session-placement result retains its shape. No persistence migration,
+new wire epoch, capability gate or compatibility adapter is added. The inspected
+0.2 frontier at `16995e6819f3abbfd60df0f54188b2c6b30e3a00` has neither corresponding
+Plugin UI request schema nor SDK host interface at their current paths.

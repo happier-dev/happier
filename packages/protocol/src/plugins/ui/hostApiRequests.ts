@@ -112,7 +112,7 @@ import {
   SessionAwarenessWorkspaceV1Schema,
 } from '../../sessions/awareness/projectionV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
-import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
+import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema, SessionAcceptedWorkspaceV2Schema, WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from './newSessionSeedOrigin.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { InboxItemAttentionTypeV1Schema } from '../../sessions/follow/sessionFollowPolicyV1.js';
@@ -1035,6 +1035,10 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     folderId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   }),
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal('externalActionTarget'), projection: z.literal('projectCheckout') }),
+    projectQuery: PluginUiSessionPlacementProjectQueryV1Schema,
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal(SESSION_APPROVAL_PROFILE_SET_ACTION_ID), projection: z.literal('approvalProfile') }),
     approvalProfileId: z.nullable(ApprovalProfileIdV1Schema),
   }),
@@ -1149,6 +1153,7 @@ export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ kind: z.literal('workflowPlacement'), project: WorkflowProjectTargetV1Schema }),
   z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
+  z.strictObject({ kind: z.literal('projectCheckout'), checkout: WorkspaceAddressV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),
   PluginUiSelectActionInputTargetedSubmittedV1Schema,
   PluginUiSelectActionInputServerStartDraftV1Schema,

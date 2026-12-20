@@ -621,7 +621,11 @@ it('FC4: opens an available checkout and a Home Work while the selected checkout
             }
             if (id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error(`Unexpected Machine Action ${id.localId}`);
             machineReads.push(options?.machineId);
-            if (options?.machineId !== online.machineId) throw new PluginError({ code: 'machine_offline' });
+            if (options?.machineId !== online.machineId) throw new PluginError({
+                code: 'machine_offline', retryable: true,
+                details: { requestId: 'offline-design-request', machineId: ref.machineId },
+                failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null },
+            });
             return daemon.invokeAction(id.localId, input, {
                 surface: 'plugin', requesterAccount: { accountId: accountScope.accountId },
             });
@@ -634,7 +638,11 @@ it('FC4: opens an available checkout and a Home Work while the selected checkout
         const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input, { surface: 'ui', accountScope });
         await expect(readRepoDesignEditor(invoke, online, signal)).resolves.toMatchObject({ title: 'Other checkout' });
         io.reads.length = 0;
-        await expect(readRepoDesignEditor(invoke, ref, signal)).rejects.toMatchObject({ code: 'source_unavailable' });
+        await expect(readRepoDesignEditor(invoke, ref, signal)).rejects.toMatchObject({
+            code: 'source_unavailable', retryable: true,
+            details: { requestId: 'offline-design-request', machineId: ref.machineId },
+            data: { failureCause: { phase: 'machine.rpc', errorCode: 'machine_offline' } },
+        });
         await expect(invoke(DESIGN_ACTION_IDS.read, { ref: { serverId: accountScope.serverId, artifactId: 'home-work' },
             includeAssets: false })).resolves.toMatchObject({ header: { title: 'Home Work' } });
         expect(machineReads).toEqual([online.machineId, ref.machineId]);
