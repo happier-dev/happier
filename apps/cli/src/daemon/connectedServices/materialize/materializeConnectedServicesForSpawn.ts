@@ -59,7 +59,7 @@ import { normalizeMaterializationKeyForPath } from './normalizeMaterializationKe
 import { resolveMaterializedStoreRoot } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
 import { copyConnectedServiceHomeEntry } from '../stateSharing/connectedServiceHomeEntrySync';
 import { readConnectedServiceStateSharingManifest, writeConnectedServiceStateSharingManifest, type TeamCredentialNativeHomeDelivery } from '../stateSharing/connectedServiceStateSharingManifest';
-import { importConnectedServiceSessionFiles, type ConnectedServiceSessionFileImportRoot } from '../stateSharing/importConnectedServiceSessionFiles';
+import { importConnectedServiceSessionFiles, withPreparedConnectedServiceSessionImports, type ConnectedServiceSessionFileImportRoot } from '../stateSharing/importConnectedServiceSessionFiles';
 import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
 import { replaceDirectoryAtomically } from '@/utils/fs/replaceDirectoryAtomically';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -599,7 +599,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               resumeIds.add(record.state.resumeHandle.providerSessionId);
             }
           }
-          const selectedFilesByRoot = new Map<string, Set<string>>();
+          const selectedFilesByRoot = new Map<string, { includePaths: Set<string>; sqliteSnapshotPaths: Set<string> }>();
           for (const sourceRoot of sourceRoots) {
             // An already-private durable home owns these files in place. Only
             // detaching borrowed state needs rediscovery within that same home.
@@ -627,17 +627,19 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
                     if (!resumedPath || resumedPath.startsWith('..') || isAbsolute(resumedPath)) continue;
                     const normalizedPath = resumedPath.split(sep).join('/');
                     const rootKey = JSON.stringify([declaredRoot, entry.path]);
-                    const selectedFiles = selectedFilesByRoot.get(rootKey);
-                    if (selectedFiles) { selectedFiles.add(normalizedPath); break; }
-                    const files = new Set([normalizedPath]);
-                    selectedFilesByRoot.set(rootKey, files);
-                    isolatedImportRoots.push({
-                      sourceRoot: declaredRoot, destinationRoot: join(nativeRoot, entry.path),
-                      includePaths: files,
-                      ...(mergeSharedStateFile ? { mergeSharedStateFile: file => mergeSharedStateFile({
-                        ...file, entryPath: `${entry.path}/${file.entryPath}`,
-                      }) } : {}),
-                    });
+                    let selection = selectedFilesByRoot.get(rootKey);
+                    if (!selection) {
+                      selection = { includePaths: new Set(), sqliteSnapshotPaths: new Set() };
+                      selectedFilesByRoot.set(rootKey, selection);
+                      isolatedImportRoots.push({
+                        sourceRoot: declaredRoot, destinationRoot: join(nativeRoot, entry.path), ...selection,
+                        ...(mergeSharedStateFile ? { mergeSharedStateFile: file => mergeSharedStateFile({
+                          ...file, entryPath: `${entry.path}/${file.entryPath}`,
+                        }) } : {}),
+                      });
+                    }
+                    selection.includePaths.add(normalizedPath);
+                    if (resumed.sqliteSnapshotPaths?.includes(resolvedPath)) selection.sqliteSnapshotPaths.add(normalizedPath);
                     break;
                   }
                 }
@@ -651,7 +653,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         }
         // Catalog reachability is read preparation, not an artifact write.
         // Cancellation cleanup must not wait for a plugin/catalog lookup.
-        return async () => {
+        return () => withPreparedConnectedServiceSessionImports(isolatedImportRoots, async preparedImportRoots => {
           signalController.signal.throwIfAborted();
           await observeConnectedServiceMaterializationPhase(params, 'native_home_prepare',
             () => ensurePrivateConnectedServiceMaterializedRoot(nativeRoot));
@@ -705,10 +707,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             };
           }
 
-          if (isolatedImportRoots) {
+          if (preparedImportRoots) {
             signalController.signal.throwIfAborted();
             await observeConnectedServiceMaterializationPhase(params, 'native_home_import', () => importConnectedServiceSessionFiles({
-              roots: isolatedImportRoots,
+              roots: preparedImportRoots,
             }));
           } else if (params.previousMaterializedRoot && params.probePurpose !== 'probe') {
             signalController.signal.throwIfAborted();
@@ -740,7 +742,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           await observeConnectedServiceMaterializationPhase(params, 'native_home_manifest',
             () => writeConnectedServiceStateSharingManifest(nativeRoot, stateSharing.manifest, undefined, existingManifest));
           lastPreparedStateSharingManifest = stateSharing.manifest;
-        };
+        });
       };
       let lastPreparedStateSharingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined;
 

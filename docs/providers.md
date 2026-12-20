@@ -428,6 +428,9 @@ so Grok can advertise `xai.api_key` during ACP initialization.
 The local External Sessions source reads Grok Build 2.0.15 unified sessions
 from `agent-host/sessions` under the selected Grok home. Each session's
 `meta.json` points to an ordered root in its read-only SQLite blob store.
+When a Connected Account imports that exact Session into a private home, the
+CLI stages its metadata and a SQLite snapshot before detaching the borrowed
+store. The snapshot includes committed write-ahead log records.
 The SDK owns root decoding, AI-SDK message projection and byte-budgeted pages
 for Grok and Cursor. Grok owns its file layout, stored query envelopes and
 injected context markers. Committed root changes advance the linked transcript

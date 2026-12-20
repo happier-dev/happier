@@ -22,7 +22,7 @@ export async function verifyGrokResumeReachable(input: AgentConnectedAccountResu
   if (!id || !isSessionId(id)) return { ok: false, reason: 'grok_session_state_not_found' };
   const unifiedDirectory = `${GROK_AGENT_HOST_SESSIONS_PATH}/${id}`;
   const database = await input.sessionFiles.verifyDeclaredPaths({ paths: [
-    { path: `${unifiedDirectory}/${GROK_AGENT_HOST_DATABASE_FILE}`, kind: 'file' },
+    { path: `${unifiedDirectory}/${GROK_AGENT_HOST_DATABASE_FILE}`, kind: 'sqlite_database' },
   ] });
   if (database.found) {
     const metadata = await input.sessionFiles.verifyDeclaredPaths({ paths: [

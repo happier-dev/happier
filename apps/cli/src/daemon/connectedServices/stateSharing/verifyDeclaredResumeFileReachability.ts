@@ -112,12 +112,13 @@ export async function verifyDeclaredResumeReachability(input: DeclaredResumeReac
   const stateEntries = validRoot ? input.stateSharingDescriptor?.state.entries ?? [] : [];
   let matchedPath: string | null = null;
   const requiredPaths = new Set<string>();
+  const sqliteSnapshotPaths = new Set<string>();
   const sessionFiles = Object.freeze({
     verifyDeclaredPaths: async (request: Parameters<
       AgentConnectedAccountResumeReachabilityInputV1['sessionFiles']['verifyDeclaredPaths']
     >[0]) => {
       if (request.paths.length === 0) return Object.freeze({ found: false });
-      const verifiedPaths: string[] = [];
+      const verifiedPaths: Array<{ path: string; snapshot: boolean }> = [];
       for (const required of request.paths) {
         if (!isSafeConnectedServiceStateSharingEntry(required.path)) return Object.freeze({ found: false });
         const candidate = resolve(targetMaterializedRoot, ...required.path.split(/[\\/]+/));
@@ -136,12 +137,15 @@ export async function verifyDeclaredResumeReachability(input: DeclaredResumeReac
             if (!contents || typeof contents !== 'object' || Array.isArray(contents)) continue;
           }
           found = true;
-          verifiedPaths.push(canonicalPath);
+          verifiedPaths.push({ path: canonicalPath, snapshot: required.kind === 'sqlite_database' });
           break;
         }
         if (!found) return Object.freeze({ found: false });
       }
-      for (const path of verifiedPaths) requiredPaths.add(path);
+      for (const { path, snapshot } of verifiedPaths) {
+        requiredPaths.add(path);
+        if (snapshot) sqliteSnapshotPaths.add(path);
+      }
       return Object.freeze({ found: true });
     },
     findDeclaredCandidate: async (request: Parameters<
@@ -196,6 +200,10 @@ export async function verifyDeclaredResumeReachability(input: DeclaredResumeReac
   // the retained-state importer rather than copying only one trajectory.
   const resolvedPath = matchedPath ?? requiredPaths.values().next().value;
   return resolvedPath
-    ? { ok: true, resolvedPath, ...(requiredPaths.size ? { requiredPaths: [...requiredPaths] } : {}) }
+    ? {
+        ok: true, resolvedPath,
+        ...(requiredPaths.size ? { requiredPaths: [...requiredPaths] } : {}),
+        ...(sqliteSnapshotPaths.size ? { sqliteSnapshotPaths: [...sqliteSnapshotPaths] } : {}),
+      }
     : { ok: false, reason: RESUME_SESSION_FILE_NOT_FOUND_REASON };
 }

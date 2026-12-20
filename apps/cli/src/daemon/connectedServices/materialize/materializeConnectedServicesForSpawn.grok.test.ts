@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parse, stringify } from 'smol-toml';
 import type { ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { applyProjectedCredentialKindRestrictions, isConnectedServiceProfileOptionSelectable } from '@happier-dev/agents';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
@@ -20,6 +21,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { selectGrokAuthentication } from '../../../../../../packages/plugins/grok/src/agent/acp/auth';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../packages/plugins/grok/src/agent/acp/definition';
+import { readGrokHostSummary, withGrokHostIndex } from '../../../../../../packages/plugins/grok/src/agent/externalSessions/agentHostStore';
+import nativeGrok from '../../../../../../packages/plugins/grok/src/agent/externalSessions/__fixtures__/grok-build-2.0.15.json';
 import { GROK_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/grok/src/agent/preflight/models';
 import { serializeGrokSelectedAuth } from '../../../../../../packages/plugins/grok/src/connectedAccounts/nativeAuth';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -213,7 +216,7 @@ it('admits a unified Grok Connected Account Resume only for the selected vendor 
     const meta = join(directory, 'meta.json');
     expect(await readFile(database, 'utf8')).toBe('selected state');
     await expect(verifyResumeReachableThroughCatalog(grokAgentId, { targetMaterializedRoot: home, vendorResumeId: id }))
-      .resolves.toEqual({ ok: true, resolvedPath: database, requiredPaths: [database, meta] });
+      .resolves.toEqual({ ok: true, resolvedPath: database, requiredPaths: [database, meta], sqliteSnapshotPaths: [database] });
     await expect(callSpawn('absent-session')).rejects.toMatchObject({
       name: 'ConnectedServiceSpawnResumeUnreachableError', reason: 'grok_session_state_not_found', conversationGone: true,
     });
@@ -230,10 +233,23 @@ it('detaches only the admitted unified Grok Session and isolates another request
   const root = await mkdtemp(join(tmpdir(), 'happier-grok-detach-unified-'));
   const leaseCleanups: Array<() => void> = [];
   const processCleanups: Array<() => Promise<void>> = [];
+  let writer: ReturnType<typeof openSqliteDatabaseSync> | undefined;
   try {
     const id = 'retained-session';
     const machine = join(root, 'machine');
-    const retained = await writeGrokUnifiedSession(machine, id, 'retained Machine Account');
+    const retained = join(machine, 'agent-host', 'sessions', id);
+    await mkdir(retained, { recursive: true });
+    const database = join(retained, 'session.sqlite');
+    writer = openSqliteDatabaseSync(database);
+    writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB)');
+    writer.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    const { meta, rootHex, messages } = nativeGrok.first;
+    const insert = writer.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)');
+    writer.exec('BEGIN');
+    for (const [hash, content] of Object.entries(messages)) insert.run(`agentKv:blob:${hash}`, Buffer.from(content));
+    insert.run(`agentKv:blob:${meta.latestRootBlobIdHex}`, Buffer.from(rootHex, 'hex'));
+    writer.exec('COMMIT');
+    await writeFile(join(retained, 'meta.json'), JSON.stringify({ ...meta, sessionId: id }));
     await writeGrokUnifiedSession(machine, 'machine-only', 'other Machine Account state');
     await writeFile(join(retained, 'unrelated-side-file'), 'not part of the proof');
     const prepare = async (accountId: string, nativeAccess: boolean, stateMode: 'shared' | 'isolated', vendorResumeId?: string) => {
@@ -265,7 +281,11 @@ it('detaches only the admitted unified Grok Session and isolates another request
     const detached = await prepare('installed-account', true, 'isolated', id);
     const exact = join(sharedStore, id);
     expect(detached).toBe(first);
-    await expect(readFile(join(exact, 'session.sqlite'), 'utf8')).resolves.toBe('retained Machine Account');
+    const session = { id, dir: exact };
+    const summary = await readGrokHostSummary(session);
+    await expect(withGrokHostIndex(session, summary, (ids, readMessage) =>
+      ids.flatMap((_, index) => readMessage(index).textParts.map(part => part.text))))
+      .resolves.toContain('EXTERNAL_READER_REPLY_FIRST');
     expect((await lstat(sharedStore)).isSymbolicLink()).toBe(false);
     expect(JSON.parse(await readFile(join(exact, 'meta.json'), 'utf8')).sessionId).toBe(id);
     await expect(lstat(join(sharedStore, 'machine-only'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -280,8 +300,9 @@ it('detaches only the admitted unified Grok Session and isolates another request
     expect(reopened).toBe(requester);
     expect(await readFile(join(requesterSession, 'session.sqlite'), 'utf8')).toBe('retained requester Account');
     await expect(lstat(join(requesterStore, 'machine-only'))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readFile(join(retained, 'session.sqlite'), 'utf8')).toBe('retained Machine Account');
+    expect(writer.prepare('SELECT count(*) AS count FROM cursorDiskKV').get()).toMatchObject({ count: Object.keys(messages).length + 1 });
   } finally {
+    writer?.close();
     for (const cleanup of processCleanups.reverse()) await cleanup();
     for (const cleanup of leaseCleanups.reverse()) cleanup();
     await rm(root, { recursive: true, force: true });

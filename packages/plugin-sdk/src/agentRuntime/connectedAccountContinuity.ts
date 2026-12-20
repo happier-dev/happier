@@ -293,7 +293,11 @@ export type AgentConnectedAccountResumeFileCandidateV1 = Readonly<{
 export type AgentConnectedAccountResumeFileLookupV1 = Readonly<{
   /** Verifies required relative files beneath declared state roots without exposing host paths. */
   verifyDeclaredPaths(input: Readonly<{
-    paths: readonly Readonly<{ path: string; kind: 'file' | 'json_object' | 'directory' }>[];
+    paths: readonly Readonly<{
+      path: string;
+      /** A sqlite_database is adopted as a native snapshot during selective import. */
+      kind: 'file' | 'json_object' | 'directory' | 'sqlite_database';
+    }>[];
   }>): Promise<Readonly<{ found: boolean }>>;
   findDeclaredCandidate(input: Readonly<{
     /** False requests filename evidence only; nativeSessionId is null. Defaults to true. */
