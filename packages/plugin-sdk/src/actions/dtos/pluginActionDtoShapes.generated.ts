@@ -5072,6 +5072,15 @@ export type ActionDtoShape_14e1c0a858e777f7 = [
         reason: 'blocker_not_terminal' | 'blocker_unreadable' | 'task_claimed' | 'task_review_pending' | 'task_terminal';
     }
 ][0];
+export type ActionDtoShape_14eb08a2d7d60c14 = [
+    {
+        reviewId: string;
+        roundOrdinal: number;
+        requests: ActionDtoShape_b1b0c6d1aad5db01[];
+        needsYou: ActionDtoShape_2219cfa4aed010db;
+        verdicts: ActionDtoShape_1a93428b8fece817[];
+    }
+][0];
 export type ActionDtoShape_14ebc2a2584325bb = [
     {
         kind: 'agentSettingOverride';
@@ -16527,15 +16536,6 @@ export type ActionDtoShape_44afe4c332590f5b = [
     {
         outcome: 'disabled_pending_completion';
         reason?: 'home_forbidden' | 'identity_connection_conflict' | 'identity_connection_invalid' | 'identity_connection_not_found' | 'identity_connection_policy_in_use' | 'identity_connection_test_invalid' | 'identity_provider_in_use' | 'identity_provider_unavailable' | 'team_authentication_policy_unavailable' | 'team_authentication_required' | 'team_authentication_unavailable' | 'team_forbidden' | 'team_identity_not_allowed' | 'team_not_found' | 'workos_connection_mismatch' | 'workos_organization_mismatch' | 'workos_platform_unavailable' | undefined;
-    }
-][0];
-export type ActionDtoShape_44be70420ccd44c0 = [
-    {
-        reviewId: string;
-        roundOrdinal: number;
-        requests: ActionDtoShape_c535a400a83ed9c4[];
-        needsYou: ActionDtoShape_2219cfa4aed010db;
-        verdicts: ActionDtoShape_1a93428b8fece817[];
     }
 ][0];
 export type ActionDtoShape_44c0bf200fb4dfa6 = [
@@ -42160,6 +42160,16 @@ export type ActionDtoShape_b1a510a2ba31d5fb = [
         input: ActionDtoShape_34f288dc9686c1a2;
     }
 ][0];
+export type ActionDtoShape_b1b0c6d1aad5db01 = [
+    {
+        needsAccess: boolean;
+        principal: ActionDtoShape_b72d4ec032684819;
+        required: boolean;
+        id: string;
+        roundOrdinal: number;
+        blockedReason?: 'required_group_archived' | undefined;
+    }
+][0];
 export type ActionDtoShape_b1b8b84d0804180f = [
     undefined | ActionDtoShape_f51c191c8d709c53[]
 ][0];
@@ -46887,15 +46897,6 @@ export type ActionDtoShape_c51875f1c1078fac = [
     {
         modelId?: string | undefined;
         reasoningEffort?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_c535a400a83ed9c4 = [
-    {
-        needsAccess: boolean;
-        principal: ActionDtoShape_b72d4ec032684819;
-        required: boolean;
-        id: string;
-        roundOrdinal: number;
     }
 ][0];
 export type ActionDtoShape_c540597e634acb20 = [
