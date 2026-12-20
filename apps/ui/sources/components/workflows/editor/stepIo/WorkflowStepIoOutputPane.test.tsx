@@ -180,7 +180,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
-      status: 'failed',
+      lifecycle: 'failed',
       attemptNumber: 3,
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:04.000Z',
@@ -227,7 +227,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
-      status: 'failed',
+      lifecycle: 'failed',
       attemptNumber: 3,
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:04.000Z',
@@ -268,5 +268,48 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(text).not.toContain('approval_required');
     expect(text).toContain('Action requires explicit approval');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
+  });
+  const renderPane = (extra: Partial<React.ComponentProps<typeof WorkflowStepIoOutputPane>> = {}) => renderScreen(
+    <WorkflowStepIoOutputPane
+      draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
+      blockId="analyze"
+      onChange={vi.fn()}
+      editable={false}
+      runId="run-stop"
+      runDefinition={sampleDefinition}
+      runHistory={emptyHistory}
+      runLifetime={null}
+      invocationId="inv-stop"
+      occurrencePath={{ blockId: 'analyze', scope: [] }}
+      pinScope={null}
+      pins={[]}
+      testIDPrefix="test"
+      {...extra}
+    />,
+  );
+
+  it('says a stopped step through its lifecycle, never its recorded stop code', async () => {
+    const { describeWorkflowInvocationLifecycle } = await import('../../presentation/workflowLifecyclePresentation');
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'cancelled',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:01:25.100Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'step', reason: { code: 'session_input_pending_retired' } } },
+    };
+    const screen = await renderPane();
+    const text = screen.getTextContent();
+    expect(text).not.toContain('session_input_pending_retired');
+    expect(text).toContain(describeWorkflowInvocationLifecycle('cancelled', { blockKind: 'step' }).label);
+  });
+
+  it('names the inspected Run once when the Run choice is shown', async () => {
+    const { Text } = await import('@/components/ui/text/Text');
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'completed',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:00:04.000Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'step', result: 'done' } },
+    };
+    const screen = await renderPane({ runSelectors: <Text testID="run-choice">workflows.run.stepIo.lastRun</Text> });
+    expect(screen.findByTestId('run-choice')).not.toBeNull();
+    expect(screen.getTextContent().split('workflows.run.stepIo.lastRun').length - 1).toBe(1);
   });
 });

@@ -26,6 +26,7 @@ import {
 import { t } from '@/text';
 
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
+import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
 import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
@@ -209,6 +210,10 @@ export function WorkflowStepIoOutputPane(
   // A reason the Run already knows in words reads as those words; only an unknown code is shown as it was recorded.
   const knownReason = run.state === 'ready' && run.reason?.code
     ? describeKnownWorkflowRunFailure(run.reason.code)?.message ?? null : null;
+  // An occurrence that ended other than by finishing or failing (stopped, skipped, superseded) is said through its
+  // lifecycle; its recorded code is a technical fact, and only a failure shows an unknown code as recorded.
+  const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined
+    && run.lifecycle !== 'completed' && run.lifecycle !== 'failed' ? run.lifecycle : null;
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
   const [format, setFormat] = React.useState<OutputFormat>('preview');
@@ -269,7 +274,7 @@ export function WorkflowStepIoOutputPane(
         ) : null}
       </View>
       <ItemGroup
-        title={t('workflows.run.stepIo.lastRun')}
+        title={props.runSelectors ?? t('workflows.run.stepIo.lastRun')}
         {...(props.pinScope !== null || shownValue !== undefined || shownText !== undefined ? {
           action: (
             <View style={styles.lastRunActions}>
@@ -301,20 +306,23 @@ export function WorkflowStepIoOutputPane(
           ),
         } : {})}
       >
-        {props.runSelectors ? <View style={styles.inset}>{props.runSelectors}</View> : null}
         {metricParts.length > 0 ? (
           <View style={styles.metricsRow} testID={`${testIDPrefix}-output-metrics`}>
             <Text style={styles.note}>{metricParts.join(' · ')}</Text>
           </View>
         ) : null}
-        {run.state === 'ready' && run.reason !== undefined ? (
+        {run.state === 'ready' && (run.reason !== undefined || endedLifecycle !== null) ? (
           <View style={styles.failureCard} testID={`${testIDPrefix}-output-failure-diagnostics`}>
+            {endedLifecycle !== null ? (
+              <WorkflowLifecycleStatus lifecycle={endedLifecycle} blockKind={block?.kind ?? null}
+                testID={`${testIDPrefix}-output-lifecycle`} />
+            ) : null}
             {knownReason !== null ? (
               <Text style={styles.failureMessage}>{knownReason}</Text>
-            ) : run.reason.code ? (
+            ) : run.reason?.code && endedLifecycle === null ? (
               <StatusPill variant="attention" label={run.reason.code} />
             ) : null}
-            {run.reason.message && run.reason.message !== knownReason ? (
+            {run.reason?.message && run.reason.message !== knownReason ? (
               <Text selectable style={styles.failureMessage}>{run.reason.message}</Text>
             ) : null}
           </View>

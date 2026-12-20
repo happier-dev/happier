@@ -233,12 +233,12 @@ export type WorkflowRunStepOutput = Readonly<{
     resultContract?: WorkflowResultContract;
     /** The result as words: text as written, a value as JSON, or the reason it ended without one. */
     text?: string;
-    /** Recorded invocation lifecycle status from the canonical index fact. */
-    status?: string;
+    /** The occurrence's lifecycle from the canonical index fact. */
+    lifecycle?: WorkflowRunInvocationFact['lifecycle'];
     /** Preserved typed invocation failure/stop reason from opened progress. */
-    reason?: NonNullable<WorkflowInvocationFact['opened']>['progress']['reason'];
+    reason?: NonNullable<WorkflowRunInvocationFact['opened']>['progress']['reason'];
     /** Preserved token/cost usage from opened progress. */
-    usage?: NonNullable<WorkflowInvocationFact['opened']>['progress']['usage'];
+    usage?: NonNullable<WorkflowRunInvocationFact['opened']>['progress']['usage'];
     /** Recorded wall-clock seconds between invocation creation and last update. */
     durationSeconds?: number;
     /** Recorded 1-based attempt number for this occurrence. */
@@ -253,7 +253,7 @@ export type WorkflowRunStepOutput = Readonly<{
  */
 export function projectWorkflowRunStepOutput(input: Readonly<{
     runId: string | null;
-    fact: WorkflowInvocationFact | null;
+    fact: WorkflowRunInvocationFact | null;
     pending: boolean;
     failure: unknown;
     retry: () => void;
@@ -280,7 +280,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
             ...(progress.result === undefined ? {} : { output: progress.result }),
             ...(resultContract?.success ? { resultContract: resultContract.data } : {}),
             ...(text === undefined ? {} : { text }),
-            ...(fact?.status ? { status: fact.status } : {}),
+            ...(fact?.lifecycle ? { lifecycle: fact.lifecycle } : {}),
             ...(progress.reason !== undefined ? { reason: progress.reason } : {}),
             ...(progress.usage !== undefined ? { usage: progress.usage } : {}),
             ...(durationSeconds !== undefined ? { durationSeconds } : {}),
