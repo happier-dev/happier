@@ -26,6 +26,7 @@ import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependenci
 
 import { createWindowsServiceLauncherPeFixture } from '../../../../scripts/testing/windowsServiceLauncherPeFixture.mjs';
 import cliDistBuildManifest from '../../cliDistBuildManifest.cjs';
+import { bundleInstalledPackageWithRuntimeDependencies } from '../workspaces/index.js';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from './cliRuntimeSidecars.js';
 import { execOrThrow, resolveBunCommand } from './commands.js';
 import { readCliNodeWorkspaceRuntimeIdentityFromRuntimeRoot } from './copyCliNodeRuntimePayload.js';
@@ -362,6 +363,64 @@ await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
 }
 
 describe('daemon runtime support identity', () => {
+  it('loads the real iMapFlow transport and Fastify from a split native code payload with their installed Pino versions', async () => {
+    const root = await makeTempRepo();
+    await createSupportIdentityFixture(root, { nativeSupport: false });
+    const cliDir = join(root, 'apps/cli');
+    const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
+    const entryPackages = [
+      { name: 'fastify', manifest: 'apps/cli/package.json' },
+      { name: 'imapflow', manifest: 'packages/plugins/channel-email/package.json' },
+    ];
+    const installedVersions = new Set<string>();
+    for (const { name, manifest } of entryPackages) {
+      const resolveFromPackageJsonPath = join(repoDir, manifest);
+      const entry = createRequire(resolveFromPackageJsonPath).resolve(name);
+      installedVersions.add(createRequire(entry)('pino').version);
+      bundleInstalledPackageWithRuntimeDependencies({
+        packageName: name,
+        resolveFromPackageJsonPath,
+        destNodeModulesDir: join(cliDir, 'node_modules'),
+      });
+    }
+    await writeFixtureFile(join(cliDir, 'src/index.ts'), `
+      import fastify from 'fastify';
+      export async function createMailbox() {
+        const { ImapFlow } = await import('imapflow');
+        const app = fastify({ logger: true });
+        try {
+          const mailbox = new ImapFlow({ host: 'loopback.invalid', port: 993, secure: true });
+          return { connect: typeof mailbox.connect, httpLoggerVersion: app.log.version };
+        } finally {
+          await app.close();
+        }
+      }
+    `);
+    const payloadDir = join(root, 'payload');
+    await buildCliBinaryArtifactCodePayload({
+      repoRoot: root,
+      payloadDir,
+      compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
+    });
+    const entrypoint = pathToFileURL(join(payloadDir, 'package-dist/index.mjs')).href;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+      import { createRequire } from 'node:module';
+      const { createMailbox } = await import(${JSON.stringify(entrypoint)});
+      const mailbox = await createMailbox();
+      const versions = [...new Set(Object.values(createRequire(import.meta.url).cache)
+        .map(module => module.exports)
+        .filter(value => typeof value === 'function' && value.default === value && typeof value.version === 'string')
+        .map(value => value.version))].sort();
+      process.stdout.write(JSON.stringify({ ...mailbox, versions }));
+    `], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      connect: 'function',
+      httpLoggerVersion: [...installedVersions][0],
+      versions: [...installedVersions].sort(),
+    });
+  });
+
   it('transpiles a plugin author entry from the native guest code bundle', async () => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root, { nativeSupport: false });
@@ -376,7 +435,7 @@ describe('daemon runtime support identity', () => {
     await writeFixtureFile(manifestPath, JSON.stringify(manifest));
     const installedJiti = join(cliDir, 'node_modules/jiti');
     await rm(installedJiti, { recursive: true, force: true });
-    await cp(jiti.packageDir, installedJiti, { recursive: true });
+    await cp(await realpath(jiti.packageDir), installedJiti, { recursive: true });
     await writeFixtureFile(join(cliDir, 'src/index.ts'), `
       export async function loadAuthorEntry(path: string) {
         const { createJiti } = await import('jiti');

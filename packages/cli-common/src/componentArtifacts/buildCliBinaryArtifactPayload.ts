@@ -41,6 +41,7 @@ import {
   collectExternalRuntimeDependencies,
   projectCliRuntimeDependencyManifest,
   resolveInstalledRuntimePackage,
+  resolveRuntimeDependencyRoots,
 } from '../../workspaceRuntimeDependencies.mjs';
 import {
   CLI_BINARY_TARGETS,
@@ -58,6 +59,7 @@ import {
 } from './commands.js';
 import { buildNodeSingleExecutableMain, compileNodeSingleExecutable } from './nodeSingleExecutable.js';
 import {
+  bundleInstalledPackageWithRuntimeDependencies,
   resolveWorkspaceBundlesFromPackageJson,
   resolveWorkspacePackageDeclaredFileEntries,
   vendorBundledPackageRuntimeDependencies,
@@ -97,6 +99,7 @@ const CLI_OPTIONAL_RUNTIME_PACKAGES: readonly string[] = [
 // Pino and ThreadStream locate workers relative to their packages, and Jiti
 // lazily requires its Babel transform from its own dist directory.
 const CLI_PACKAGE_RELATIVE_EXTERNAL_PACKAGES = ['pino', 'thread-stream', 'jiti'] as const;
+const CLI_PACKAGE_RELATIVE_IMPORT = new RegExp(`^(${CLI_PACKAGE_RELATIVE_EXTERNAL_PACKAGES.join('|')})(/|$)`);
 const CLI_NATIVE_CHUNK_DIR = 'package-dist/chunks';
 
 function assertNativeCliAuthoredInputs(inputs: readonly string[]): void {
@@ -641,9 +644,7 @@ export async function prepareCliBinaryArtifactCodePayload({
     build: typeof EsbuildBuild;
     transform: typeof EsbuildTransform;
   }>;
-  const manifest = JSON.parse(
-    readFileSync(join(cliDir, 'package.json'), 'utf8'),
-  ) as {
+  const manifest = readCliPackageJson(repoRoot) as CliPackageJson & {
     exports?: Record<string, unknown>;
     imports?: Record<string, unknown>;
   };
@@ -699,10 +700,11 @@ export async function prepareCliBinaryArtifactCodePayload({
     const mergedExternals = [
       ...new Set([
         ...CLI_RUNTIME_EXTERNAL_PACKAGES,
-        ...CLI_PACKAGE_RELATIVE_EXTERNAL_PACKAGES,
         ...externals.map((value) => value.trim()).filter(Boolean),
       ]),
     ];
+    const dependencyRoot = resolveRuntimeDependencyRoots({ physicalApprovedRoot: physicalRepoRoot }).dependencyRootDir ?? repoRoot;
+    const packageRelativeImports = new Map<string, { name: string; importer: string }>();
     await build({
       absWorkingDir: repoRoot,
       entryPoints: entries,
@@ -726,6 +728,29 @@ export async function prepareCliBinaryArtifactCodePayload({
         ...(daemonProjectionRoot ? [createCliSourceProjectionResolver({ projectionRoot: daemonProjectionRoot })] : []),
         privatePluginEntryResolver,
         ...(lazySourceEntryResolver ? [lazySourceEntryResolver] : []),
+        {
+          name: 'native-cli-package-relative-dependencies',
+          setup(builder) {
+            builder.onResolve({ filter: CLI_PACKAGE_RELATIVE_IMPORT, namespace: 'file' }, ({ path, importer }) => {
+              const name = path.split('/', 1)[0]!;
+              const installed = resolveInstalledRuntimePackage({ packageName: name,
+                resolveFromPackageJsonPath: importer, dereferenceRootDir: dependencyRoot });
+              const packageDir = realpathSync(installed.packageDir);
+              if (manifest.dependencies?.[name] || manifest.optionalDependencies?.[name]) {
+                const host = resolveInstalledRuntimePackage({ packageName: name,
+                  resolveFromPackageJsonPath: join(cliDir, 'package.json'), dereferenceRootDir: dependencyRoot });
+                if (realpathSync(host.packageDir) === packageDir) return { path, external: true };
+              }
+              // Shared chunks can import different installed copies of the same
+              // dependency. A package alias keeps each lookup in its own scope.
+              const inputPath = relative(dependencyRoot, packageDir).replaceAll('\\', '/');
+              const scope = createHash('sha256').update(inputPath).digest('hex');
+              const alias = `@happier-native-dependencies/${name}-${scope}`;
+              packageRelativeImports.set(alias, { name, importer });
+              return { path: alias + path.slice(name.length), external: true };
+            });
+          },
+        },
         createWorkspaceSourceResolver({
           workspacePackages,
           requireFromProject,
@@ -741,6 +766,10 @@ export async function prepareCliBinaryArtifactCodePayload({
         },
       ],
     });
+    for (const [alias, { name, importer }] of packageRelativeImports) {
+      bundleInstalledPackageWithRuntimeDependencies({ packageName: name, resolveFromPackageJsonPath: importer,
+        destNodeModulesDir: join(payloadDir, 'node_modules'), destPackageName: alias, dereferenceRootDir: dependencyRoot });
+    }
     const sidecars = await bundleCliSourceSidecars({
       repoDir: repoRoot,
       outputDir: join(payloadDir, 'scripts'),

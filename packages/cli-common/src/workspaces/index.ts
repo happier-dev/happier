@@ -1471,6 +1471,7 @@ export function bundleInstalledPackageWithRuntimeDependencies(params: Readonly<{
   declaredSpec?: string;
   resolveFromPackageJsonPath: string;
   destNodeModulesDir: string;
+  destPackageName?: string;
   validateResolvedPackage?: ResolvedPackageValidator;
   dereferenceRootDir?: string;
 }>): void {
@@ -1481,7 +1482,7 @@ export function bundleInstalledPackageWithRuntimeDependencies(params: Readonly<{
   });
   const destPackageDir = resolve(
     params.destNodeModulesDir,
-    ...parsePackageNameSegments(params.packageName),
+    ...parsePackageNameSegments(params.destPackageName ?? params.packageName),
   );
   params.validateResolvedPackage?.({
     packageName: params.packageName,
