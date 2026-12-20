@@ -2104,6 +2104,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     if (type === 'session.idle') {
       await handleStatus({ type: 'idle' }, { forceHistoryRefresh: true });
+      // OpenCode V2 can refuse an execution before any assistant message exists (an unavailable
+      // variant), so history has nothing to attribute: the execution's own failure settles the turn.
+      if (properties.executionOutcome === 'failed' && eventSessionId === state.providerSessionId) {
+        await failCurrentTurnForProviderSessionError(properties.error);
+      }
       return;
     }
 

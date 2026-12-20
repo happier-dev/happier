@@ -115,13 +115,18 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   const nativeProviderFailure = params.providerId && typeof nativeHttpStatus === 'number'
     && Number.isInteger(nativeHttpStatus) && nativeHttpStatus >= 100 && nativeHttpStatus <= 599
     ? { providerId: params.providerId, httpStatus: nativeHttpStatus } : null;
+  // OpenCode V2 cannot route the selected model or variant: the selection failed, and retrying it fails again.
+  const typedFailureCause = nativeType === 'provider.no-route'
+    ? { ...(failureCause ?? { phase: params.phase ?? 'turn', providerErrorCode: nativeType }),
+      failureReason: 'model_selection_invalid' as const, retryable: false }
+    : failureCause;
   return buildOpenCodeRuntimeIssue({
     code: params.code,
     source: authFailure ? 'auth_error' : 'agent_session_error',
     message,
     occurredAt: params.occurredAt,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
-    ...(failureCause ? { failureCause } : {}),
+    ...(typedFailureCause ? { failureCause: typedFailureCause } : {}),
   });
 }
 

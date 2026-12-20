@@ -6792,6 +6792,80 @@ describe('createOpenCodeServerRuntime', () => {
     })]);
   });
 
+  it('fails the turn when OpenCode V2 refuses the selected variant before any assistant message', async () => {
+    // OpenCode 2.6.6 with `opencode/mimo-v2.6-flash-free` and variant `low`: the
+    // execution fails at model resolution, so history holds only an idle failure.
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      providerUserMessageId = input.messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+
+    const refusal = { type: 'provider.no-route', message: 'Variant unavailable for opencode/mimo-v2.6-flash-free: low' };
+    client.setMessages(normalizeOpenCodeV2Messages([
+      { id: 'msg-model', time: { created: 9 }, type: 'model-switched',
+        model: { id: 'mimo-v2.6-flash-free', providerID: 'opencode', variant: 'low' } },
+      { id: providerUserMessageId, time: { created: 10 }, text: 'hello', type: 'user' },
+      { id: 'msg-idle-failed', time: { created: 11 }, type: 'idle', outcome: 'failed', error: refusal },
+    ], 'ses-1'));
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses-1' }));
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error: refusal }));
+
+    const terminal = runtimeEvents.filter(event =>
+      event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+    expect(terminal).toEqual([expect.objectContaining({
+      kind: 'turn-failed',
+      issue: expect.objectContaining({
+        code: 'opencode_provider_session_error',
+        sanitizedPreview: expect.stringContaining('Variant unavailable'),
+        failureCause: expect.objectContaining({
+          failureReason: 'model_selection_invalid', providerErrorCode: 'provider.no-route', retryable: false,
+        }),
+      }),
+    })]);
+  });
+
+  it('ends a Run step as failed with the typed refusal when OpenCode V2 refuses the selected variant', async () => {
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      providerUserMessageId = input.messageId ?? '';
+    });
+    const operations = await createStartedRuntime({ client, executionRunId: 'variant-refusal-run', dialect: 'v2' });
+    const conversation = createOpenCodeExecutionRunConversation({ operations, executionRunId: 'variant-refusal-run',
+      disposeOperations: () => operations.resetOrDisposeRuntime() });
+    const events: unknown[] = [];
+    const subscription = conversation.watch(event => events.push(event));
+    try {
+      await conversation.send({ inputIds: ['variant-input'], input: { text: 'hello' },
+        delivery: { kind: 'newTurn', turnId: 'variant-turn' } });
+      const refusal = { type: 'provider.no-route', message: 'Variant unavailable for opencode/mimo-v2.6-flash-free: low' };
+      client.setMessages(normalizeOpenCodeV2Messages([
+        { id: providerUserMessageId, time: { created: 10 }, text: 'hello', type: 'user' },
+        { id: 'msg-idle-failed', time: { created: 11 }, type: 'idle', outcome: 'failed', error: refusal },
+      ], 'ses-1'));
+      await operations.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses-1' }));
+      await operations.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error: refusal }));
+
+      const terminal = events.filter(event => ['turn-failed', 'turn-complete', 'turn-cancelled']
+        .includes(String((event as { kind?: unknown }).kind)));
+      expect(terminal).toEqual([expect.objectContaining({
+        kind: 'turn-failed',
+        diagnostic: expect.objectContaining({
+          code: 'opencode_provider_session_error',
+          message: expect.stringContaining('Variant unavailable'),
+          details: expect.objectContaining({ failureCause: expect.objectContaining({
+            failureReason: 'model_selection_invalid', providerErrorCode: 'provider.no-route', retryable: false,
+          }) }),
+        }),
+      })]);
+    } finally { subscription.dispose(); await conversation.dispose(); }
+  });
+
   it('does not let an uncorrelated live session.error override a valid current assistant completion', async () => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
