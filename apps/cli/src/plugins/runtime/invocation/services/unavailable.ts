@@ -43,6 +43,7 @@ import type { ExecSystemToolServiceV1 } from '@/plugins/runtime/exec/privateCont
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 import { bindGrowthPlacement } from './growthPlacement';
+import { bindHomeMedia } from './homeMedia';
 import {
     createStablePluginStorageService,
     type StablePluginAccountStorageHost,
@@ -965,6 +966,11 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         createAvailable({ seed, params, fileSystem }): ComposerContentService | null {
             return fileSystem ? params.composerContent?.bind({ seed, fileSystem }) ?? null : null;
         },
+    },
+    homeMedia: {
+        id: 'homeMedia', publicProperty: 'homeMedia', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+        createUnavailable(): undefined { return undefined; },
+        createAvailable({ seed }): PluginServices['homeMedia'] | null { return bindHomeMedia(seed) ?? null; },
     },
     growthPlacement: {
         id: 'growthPlacement', publicProperty: 'growthPlacement', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,

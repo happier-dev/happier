@@ -5044,6 +5044,117 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
+    it.each(['personal', 'Home'] as const)('App-hosted plugin GIF child preserves scoped Ask before %s media HTTP', async credential => {
+        const klipy = await import('../../../../../../packages/plugins/klipy/src/manifest');
+        const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+        const { KLIPY_MEDIA_SOURCE_PATHS_V1 } = await import('@happier-dev/protocol/plugins/contributions/media-source');
+        const { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        // Match App boot: publish the real Sync owner and restore its Account
+        // before the installed plugin opens Account settings or media transport.
+        const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const restoredHome = await serveAccountHomes({ homes: [{ key: 'media',
+            serverUrl: 'https://server-client-action', serverIdentityId: 'srv_client_action',
+            accountId: 'test-account', accountMode: 'plain', settings: { askBeforeLoadingExternalGifs: false } }],
+            route: () => undefined });
+        onTestFinished(() => restoredHome.dispose());
+        // This suite's shared HTTP boundary serves the post-bootstrap requests.
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(network.request);
+        const accountLifetime = clientAccountLifetime(restoredHome.homes.media!.id);
+        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const { accountSettingsScopeKeySuffix } = await import('@/sync/domains/settings/scope/accountSettingsScope');
+        const previous = getStorage().getState();
+        const settingsKey = `account-settings:v2:${accountSettingsScopeKeySuffix(accountLifetime.scope)}`;
+        const persistence = getPersistenceStorage();
+        const previousPersisted = persistence.getString(settingsKey);
+        // A different focused Account allows GIFs. The admitted requester has
+        // its own held settings, so a global-Account fallback cannot pass.
+        getStorage().setState({ settingsScope: { ...accountLifetime.scope, accountId: 'other-focused-account' },
+            settings: { ...previous.settings, askBeforeLoadingExternalGifs: false } });
+        saveAccountSettings(accountLifetime.scope, { ...previous.settings, askBeforeLoadingExternalGifs: false }, 1);
+        const parsed = ingestPluginManifestV2(klipy.manifest);
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+        publishClientActionAvailabilityFixture(accountLifetime.scope, parsed.manifest);
+        const selected = readPluginAccountAvailability(accountLifetime.scope).readCurrentAccountExecution(klipy.manifest.id);
+        if (selected.kind !== 'available') throw new Error('Expected installed KLIPY Account execution');
+        const source = klipy.manifest.contributes.mediaSource.find(row => row.kinds.includes('gif'));
+        if (!source) throw new Error('Expected installed GIF source');
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+            artifactId: 'account-runtime', executable: { exports: ['activateAccount'] },
+            entry: 'react-native/account-runtime/entry.cjs.bundle',
+            files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: 'react-native/account-runtime/entry.cjs.bundle' })),
+        });
+        const target = createClientActionActivation({ pluginId: klipy.manifest.id, localId: source.search,
+            accountPlacement: true, accountLifetime, accountManifest: klipy.manifest, artifactGraph,
+            occurrenceId: selected.custodyId, accountActivate: klipy.activateAccount,
+            accountSourceCustody: { kind: 'bundled_first_party', packagedRuntime: {
+                kind: 'source_declaration', packageName: '@happier-dev/plugins-klipy',
+            } },
+        });
+        const parent = createClientActionActivation({ accountPlacement: true, accountLifetime,
+            accountHandler: async (_input, context) => {
+                return await context.services.actions.execute(
+                    { pluginId: klipy.manifest.id, localId: source.search }, { kind: 'gif', query: 'hello' });
+            },
+        });
+        const projection = { ...parent.projection,
+            actionsById: { ...parent.projection.actionsById, ...target.projection.actionsById },
+            reactNativeBundlesById: { ...parent.projection.reactNativeBundlesById, ...target.projection.reactNativeBundlesById },
+        };
+        primeServerFeaturesSnapshot({ serverId: accountLifetime.scope.serverId, snapshot: { status: 'ready',
+            features: FeaturesResponseSchema.parse({ features: { happierCloud: { builtInContentServices: { enabled: true } } },
+                capabilities: { mediaSources: { klipyConfigured: true } } }),
+        } });
+        const mediaHttp: string[] = [];
+        // Only HTTP is substituted. Account registration, nested dispatch, the
+        // host-stamped surface, scoped setting and installed KLIPY handler are real.
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname === `/v1/account/plugin-settings/${klipy.manifest.id}`) return Response.json({
+                status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
+                    values: credential === 'personal' ? { 'app-key': 'synthetic-personal-media-key' } : {} } },
+            });
+            if (endpoint.hostname === 'api.klipy.com') {
+                mediaHttp.push('personal');
+                return Response.json({ result: true, data: { data: [{ slug: 'hello', title: 'Hello', type: 'gif', file: {
+                    sm: { gif: { url: 'https://static.klipy.com/preview.gif' } },
+                    md: { gif: { url: 'https://static.klipy.com/media.gif' } },
+                } }], current_page: 1, has_next: false } });
+            }
+            if (endpoint.pathname === KLIPY_MEDIA_SOURCE_PATHS_V1.search) {
+                mediaHttp.push('Home');
+                return Response.json({ kind: 'results', items: [{ itemRef: 'hello', label: 'Hello' }] });
+            }
+            return createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+        });
+        await parent.composition.unload();
+        try {
+            expect((await parent.composition.reconcile([parent.activation, target.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }, { ok: true }]);
+            const dispatch = () => dispatchPluginSurfaceAction({
+                action: { pluginId: parent.action.pluginId, localId: parent.action.id }, input: {}, clientAction: {},
+                invocationSurface: 'ui', originSurface: 'ui', pluginUiProjection: projection,
+                resolveContributedAction: identity => projection.actionsById[`${identity.pluginId}/${identity.localId}`] ?? null,
+            });
+            // The same App-hosted child is known-good before the requester asks.
+            expect(await dispatch()).toMatchObject({ ok: true,
+                result: { kind: 'results', items: [{ itemRef: 'hello' }] } });
+            expect(mediaHttp).toEqual([credential]);
+            mediaHttp.length = 0;
+            saveAccountSettings(accountLifetime.scope, { ...previous.settings, askBeforeLoadingExternalGifs: true }, 2);
+            const outcome = await dispatch();
+            expect({ outcome, mediaHttp }).toEqual({ outcome: { ok: true,
+                result: { kind: 'refused', code: 'consent_required' } }, mediaHttp: [] });
+        } finally {
+            deleteServerFeaturesSnapshot({ serverId: accountLifetime.scope.serverId });
+            await parent.composition.unload(); accountLifetime.retire();
+            getStorage().setState({ settingsScope: previous.settingsScope, settings: previous.settings });
+            if (previousPersisted === undefined) persistence.delete(settingsKey);
+            else persistence.set(settingsKey, previousPersisted);
+        }
+    });
+
     it.each([true, false])('preserves nested Account Action failure metadata with one declaration read on a projection miss (mounted=%s)', async mounted => {
         const accountLifetime = clientAccountLifetime();
         const pluginId = 'acme.account-failure';

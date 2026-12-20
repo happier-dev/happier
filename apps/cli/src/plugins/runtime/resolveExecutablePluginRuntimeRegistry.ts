@@ -5438,7 +5438,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     : undefined;
             return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
                 readCheckpointedSourceAutomation,
+                requesterAccount: seed.requesterAccount ?? accountExecution?.savedSecretOperationContext,
                 growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,
+                homeMediaReadFeatures: accountExecution?.readHomeFeatures,
                 localInference: localInference ? {
                     status: localInference.status,
                     run: (input, options) => {

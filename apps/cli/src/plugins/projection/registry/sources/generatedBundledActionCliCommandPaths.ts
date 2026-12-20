@@ -628,6 +628,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"media.pexels.acquire","path":["media","pexels","acquire"],"visibility":"canonical","pattern":["media","pexels","acquire"]},
   {"actionId":"media.pixabay.search","path":["media","pixabay","search"],"visibility":"canonical","pattern":["media","pixabay","search"]},
   {"actionId":"media.pixabay.acquire","path":["media","pixabay","acquire"],"visibility":"canonical","pattern":["media","pixabay","acquire"]},
+  {"actionId":"media.unsplash.search","path":["media","unsplash","search"],"visibility":"canonical","pattern":["media","unsplash","search"]},
+  {"actionId":"media.unsplash.acquire","path":["media","unsplash","acquire"],"visibility":"canonical","pattern":["media","unsplash","acquire"]},
   {"actionId":"connectedServices.accounts.revoke","path":["mcp","servers","sign-out"],"visibility":"canonical","pattern":["mcp","servers","sign-out"]},
   {"actionId":"launch_profiles.read","path":["launch_profiles","read"],"visibility":"canonical","pattern":["launch_profiles","read"]},
   {"actionId":"launch_profiles.search","path":["launch_profiles","search"],"visibility":"canonical","pattern":["launch_profiles","search"]},

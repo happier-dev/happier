@@ -1,60 +1,46 @@
 import {
-    UNSPLASH_MEDIA_SOURCE_PATHS_V1,
-    UnsplashMediaSourceErrorV1Schema,
-    UnsplashPhotoAcquireInputV1Schema,
     UnsplashPhotoAcquireResponseV1Schema,
-    UnsplashPhotoSearchInputV1Schema,
     UnsplashPhotoSearchResponseV1Schema,
-    type UnsplashMediaSourceErrorV1,
     type UnsplashPhotoSearchInputV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { UNSPLASH_MEDIA_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { serverFetch } from '@/sync/http/client';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
 type UnsplashResult<T> = Readonly<{ kind: 'ready'; value: T }>
-    | Readonly<{ kind: 'refused'; code: UnsplashMediaSourceErrorV1['error'] }>;
+    | Readonly<{ kind: 'refused'; code: string }>;
 
 export function createUnsplashMediaClient(lifetime: ServerAccountScopeLifetime) {
-    const request = async <T>(path: string, init: RequestInit,
+    const request = async <T>(actionId: ActionId, input: unknown,
         schema: { safeParse(raw: unknown): { success: true; data: T } | { success: false } },
         signal?: AbortSignal): Promise<UnsplashResult<T>> => {
         try {
             return await runWithServerAccountScopeRequestGuard({
                 scope: lifetime.scope, isCurrent: lifetime.isCurrent, signal,
-                staleError: () => new Error('unsplash_unavailable'),
-            }, guard => runWithServerRequestAuthorityForServerAccountScope({
-                scope: lifetime.scope, activeRequest: serverFetch, signal: guard.signal,
-            }, async authority => {
+                staleError: () => Object.assign(new Error('Action Account scope changed'), { code: 'action_account_scope_changed' }),
+            }, async guard => {
                 guard.check();
-                // Acquisition registers with the provider. The carrier may not replay this intent.
-                const response = await authority.request(path, { ...init, signal: guard.signal }, { retry: 'none' });
-                const raw: unknown = await response.json();
+                const result = await scopedHomeActionExecutor(lifetime.scope)(actionId, input, {
+                    surface: 'ui', authority: 'present_user', signal: guard.signal,
+                });
                 guard.check();
-                if (!response.ok) {
-                    const refusal = UnsplashMediaSourceErrorV1Schema.safeParse(raw);
-                    return { kind: 'refused', code: refusal.success ? refusal.data.error : 'unsplash_unavailable' };
-                }
-                const result = schema.safeParse(raw);
-                return result.success ? { kind: 'ready', value: result.data } : { kind: 'refused', code: 'unsplash_provider_unavailable' };
-            }));
-        } catch {
-            return { kind: 'refused', code: 'unsplash_unavailable' };
+                if (!result.ok) return { kind: 'refused', code: result.errorCode };
+                const parsed = schema.safeParse(result.result);
+                return parsed.success ? { kind: 'ready', value: parsed.data } : { kind: 'refused', code: 'invalid_action_output' };
+            });
+        } catch (error) {
+            return { kind: 'refused', code: readRpcErrorCode(error) ?? 'action_failed' };
         }
     };
     return {
         search(input: UnsplashPhotoSearchInputV1, signal?: AbortSignal) {
-            const parsed = UnsplashPhotoSearchInputV1Schema.parse(input);
-            const query = new URLSearchParams({ query: parsed.query, ...(parsed.cursor ? { cursor: parsed.cursor } : {}) });
-            return request(`${UNSPLASH_MEDIA_SOURCE_PATHS_V1.search}?${query}`, { method: 'GET' }, UnsplashPhotoSearchResponseV1Schema, signal);
+            return request(UNSPLASH_MEDIA_ACTION_IDS_V1.search, input, UnsplashPhotoSearchResponseV1Schema, signal);
         },
         acquire(photoId: string, signal?: AbortSignal) {
-            const input = UnsplashPhotoAcquireInputV1Schema.parse({ photoId });
-            return request(UNSPLASH_MEDIA_SOURCE_PATHS_V1.acquire, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
-            }, UnsplashPhotoAcquireResponseV1Schema, signal);
+            return request(UNSPLASH_MEDIA_ACTION_IDS_V1.acquire, { photoId }, UnsplashPhotoAcquireResponseV1Schema, signal);
         },
     };
 }

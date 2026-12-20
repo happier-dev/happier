@@ -146,6 +146,7 @@ export type { HealthCheckSubjectV1 } from './healthCheckKinds.js';
 export { HealthCheckSubjectV1ProtocolSchema } from './healthCheckKinds.js';
 export { HealthCheckTcpConfigV1ProtocolSchema } from './healthCheckKinds.js';
 export { HealthCheckTransitionV1ProtocolSchema } from './healthCheckKinds.js';
+export type { HomeMediaService } from './services/index.js';
 export type { JsonValue } from './identity.js';
 export type { LocalInferenceModel } from './services/localInference.js';
 export type { LocalInferenceProgress } from './services/localInference.js';

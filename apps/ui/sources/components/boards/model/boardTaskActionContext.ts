@@ -32,7 +32,7 @@ export function createBoardTaskActionContext(input: Readonly<{
         execute: createFrontDoorActionExecute(),
         context: { serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId },
     };
-    const capability = createPluginSurfaceAccountActionServices({
+    const capability = createPluginSurfaceAccountActionServices({ surface: 'ui',
         pluginId: source.pluginId, occurrenceId: registration.occurrenceId, sourceCustody,
         accountLifetime, signal: input.signal, isCurrent,
         execute: async (action, value, options) => {

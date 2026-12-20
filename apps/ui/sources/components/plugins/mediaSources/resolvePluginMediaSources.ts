@@ -12,7 +12,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createPluginContributionIdentity, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { resolveHomeMediaAvailability } from '@happier-dev/cli-common/plugins/registration';
 import type { LinkedGifExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { PluginUiResolvedSemanticCommandV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -42,7 +42,12 @@ type PluginMediaSourceAvailability =
 
 export function readHomeBuiltInMediaServicesEnabled(serverId: string | null | undefined): boolean {
     const snapshot = serverId ? getCachedServerFeaturesSnapshot({ serverId }) : null;
-    return snapshot?.status === 'ready' && readServerEnabledBit(snapshot.features, 'happierCloud.builtInContentServices') === true;
+    return resolveHomeMediaAvailability(snapshot?.status === 'ready' ? snapshot.features : undefined).enabled;
+}
+
+export function readHomeKlipyConfigured(serverId: string | null | undefined): boolean {
+    const snapshot = serverId ? getCachedServerFeaturesSnapshot({ serverId }) : null;
+    return resolveHomeMediaAvailability(snapshot?.status === 'ready' ? snapshot.features : undefined).klipyConfigured;
 }
 
 type Failure = Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>;
@@ -81,7 +86,8 @@ export function resolvePluginMediaSources({ kind, providerId, readProjection, re
         if (isBundled && !readHomeBuiltInMediaServicesEnabled(serverId)) {
             return { status: 'unavailable', reason: 'plugin_media_source_disabled' };
         }
-        if (source.pluginId === KLIPY_PLUGIN_ID && readKlipyConfigured?.() !== true) {
+        if (source.pluginId !== KLIPY_PLUGIN_ID) return { status: 'ready' };
+        if (!(isBundled && readHomeKlipyConfigured(serverId)) && readKlipyConfigured?.() !== true) {
             return { status: 'unavailable', reason: 'plugin_media_source_not_configured' };
         }
         return { status: 'ready' };

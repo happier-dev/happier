@@ -146,6 +146,7 @@ import { SKILL_ACTION_SPECS_V1 } from './specs/skills.js';
 import { MACHINE_STORAGE_ACTION_SPECS } from './specs/storage.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { UI_CONTEXT_ACTION_SPECS } from './specs/uiContext.js';
+import { UNSPLASH_MEDIA_ACTION_SPECS_V1 } from './specs/unsplashMedia.js';
 import { USAGE_ACTION_SPECS } from './specs/usage.js';
 import { USAGE_COACH_ACTION_SPECS } from './specs/usageCoach.js';
 import { USAGE_SOURCE_ACTION_SPECS } from './specs/usageSources.js';
@@ -262,6 +263,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => SHARED_SAVED_SECRET_ACTION_SPECS,
   () => HOSTED_DATA_VIEW_ACTION_SPECS,
   () => COPIED_STOCK_MEDIA_ACTION_SPECS_V1,
+  () => UNSPLASH_MEDIA_ACTION_SPECS_V1,
   () => CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS,
   () => USAGE_SOURCE_ACTION_SPECS,
   () => PROFILE_ACTION_SPECS_V1,
@@ -450,6 +452,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["secrets.shared.list", "secrets.shared.hostedCredentials.list", "secrets.shared.create", "secrets.shared.promote", "secrets.shared.grants.set", "secrets.shared.update", "secrets.shared.delete", "secrets.shared.reveal", "secrets.shared.repair", "secrets.shared.disclosures.list", "secrets.shared.recipients.list"],
   ["dataViews.hosted.delivery.prepare", "dataViews.hosted.remove", "dataViews.hosted.result.read", "dataViews.hosted.invalidate"],
   ["media.pexels.search", "media.pexels.acquire", "media.pixabay.search", "media.pixabay.acquire"],
+  ["media.unsplash.search", "media.unsplash.acquire"],
   ["connectedServices.accounts.credentials.save", "connectedServices.accounts.list", "connectedServices.accounts.testConnection", "connectedServices.catalog.list", "connectedServices.authentication.beginConnect", "connectedServices.authentication.beginReconnect", "connectedServices.authentication.continueConnect", "connectedServices.authentication.submitManual", "connectedServices.authentication.completeOAuth", "connectedServices.authentication.pollDevice", "connectedServices.authentication.resumeDevice", "connectedServices.authentication.reconcile", "connectedServices.authentication.cancel", "connectedServices.authentication.read", "connectedServices.authentication.pending.list", "connectedServices.subscription.price.set", "connectedServices.configuration.get", "connectedServices.configuration.replace", "connectedServices.billing.open", "connectedServices.quota.get", "connectedServices.pools.selection.get", "connectedServices.accounts.revoke", "connectedServices.accounts.default.set", "connectedServices.accounts.purposeDefault.set", "connectedServices.purposes.default.set", "connectedServices.pools.get", "connectedServices.pools.create", "connectedServices.pools.patch", "connectedServices.pools.delete", "connectedServices.pools.members.add", "connectedServices.pools.members.patch", "connectedServices.pools.members.remove", "connectedServices.accounts.rename", "connectedServices.pools.switchNow", "connectedServices.pools.reorder", "connectedServices.pools.default.set", "connectedServices.quota.reset", "connectedServices.quota.refresh", "connectedServices.identityPrivacy.set", "connectedServices.acknowledgements.set", "connectedServices.labels.set", "connectedServices.labels.reset", "connectedServices.acknowledgements.reset"],
   ["usage.sources.discover", "usage.sources.get", "usage.sources.dismiss", "usage.sources.consent.set", "usage.sources.stop", "usage.sources.root.set", "usage.sources.history.delete"],
   ["launch_profiles.read", "launch_profiles.search", "launch_profiles.select", "launch_profiles.create", "launch_profiles.edit", "launch_profiles.save", "launch_profiles.duplicate", "launch_profiles.enabled.set", "launch_profiles.favorite.set", "launch_profiles.delete", "launch_profiles.prompt_stack.update", "launch_profiles.secrets.select", "launch_profiles.legacy.preview", "launch_profiles.legacy.convert", "launch_profiles.legacy.resolve_conflict", "launch_profiles.draft.discard"],
@@ -1328,6 +1331,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["media_pexels_acquire", "media.pexels.acquire"],
   ["media_pixabay_search", "media.pixabay.search"],
   ["media_pixabay_acquire", "media.pixabay.acquire"],
+  ["media_unsplash_search", "media.unsplash.search"],
+  ["media_unsplash_acquire", "media.unsplash.acquire"],
   ["connected_services_accounts_credentials_save", "connectedServices.accounts.credentials.save"],
   ["connected_services_accounts_list", "connectedServices.accounts.list"],
   ["connected_services_accounts_test_connection", "connectedServices.accounts.testConnection"],

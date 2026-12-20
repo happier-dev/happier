@@ -2874,6 +2874,10 @@ export type GeneratedActions = Readonly<{
       readonly acquire: (input: PublicActionInputById["media.pixabay.acquire"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.pixabay.acquire">>;
       readonly search: (input: PublicActionInputById["media.pixabay.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.pixabay.search">>;
     }> ;
+    readonly unsplash: Readonly<{
+      readonly acquire: (input: PublicActionInputById["media.unsplash.acquire"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.unsplash.acquire">>;
+      readonly search: (input: PublicActionInputById["media.unsplash.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"media.unsplash.search">>;
+    }> ;
   }> ;
   readonly memory: Readonly<{
     readonly clearIndex: (input: PublicActionInputById["memory.clear_index"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"memory.clear_index">>;
@@ -6523,6 +6527,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         pixabay: {
           acquire: (input: PublicActionInputById["media.pixabay.acquire"], options?: ActionExecutionOptions) => execute("media.pixabay.acquire", input, options),
           search: (input: PublicActionInputById["media.pixabay.search"], options?: ActionExecutionOptions) => execute("media.pixabay.search", input, options),
+        },
+        unsplash: {
+          acquire: (input: PublicActionInputById["media.unsplash.acquire"], options?: ActionExecutionOptions) => execute("media.unsplash.acquire", input, options),
+          search: (input: PublicActionInputById["media.unsplash.search"], options?: ActionExecutionOptions) => execute("media.unsplash.search", input, options),
         },
       }) as GeneratedActions["media"];
     },

@@ -102,6 +102,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   homeSearch: z.optional(HomeSearchCapabilitiesSchema),
   // Credential residency is a discovery fact. Feature policy still owns admission.
   mediaSources: z.catch(z.optional(z.object({
+    klipyConfigured: z.optional(z.boolean()),
     iconifyApiUrl: z.optional(z.string()),
     pexelsConfigured: z.optional(z.boolean()),
     pixabayConfigured: z.optional(z.boolean()),

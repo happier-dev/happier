@@ -140,6 +140,7 @@ export const serverFeatureRegistry = Object.freeze([
         return {
             capabilities: {
                 mediaSources: {
+                    klipyConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_KLIPY_APP_KEY),
                     ...(iconifyApiUrl ? { iconifyApiUrl } : {}),
                     pexelsConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_PEXELS_ACCESS_KEY),
                     pixabayConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_PIXABAY_ACCESS_KEY),

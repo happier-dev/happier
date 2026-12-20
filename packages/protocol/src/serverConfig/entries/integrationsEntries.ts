@@ -52,6 +52,13 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         readOnlyReason: 'invariant',
         reason: 'The deployment holds the approved Unsplash application credential.',
     },
+    HAPPIER_KLIPY_APP_KEY: {
+        type: 'string', sensitivity: 'secret', apply: 'restart', editable: 'bootstrap',
+        section: 'server', group: 'connectedServices',
+        description: 'Application key for the deployment’s approved KLIPY account. Used for linked GIFs when a person has no personal key.',
+        readOnlyReason: 'invariant',
+        reason: 'The deployment holds the approved KLIPY application credential.',
+    },
     // Live Activity remote updates.
     HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: {
         type: 'boolean',

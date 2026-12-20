@@ -1,5 +1,6 @@
 export * from './actionHandlerInvocation.js';
 export * from './accountActionSettings.js';
+export * from './homeMedia.js';
 export * from './actionDiagnosticRedaction.js';
 export * from './actionResultRedaction.js';
 export * from './actionFailureProjection.js';

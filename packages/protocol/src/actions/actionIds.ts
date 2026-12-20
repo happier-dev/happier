@@ -347,6 +347,8 @@ import { LOCAL_DAEMON_SERVICE_ACTION_IDS } from './specs/localDaemonServiceActio
 import { USAGE_ACTION_IDS, USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { COPIED_STOCK_MEDIA_ACTION_ID_LIST_V1 } from './copiedStockMediaActionIdsV1.js';
 export { COPIED_STOCK_MEDIA_ACTION_IDS_V1 } from './copiedStockMediaActionIdsV1.js';
+import { UNSPLASH_MEDIA_ACTION_ID_LIST_V1 } from './actionIdsUnsplash.js';
+export { UNSPLASH_MEDIA_ACTION_IDS_V1 } from './actionIdsUnsplash.js';
 import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_WORK_SUMMARY_ACTION_IDS } from './specs/machine/accessActionIdsV1.js';
 import { MACHINE_VITALS_ACTION_IDS } from './specs/machineVitalsActionIdsV1.js';
 import { MACHINE_SCHEDULED_ACTION_IDS } from '../machines/scheduled/actionIdsV1.js';
@@ -724,6 +726,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   composer_ingress: ['composer.transaction.apply', 'composer.attachments.pick', 'repository.upload.pick'],
   media_annotation: ['media.annotation.read', 'media.annotation.apply'],
   copied_stock_media: COPIED_STOCK_MEDIA_ACTION_ID_LIST_V1,
+  unsplash_media: UNSPLASH_MEDIA_ACTION_ID_LIST_V1,
   list_reorder: ['session.pending.reorder', 'tasks.internal.reorder'],
   todo_session_link: ['tasks.internal.session.link'],
   internal_tasks: INTERNAL_TASK_ACTION_IDS,

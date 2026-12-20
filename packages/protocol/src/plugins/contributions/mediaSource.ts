@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { REGISTRY_ASSET_ITEM_TYPES_V1 } from '../../registries/assetItemTypesV1.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import { formatQualifiedPluginActionId } from '../actions/qualifiedActionId.js';
 import {
   defineProtocolArray,
   defineProtocolJsonValue,
@@ -25,6 +26,11 @@ const MediaKind = defineProtocolUnion([
   ...kinds.slice(2).map(kind => defineProtocolLiteral(kind)),
 ]);
 export const PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 = ['search', 'acquire'] as const;
+
+export const KLIPY_MEDIA_SOURCE_PATHS_V1 = {
+  search: '/v1/media-sources/klipy/search',
+  acquire: '/v1/media-sources/klipy/acquire',
+} as const;
 
 export const COPIED_STOCK_MEDIA_V1 = {
   pexels: {
@@ -205,6 +211,36 @@ export const PluginMediaSourceAcquireInputV1Schema = defineProtocolObject({
   itemRef: NonemptyString,
 }, { policy: 'closed' });
 export type PluginMediaSourceAcquireInputV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireInputV1Schema>;
+
+type KlipyMediaManifest = Readonly<{
+  id: string;
+  contributes: Readonly<{ mediaSource: readonly Pick<PluginMediaSourceContributionV1, 'search' | 'acquire'>[] }>;
+}>;
+
+function defineKlipyHomeMediaRequest<Schema>(role: keyof typeof KLIPY_MEDIA_SOURCE_PATHS_V1, inputSchema: Schema) {
+  return {
+    path: KLIPY_MEDIA_SOURCE_PATHS_V1[role],
+    method: 'POST',
+    reviewedChildRole: 'actions.execute',
+    actionId: (manifest: KlipyMediaManifest) => formatQualifiedPluginActionId({
+      pluginId: manifest.id,
+      localId: manifest.contributes.mediaSource[0]![role],
+    }),
+    inputSchema,
+  } as const;
+}
+
+/** The route map shared by the CLI transport selector and Home's signed purpose verifier. */
+export const KLIPY_HOME_MEDIA_REQUESTS_V1 = {
+  search: defineKlipyHomeMediaRequest('search', PluginMediaSourceSearchInputV1Schema),
+  acquire: defineKlipyHomeMediaRequest('acquire', PluginMediaSourceAcquireInputV1Schema),
+} as const;
+
+export function readKlipyHomeMediaRequestV1(path: string) {
+  if (path === KLIPY_HOME_MEDIA_REQUESTS_V1.search.path) return KLIPY_HOME_MEDIA_REQUESTS_V1.search;
+  if (path === KLIPY_HOME_MEDIA_REQUESTS_V1.acquire.path) return KLIPY_HOME_MEDIA_REQUESTS_V1.acquire;
+  return null;
+}
 
 const CopiedMedia = defineProtocolObject({
   kind: defineProtocolLiteral('bytes'),

@@ -92,6 +92,7 @@ import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
 import { registerExternalProviderApiRoutes } from "./routes/providers/registerExternalProviderApiRoutes";
 import { registerCopiedStockMediaRoutes } from "./routes/mediaSources/registerCopiedStockMediaRoutes";
 import { registerUnsplashMediaSourceRoutes } from "./routes/mediaSources/registerUnsplashMediaSourceRoutes";
+import { registerKlipyMediaSourceRoutes } from "./routes/mediaSources/registerKlipyMediaSourceRoutes";
 import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamGroupRoutes } from "@/app/teams/groups/registerTeamGroupRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
@@ -334,6 +335,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerRemoteMcpRoutes(typed);
     registerExternalProviderApiRoutes(typed);
     registerUnsplashMediaSourceRoutes(typed);
+    registerKlipyMediaSourceRoutes(typed);
     registerCopiedStockMediaRoutes(typed);
     registerReviewCommentRoutes(typed);
     registerReviewReadRoutes(typed);

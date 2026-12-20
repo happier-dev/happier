@@ -121,6 +121,7 @@ added declaration. See the maintained
 | `voiceProviders` | Conversation, STT, and TTS providers with strict settings, catalogs, limits, and credential declarations | `voiceProviders.<id>.runtime` when the declared realm needs one |
 | `sessionHeaderActions` | Declarative Session-header actions | manifest action reference |
 | `searchProviders` | Declarative universal-Search providers | manifest action reference |
+| `mediaSource` | Search and acquire media by kind | two manifest Action references |
 
 The generated `capability-matrix.json` in a proven published SDK artifact is the
 availability authority for that exact artifact. This catalog describes shapes
@@ -1565,6 +1566,52 @@ The two families answer different questions and must not be merged or aliased:
 | Trigger | a composer trigger character | the universal Search surface |
 
 A plugin that wants both declares both.
+
+## Media sources
+
+`contributes.mediaSource` is an unreleased 0.3 authoring contract. A declaration
+names the media kinds it serves and two same-plugin Action IDs.
+
+```json
+{
+  "mediaSource": [{
+    "id": "images",
+    "kinds": ["photo", "gif"],
+    "search": "search-images",
+    "acquire": "acquire-image"
+  }]
+}
+```
+
+Declare both Actions for the global scope and include the UI surface so the
+media picker can invoke them. They may also declare other supported Action
+surfaces. Declare the search Action as safe. Use the SDK's `PluginMediaSourceSearchInputV1Schema` and
+`PluginMediaSourceSearchResultV1Schema` on the search Action. The host supplies
+the selected kind and query, along with any provider filters or cursor. Return
+an opaque reference per item and a next cursor when more results are available.
+
+A result can also return `collections`, such as icon sets, each with a title,
+`rights` and an `itemCount`. Set `collection` on an item to place it under one.
+The host passes a `collection` id back on the next search when a person narrows
+to it. Give an item a `credit` when its author must be named. A `previewUrl` is
+an HTTPS URL or an inline `data:image/` URL. Hosted pages load remote images only
+from the origins Happier allows, so inline previews always show. Draw
+one-colour SVG icons with `currentColor` so they follow the theme.
+
+Use `PluginMediaSourceAcquireInputV1Schema` and
+`PluginMediaSourceAcquireResultV1Schema` on the acquisition Action. It receives
+the selected item reference and returns an HTTPS link or encoded image bytes
+with rights and credit. Both roles can return a typed refusal. Use
+`registrySources` for prepackaged declarative catalogs.
+
+Bundled KLIPY Actions use the optional `services.homeMedia` service. The host
+binds it to the admitted requester's Account and Home, including when an agent
+acts for that requester. The Home's built-in content services setting admits
+the bundled source before a vendor request. A personal KLIPY key takes priority;
+when none is configured, a configured Home key can serve the request without
+leaving Home. The Action returns the result or typed refusal on every supported
+surface; the media picker does not perform a second fallback. This is unreleased
+0.3 development behavior and requires matching host and Home support.
 
 ## Handler id matching
 

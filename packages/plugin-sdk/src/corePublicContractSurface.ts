@@ -99,6 +99,7 @@ type _ServiceIdsMustBeExact = AssertTrue<Equal<
     | 'decideCanvasEditProposal'
     | 'events'
     | 'http'
+    | 'homeMedia'
     | 'healthChecks'
     | 'fs'
     | 'exec'

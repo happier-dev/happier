@@ -2,6 +2,8 @@ import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
 import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/index.js';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { PluginMediaSourceSearchInputV1, PluginMediaSourceSearchResultV1,
+    PluginMediaSourceAcquireInputV1, PluginMediaSourceAcquireResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
     GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
     GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult } from '@happier-dev/protocol/growth/growthPlacementV1';
@@ -378,7 +380,8 @@ export type PluginServiceId =
     | 'targetedContributions'
     | 'interactions'
     | 'composerContent'
-    | 'growthPlacement';
+    | 'growthPlacement'
+    | 'homeMedia';
 
 /** Private, requester-bound Project input on the executing daemon. Values must stay in-process. */
 export type WorktreeEnvironmentServiceV1 = Readonly<{
@@ -446,7 +449,16 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<number>;
 }>;
 
+export type HomeMediaService = Readonly<{
+    searchKlipy(input: PluginMediaSourceSearchInputV1,
+        personal: () => Promise<PluginMediaSourceSearchResultV1>): Promise<PluginMediaSourceSearchResultV1>;
+    acquireKlipy(input: PluginMediaSourceAcquireInputV1,
+        personal: () => Promise<PluginMediaSourceAcquireResultV1>): Promise<PluginMediaSourceAcquireResultV1>;
+}>;
+
 export interface PluginServices {
+    /** Requester-bound built-in media admission and Home credential fallback. */
+    readonly homeMedia?: HomeMediaService;
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
     readonly machineConnectorSecrets?: MachineConnectorSecretsService;

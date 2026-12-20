@@ -1,4 +1,4 @@
-import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import * as plugin from '../src/manifest.js';
@@ -16,12 +16,21 @@ const result = {
     },
 };
 
-async function setup(appKey: string | null) {
+async function setup(appKey: string | null, enabled: boolean | undefined = true, homeConfigured = false) {
     const request = vi.fn<Parameters<typeof createPluginHttpFixture>[0]['request']>()
         .mockResolvedValue(vendorResponse(result));
     vi.stubGlobal('fetch', async () => { throw new Error('Bypassed the client HTTP service'); });
     const unused = (): never => { throw new Error('Unexpected settings operation'); };
+    const homeRequest = vi.fn<(request: unknown) => Promise<unknown>>().mockResolvedValue({ kind: 'results', items: [] });
+    const homeMedia = createPluginHomeMediaFixture({
+        surface: 'ui', readAskBeforeLoadingExternalGifs: () => true,
+        isBundled: true,
+        features: { features: { happierCloud: { builtInContentServices: { enabled } } },
+            capabilities: { mediaSources: { klipyConfigured: homeConfigured } } },
+        request: homeRequest,
+    });
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        homeMedia,
         http: createPluginHttpFixture({ request }),
         settings: { forScope: () => ({ get: vi.fn().mockResolvedValue(appKey),
             snapshot: unused, describe: unused, set: unused, reset: unused, watch: unused }) },
@@ -34,15 +43,15 @@ async function setup(appKey: string | null) {
     if (!source) throw new Error('Expected the bundled GIF source');
     const invoke = (localId: string, input: { kind: 'gif'; query: string; cursor?: string; filters?: { rating: string } } | { itemRef: string }) =>
         kit.invokeAction(localId, input, { surface: 'ui', accountScope: { serverId: 'home', accountId: 'viewer' } });
-    return { request, invoke, source };
+    return { request, homeRequest, invoke, source };
 }
 
 function vendorResponse(body: unknown) {
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
 }
 
-it('searches and resolves a KLIPY GIF in the viewing client using vendor slugs and transient direct links', async () => {
-    const { request, invoke, source } = await setup('example-app-key');
+it('prefers the personal key over the configured Home using vendor slugs and transient direct links', async () => {
+    const { request, homeRequest, invoke, source } = await setup('example-app-key', true, true);
     expect(await invoke(source.search, { kind: 'gif', query: 'hello world', cursor: '2', filters: { rating: 'off' } })).toEqual({
         kind: 'results', items: [{ itemRef: 'hello-hi-662', label: 'Hello', previewUrl: preview }], nextCursor: '3',
     });
@@ -54,6 +63,7 @@ it('searches and resolves a KLIPY GIF in the viewing client using vendor slugs a
         ['https://api.klipy.com', '/api/v1/example-app-key/gifs/search', { q: 'hello world', page: '2', content_filter: 'high' }],
         ['https://api.klipy.com', '/api/v1/example-app-key/gifs/items', { slugs: 'hello-hi-662' }],
     ]);
+    expect(homeRequest).not.toHaveBeenCalled();
 });
 
 it('returns unavailable without outbound requests if the operator clears the app key', async () => {
@@ -63,12 +73,26 @@ it('returns unavailable without outbound requests if the operator clears the app
     expect(request).not.toHaveBeenCalled();
 });
 
-it('keeps vendor requests behind the mounted media source when the Home switch is off', () => {
-    const source = plugin.manifest.contributes.mediaSource.find(candidate => candidate.kinds.includes('gif'));
-    if (!source) throw new Error('Expected the bundled GIF source');
-    const actions = plugin.manifest.contributes.actions ?? [];
-    expect(actions.find(action => action.id === source.search)?.placementBindings).toEqual([]);
-    expect(actions.find(action => action.id === source.acquire)?.placementBindings).toEqual([]);
+it('does not contact the vendor when Home disables built-in media, even with a personal key', async () => {
+    const { request, invoke, source, homeRequest } = await setup('example-app-key', false, true);
+    expect(await invoke(source.search, { kind: 'gif', query: 'hello' })).toEqual({ kind: 'refused', code: 'plugin_media_source_disabled' });
+    expect(request).not.toHaveBeenCalled();
+    expect(homeRequest).not.toHaveBeenCalled();
+});
+
+it('falls back to the admitted Home only when the personal key is absent', async () => {
+    const { request, homeRequest, invoke, source } = await setup(null, true, true);
+    expect(await invoke(source.search, { kind: 'gif', query: 'hello' })).toEqual({ kind: 'results', items: [] });
+    expect(request).not.toHaveBeenCalled();
+    expect(homeRequest).toHaveBeenCalledWith({ path: '/v1/media-sources/klipy/search', method: 'POST', body: { kind: 'gif', query: 'hello' } });
+});
+
+it('preserves a typed Home refusal instead of replacing it with provider unavailability', async () => {
+    const { request, homeRequest, invoke, source } = await setup(null, true, true);
+    homeRequest.mockResolvedValueOnce({ error: 'credential_scope_denied' });
+    await expect(invoke(source.search, { kind: 'gif', query: 'hello' }))
+        .rejects.toMatchObject({ code: 'credential_scope_denied' });
+    expect(request).not.toHaveBeenCalled();
 });
 
 it('treats a removed GIF as unavailable and never opens a stale media URL', async () => {

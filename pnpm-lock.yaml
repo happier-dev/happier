@@ -1157,6 +1157,9 @@ importers:
       '@happier-dev/plugins-design':
         specifier: 0.0.0
         version: link:../../packages/plugins/design
+      '@happier-dev/plugins-klipy':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/klipy
       '@happier-dev/plugins-machine-agent37':
         specifier: 0.0.0
         version: link:../../packages/plugins/machine-agent37

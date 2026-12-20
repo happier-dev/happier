@@ -4059,6 +4059,15 @@ availability authorities.
 
 ### Portable Account Actions (0.3 development source)
 
+The optional `services.homeMedia` port binds bundled KLIPY media Actions to the
+admitted requester's Account and Home. Its shared admission owner reads the
+Home's built-in content services decision before personal-key execution, then
+uses the Home credential only when the personal key is absent and Home reports
+KLIPY configured. Home keeps that credential. UI and CLI composition supply the
+same requester-bound feature projection and transport; the picker consumes the
+Action result without another Home fallback. This is an unreleased 0.3 contract,
+not a per-plugin security boundary: plugins remain trusted code.
+
 `ActionsService.execute` and `PluginUiHostApi.executeAction` return an Action's
 domain result and reject host admission failures with `PluginError`. For
 `session.spawn_new`, a thrown `target_unavailable` refuses the target before

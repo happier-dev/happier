@@ -1970,6 +1970,7 @@ async function executeClientContributedAction(
                     },
                 } : input.hostAction;
                 const accountCapability = accountOrigin && accountLifetime ? createPluginSurfaceAccountActionServices({
+                    surface: invocationSurface,
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
                     actionInput,
                     ...(input.connectedAccountPurposeBinding ? { connectedAccountPurposeBinding: input.connectedAccountPurposeBinding } : {}),

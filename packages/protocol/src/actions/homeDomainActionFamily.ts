@@ -78,7 +78,7 @@ import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
 import { PluginAvailabilityIntentReadErrorV1Schema } from '../plugins/availability/actions.js';
 import { SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1 } from '../growth/actionIdsSocialPostsV1.js';
-import { CopiedStockMediaHomeRefusalV1Schema, type CopiedStockMediaHomeRefusalV1 } from '../plugins/contributions/mediaSource.js';
+import { CopiedStockMediaHomeRefusalV1Schema, UnsplashMediaSourceErrorV1Schema, type CopiedStockMediaHomeRefusalV1 } from '../plugins/contributions/mediaSource.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -126,6 +126,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
   ...SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1,
   ...ACTION_ID_FAMILIES_V1.copied_stock_media,
+  ...ACTION_ID_FAMILIES_V1.unsplash_media,
   PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
   PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1,
   PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
@@ -179,6 +180,7 @@ export type HomeDomainActionIdV1 =
   | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
   | typeof SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1[number]
   | typeof ACTION_ID_FAMILIES_V1.copied_stock_media[number]
+  | typeof ACTION_ID_FAMILIES_V1.unsplash_media[number]
   | typeof PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1
   | typeof PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1
   | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
@@ -261,6 +263,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   DeploymentActionFailureV1Schema,
   ProjectDeploymentDefaultsFailureV1Schema,
   ProjectSourcesFailureV1Schema,
+  UnsplashMediaSourceErrorV1Schema,
 ] as const;
 
 type HomeDomainActionObjectErrorV1 = z.infer<

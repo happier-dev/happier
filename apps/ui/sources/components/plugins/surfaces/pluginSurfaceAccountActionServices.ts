@@ -3,6 +3,9 @@ import type { PluginAccountActionContext, AdmittedTargetedOperationExecutionHand
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
+import { createHomeMediaService } from '@happier-dev/cli-common/plugins/registration';
+import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/pluginUiDataClient';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -49,6 +52,7 @@ function readDeclarationRowsByKey(
 /** Physical UI services over the existing Account Data, Action and admission owners. */
 export function createPluginSurfaceAccountActionServices(input: Readonly<{
     pluginId: string;
+    surface: NonNullable<DispatchPluginSurfaceActionInput['invocationSurface']>;
     actionId?: string;
     actionInput?: unknown;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
@@ -405,6 +409,26 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     };
     const services: PluginAccountActionContext['services'] = {
+        homeMedia: createHomeMediaService({
+            surface: input.surface,
+            readAskBeforeLoadingExternalGifs: () => readHeldAccountSettings(input.accountLifetime.scope)?.askBeforeLoadingExternalGifs,
+            isBundled: input.sourceCustody?.kind === 'bundled_first_party',
+            readFeatures() {
+                const snapshot = getCachedServerFeaturesSnapshot({ serverId: input.accountLifetime.scope.serverId });
+                return snapshot?.status === 'ready' ? snapshot.features : undefined;
+            },
+            async request({ path, method, body }) {
+                const transport = await captureActionAccountTransport(input.accountLifetime.scope, invocation.signal);
+                try {
+                    const response = await transport.request(path, { method, signal: invocation.signal,
+                        ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+                    }, { includeAuth: true });
+                    const raw: unknown = await response.json();
+                    return raw;
+                } finally { transport.dispose(); }
+            },
+            fail(code): never { throw new PluginError({ code }); },
+        }),
         http: network.http, secrets: network.secrets,
         growthPlacement,
         connectedAccounts,

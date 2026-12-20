@@ -1,4 +1,6 @@
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
+import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
@@ -2966,7 +2968,15 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
       }
       if (input.forwardedMove && isSessionStopChildRootV1(authorization.binding.actionId)
         && request.effectActionId !== 'session.stop') return null;
-      const contributed = resolveContributedActionRequesterHttpHeaders({ authorization,
+      // Home retains the credential for the exact reviewed KLIPY role; this
+      // child spends its signed purpose instead of requester Bearer authority.
+      const klipyRequest = readKlipyHomeMediaRequestV1(request.path);
+      const klipyActionId = klipyRequest?.actionId(klipyManifest);
+      const signedKlipyChild = klipyRequest !== null && request.method.toUpperCase() === klipyRequest.method
+        && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && request.reviewedChild?.role === klipyRequest.reviewedChildRole
+        && request.effectActionId === klipyActionId && request.reviewedChild.actionId === klipyActionId;
+      const contributed = signedKlipyChild ? null : resolveContributedActionRequesterHttpHeaders({ authorization,
         effectActionId: request.effectActionId, authority: 'account_automation',
         ...(request.reviewedChild ? { reviewedChild: request.reviewedChild } : {}) });
       if (contributed) return contributed.ok && await isCurrent(request.signal) ? contributed.headers : null;

@@ -11,6 +11,7 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 import {
     KLIPY_PLUGIN_ID,
     readHomeBuiltInMediaServicesEnabled,
+    readHomeKlipyConfigured,
     type PluginMediaSourceHostContext,
 } from './resolvePluginMediaSources';
 
@@ -28,8 +29,11 @@ export function usePluginMediaSourceReadiness(
     const serverId = lifetime?.scope.serverId ?? host.scopedLaunchFacts?.serverId;
     const hasMediaSources = !!mediaSourcesById && Object.keys(mediaSourcesById).length > 0;
     const hasKlipy = !!mediaSourcesById && Object.values(mediaSourcesById).some(source => source.pluginId === KLIPY_PLUGIN_ID);
-    const readHomeReadiness = () => hasMediaSources && readHomeBuiltInMediaServicesEnabled(serverId);
-    const homeReady = React.useSyncExternalStore(
+    const readHomeReadiness = () => {
+        if (!hasMediaSources || !readHomeBuiltInMediaServicesEnabled(serverId)) return 'off';
+        return hasKlipy && readHomeKlipyConfigured(serverId) ? 'klipy-configured' : 'on';
+    };
+    const homeReadiness = React.useSyncExternalStore(
         hasMediaSources ? subscribeServerFeaturesSnapshot : noSubscription, readHomeReadiness, readHomeReadiness,
     );
     const target = hasKlipy && lifetime ? resolveScopedPluginSettingsTarget({
@@ -43,7 +47,7 @@ export function usePluginMediaSourceReadiness(
         accountLifetime: lifetime,
         fields: KLIPY_SETTINGS_FIELDS,
         perActiveServerIdentityId: null,
-        enabled: target !== null && homeReady,
+        enabled: target !== null && homeReadiness !== 'off',
         adapter: scopedPluginSettingsAdapter,
     });
     const key = settings.state.values[KLIPY_KEY];
@@ -58,5 +62,5 @@ export function usePluginMediaSourceReadiness(
     // The callback reads the current value for a picker opened before a withdrawal.
     return React.useMemo(() => ({ ...host, readKlipyConfigured }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [host, readKlipyConfigured, homeReady, configured]);
+        [host, readKlipyConfigured, homeReadiness, configured]);
 }

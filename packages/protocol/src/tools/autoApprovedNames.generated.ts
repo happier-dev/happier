@@ -344,6 +344,8 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "media_pexels_search",
   "media_pixabay_acquire",
   "media_pixabay_search",
+  "media_unsplash_acquire",
+  "media_unsplash_search",
   "memory_ensure_up_to_date",
   "memory_get_window",
   "memory_list",

@@ -3,6 +3,8 @@ import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/regis
 import { selectMachinePoolCandidate, deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import type { ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -47,7 +49,12 @@ import {
 } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
+import * as klipyPlugin from '@happier-dev/plugins-klipy/manifest';
+import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { registerKlipyMediaSourceRoutes } from '@/app/api/routes/mediaSources/registerKlipyMediaSourceRoutes';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   encodePlainArtifactStoredContent,
@@ -77,7 +84,7 @@ import { PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1 } from '@happier-dev/protocol/pl
 import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
   PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
 import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -1221,7 +1228,7 @@ describe('signed Account Action transport purpose', () => {
       }] },
     });
     const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true; actionsOnly?: true;
-      extraActionIds?: readonly string[] }> = {}) => {
+      extraActionIds?: readonly string[]; foreignCustodian?: true }> = {}) => {
       const accountSigning = tweetnacl.sign.keyPair();
       const content = tweetnacl.box.keyPair();
       const account = await db.account.create({ data: options.e2ee ? {
@@ -1230,14 +1237,20 @@ describe('signed Account Action transport purpose', () => {
         contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
           accountSigningSecretKey: accountSigning.secretKey, contentPublicKey: content.publicKey })),
       } : { publicKey: null, encryptionMode: 'plain' } });
+      const custodian = options.foreignCustodian
+        ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
       const keys = tweetnacl.sign.keyPair();
       const machine = await db.machine.create({ data: {
-        id: crypto.randomUUID(), accountId: account.id,
+        id: crypto.randomUUID(), accountId: custodian.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
       } });
+      if (custodian.id !== account.id) {
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+          principal: { kind: 'account', accountId: account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+      }
       // An unrestricted PAT already carries its Account's route rights; a scoped one gains only this purpose.
       // An Actions-only grant keeps Account-wide target scope (targets: null).
       const actions = { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new',
@@ -1252,19 +1265,30 @@ describe('signed Account Action transport purpose', () => {
       if (!principal.ok) throw new Error('Expected admitted API token');
       const homeId = await getOrCreateServerIdentityId();
       const target = { kind: 'machine', machineId: machine.id } as const;
-      const mint = async (actionId: string, input: unknown, signedAccount = false) =>
-        await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
+      const mint = async (actionId: string, input: unknown, signedAccount = false, sourceSessionId?: string) => {
+        const requestId = crypto.randomUUID();
+        return await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
           ...(signedAccount ? { authentication: { kind: 'account' as const, tokenEpoch: account.tokenEpoch } }
             : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }),
-          actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43) }, { input });
+          actionId, machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+          ...(sourceSessionId ? {
+            sessionActionOrigin: { v: 1 as const, caller: { kind: 'session' as const, sessionId: sourceSessionId,
+              starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn', callerPermissionMode: null,
+              requestId },
+            sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+          } : {}),
+        }, { input, ...(sourceSessionId ? { resolveCurrentSessionMachine: async () => machine.id } : {}) });
+      };
       const signedHeaders = (root: Awaited<ReturnType<typeof mint>>, method: string, path: string, body: unknown,
-        effectActionId: string = root.binding.actionId) => ({
+        effectActionId: string = root.binding.actionId, reviewedChild?: ReviewedActionChildHttpProofV1) => ({
+        ...(reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild) } : {}),
         [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
         [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
           effectActionId, target: root.binding.target, installationId: machine.installationId!,
-          requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }), privateKey: keys.secretKey }),
+          requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }),
+          ...(reviewedChild ? { reviewedChild } : {}), privateKey: keys.secretKey }),
       });
       // Resolves true when admitted, otherwise the refusal phase, so a failed row names its cause.
       const verifier = (root: Awaited<ReturnType<typeof mint>>) =>
@@ -1279,6 +1303,144 @@ describe('signed Account Action transport purpose', () => {
       return { account, machine, homeId, mint, signedHeaders, verifier, apiToken: token.token };
     };
     const invokeInput = (invokedPluginId: string) => ({ action: { pluginId: invokedPluginId, localId: 'run' }, input: {} });
+    it('admits only the signed Klipy role to its Home media route and refuses an unrelated signer', async () => {
+      const source = klipyManifest.contributes.mediaSource[0]!;
+      const action = { pluginId: klipyManifest.id, localId: source.search };
+      const requester = await createRequesterMachine({ actionsOnly: true, foreignCustodian: true,
+        extraActionIds: [formatQualifiedPluginActionId(action)] });
+      const stranger = await createRequesterMachine({ fullGrant: true });
+      const body = { kind: 'gif', query: 'hello' };
+      const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: body });
+      const session = await db.session.create({ data: { accountId: requester.account.id,
+        tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+      await db.accessKey.create({ data: { accountId: requester.account.id, machineId: requester.machine.id,
+        sessionId: session.id, data: 'source' } });
+      const agentRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: body }, true, session.id);
+      expect(root.binding.accountId).toBe(requester.account.id);
+      expect(root.binding.custodianAccountId).not.toBe(requester.account.id);
+      const path = KLIPY_MEDIA_SOURCE_PATHS_V1.search;
+      vi.stubEnv('HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED', '1');
+      vi.stubEnv('HAPPIER_KLIPY_APP_KEY', 'klipy-signed-purpose-fixture');
+      // Vendor HTTP and connected-socket presence are external fixture boundaries;
+      // Home authentication, signed purpose, media admission and handlers remain real.
+      const vendor = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ result: true,
+        data: { data: [], current_page: 1, has_next: false } }));
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      // The socket-presence boundary reports this fixture's connected Session machine.
+      app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
+      enableAuthentication(app);
+      registerKlipyMediaSourceRoutes(app);
+      try {
+        const unsigned = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: { authorization: `Bearer ${requester.apiToken}` } });
+        expect(unsigned.statusCode, unsigned.body).toBe(403);
+        // The provider can echo its authenticated request URL; Home must never disclose its key.
+        vendor.mockImplementationOnce(async input => Response.json({ result: true,
+          data: { data: [{ slug: 'hello', title: 'Hello', type: 'gif', file: {
+            sm: { gif: { url: String(input) } },
+          } }], current_page: 1, has_next: false } }));
+        const signed = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: requester.signedHeaders(root, 'POST', path, body) });
+        expect(signed.statusCode, signed.body).toBe(200);
+        expect(signed.json()).toEqual({ kind: 'results', items: [{ itemRef: 'hello', label: 'Hello' }] });
+        expect(signed.body).not.toContain('klipy-signed-purpose-fixture');
+        expect(vendor).toHaveBeenCalledTimes(1);
+        vendor.mockClear();
+        const personalKey = vi.fn().mockResolvedValue('klipy-personal-fixture');
+        const unused = (): never => { throw new Error('Unexpected settings operation'); };
+        const requesterSettings = AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs: false });
+        const homeMediaForSurface = (surface: 'ui' | 'agent') => createPluginHomeMediaFixture({
+          surface, readAskBeforeLoadingExternalGifs: () => requesterSettings.askBeforeLoadingExternalGifs,
+          isBundled: true,
+          features: { features: { happierCloud: { builtInContentServices: { enabled: true } } },
+            capabilities: { mediaSources: { klipyConfigured: true } } },
+          async request(request) {
+            const response = await app.inject({ method: request.method, url: request.path,
+              payload: JSON.stringify(request.body), headers: { 'content-type': 'application/json',
+                ...requester.signedHeaders(agentRoot, request.method, request.path, request.body) } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+          },
+        });
+        const kit = await createPluginTestkit({ manifest: klipyPlugin.manifest, module: klipyPlugin,
+          services: {
+            settings: { forScope: () => ({ get: personalKey, snapshot: unused, describe: unused,
+              set: unused, reset: unused, watch: unused }) },
+            http: createPluginHttpFixture({ async request(input, options) {
+              const response = await fetch(input.url, { method: input.method, signal: options?.signal });
+              return { status: response.status, headers: {}, body: new Uint8Array(await response.arrayBuffer()) };
+            } }),
+            homeMedia: homeMediaForSurface('ui'),
+          } });
+        try {
+          expect(await kit.invokeAction(source.search, body, { surface: 'ui',
+            accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
+            .toEqual({ kind: 'results', items: [] });
+          expect(vendor.mock.calls.every(([url]) => String(url).includes('/klipy-personal-fixture/'))).toBe(true);
+          vendor.mockClear();
+          personalKey.mockResolvedValue(null);
+          expect(await kit.invokeAction(source.search, body, { surface: 'agent',
+            services: { homeMedia: homeMediaForSurface('agent') },
+            sessionId: session.id, agentCaller: true, requesterAccount: { accountId: requester.account.id },
+            accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
+            .toEqual({ kind: 'results', items: [] });
+          expect(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual(['/api/v1/klipy-signed-purpose-fixture/gifs/search']);
+          vendor.mockClear();
+        } finally { await kit.dispose(); }
+        const swapped = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: stranger.signedHeaders(root, 'POST', path, body) });
+        expect(swapped.statusCode, swapped.body).toBe(401);
+        const wrongRole = await app.inject({ method: 'POST', url: KLIPY_MEDIA_SOURCE_PATHS_V1.acquire,
+          payload: { itemRef: 'hello' }, headers: requester.signedHeaders(root, 'POST', KLIPY_MEDIA_SOURCE_PATHS_V1.acquire, { itemRef: 'hello' }) });
+        expect(wrongRole.statusCode, wrongRole.body).toBe(401);
+        expect(wrongRole.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+        expect(vendor).not.toHaveBeenCalled();
+        // An admitted parent plugin invokes KLIPY as a reviewed child. Home
+        // consumes that child's already verified role without borrowing the root's role.
+        const parentInput = invokeInput(pluginId);
+        const parentRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, parentInput, true, session.id);
+        const childEffect = formatQualifiedPluginActionId(action);
+        expect(parentRoot.binding.contributedActionId).not.toBe(childEffect);
+        let admittedChild: ReviewedActionChildHttpProofV1 | undefined;
+        const child = { action, role: 'actions.execute', input: body };
+        const issued = await invokeHostReviewedChildV1({ parent: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: parentInput }, child,
+          context: { surface: 'agent', runtimeAccountId: requester.account.id, externalActionTarget: parentRoot.binding.target,
+            externalActionExecutionAuthorization: parentRoot }, reviewAdmitted: true,
+          async execute(_input, context) {
+            admittedChild = readHostAdmittedReviewedChildHttpProofV1(context);
+            return { ok: true, result: null };
+          } });
+        expect(issued).toEqual({ ok: true, result: null });
+        if (!admittedChild) throw new Error('Expected the existing issuer to admit the KLIPY child');
+        for (const deniedCase of [
+          { label: 'missing reviewed child', cause: 'verification_purpose',
+            headers: requester.signedHeaders(parentRoot, 'POST', path, body, childEffect) },
+          { label: 'wrong reviewed role', cause: 'verification_purpose',
+            headers: requester.signedHeaders(parentRoot, 'POST', path, body, childEffect, { ...admittedChild, role: 'unrelated.role' }) },
+          { label: 'stranger signer', cause: 'machine_signature',
+            headers: stranger.signedHeaders(parentRoot, 'POST', path, body, childEffect, admittedChild) },
+        ]) {
+          const denied = await app.inject({ method: 'POST', url: path, payload: body, headers: deniedCase.headers });
+          expect(denied.statusCode, `${deniedCase.label}: ${denied.body}`).toBe(401);
+          expect(denied.json(), deniedCase.label).toMatchObject({ error: 'invalid_token', authorizationRefusal: deniedCase.cause });
+        }
+        expect(vendor).not.toHaveBeenCalled();
+        const childResponse = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: requester.signedHeaders(parentRoot, 'POST', path, body, childEffect, admittedChild) });
+        expect(childResponse.statusCode, childResponse.body).toBe(200);
+        expect(childResponse.json()).toEqual({ kind: 'results', items: [] });
+        expect(vendor).toHaveBeenCalledTimes(1);
+        vendor.mockClear();
+        vi.stubEnv('HAPPIER_KLIPY_APP_KEY', undefined);
+        const unconfigured = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: requester.signedHeaders(root, 'POST', path, body) });
+        expect(unconfigured.statusCode, unconfigured.body).toBe(404);
+        expect(unconfigured.json()).toEqual({ kind: 'refused', code: 'klipy_not_configured' });
+      } finally { await app.close(); vi.unstubAllEnvs(); vi.restoreAllMocks(); }
+    });
     const ref = { pluginId, collectionId, schemaVersion: 1, contractDigest: 'a'.repeat(43) };
     const writerContext = { schemaVersion: 1, contractDigest: ref.contractDigest };
     const dataRequests = (requestPluginId: string) => {

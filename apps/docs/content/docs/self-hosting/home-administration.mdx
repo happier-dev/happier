@@ -289,6 +289,17 @@ shows a failure with **Retry**, retaining useful last-known facts during refresh
 families below. Unavailable rows explain their dependency, deployment lock or
 build restriction. Device-only feature choices stay in the device's settings.
 
+To offer linked GIFs from KLIPY in 0.3 development, enable **Built-in content
+services** and keep the KLIPY plugin enabled. Use a key configured for
+family-safe GIFs. A personal **Application key** in the KLIPY plugin's
+Account settings takes precedence over the Home key. When the deployment
+sets `HAPPIER_KLIPY_APP_KEY`, clearing the personal key switches that Account
+to the Home key. Turn off **Built-in content services** to disable the
+bundled GIF source for the Home. In the Account's Transcript settings, turn on
+**Ask before loading external GIFs** to choose when to load a posted
+GIF. Opening a posted GIF while the service or plugin is off shows its label
+and **GIF unavailable**.
+
 **Data** controls automatic deletion and per-domain retention, including the
 **System records** disclosure. **Run a dry run** reports what would be deleted
 without deleting it. **Provider usage history** controls how long detailed

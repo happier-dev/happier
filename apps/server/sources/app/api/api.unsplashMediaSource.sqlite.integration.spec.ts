@@ -182,3 +182,68 @@ describe('authenticated Unsplash media source on the API app', () => {
         expect(provider).toHaveBeenCalledTimes(6);
     });
 });
+
+describe('KLIPY Home credential on the authenticated media source API', () => {
+    const key = 'HAPPIER_KLIPY_APP_KEY';
+    const search = '/v1/media-sources/klipy/search';
+    const acquire = '/v1/media-sources/klipy/acquire';
+    const query = { kind: 'gif', query: 'Ship' };
+    const thumbnailUrl = 'https://media.example/thumbnail.gif';
+    const mediaUrl = 'https://media.example/full.gif';
+
+    it('advertises only availability and returns links through the deployed key without fetching media bytes', async () => {
+        vi.stubEnv(feature, '1');
+        vi.stubEnv(key, 'fixture-klipy-key');
+        const operations: string[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const request = new Request(input, init);
+            const url = new URL(request.url);
+            expect(url.origin).toBe('https://api.klipy.com');
+            expect(request.redirect).toBe('error');
+            expect(request.headers.get('authorization')).toBeNull();
+            if (url.pathname === '/api/v1/fixture-klipy-key/gifs/search') {
+                operations.push('search');
+                expect(url.searchParams.get('q')).toBe('Ship');
+                expect(url.searchParams.get('content_filter')).toBe('high');
+            } else {
+                expect(url.pathname).toBe('/api/v1/fixture-klipy-key/gifs/items');
+                operations.push('items');
+                expect(url.searchParams.get('slugs')).toBe('ship-it');
+            }
+            return Response.json({ result: true, data: { data: [{
+                type: 'gif', slug: 'ship-it', title: 'Ship it', file: {
+                    sm: { gif: { url: thumbnailUrl } }, md: { gif: { url: mediaUrl } },
+                },
+            }] } });
+        });
+
+        const features = await app.inject({ method: 'GET', url: '/v1/features' });
+        expect(features.statusCode, features.body).toBe(200);
+        expect(features.json().capabilities.mediaSources).toMatchObject({ klipyConfigured: true });
+        expect(features.body).not.toContain('fixture-klipy-key');
+        expect((await app.inject({ method: 'POST', url: search, payload: query })).statusCode).toBe(401);
+        const found = await app.inject({ method: 'POST', url: search, headers, payload: query });
+        expect(found.statusCode, found.body).toBe(200);
+        expect(found.json()).toEqual({ kind: 'results', items: [{ itemRef: 'ship-it', label: 'Ship it', previewUrl: thumbnailUrl }] });
+        const link = await app.inject({ method: 'POST', url: acquire, headers, payload: { itemRef: 'ship-it' } });
+        expect(link.statusCode, link.body).toBe(200);
+        expect(link.json()).toEqual({ kind: 'link', url: mediaUrl,
+            rights: { label: 'KLIPY API Terms', termsUrl: 'https://klipy.com/support/api-terms' }, credit: { text: 'KLIPY' } });
+        expect(operations).toEqual(['search', 'items']);
+    });
+
+    it('refuses disabled and unconfigured Homes without an external request', async () => {
+        const provider = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected provider request'));
+        vi.stubEnv(feature, '0');
+        vi.stubEnv(key, 'fixture-klipy-key');
+        const disabled = await app.inject({ method: 'POST', url: search, headers, payload: query });
+        expect(disabled.statusCode, disabled.body).toBe(404);
+        expect(disabled.json()).toEqual({ kind: 'refused', code: 'klipy_unavailable' });
+        vi.stubEnv(feature, '1');
+        vi.stubEnv(key, undefined);
+        const unconfigured = await app.inject({ method: 'POST', url: acquire, headers, payload: { itemRef: 'ship-it' } });
+        expect(unconfigured.statusCode, unconfigured.body).toBe(404);
+        expect(unconfigured.json()).toEqual({ kind: 'refused', code: 'klipy_not_configured' });
+        expect(provider).not.toHaveBeenCalled();
+    });
+});

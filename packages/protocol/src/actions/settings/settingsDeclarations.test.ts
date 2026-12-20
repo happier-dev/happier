@@ -73,6 +73,17 @@ it('lets Settings Actions enable and clear external GIF consent', () => {
   expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: false });
 });
 
+it('lets the expression picker save and reset its skin tone through Settings Actions', () => {
+  const declaration = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(row => row.storage?.key === 'expressionSkinTone');
+  if (!declaration) throw new Error('Expression skin tone preference is not declared');
+  const settings = accountSettingsParse({});
+  expect(readBuiltInAccountSettingValueV1(declaration, settings)).toBe('default');
+  const changes = buildBuiltInAccountSettingMutationV1(declaration, settings, 'mediumDark');
+  expect(readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({ ...settings, ...changes }))).toBe('mediumDark');
+  expect(parseBuiltInAccountSettingValueV1(declaration, 'unknown')).toEqual({ success: false });
+  expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: 'default' });
+});
+
 it('exposes deletion reminder lead time to the existing Settings Actions with one shared default', () => {
   const declaration = readBuiltInSettingDeclarationV1('machines.defaults.deletionReminderLeadTime');
   expect(declaration).toMatchObject({ storage: {

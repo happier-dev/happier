@@ -18,6 +18,7 @@ export function createAccountInvocationContext(context: Pick<PluginInvocationCon
         services: Object.freeze({
             http: context.services.http,
             ...(context.services.growthPlacement ? { growthPlacement: context.services.growthPlacement } : {}),
+            ...(context.services.homeMedia ? { homeMedia: context.services.homeMedia } : {}),
             secrets: context.services.secrets,
             machineProvisioners: context.services.machineProvisioners,
             ...(context.services.machineConnectorSecrets ? { machineConnectorSecrets: context.services.machineConnectorSecrets } : {}),

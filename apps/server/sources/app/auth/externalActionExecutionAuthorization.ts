@@ -2,6 +2,8 @@ import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automa
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
+import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
@@ -2395,6 +2397,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         && 'telemetryCollector' in binding.deploymentReadAdmission
         && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1;
     const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
+    const klipyMediaPurpose = isInvokedKlipyHttpPurpose({ binding, effectActionId,
+        reviewedChildAdmission: proof.reviewedChild }, proof);
     const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope)
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
@@ -2405,14 +2409,14 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
+    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
+    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
@@ -4929,6 +4933,22 @@ function isCollectionSharingHttpPurpose(actionId: string, proof: ExternalActionE
     return schema?.safeParse(proof.body).success === true;
 }
 
+/** The signed media request spends only its admitted bundled Action role; Home retains the credential. */
+function isInvokedKlipyHttpPurpose(execution: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId' | 'reviewedChildAdmission'>, proof: ExternalActionExecutionRequestProof): boolean | null {
+    const request = readKlipyHomeMediaRequestV1(proof.path);
+    if (!request) return null;
+    const { inputSchema, method, reviewedChildRole } = request;
+    const actionId = request.actionId(klipyManifest);
+    const { binding, effectActionId } = execution;
+    const invokedRoot = effectActionId === binding.actionId && binding.contributedActionId === actionId;
+    const reviewedChild = effectActionId === actionId && execution.reviewedChildAdmission?.actionId === actionId
+        && execution.reviewedChildAdmission.role === reviewedChildRole;
+    if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || (!invokedRoot && !reviewedChild)
+        || proof.method.toUpperCase() !== method) return false;
+    const parsed = inputSchema.safeParse(proof.body);
+    return parsed.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, parsed.data));
+}
+
 /**
  * A token action.invoke root spends its invoked plugin's own Data on the
  * requester's Account: Collection get/query/mutate/forget, its Account KV
@@ -5104,6 +5124,7 @@ function isInvokedTriageTaskCreateHttpPurpose(verified: VerifiedSignedChildReque
 
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
+    if (verified.signedChildPurpose.klipyMediaPurpose !== null) return verified.signedChildPurpose.klipyMediaPurpose;
     const root = verified.binding.actionId;
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);

@@ -908,7 +908,7 @@ it.each([
     await bootstrapMachineRead.promise;
     machineReads = 0;
     machineReadOrigins.length = 0;
-    const capability = createPluginSurfaceAccountActionServices({ pluginId: consumerPluginId, actionId: 'inspect',
+    const capability = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: consumerPluginId, actionId: 'inspect',
         ...(coldProvider ? { actionInput: { account: selected } } : {}),
         occurrenceId: selectedPlugin.custodyId, sourceCustody: selectedPlugin.sourceCustody, accountLifetime: lifetime,
         signal: new AbortController().signal, isCurrent: () => true, execute: async () => null });
@@ -981,7 +981,7 @@ it.each([
             isCurrent: () => true, managedOperation: { role: 'acquire',
                 credentialConfigurations: [{ account: selected, revision: null }], isCurrent: role => role === 'acquire' },
         } satisfies ConnectedAccountInvocationPurposeBinding;
-        const privateCapability = (binding: ConnectedAccountInvocationPurposeBinding) => createPluginSurfaceAccountActionServices({
+        const privateCapability = (binding: ConnectedAccountInvocationPurposeBinding) => createPluginSurfaceAccountActionServices({ surface: 'ui',
             pluginId: consumerPluginId, actionId: 'inspect', occurrenceId: selectedPlugin.custodyId,
             sourceCustody: selectedPlugin.sourceCustody, accountLifetime: lifetime, signal: new AbortController().signal,
             isCurrent: () => true, execute: async () => null, connectedAccountPurposeBinding: binding });

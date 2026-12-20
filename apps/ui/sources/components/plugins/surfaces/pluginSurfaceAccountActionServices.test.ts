@@ -79,7 +79,7 @@ it.each([false, true])('admits the current GitHub source in the Account Triage S
                     ui: { renderers: manifest.contributes.ui.renderers } } },
             })) };
         });
-        owner = createPluginSurfaceAccountActionServices({ pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'account-triage',
+        owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'account-triage',
             accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
             isMachineAvailable: () => !machinePending,
             machine: { machineId: 'session-machine', serverId: lifetime.scope.serverId }, execute: async () => null });
@@ -206,7 +206,7 @@ describe('Account Action targeted-contribution services', () => {
         try {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected Account lifetime');
-            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'native-build',
+            owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: target.manifest.id, occurrenceId: 'native-build',
                 accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true, execute: async () => null });
             const waiting = owner.services.machineProvisioners.waitForNativeObservation();
             const cancelled = expect(waiting).rejects.toMatchObject({ code: 'cancelled' });
@@ -225,7 +225,7 @@ describe('Account Action targeted-contribution services', () => {
         try {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected Account lifetime');
-            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'private-lease',
+            owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: target.manifest.id, occurrenceId: 'private-lease',
                 accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => current,
                 managedBootstrapCredential: { role: 'acquire', isCurrent: () => { admissions++; return current; },
                     readBootstrapCredential: async () => bootstrap, readGuestHostCredential: async () => guest },
@@ -259,7 +259,7 @@ describe('Account Action targeted-contribution services', () => {
         try {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected Account lifetime');
-            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'pending-lease',
+            owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: target.manifest.id, occurrenceId: 'pending-lease',
                 accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
                 managedBootstrapCredential: { role: 'bootstrap', isCurrent: () => true,
                     readBootstrapCredential: () => { started.resolve(); return pending.promise; } }, execute: async () => null });
@@ -284,7 +284,7 @@ describe('Account Action targeted-contribution services', () => {
         try {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected Account lifetime');
-            service = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'portable-http',
+            service = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: target.manifest.id, occurrenceId: 'portable-http',
                 accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
                 execute: async () => null });
             expect(service.services.http).toBeDefined();
@@ -320,7 +320,7 @@ describe('Account Action targeted-contribution services', () => {
         try {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected Account lifetime');
-            service = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'portable-secret',
+            service = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: target.manifest.id, occurrenceId: 'portable-secret',
                 accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true, execute: async () => null });
             const opened = await service.services.secrets!.readSavedSecret('happier:shared-secret:v1:selected');
             expect(opened).toBe(value);
@@ -793,7 +793,7 @@ describe('Account Action targeted-contribution services', () => {
                         ui: { renderers: sourceManifest!.contributes.ui.renderers } } },
                 }] };
             });
-            owner = createPluginSurfaceAccountActionServices({ pluginId: readSetTarget.manifest.id,
+            owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: readSetTarget.manifest.id,
                 occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody, accountLifetime: lifetime,
                 signal: new AbortController().signal, isCurrent: () => true,
                 machine: { machineId: 'machine-1', serverId: lifetime.scope.serverId },
@@ -878,7 +878,7 @@ describe('Account Action targeted-contribution services', () => {
                 if (holdRpc) { rpcStarted.resolve(); await releaseRpc.promise; }
                 return response;
             });
-            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id,
+            owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: target.manifest.id,
                 occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody, accountLifetime: lifetime,
                 signal: new AbortController().signal, isCurrent: () => true,
                 machine: { machineId: 'machine-1', serverId: lifetime.scope.serverId },
@@ -973,7 +973,7 @@ it('opens, delivers and closes a hosted Analytics watch through the Account Acti
     try {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the served Account lifetime');
-        owner = createPluginSurfaceAccountActionServices({
+        owner = createPluginSurfaceAccountActionServices({ surface: 'ui',
             pluginId: 'happier.analytics-views', occurrenceId: 'analytics-views-account',
             accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
             execute: async () => null,
