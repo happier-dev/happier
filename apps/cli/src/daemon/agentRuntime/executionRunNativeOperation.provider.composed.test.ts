@@ -18,9 +18,6 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
-import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
-import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
 
 it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted %s Run config and history home through preflight and ACP', async agentId => {
   const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
@@ -188,28 +185,15 @@ describe('Team OpenCode child Run Provider admission', () => {
   const rawConfig = JSON.stringify({ provider: { personal: { options: { apiKey: 'unprepared-key' } } } });
   it.each([
     { scenario: 'places a write-denied native Run', policy: { workspaceWrites: 'deny' as const }, env: {}, placed: true },
-    { scenario: 'places a role-less native Run from a Provider-bound parent', policy: { workspaceWrites: 'deny' as const }, env: {}, placed: true, providerBoundParent: true },
     { scenario: 'places a no-tools native Run', policy: { unlistedTools: 'deny' as const, allowedTools: [] }, env: {}, placed: true },
     { scenario: 'refuses raw config merged into a write-denied launch', policy: { workspaceWrites: 'deny' as const },
       env: { OPENCODE_CONFIG_CONTENT: rawConfig }, placed: false },
     { scenario: 'refuses native auth beside a write-denied launch', policy: { workspaceWrites: 'deny' as const },
       env: { OPENCODE_AUTH_CONTENT: 'unprepared-auth' }, placed: false },
-  ])('$scenario without a prepared Provider', async ({ policy, env, placed: expectPlacement, providerBoundParent }) => {
+  ])('$scenario without a prepared Provider', async ({ policy, env, placed: expectPlacement }) => {
     await withTempDir('native-opencode-child-', async cwd => {
       const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49199' });
       const signal = ctx.abort.signal;
-      let launchEnv: Readonly<Record<string, string>> = env;
-      if (providerBoundParent) {
-        const parent = await resolveSpawnChildEnvironment({ options: { directory: cwd }, profileEnvironmentVariables: {},
-          daemonSpawnHooks: null, processEnv: {}, connectedServiceAuth: null, logDebug() {}, logInfo() {}, logWarn() {},
-          providerEnvironmentOverlay: OPENCODE_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name,
-            value: name === 'OPENCODE_CONFIG_CONTENT' ? rawConfig : 'synthetic-parent-credential', source: 'provider' as const })),
-        });
-        if (!parent.ok) throw new Error('Expected the Provider-bound parent Session launch');
-        launchEnv = runInHostedSessionScope({ environment: parent.extraEnvForChild }, () => resolveBackendIsolationBundle({
-          backendId: 'opencode', isolationId: 'native-child', scope: 'execution_run', cwd,
-        }).env);
-      }
       let placementReached = false;
       const owner = createExecutionRunNativeOperationOwner({
         ingress: { signal },
@@ -241,7 +225,7 @@ describe('Team OpenCode child Run Provider admission', () => {
       const at = { updatedAtMs: 1 };
       try {
         const assembled = createOpenCodeServerRuntimeAssembly({ ctx, directory: cwd, executionRunId: 'native-child',
-          endpoint: { mode: 'managed-spawn' }, env: launchEnv,
+          endpoint: { mode: 'managed-spawn' }, env,
           request: { kind: 'create', runId: 'native-child', cwd, input: { text: 'Review this' },
             profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
             configuration: { mode: { value: null, ...at }, model: { value: 'opencode/native-model', ...at },

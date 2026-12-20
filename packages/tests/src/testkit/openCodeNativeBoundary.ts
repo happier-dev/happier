@@ -2,9 +2,13 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/executableShim';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 
 /** Synthetic OpenCode V1 process for journeys that need the owned serve launch. */
-export async function writeOpenCodeResponsesBoundary(directory: string, options?: { auditNativeSessions?: boolean }): Promise<void> {
+export async function writeOpenCodeResponsesBoundary(directory: string, options?: {
+  auditNativeSessions?: boolean;
+  nativeReply?: { modelId: string; text: string };
+}): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
 import { randomUUID } from 'node:crypto';
@@ -21,12 +25,24 @@ const port = Number(process.argv[portAt + 1]);
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const sessions = new Map();
 const auditNativeSessions = ${options?.auditNativeSessions === true};
+const nativeReply = ${JSON.stringify(options?.nativeReply ?? null)};
+const nativeModelSeparator = nativeReply?.modelId.indexOf("/") ?? -1;
+const nativeProviderId = nativeReply?.modelId.slice(0, nativeModelSeparator);
+const nativeModelId = nativeReply?.modelId.slice(nativeModelSeparator + 1);
+const providerCredentialKeys = ${JSON.stringify(OPENCODE_PROVIDER_OWNED_ENV_KEYS.filter(key => key !== OPENCODE_CONFIG_CONTENT_ENV_KEY))};
 const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
 const vendorReply = async (input, requestedModel) => {
   const slash = config.model?.indexOf('/') ?? -1;
   const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash);
   const model = requestedModel?.modelID ?? config.model?.slice(slash + 1);
   const provider = config.provider?.[providerId];
+  if (nativeReply && providerId + '/' + model === nativeReply.modelId) {
+    const providerEnvironmentPresent = Object.keys(config.provider ?? {}).length > 0
+      || providerCredentialKeys.some(key => Object.hasOwn(process.env, key));
+    appendFileSync(new URL('./native-opencode-isolation.log', import.meta.url),
+      JSON.stringify({ modelId: nativeReply.modelId, providerEnvironmentPresent }) + '\n');
+    return { providerId, model, text: nativeReply.text };
+  }
   if (!provider?.options?.baseURL || !model) throw new Error('Missing selected native Provider configuration');
   const chat = provider.npm === '@ai-sdk/openai-compatible';
   const headers = { 'content-type': 'application/json' };
@@ -73,7 +89,14 @@ createServer(async (request, response) => {
     return reply(session);
   }
   if (path === '/session/status' || path === '/global/config') return reply({});
-  if (path === '/provider') return reply({ all: [], connected: [], default: {} });
+  if (path === '/provider') {
+    if (!nativeProviderId || !nativeModelId) return reply({ all: [], connected: [], default: {} });
+    return reply({
+      all: [{ id: nativeProviderId, models: { [nativeModelId]: { id: nativeModelId } } }],
+      connected: [nativeProviderId],
+      default: { [nativeProviderId]: nativeModelId },
+    });
+  }
   if (path === '/session') return reply([...sessions.values()].map(item => item.session));
   if (path === '/mcp' && request.method === 'POST') return reply({ [(await payload()).name]: { status: 'connected' } });
   if (path.endsWith('/disconnect') || path.endsWith('/abort')) return reply(true);

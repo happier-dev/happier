@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -20,19 +21,19 @@ import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'providers-team-broker' });
 type Account = Awaited<ReturnType<Awaited<ReturnType<typeof startProjectDaemonFixture>>['createAccount']>>;
 
-async function action(account: Account, actionId: ActionId, input: unknown) {
+async function action(account: Pick<Account, 'execute'>, actionId: ActionId, input: unknown) {
   const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
   if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
   return result.result;
@@ -52,6 +53,7 @@ it.each([
   const controlPrompt = 'Run the Team Provider fixture.';
   const childPrompt = 'Run the Team Provider child fixture.';
   const expectedReply = 'The synthetic Team upstream answered.';
+  const nativeModelId = 'opencode/native-model';
   const providerKey = 'synthetic-team-provider-key';
   const upstreamRequests: { model: string; inputKind: 'parent' | 'child' | 'other' }[] = [];
   const upstream = createServer(async (request, response) => {
@@ -104,8 +106,12 @@ it.each([
 
   let native;
   if (agent === 'opencode') {
-    await writeOpenCodeResponsesBoundary(testDir);
-    native = { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server', PATH: testDir + delimiter + (process.env.PATH ?? '') } };
+    await writeOpenCodeResponsesBoundary(testDir, { nativeReply: { modelId: nativeModelId, text: 'Native child answered.' } });
+    native = { env: {
+      HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+      HAPPIER_OPENCODE_PATH: join(testDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
+      PATH: testDir + delimiter + (process.env.PATH ?? ''),
+    } };
   } else {
     const executable = await writeFakeCodexAppServerScript({
       dir: testDir, requestLogPath: join(testDir, 'native-requests.jsonl'),
@@ -115,7 +121,7 @@ it.each([
       HAPPIER_CODEX_BACKEND_MODE: 'appServer' } };
   }
   const primary = await fixture.enrollDaemon(owner, native);
-  const worker = await fixture.enrollDaemon(placement === 'child' ? owner : member, native);
+  const worker = await fixture.enrollDaemon(member, native);
   const preferredBroker = placement === 'pool' ? await fixture.enrollDaemon(owner, native) : primary;
   let brokerPlacement: { kind: 'machine'; machineId: string } | { kind: 'machine_pool'; poolId: string } =
     { kind: 'machine', machineId: primary.target.machineId };
@@ -129,19 +135,13 @@ it.each([
     });
     brokerPlacement = { kind: 'machine_pool', poolId };
   }
-  if (placement === 'child') {
-    const principal = { kind: 'team', teamId: team.id };
-    expect(await owner.executeAsPerson('machines.access.grant.set', { ...worker.target, principal, level: 'admin' }))
-      .toMatchObject({ ok: true, result: { kind: 'saved' } });
-    const prepared = await owner.executeAsPerson('machines.access.prepareKeys', worker.target);
-    expect(prepared).toMatchObject({ ok: true, result: { kind: 'prepared' } });
-  }
 
   const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(owner, 'secrets.create', {
     name: 'Synthetic Team Provider credential', kind: 'apiKey', value: providerKey,
   }));
-  async function configureProvider(actionId: ActionId, input: unknown) {
-    const result = await owner.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
+  const primaryActions = await owner.actionsFromEnrolledCli(primary);
+  async function configureProvider(actionId: ActionId, input: unknown, actions = primaryActions) {
+    const result = await actions.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
     if (!result.ok) throw new Error(`Custodian ${actionId} refused: ${result.errorCode}`);
     expect(result.result, `${actionId} must settle before sharing`).toMatchObject({ status: 'success' });
   }
@@ -156,9 +156,10 @@ it.each([
     enabled: true, connectionId, machineId: primary.target.machineId });
   if (placement === 'pool') {
     await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine',
-      enabled: true, connectionId, machineId: preferredBroker.target.machineId });
+      enabled: true, connectionId, machineId: preferredBroker.target.machineId },
+      await owner.actionsFromEnrolledCli(preferredBroker));
   }
-  const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(owner, 'providers.connections.describe', {
+  const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(primaryActions, 'providers.connections.describe', {
     connectionId, machineId: primary.target.machineId,
   }));
   if (described.status !== 'success') throw new Error(`Custodian Provider source refused: ${described.error.code}`);
@@ -199,17 +200,25 @@ it.each([
   }, { context: 'Recipient receives the application-qualified offer', timeoutMs: 60_000 });
   if (!modelSelection) throw new Error('Missing selected Team Provider model');
   const startMs = Date.now();
-  const started = await member.executeAsPerson('session.spawn_new', { ...spawnOptions, modelSelection });
+  const executeSpawn = placement === 'child' ? (await member.actionsFromAccountCli()).execute : member.executeAsPerson;
+  const started = await joinSessionStart(member, worker.target.serverId,
+    await executeSpawn('session.spawn_new', { ...spawnOptions, modelSelection }));
   if (!started.ok) {
     const details = SessionSpawnNewActionResultV1Schema.safeParse(started.details);
-    const code = details.success && details.data.type === 'error' ? details.data.providerError?.code : undefined;
-    throw new Error(`Team Session launch refused: ${code ?? started.errorCode}`);
+    const refusal = details.success && details.data.type === 'error' ? details.data : undefined;
+    throw new Error(`Team Session launch refused: ${JSON.stringify({
+      actionCode: started.errorCode, actionCause: started.failureCause,
+      spawnCode: refusal?.code, spawnCause: refusal?.failureCause, providerCode: refusal?.providerError?.code,
+      launchCode: refusal?.launchError?.code, launchCause: refusal?.launchError?.failureCause,
+      exitCode: refusal?.launchError?.childExit?.code,
+      committed: refusal?.sessionId !== undefined,
+    })}`);
   }
   const launched = SessionSpawnNewActionResultV1Schema.parse(started.result);
   if (launched.type !== 'success') throw new Error(`Team Session launch returned ${launched.type}`);
   const { sessionId } = launched;
-  const { token, accountMachineKey } = member.auth;
-  const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token, sessionId, machineKeys: [accountMachineKey] });
+  const { token } = member.auth;
+  const crypto = await member.readSessionCrypto(sessionId);
   if (!crypto.selectedSecret) throw new Error('Missing Team requester Session content key');
   const executeSessionControl = await fixture.resolveSessionControlExecute(member, worker);
   const send = await executeSessionControl('session.message.send', { sessionId, message: controlPrompt, reply: 'none' });
@@ -228,15 +237,17 @@ it.each([
     }, { context: `Home attributes the request by ${breakdown}`, timeoutMs: 30_000 });
   }
   if (placement === 'child') {
+    const requesterActions = { execute: executeSessionControl };
     const localInputId = randomUUID();
     const childInput = { sessionId, intent: 'agent', backendTarget: agentTarget,
       instructions: childPrompt, permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response', localInputId };
     const outsider = await fixture.createAccount('provider-outsider');
-    expect(await outsider.execute('execution.run.start', childInput)).toMatchObject({ ok: false });
+    const outsiderExecute = await fixture.resolveSessionControlExecute(outsider, worker);
+    expect(await outsiderExecute('execution.run.start', childInput)).toMatchObject({ ok: false });
     expect(upstreamRequests).toHaveLength(1);
-    const { runId } = ExecutionRunStartResponseSchema.parse(await action(member, 'execution.run.start', childInput));
-    const { run: child } = ExecutionRunGetResponseSchema.parse(await action(member, 'execution.run.get', {
+    const { runId } = ExecutionRunStartResponseSchema.parse(await action(requesterActions, 'execution.run.start', childInput));
+    const { run: child } = ExecutionRunGetResponseSchema.parse(await action(requesterActions, 'execution.run.get', {
       sessionId, runId, waitForInputId: localInputId,
     }));
     expect(child, child.error?.code).toMatchObject({
@@ -245,7 +256,26 @@ it.each([
     });
     expect(upstreamRequests).toEqual([{ model: modelId, inputKind: 'parent' }, { model: modelId, inputKind: 'child' }]);
     await expectUsage('member', memberId, 2);
-    expect(await member.execute('execution.run.stop', { sessionId, runId })).toMatchObject({ ok: true });
+    expect(await requesterActions.execute('execution.run.stop', { sessionId, runId })).toMatchObject({ ok: true });
+
+    const nativeInputId = randomUUID();
+    const nativeInput = { ...childInput, instructions: 'Use the explicit native model.', localInputId: nativeInputId,
+      modelSelection: null, modelId: nativeModelId };
+    const nativeAudit = join(testDir, 'native-opencode-isolation.log');
+    expect(await outsiderExecute('execution.run.start', nativeInput)).toMatchObject({ ok: false });
+    await expect(readFile(nativeAudit, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const { runId: nativeRunId } = ExecutionRunStartResponseSchema.parse(await action(requesterActions, 'execution.run.start', nativeInput));
+    const { run: nativeChild } = ExecutionRunGetResponseSchema.parse(await action(requesterActions, 'execution.run.get', {
+      sessionId, runId: nativeRunId, waitForInputId: nativeInputId,
+    }));
+    expect(nativeChild, nativeChild.error?.code).toMatchObject({
+      resolvedSelection: { source: 'explicit', modelId: nativeModelId },
+      inputTurns: { last: { inputIds: [nativeInputId], state: 'completed' } },
+    });
+    const auditRows = (await readFile(nativeAudit, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(auditRows).toEqual([{ modelId: nativeModelId, providerEnvironmentPresent: false }]);
+    expect(upstreamRequests).toHaveLength(2);
+    expect(await requesterActions.execute('execution.run.stop', { sessionId, runId: nativeRunId })).toMatchObject({ ok: true });
     return;
   }
   await expectUsage('broker_machine', preferredBroker.target.machineId);
