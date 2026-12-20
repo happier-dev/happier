@@ -143,7 +143,7 @@ async function replay(configuration: ReturnType<typeof config>) {
                 }
                 if (width !== 1440) continue;
 
-                const usageRead: { last?: Response } = {};
+                let usageRead: { last?: Response } = {};
                 page.on('response', response => {
                     if (response.url() === usageQuery.href && response.request().method() === 'POST' && response.ok()) {
                         usageRead.last = response;
@@ -152,7 +152,7 @@ async function replay(configuration: ReturnType<typeof config>) {
                 let expectedQuery: ReturnType<typeof TeamCredentialUsageQueryInputV1Schema.parse> | undefined;
                 let expectedCoverage: ReturnType<typeof TeamCredentialUsageQueryResultV1Schema.parse>['coverage'] | undefined;
                 for (const reopened of [false, true]) {
-                    delete usageRead.last;
+                    usageRead = {};
                     if (reopened) await page.reload({ waitUntil: 'domcontentloaded', timeout: 120_000 });
                     else await open(`${credentials}/usage`);
                     const exportButton = visible('team-credential-usage-export');
