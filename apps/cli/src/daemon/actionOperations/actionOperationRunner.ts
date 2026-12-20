@@ -17,6 +17,7 @@ import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1Schema, Actio
   canRetainProjectSetupReviewV1, readActionOperationTerminalResultV1, projectDeploymentBackupFailureResultV1,
   type ActionOperationObservationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -249,7 +250,7 @@ export function createActionOperationRunner(deps: Readonly<{
       return intent;
     };
     const inputIdentity = createCanonicalJsonSigningInput(spawnSelection
-      ? { ...spawnIdentity, ...normalizeSessionCreationSelectionIdentityV1(spawnSelection) }
+      ? projectNativeJsonValueForTransport({ ...spawnIdentity, ...normalizeSessionCreationSelectionIdentityV1(spawnSelection) })
       : comparableInput(request.semanticInput ?? request.input));
     const retainInputs = (): RetainedInvocationInput => ({
       inputIdentity,
