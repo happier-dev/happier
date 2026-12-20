@@ -3473,7 +3473,6 @@
     "sources/components/sessions/sharing/publicShareApplicationUrl.test.ts",
     "sources/components/sessions/sharing/publicShareTranscript.test.ts",
     "sources/components/sessions/shell/ExternalSessionsEmptyState.test.tsx",
-    "sources/components/sessions/shell/HiddenInactiveSessionsEmptyState.test.tsx",
     "sources/components/sessions/shell/NewSessionDraftsSection.actionAdmission.test.tsx",
     "sources/components/sessions/shell/NewSessionDraftsSection.fanout.test.tsx",
     "sources/components/sessions/shell/NewSessionDraftsSection.scope.test.tsx",

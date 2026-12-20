@@ -36,6 +36,7 @@ import { clearSessionListViewFilterRetentionForTests } from './useSessionListVie
 import { SessionListFilterControl, SessionListMissingHomesNotice } from './SessionListFilterControl';
 import { SessionListSearchChrome } from './SessionListSearchChrome';
 import { resolveSessionListViewEmptyState } from '../sessionListViewEmptyStateModel';
+import { SessionListViewEmptyState } from '../SessionListViewEmptyState';
 import { useSessionListPaneProjection } from '../useSessionListPaneProjection';
 import { useSessionListRowsByServerId, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
@@ -101,7 +102,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 content: { t: 'plain', v: settings }, version: 2,
             }) });
             storage.setState({ settings, settingsVersion: 2, settingsScope: { serverId: home, accountId } });
-            const session = createSessionFixture({ id: 'ordinary-session', serverId: home, ownerAccountId: accountId, active: isEmptySpace });
+            const session = createSessionFixture({ id: 'ordinary-session', serverId: home, ownerAccountId: accountId, active: false });
             const viewer = createSessionOwnerViewerFixture(session);
             storage.getState().applyServerScopedSessionListRows(home, [createSessionListRenderableSessionFixture({
                 id: session.id, active: session.active, ownerAccountId: accountId, viewer,
@@ -115,21 +116,44 @@ describe('saved Session spaces through the mounted query transport', () => {
                 return { body: createSessionListSourceFixture({ sessions, nextCursor: null, hasNext: false,
                     attentionNextCursor: null, attentionHasNext: false }) };
             } });
-            const pane = await renderHook(() => {
+            const beforeMount = boundary.http.requests.length;
+            let current!: {
+                controller: ReturnType<typeof useSessionListViewFilterController>;
+                navigation: ReturnType<typeof useSessionListSpaceNavigation>;
+                state: ReturnType<typeof useSessionListPaneProjection>;
+            };
+            function MountedQuery() {
                 const controller = useSessionListViewFilterController('active', undefined, 'sessions');
-                return { controller, navigation: useSessionListSpaceNavigation(controller),
-                    state: useSessionListPaneProjection('all', controller) };
-            });
+                const navigation = useSessionListSpaceNavigation(controller);
+                const state = useSessionListPaneProjection('all', controller);
+                current = { controller, navigation, state };
+                return state.queryPresentation ? <SessionListViewEmptyState
+                    presentation={state.queryPresentation}
+                    visibleSessionCount={state.summary.sessionCount}
+                    filters={controller.filters}
+                    defaults={controller.defaultFilters}
+                    viewContext={controller.viewContext}
+                    includeInactive={controller.includeInactive}
+                    hasHiddenInactiveSessions={state.hasHiddenInactiveSessions}
+                    emptySpaceName={controller.activeSpace?.name}
+                    onRetry={() => {}}
+                    onLoadMore={() => {}}
+                    onClearFilters={controller.resetFilters}
+                    onBrowseAllAccessible={controller.resetFilters}
+                    onShowInactive={() => controller.setIncludeInactive(true)}
+                /> : null;
+            }
+            const pane = await renderScreen(<MountedQuery />);
             try {
                 if (isEmptySpace) {
-                    await waitForSessionListQueryState(() => expect(pane.getCurrent().controller.spacesReady).toBe(true));
-                    await act(async () => { expect(await pane.getCurrent().navigation.selectSpace('empty-space')).toBe(true); });
+                    await waitForSessionListQueryState(() => expect(current.controller.spacesReady).toBe(true));
+                    await act(async () => { expect(await current.navigation.selectSpace('empty-space')).toBe(true); });
                 }
                 await waitForSessionListQueryState(() => {
-                    expect(pane.getCurrent().state.queryPresentation).toMatchObject({ kind: 'ready', complete: true });
-                    expect(pane.getCurrent().state.summary.sessionCount).toBe(0);
+                    expect(current.state.queryPresentation).toMatchObject({ kind: 'ready', complete: true });
+                    expect(current.state.summary.sessionCount).toBe(0);
                 });
-                const { controller, state } = pane.getCurrent();
+                const { controller, state } = current;
                 const requested = boundary.http.requests.filter(request => request.path === '/v2/sessions/query').at(-1);
                 expect(requested?.input).toMatchObject({ includeInactive: false });
                 if (isEmptySpace) expect(requested?.input).toMatchObject({ membership: { filter: { tagIds: { include: ['space-tag'] } } } });
@@ -142,6 +166,22 @@ describe('saved Session spaces through the mounted query transport', () => {
                 })).toMatchObject(isEmptySpace
                     ? { titleKey: 'sessionsList.querySpaceEmptyTitle', action: null }
                     : { titleKey: 'settingsFeatures.hiddenInactiveSessionsEmptyStateTitle', action: 'show_inactive' });
+                const clearFilter = 'session-list-query-action:show_inactive';
+                if (isEmptySpace) {
+                    expect(pane.findByTestId(clearFilter)).toBeNull();
+                } else {
+                    const beforeClear = boundary.http.requests.length;
+                    await pane.pressByTestIdAsync(clearFilter);
+                    await waitForSessionListQueryState(() => {
+                        expect(current.state.queryPresentation).toMatchObject({ kind: 'ready', complete: true });
+                        expect(current.state.summary.sessionCount).toBe(1);
+                    });
+                    expect(boundary.http.requests.slice(beforeClear).filter(request => request.path === '/v2/sessions/query'))
+                        .toContainEqual(expect.objectContaining({ input: expect.objectContaining({ includeInactive: true }) }));
+                    expect(storage.getState().settings.hideInactiveSessions).toBe(true);
+                }
+                expect(boundary.http.requests.slice(beforeMount)
+                    .filter(request => request.path === '/v2/account/settings' && request.method !== 'GET')).toEqual([]);
             } finally { await pane.unmount(); }
         } finally { await boundary.dispose(); }
     });

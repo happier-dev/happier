@@ -1971,7 +1971,6 @@
     "sources/components/sessions/sessionMessageCardTestHelpers.ts",
     "sources/components/sessions/sharing/publicShareTranscript.ts",
     "sources/components/sessions/shell/ExternalSessionsEmptyState.tsx",
-    "sources/components/sessions/shell/HiddenInactiveSessionsEmptyState.tsx",
     "sources/components/sessions/shell/NewSessionDraftsSection.tsx",
     "sources/components/sessions/shell/SessionDestinationBody.tsx",
     "sources/components/sessions/shell/SessionDetailsDestinationBody.tsx",
