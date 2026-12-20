@@ -243,6 +243,66 @@ test('a finite checkout and an exact phase contend for the same worker filesyste
     assert.equal(await exact(async () => 'exact phase entered after seat finished'), 'exact phase entered after seat finished');
   });
 
+test('an exact compiler phase acquires its rotational write turn before cold preparation',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const { native } = fixture;
+    const root = native.admissionRoot;
+    const diskOptions = request => ({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes: 40_000_000_000, totalBytes: 50_000_000_000 }) });
+    const memoryKiB = 128 * 1024 * 1024;
+    const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+      readCpuCapacity: () => 128, readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true,
+      admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+      checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
+    await broker.start();
+    t.after(() => broker.close());
+
+    const cacheBaseDir = join(fixture.root, 'cache');
+    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
+      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
+    const exactEntry = join(fixture.root, 'native-owner/scripts/testing/runExactTree.mjs');
+    const materialized = join(fixture.root, 'materialized');
+    const compiled = join(fixture.root, 'compiled');
+    const clientUrl = pathToFileURL(native.admissionClientPath).href;
+    const client = await import(clientUrl);
+    await mkdir(dirname(exactEntry), { recursive: true });
+    // Replace the checkout and compiler at their subprocess boundary. The
+    // cold writer still requests an authenticated nested grant from the real broker.
+    await writeFile(exactEntry, `
+import { writeFile } from 'node:fs/promises';
+import { runHostAdmittedTask } from ${JSON.stringify(clientUrl)};
+await writeFile(${JSON.stringify(materialized)}, 'checkout');
+await runHostAdmittedTask({ className: 'dependency-install', requiredAdditionalBytes: 4096 }, async () => {});
+await writeFile(${JSON.stringify(compiled)}, 'payload');
+`);
+    const options = { root, machine: 'fixture', floorKiB: 1, repoDir: fixture.root, cacheBaseDir, env, noWait: true };
+    const holderEntered = Promise.withResolvers();
+    const finishHolder = Promise.withResolvers();
+    const holder = admissionClient.runAdmittedTask({ ...options, className: 'dependency-install',
+      requiredAdditionalBytes: 4096 }, async () => {
+      holderEntered.resolve();
+      await finishHolder.promise;
+    });
+    holder.catch(holderEntered.reject);
+    const compile = args => client.runAdmissionCommand({ ...options, className: 'compilation-ui',
+      command: native.launcher, args: ['--heavyweight-admitted-exec', '--', process.execPath, ...args],
+      authoredArgs: [process.execPath, 'scripts/workspaces/runTypeScriptCli.mjs'] });
+    try {
+      await holderEntered.promise;
+      assert.equal(await compile(['-e', '']), 0);
+      assert.equal(await compile([exactEntry, '--admitted', 'GREEN']), 75);
+      await assert.rejects(readFile(materialized), { code: 'ENOENT' });
+    } finally {
+      finishHolder.resolve();
+      await holder;
+    }
+    assert.equal(await compile([exactEntry, '--admitted', 'GREEN']), 0);
+    assert.equal(await readFile(compiled, 'utf8'), 'payload');
+  });
+
 test('two exact worktree jobs jointly acquire capacity and any free slot without blocking unrelated work',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);

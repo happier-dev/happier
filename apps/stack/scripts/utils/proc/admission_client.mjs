@@ -19,6 +19,7 @@ const execFileAsync = promisify(execFile);
 const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
 const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
 const exactScopePath = fileURLToPath(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url));
+const exactTreePath = fileURLToPath(new URL('../../../../../scripts/testing/runExactTree.mjs', import.meta.url));
 const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
 
 function connect(root) {
@@ -384,7 +385,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, capacityWatchId, capacityHeadId,
+  exactAdmission, legacyExactCompilerCheckout = false, capacityWatchId, capacityHeadId,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
@@ -575,7 +576,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
-    const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
+    // The exact compiler phase writes a checkout before running the compiler.
+    // Its validation disk reservation carries nested preparation through the
+    // existing pre-payload write turn without changing compiler sizing.
+    const diskClass = resourceClass === 'gate-entry-loads' || legacyExactCompilerCheckout
+      ? 'validation' : resolveAdmissionDiskClass(className);
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
@@ -1199,11 +1204,13 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         || (options.className === 'gate-entry-loads' && options.locks?.length > 0
           && (options.env ?? process.env).HAPPIER_COMMIT_GATE_COMPILE !== '1'));
     const nativeReentry = command === launcherPath && args[0] === '--heavyweight-admitted-exec' && args[1] === '--';
-    const continuation = exactAdmission && (nativeReentry ? args.slice(2) : [command, ...args]);
-    const waitsForExactLaunch = continuation?.[0] === process.execPath && continuation[1] === exactScopePath
+    const continuation = nativeReentry ? args.slice(2) : [command, ...args];
+    const waitsForExactLaunch = exactAdmission && continuation[0] === process.execPath && continuation[1] === exactScopePath
       && continuation[2] === '--admitted' && continuation[3] === options.failureId;
+    const legacyExactCompilerCheckout = continuation[0] === process.execPath && continuation[1] === exactTreePath
+      && continuation[2] === '--admitted' && isTypeScriptCompilationClass(options.className);
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
-      deferStallSettlement: waitsForExactLaunch,
+      legacyExactCompilerCheckout, deferStallSettlement: waitsForExactLaunch,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const launch = async (env, signal, onProgress, beginStallSettlement) => {
