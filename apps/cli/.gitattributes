@@ -4,3 +4,6 @@
 
 # Default behavior for other text files (use platform line endings)
 * text=auto
+
+# Indexed plugin declarations contain byte offsets emitted by the publisher.
+/assets/bundled-plugin-manifests/*.json -text
