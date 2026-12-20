@@ -29,6 +29,8 @@ import {
   type ProviderProbeHostCredentialReference,
 } from '@/providers/spawn/credentials';
 import { providerSavedSecretAdmissionError, resolveRuntimeProviderCredential } from '@/providers/spawn/runtimeCredential';
+import { assessProviderDispatch } from '@/providers/spawn/resolve';
+import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import type { TeamCredentialBrokerSourceOpenInput, TeamCredentialBrokerOpenedSource, TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { resolveProviderConnectionBrokerDownstreamUrl } from './providerConnectionBrokerApplication';
@@ -670,6 +672,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
     registry: ProviderContributionRegistryView;
     signal: AbortSignal;
   }>): Promise<ProviderEndpointDnsEvidence>;
+  resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
   openProviderConnectionTransport: ProviderConnectionHttpTransport['open'];
   resolveExactSelection?(input: Readonly<{
@@ -796,7 +799,24 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
       if (resolved.snapshot.provider && resolved.snapshot.activationOccurrenceId === null) {
         return unavailable('activation_occurrence_unavailable');
       }
-      return { snapshot: resolved.snapshot, registry, dnsEvidenceByEndpointUrl, applicationBaseUrl, scopeKey: captured.scopeKey };
+      let endpoint = resolved.snapshot.endpoint;
+      // Configuration-only grants can resolve a source without network evidence.
+      // The daemon's pinned HTTP transport needs the addresses admitted for dispatch.
+      if (endpoint.resolvedAddresses.length === 0) {
+        const dispatch = await assessProviderDispatch({
+          record: resolution.record,
+          providerSettings,
+          endpoint: endpoints[0]!,
+          lifetime: createProviderOperationLifetime({ signal: request.signal }),
+          resolveAddresses: input.resolveAddresses,
+        });
+        if (!dispatch.ok) {
+          preserveBrokerSourceHealthFailure(dispatch.error);
+          return unavailable('endpoint_resolution_unavailable');
+        }
+        endpoint = { ...endpoint, resolvedAddresses: dispatch.addresses };
+      }
+      return { snapshot: { ...resolved.snapshot, endpoint }, registry, dnsEvidenceByEndpointUrl, applicationBaseUrl, scopeKey: captured.scopeKey };
     }).catch(error => {
       preserveBrokerSourceHealthFailure(error);
       return unavailable('source_currentness_unknown', error);

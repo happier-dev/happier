@@ -32,6 +32,7 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
+import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import {
   createProviderConnectionBrokerSourceOpen,
@@ -198,6 +199,54 @@ function resourceSource(settings = accountSettings(), activeRegistry = registry)
 }
 
 describe('Provider Connection Team broker source', () => {
+  it.each([
+    ['public', '1.1.1.1'],
+    ['loopback', '127.0.0.1'],
+  ] as const)('uses the admitted network address for a resource Test after configuration-only grant resolution: %s', async (kind, address) => {
+    const settings = accountSettings();
+    const providerSettings = readProviderSettingsForCli(settings).settings;
+    const source = resourceSource(settings);
+    const resolveAddresses = async () => [address];
+    const requests: PinnedHttpStreamRequest[] = [];
+    const transport = createProviderConnectionHttpTransport({ openHttp: async request => {
+      requests.push(request);
+      if (request.validatedAddresses.length === 0) throw new Error('pinned_http_validated_address_required');
+      return { status: 200, headers: {}, contentLength: null, read: async () => null, cancel() {} };
+    } });
+    const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+      readResource: async () => ({ teamId: 'team-a', source, revision: 1, enabled: true,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+      withRegistry: async read => read(registry),
+      getAccountSettingsSnapshot: () => settings,
+      collectDnsEvidence: async ({ signal }) => collectProviderConnectionDnsEvidence({ connectionId,
+        machineId: 'machine-a', providerSettings, registry, resolveAddresses, lifetime: { signal, wallDeadlineAtMs: Infinity } }),
+      resolveAddresses,
+      openProviderConnectionTransport: transport.open,
+    });
+    const opening = open({ source, resourceId: 'team-resource', brokerMachineId: 'machine-a',
+      resourceRevision: 1, operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'test' },
+      application: { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    });
+    if (kind === 'loopback') {
+      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'provider_authorization_changed' } });
+      expect(requests).toEqual([]);
+      return;
+    }
+    const outcome = await opening;
+    if (!outcome || !('projection' in outcome)) throw new Error('Expected the admitted broker source');
+    try {
+      const response = await outcome.projection.access.request({ method: 'POST', pathAndQuery: '/v1/responses',
+        body: new TextEncoder().encode('{}') });
+      expect(response.status).toBe(200);
+      expect(requests).toMatchObject([{ url: 'https://gateway.example/v1/responses', validatedAddresses: [address] }]);
+      await readProviderBrokerResponseBody(response.body);
+    } finally {
+      await outcome.retire();
+    }
+  });
+
   it.each([
     ['ready', null],
     ['selection', 'source_selection_unavailable'],

@@ -2191,7 +2191,9 @@ admitted with Account consent, including legacy opaque Account grants, do not
 require daemon DNS to launch. New destination-only grants retain their deliberate
 Account or Machine scope without DNS. Legacy opaque Machine grants retain the
 DNS evidence required by their existing comparison. Actual daemon fetches still assess DNS,
-destination scope and redirects before disclosing a credential. Connection or
+destination scope and redirects before disclosing a credential. A Team broker
+opening a source with configuration-only evidence uses daemon dispatch
+admission to obtain the addresses for its pinned HTTP transport. Connection or
 declaration changes affect the next admission, not an already admitted finite
 personal operation.
 
