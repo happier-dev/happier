@@ -478,14 +478,28 @@ describe('one selected money basis across Usage bodies', () => {
     const pendingMetrics = () => metrics().filter(metric => metric.props.pending === true);
     const factCells = () => metrics().filter(metric => String(metric.props.testID).startsWith('mounted.fact.'));
     const lead = () => metrics().find(metric => metric.props.testID === 'mounted.total');
-    // The first read holds the lead's own figure (size, label shown or not) and its basis chip's room.
-    const held = pendingMetrics().map(metric => ({ size: metric.props.size, showLabel: metric.props.showLabel === true, basis: Boolean(metric.props.basis) }));
+    const figure = (metric: ReturnType<typeof lead>) => ({
+      size: metric?.props.size, showLabel: metric?.props.showLabel === true,
+    });
+    const readInlineBasis = () => {
+      const chips = screen.findAllByType(HappierProvenanceChip)
+        .filter(chip => chip.props.testID === 'mounted.total.basis');
+      expect(chips).toHaveLength(1);
+      const prices = screen.findHostByTestId('mounted.prices');
+      expect(prices?.findAllByType(HappierProvenanceChip).map(chip => chip.props.testID))
+        .toContain('mounted.total.basis');
+      expect(screen.findByTestId('mounted.prices.open')).toBeTruthy();
+    };
+    // The first read holds the lead's figure and room for the basis below it.
+    const held = pendingMetrics().map(figure);
+    expect(pendingMetrics()[0]?.props.basis).toBeTruthy();
     expect(lead()).toBeUndefined();
     await screen.update(body(sole, false));
     expect(pendingMetrics()).toHaveLength(0);
     expect(factCells()).toHaveLength(0);
     expect(lead()?.props.value).toBe(3);
-    expect(held).toEqual([{ size: lead()?.props.size, showLabel: lead()?.props.showLabel === true, basis: Boolean(lead()?.props.basis) }]);
+    expect(held).toEqual([figure(lead())]);
+    readInlineBasis();
     // The lead's basis chip carries the absorbed fact's token basis beside the page cost's basis.
     const chipDetail = () => screen.findAllByType(ChartDatum).find(row => row.props.testID === 'mounted.total.basis.detail')?.props.datum.subtitle;
     const settledCaption = chipDetail();
@@ -496,6 +510,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(pendingMetrics()).toHaveLength(0);
     expect(factCells()).toHaveLength(0);
     expect(lead()?.props.value).toBe(3);
+    readInlineBasis();
     expect(chipDetail()).toBe(settledCaption);
   });
 
