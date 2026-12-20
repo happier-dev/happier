@@ -1,4 +1,4 @@
-import type { WorkflowStoreUpdateCheckResultV1 } from '../../workflows/workflowStoreActionsV1.js';
+import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
 import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
 import { materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
@@ -8,8 +8,8 @@ import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
-import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -94,31 +94,19 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>): Promise<boolean> {
-  const visited = new Set<string>();
-  async function visit(definition: WorkflowDefinitionV1): Promise<boolean> {
-    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-      if (block.kind !== 'workflow') continue;
-      const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
-      if (ref?.kind !== 'artifact' || visited.has(ref.artifactId)) continue;
-      visited.add(ref.artifactId);
-      let member;
-      try {
-        member = await input.ports.getWorkflowDefinition({ definitionId: ref.artifactId,
-          ...(input.signal ? { signal: input.signal } : {}) });
-      } catch {
-        if (input.signal?.aborted) throw input.signal.reason;
-        // An unavailable saved member cannot establish an unedited bundle.
-        return true;
-      }
+  try {
+    for await (const member of readWorkflowBundleMembers(input)) {
       const lineage = member.metadata.storeCopy?.lineage;
       const source = input.lineage.source;
       if (!lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
-          || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash
-          || await visit(member.definition)) return true;
+          || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash) return true;
     }
     return false;
+  } catch {
+    if (input.signal?.aborted) throw input.signal.reason;
+    // An unavailable saved member cannot establish an unedited bundle.
+    return true;
   }
-  return visit(input.definition);
 }
 
 /**
@@ -198,18 +186,47 @@ async function readStoreCopyWorkflowPublication(input: Readonly<{
 }
 
 /** Materializes the exact upstream version as a draftable Workflow for the existing comparison presenter. */
-export async function readStoreCopyWorkflowVersion(input: Readonly<{
-  lineage: RegistryCopyLineageV1;
-  latestVersion: string;
+export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionInputV1 & Readonly<{
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>) {
-  const source = requireStoreWorkflowNextSource(input.lineage, input.latestVersion);
+  const saved = 'definitionId' in input
+    ? await input.ports.getWorkflowDefinition({ definitionId: input.definitionId,
+      ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
+  const lineage = saved?.metadata.storeCopy?.lineage ?? ('lineage' in input ? input.lineage : undefined);
+  if (!lineage) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'The saved Workflow is not a Store copy.' });
+  const source = requireStoreWorkflowNextSource(lineage, input.latestVersion);
   const { title, description, publication } = await readStoreCopyWorkflowPublication({ ...input, source });
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
+  const localMembers = new Map<string, WorkflowDefinitionGetResultV1>();
+  if (saved) {
+    for await (const member of readWorkflowBundleMembers({ ...input, definition: saved.definition })) {
+      const memberLineage = member.metadata.storeCopy?.lineage;
+      if (memberLineage?.memberKey && memberLineage.source.sourceId === lineage.source.sourceId
+          && memberLineage.source.itemId === lineage.source.itemId) localMembers.set(memberLineage.memberKey, member);
+    }
+  }
+  const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
+    localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
   if (!bundle) throw new Error('invalid_payload');
-  return { title, description, definition: bundle.definition };
+  const currentMembers = new Map(bundle.members.map(member => [member.key, member]));
+  const memberKeys = new Set([...localMembers.keys(), ...currentMembers.keys()]);
+  return { title, description, definition: bundle.definition,
+    ...(saved ? { comparison: {
+      automations: { local: saved.metadata.storeCopy?.automations ?? [],
+        current: bundle.automations.filter(recipe => recipe.memberKey === undefined).map(({ name, triggers }) => ({ name, triggers })) },
+      members: [...memberKeys].map(key => {
+        const local = localMembers.get(key);
+        const current = currentMembers.get(key);
+        return { key, definitionId: local?.definitionId ?? idsByMember.get(key)!,
+          ...(local ? { local: { title: local.metadata.title, definition: local.definition,
+            automations: local.metadata.storeCopy?.automations ?? [] } } : {}),
+          ...(current ? { current: { title: current.title, definition: current.definition,
+            automations: bundle.automations.filter(recipe => recipe.memberKey === key).map(({ name, triggers }) => ({ name, triggers })) } } : {}),
+        };
+      }),
+    } } : {}),
+  };
 }
 
 /**

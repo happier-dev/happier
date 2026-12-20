@@ -7,7 +7,10 @@ import { createWorkflowActionExecutor } from './executor/workflowAccountActions.
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactReadResult } from './executor/workflowDefinitions.js';
 import { WorkflowDefinitionArtifactHeaderV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowActionOutputSchemasV1 } from '../workflows/actionsV1.js';
-import { freezeRegistryWorkflowV1 } from '../registries/registryWorkflowPublicationV1.js';
+import { freezeRegistryWorkflowV1, type RegistryWorkflowPublicationV1 } from '../registries/registryWorkflowPublicationV1.js';
+import { formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
+import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
+import type { WorkflowMaterializationEffectsV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { RegistryFetchErrorV1 } from '../registries/registryListV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
@@ -16,7 +19,13 @@ import type { ActionExecutorDeps, ActionExecutorContext } from './executor/types
 it('copies a pinned Store Workflow for the agent requester, protects saved edits, updates and keeps a separate copy without arming recipes', async () => {
   const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
   const savedBy: unknown[] = [];
-  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+  // The host opens nested saved Workflows through the same artifact owner; only persistence is a boundary fake.
+  const readWorkflowDefinition: NonNullable<WorkflowMaterializationEffectsV1['readWorkflowDefinition']> = ref =>
+    resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+      readArtifact: definitionId => definitions.read({ definitionId }),
+    });
+  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '',
+    resolveMaterializer: async () => ({ effects: { readWorkflowDefinition, resolveTargetAvailability: async () => true } }),
     artifactStore: {
       list: async () => ({ items: [] }), read: async id => stored.get(id) ?? null,
       create: async input => {
@@ -49,6 +58,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   } satisfies ActionExecutorContext;
   const requestedVersions: unknown[] = [];
   let registryRestricted = false;
+  let bundlePublication: RegistryWorkflowPublicationV1 | undefined;
   type ApprovalRequest = Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'];
   const approvalRequests: ApprovalRequest[] = [];
   const approvals = new Map<string, ApprovalRequest>();
@@ -80,7 +90,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
       requestedVersions.push(request.version);
       const version = request.version ?? '2';
       return { item: { summary: { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version },
-        payload: freezeRegistryWorkflowV1({ version, definition: version === '1' ? v1 : v2, automations: [{ name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }] }), fetchedAt: 1 } };
+        payload: bundlePublication ?? freezeRegistryWorkflowV1({ version, definition: version === '1' ? v1 : v2, automations: [{ name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }] }), fetchedAt: 1 } };
     } });
   // Known-good control through the same family, policy and persistence boundaries.
   const control = await executor.execute('workflow.definition.create', { definitionId: randomUUID(), definition: v1, metadata: { title: 'Control' } }, context);
@@ -193,6 +203,52 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   registryRestricted = true;
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
     .toMatchObject({ ok: true, result: { state: 'restricted' } });
+
+  registryRestricted = false;
+  const memberKey = randomUUID();
+  const authorMemberId = randomUUID();
+  const root = { ...v1, blocks: [{ kind: 'workflow' as const, id: 'checklist', name: 'Checklist', workflowRef: authorMemberId }] };
+  const recipe = (scheduledAt: number) => ({ memberKey, name: 'Daily checklist',
+    triggers: [{ kind: 'schedule' as const, schedule: { kind: 'once' as const, scheduledAt } }] });
+  const publication = (version: string, definition: typeof v1, scheduledAt: number) => freezeRegistryWorkflowV1({
+    version, definition: root, members: [{ key: memberKey, sourceRef: authorMemberId, title: 'Release checklist', definition }],
+    automations: [recipe(scheduledAt)],
+  })!;
+  bundlePublication = publication('1', v1, 1800000000000);
+  const bundleCopy = await executor.execute(ids.adopt, { source }, context);
+  expect(bundleCopy, JSON.stringify(bundleCopy)).toMatchObject({ ok: true });
+  if (!bundleCopy.ok) throw new Error('bundle_copy_failed');
+  const bundleId = WorkflowActionOutputSchemasV1[ids.adopt].parse(bundleCopy.result).definitionId;
+  const savedRoot = await executor.execute('workflow.definition.get', { definitionId: bundleId }, context);
+  if (!savedRoot.ok) throw new Error('bundle_read_failed');
+  const copiedRoot = WorkflowActionOutputSchemasV1['workflow.definition.get'].parse(savedRoot.result);
+  const invocation = copiedRoot.definition.blocks[0]!;
+  if (invocation.kind !== 'workflow') throw new Error('expected_workflow_block');
+  expect(invocation.workflowRef).not.toBe(authorMemberId);
+  expect(invocation.workflowRef).not.toBe(memberKey);
+  const beforeCompare = structuredClone([...stored]);
+  bundlePublication = publication('2', v2, 1800100000000);
+  const compared = await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context);
+  expect(compared, JSON.stringify(compared)).toMatchObject({ ok: true, result: {
+    definition: copiedRoot.definition,
+    comparison: { members: [{ key: memberKey,
+      local: { title: 'Release checklist', definition: v1, automations: [{ name: 'Daily checklist', triggers: recipe(1800000000000).triggers }] },
+      current: { title: 'Release checklist', definition: v2, automations: [{ name: 'Daily checklist', triggers: recipe(1800100000000).triggers }] },
+    }] },
+  } });
+  expect([...stored]).toEqual(beforeCompare);
+  if (!compared.ok) throw new Error('bundle_compare_failed');
+  WorkflowActionOutputSchemasV1[ids.version].parse(compared.result);
+  const memberLocal = { ...v1, inputs: [{ name: 'release', valueType: 'string' as const, required: false, default: 'My release' }] };
+  expect(await executor.execute('workflow.definition.update', { definitionId: invocation.workflowRef,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: memberLocal,
+    metadata: WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(invocation.workflowRef)!.header).metadata,
+  }, context)).toMatchObject({ ok: true });
+  expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
+    .toMatchObject({ ok: true, result: { comparison: { members: [{ local: { definition: memberLocal } }] } } });
+  stored.delete(invocation.workflowRef);
+  expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
+    .toMatchObject({ ok: false, errorCode: expect.any(String) });
 });
 
 

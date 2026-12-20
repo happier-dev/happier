@@ -334,6 +334,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/executor/workflowRunApproval': () => require('@happier-dev/protocol/actions/executor/workflowRunApproval'),
     '@happier-dev/protocol/actions/executor/workflowSessionScope': () => require('@happier-dev/protocol/actions/executor/workflowSessionScope'),
     '@happier-dev/protocol/actions/executor/workflowStoreActions': () => require('@happier-dev/protocol/actions/executor/workflowStoreActions'),
+    '@happier-dev/protocol/actions/executor/workflowStoreBundle': () => require('@happier-dev/protocol/actions/executor/workflowStoreBundle'),
     '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost': () => require('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost'),
     '@happier-dev/protocol/actions/executor/workflowTriggerActions': () => require('@happier-dev/protocol/actions/executor/workflowTriggerActions'),
     '@happier-dev/protocol/actions/executor/workflowTriggerConsent': () => require('@happier-dev/protocol/actions/executor/workflowTriggerConsent'),

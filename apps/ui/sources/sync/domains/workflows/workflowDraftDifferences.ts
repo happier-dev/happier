@@ -1,12 +1,11 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import {
-  walkWorkflowBlocks,
-  type WorkflowBlock,
-} from '@happier-dev/protocol/workflows/workflowV1';
+import { getWorkflowBlockList, getWorkflowDraftBlockIndex, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowChildLists, type WorkflowActionFieldBindingV1, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowStoreVersionResultV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 
 import { t } from '@/text';
 
-import { buildWorkflowDefinitionCandidate } from './workflowAuthoring';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from './workflowAuthoring';
 import { workflowBlockReferenceLabel } from './workflowBlockLabel';
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 
@@ -18,6 +17,25 @@ export type WorkflowDraftBlockDifference = Readonly<{
   kind: 'changed' | 'onlyLocal' | 'onlyCurrent';
   /** A `changed` block whose only difference is one name the editor shows: that name as the editor shows it, in each version. */
   field?: WorkflowDraftNameDifference;
+  fields?: readonly WorkflowDraftContentDifference[];
+}>;
+
+export type WorkflowDraftContentDifference = Readonly<{
+  target: Readonly<{ kind: 'prompt' | 'references' | 'reference'; input?: string }>;
+  local: string;
+  current: string;
+}> | Readonly<{
+  target: Readonly<{ kind: 'actionParameter'; input: string }>;
+  local: WorkflowActionFieldBindingV1 | undefined;
+  current: WorkflowActionFieldBindingV1 | undefined;
+}>;
+type StoreComparison = NonNullable<WorkflowStoreVersionResultV1['comparison']>;
+type AutomationRecipe = StoreComparison['automations']['local'][number];
+export type WorkflowDraftAutomationDifference = Readonly<{
+  name: string;
+  kind: WorkflowDraftBlockDifference['kind'];
+  local?: AutomationRecipe;
+  current?: AutomationRecipe;
 }>;
 
 export type WorkflowDraftNameDifference = Readonly<{
@@ -34,26 +52,65 @@ export type WorkflowDraftDifferences = Readonly<{
   settings: boolean;
   /** In the person's edits' order, then what only the other version has, in its order. */
   blocks: readonly WorkflowDraftBlockDifference[];
+  automations?: readonly WorkflowDraftAutomationDifference[];
+  members?: readonly Readonly<{ key: string; definitionId: string; label: string;
+    kind: WorkflowDraftBlockDifference['kind']; differences?: WorkflowDraftDifferences }>[];
 }>;
 
-function isBlockRecord(
-  value: unknown,
-): value is Readonly<{ id: string; kind: string }> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { id?: unknown }).id === 'string' &&
-    typeof (value as { kind?: unknown }).kind === 'string'
-  );
+function contentDifferences(local: WorkflowBlock, current: WorkflowBlock): readonly WorkflowDraftContentDifference[] {
+  const fields: WorkflowDraftContentDifference[] = [];
+  const compareDocument = (left: { text: string; references: readonly { token: string; ref: string }[] },
+    right: typeof left, input?: string) => {
+    const target = input === undefined ? {} : { input };
+    if (left.text !== right.text) fields.push({ target: { kind: 'prompt', ...target }, local: left.text, current: right.text });
+    if (!pluginJsonValuesEqual(left.references, right.references)) fields.push({ target: { kind: 'references', ...target },
+      local: left.references.map(reference => `${reference.token} · ${reference.ref}`).join('\n'),
+      current: right.references.map(reference => `${reference.token} · ${reference.ref}`).join('\n') });
+  };
+  if ((local.kind === 'step' || local.kind === 'wait') && (current.kind === 'step' || current.kind === 'wait')) {
+    compareDocument(local.document, current.document);
+  } else if (local.kind === 'workflow' && current.kind === 'workflow' && local.workflowRef !== current.workflowRef) {
+    fields.push({ target: { kind: 'reference' }, local: local.workflowRef, current: current.workflowRef });
+  } else if (local.kind === 'action' && current.kind === 'action') {
+    for (const name of new Set([...Object.keys(local.input), ...Object.keys(current.input)])) {
+      const binding = Object.hasOwn(local.input, name) ? local.input[name] : undefined;
+      const other = Object.hasOwn(current.input, name) ? current.input[name] : undefined;
+      if (binding?.kind === 'text' && other?.kind === 'text' && pluginJsonValuesEqual(binding.input, other.input)) {
+        compareDocument(binding.document, other.document, name);
+      } else if (!pluginJsonValuesEqual(binding, other)) {
+        fields.push({ target: { kind: 'actionParameter', input: name }, local: binding, current: other });
+      }
+    }
+  }
+  return fields;
 }
 
-/** A block's own authored fields: each child block in its lists stands as its id, so a child's edit is the child's. */
+function automationDifferences(local: readonly AutomationRecipe[], current: readonly AutomationRecipe[]): readonly WorkflowDraftAutomationDifference[] {
+  const remaining = [...current];
+  const differences: WorkflowDraftAutomationDifference[] = [];
+  const unmatched = local.filter(recipe => {
+    const equal = remaining.findIndex(other => pluginJsonValuesEqual(recipe, other));
+    if (equal === -1) return true;
+    remaining.splice(equal, 1);
+    return false;
+  });
+  for (const recipe of unmatched) {
+    const index = remaining.findIndex(other => other.name === recipe.name);
+    const other = index === -1 ? undefined : remaining.splice(index, 1)[0];
+    differences.push({ name: recipe.name, kind: other ? 'changed' : 'onlyLocal', local: recipe,
+      ...(other ? { current: other } : {}) });
+  }
+  for (const recipe of remaining) differences.push({ name: recipe.name, kind: 'onlyCurrent', current: recipe });
+  return differences;
+}
+
+/** Child membership and order are compared by the block index. Keep the container's own settings. */
 function ownFields(block: WorkflowBlock): unknown {
+  const childLists = new Set<unknown>(workflowChildLists(block).map(({ blocks }) => blocks));
+  const evaluator = block.kind === 'loop' && block.repetition.kind === 'evaluate' ? block.repetition.evaluator : undefined;
   return JSON.parse(
-    JSON.stringify(block, function (this: unknown, _key, value: unknown) {
-      return Array.isArray(this) && isBlockRecord(value) ? value.id : value;
-    }),
+    JSON.stringify(block, (_key, value: unknown) => value === evaluator && evaluator !== undefined
+      ? evaluator.id : childLists.has(value) ? [] : value),
   );
 }
 
@@ -83,9 +140,10 @@ function nameDifference(local: WorkflowBlock, current: WorkflowBlock): WorkflowD
   return differences.length === 1 ? differences[0] : undefined;
 }
 
-/** Everything the definition holds outside its blocks, as JSON. */
+/** Everything the definition holds outside its authored block lists, as JSON. */
 function settingsOf(draft: WorkflowEditorDraft): unknown {
-  return JSON.parse(JSON.stringify(buildWorkflowDefinitionCandidate({ ...draft, blocks: [] })));
+  const { blocks: _blocks, onRunFailure: _failure, alwaysAtEnd: _always, ...settings } = buildWorkflowDefinitionCandidate(draft);
+  return JSON.parse(JSON.stringify(settings));
 }
 
 /** Where two drafts of one Workflow differ, in the editor's own terms (its names, steps and settings). */
@@ -93,36 +151,75 @@ export function listWorkflowDraftDifferences(
   local: WorkflowEditorDraft,
   current: WorkflowEditorDraft,
   descriptions?: Readonly<{ local: string | undefined; current: string | undefined }>,
+  bundle?: StoreComparison,
 ): WorkflowDraftDifferences {
-  const localBlocks = walkWorkflowBlocks(local.blocks);
-  const currentBlocks = new Map(
-    walkWorkflowBlocks(current.blocks).map((block) => [
-      block.id,
-      block,
-    ]),
-  );
-  const localIds = new Set(localBlocks.map((block) => block.id));
+  const localIndex = getWorkflowDraftBlockIndex(local);
+  const currentIndex = getWorkflowDraftBlockIndex(current);
+  const movedIds = new Set<string>();
+  const comparedLists = new Set<WorkflowBlockListRef>();
+  for (const id of localIndex.blocksById.keys()) {
+    if (!currentIndex.blocksById.has(id)) continue;
+    const localList = localIndex.placeByBlockId.get(id)?.list;
+    const currentList = currentIndex.placeByBlockId.get(id)?.list;
+    if (!pluginJsonValuesEqual(localList ?? null, currentList ?? null)) {
+      movedIds.add(id);
+      continue;
+    }
+    if (!localList || !currentList || comparedLists.has(localList)) continue;
+    comparedLists.add(localList);
+    const localMembers = getWorkflowBlockList(local, localList, ownerId => localIndex.blocksById.get(ownerId)) ?? [];
+    const currentMembers = getWorkflowBlockList(current, currentList, ownerId => currentIndex.blocksById.get(ownerId)) ?? [];
+    const localIds = new Set(localMembers.map(block => block.id));
+    const currentOrder = new Map(currentMembers
+      .filter(block => localIds.has(block.id))
+      .map((block, index) => [block.id, index]));
+    // Keep a longest ordered sequence of surviving siblings: moving one step
+    // changes that step, rather than every sibling shifted by the move.
+    const shared = localMembers.filter(block => currentOrder.has(block.id));
+    const tails: number[] = [];
+    const previous: number[] = [];
+    shared.forEach((block, index) => {
+      const position = currentOrder.get(block.id)!;
+      let low = 0;
+      let high = tails.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (currentOrder.get(shared[tails[middle]!]!.id)! < position) low = middle + 1;
+        else high = middle;
+      }
+      previous[index] = low === 0 ? -1 : tails[low - 1]!;
+      tails[low] = index;
+    });
+    const stableIds = new Set<string>();
+    for (let index = tails.at(-1) ?? -1; index !== -1; index = previous[index]!) {
+      stableIds.add(shared[index]!.id);
+    }
+    for (const block of shared) if (!stableIds.has(block.id)) movedIds.add(block.id);
+  }
   const blocks: WorkflowDraftBlockDifference[] = [];
-  for (const block of localBlocks) {
-    const other = currentBlocks.get(block.id);
+  for (const block of localIndex.blocksById.values()) {
+    const other = currentIndex.blocksById.get(block.id);
+    const moved = movedIds.has(block.id);
     if (other === undefined)
       blocks.push({
         blockId: block.id,
         label: workflowBlockReferenceLabel(block),
         kind: 'onlyLocal',
       });
-    else if (!pluginJsonValuesEqual(ownFields(block), ownFields(other))) {
-      const field = nameDifference(block, other);
+    else if (moved || !pluginJsonValuesEqual(ownFields(block), ownFields(other))) {
+      const field = moved ? undefined : nameDifference(block, other);
+      const fields = contentDifferences(block, other);
       blocks.push({
         blockId: block.id,
         label: workflowBlockReferenceLabel(block),
         kind: 'changed',
         ...(field ? { field } : {}),
+        ...(fields.length ? { fields } : {}),
       });
     }
   }
-  for (const block of currentBlocks.values()) {
-    if (!localIds.has(block.id))
+  for (const block of currentIndex.blocksById.values()) {
+    if (!localIndex.blocksById.has(block.id))
       blocks.push({
         blockId: block.id,
         label: workflowBlockReferenceLabel(block),
@@ -135,5 +232,17 @@ export function listWorkflowDraftDifferences(
       ? { description: { local: descriptions.local, current: descriptions.current } } : {}),
     settings: !pluginJsonValuesEqual(settingsOf(local), settingsOf(current)),
     blocks,
+    ...(bundle ? { automations: automationDifferences(bundle.automations.local, bundle.automations.current),
+      members: bundle.members.flatMap(member => {
+        const label = member.local?.title ?? member.current?.title ?? '';
+        if (!member.local || !member.current) return [{ key: member.key, definitionId: member.definitionId, label,
+          kind: member.local ? 'onlyLocal' as const : 'onlyCurrent' as const }];
+        const differences = listWorkflowDraftDifferences(
+          buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.local.title, definition: member.local.definition }),
+          buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.current.title, definition: member.current.definition }));
+        const automations = automationDifferences(member.local.automations, member.current.automations);
+        return differences.name || differences.settings || differences.blocks.length || automations.length
+          ? [{ key: member.key, definitionId: member.definitionId, label, kind: 'changed' as const, differences: { ...differences, automations } }] : [];
+      }) } : {}),
   };
 }

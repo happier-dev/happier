@@ -2,7 +2,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierDraftComparison, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { HappierDraftComparison, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, buildHappierWorkMap } from '@happier-dev/plugin-ui/presentation';
 
 import { formatRelativeTime, formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -16,17 +16,25 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowStoreVersionResultV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
+import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useSyncedAccountName } from '@/components/account/useSyncedAccountName';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useActiveServerAccountScope, useUser } from '@/sync/store/hooks';
 
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { buildWorkflowDefinitionCandidate } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import type { CustomModalInjectedProps } from '@/modal';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { listWorkflowDraftDifferences } from '@/sync/domains/workflows/workflowDraftDifferences';
+import {
+    listWorkflowDraftDifferences, type WorkflowDraftAutomationDifference, type WorkflowDraftContentDifference, type WorkflowDraftDifferences,
+} from '@/sync/domains/workflows/workflowDraftDifferences';
+import { WorkMapView } from '@/components/work/map/WorkMapView';
+import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
+import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatWorkflowFieldLabel, formatWorkflowValueReference } from '@/components/workflows/presentation/workflowValuePresentation';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useWorkflowCardModal } from '../run/useWorkflowCardModal';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -159,7 +167,8 @@ function readableDraft(draft: WorkflowEditorDraft, description: string | undefin
 
 type WorkflowSaveComparisonProps = Readonly<{
     footer?: React.ReactNode;
-    basis?: 'savedRevisions';
+    basis?: 'savedRevisions' | 'storeCopy';
+    bundle?: WorkflowStoreVersionResultV1['comparison'];
     localDraft: WorkflowEditorDraft;
     localDescription?: string | undefined;
     currentDraft: WorkflowEditorDraft;
@@ -197,7 +206,7 @@ export function useWorkflowDraftComparison(params: Readonly<{
     });
 }
 
-type ComparisonRow = Readonly<{ key: string; label: string; word: string; values?: Readonly<{ yours: string; saved: string }> }>;
+type ComparisonRow = Readonly<{ key: string; label: string; word: string; blockId?: string; values?: Readonly<{ yours: string; saved: string }> }>;
 
 const DIFFERENCE_WORD = {
     changed: 'workflows.page.saveStatus.compareChanged',
@@ -205,12 +214,84 @@ const DIFFERENCE_WORD = {
     onlyCurrent: 'workflows.page.saveStatus.compareOnlyNewer',
 } as const;
 
+function comparisonFieldLabel(target: WorkflowDraftContentDifference['target']): string {
+    if (target.kind === 'actionParameter') return formatWorkflowFieldLabel(target.input);
+    const input = target.input === undefined ? undefined : formatWorkflowFieldLabel(target.input);
+    if (target.kind === 'prompt') return input ?? t('runs.delivery.promptLabel');
+    const references = t('agentInput.suggestionGroups.references');
+    return input === undefined ? references : `${input} · ${references}`;
+}
+
+function comparisonFieldValue(draft: WorkflowEditorDraft,
+    value: string | WorkflowActionFieldBindingV1 | undefined, input?: string): string {
+    if (value === undefined) return t('common.notProvided');
+    if (typeof value === 'string') return value || t('common.notProvided');
+    switch (value.kind) {
+        case 'list':
+            return `[${value.items.map(item => formatWorkflowValueReference(draft, item)).join(', ')}]`;
+        case 'object':
+            return `{${Object.entries(value.fields).map(([field, binding]) =>
+                `${formatWorkflowFieldLabel(field)} · ${formatWorkflowValueReference(draft, binding, field)}`).join(', ')}}`;
+        case 'text':
+            return [value.document.text, ...value.input.map(binding => formatWorkflowValueReference(draft, binding, input))]
+                .filter(Boolean).join('\n') || t('common.notProvided');
+        default:
+            return formatWorkflowValueReference(draft, value, input);
+    }
+}
+
+function comparisonAutomationValue(recipe: WorkflowDraftAutomationDifference['local']): string {
+    return recipe?.triggers.map(trigger => {
+        const summary = formatTriggerSummary(trigger);
+        if (trigger.kind === 'pluginEvent') {
+            return `${summary} · ${trigger.eventRef.pluginId}/${trigger.eventRef.localId} · ${t('common.version')} ${trigger.sourceContractVersion}`;
+        }
+        return trigger.schedule.kind !== 'once' && trigger.schedule.timezone
+            ? `${summary} · ${trigger.schedule.timezone}` : summary;
+    }).join('\n') ?? t('common.notProvided');
+}
+
+function comparisonRows(differences: WorkflowDraftDifferences, localDraft: WorkflowEditorDraft,
+    currentDraft: WorkflowEditorDraft, savedRevisions: boolean): readonly ComparisonRow[] {
+        const changed = t(DIFFERENCE_WORD.changed);
+        return [
+            ...(differences.name ? [{ key: 'name', label: t('workflows.page.saveStatus.compareName'), word: changed,
+                values: { yours: localDraft.name, saved: currentDraft.name } }] : []),
+            ...(differences.description ? [{ key: 'description', label: t('workflows.page.descriptionLabel'), word: changed,
+                values: { yours: differences.description.local || t('common.notProvided'),
+                    saved: differences.description.current || t('common.notProvided') } }] : []),
+            ...differences.blocks.flatMap(block => {
+                const word = t(savedRevisions && block.kind === 'onlyLocal'
+                    ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]);
+                if (block.fields?.length) return block.fields.map((field, index) => ({ key: `block:${block.blockId}-field:${index}`,
+                    blockId: block.blockId, word,
+                    label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label,
+                        field: comparisonFieldLabel(field.target) }),
+                    values: { yours: comparisonFieldValue(localDraft, field.local, field.target.input),
+                        saved: comparisonFieldValue(currentDraft, field.current, field.target.input) } }));
+                return [{ key: `block:${block.blockId}`, blockId: block.blockId, word: t(savedRevisions && block.kind === 'onlyLocal'
+                ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]),
+                ...(block.field ? {
+                    label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: block.field.target.kind === 'name'
+                        ? t('workflows.page.saveStatus.compareName')
+                        : t('workflows.page.saveStatus.compareLaneName', { position: block.field.target.position }) }),
+                    values: { yours: block.field.local, saved: block.field.current },
+                } : { label: block.label }) }];
+            }),
+            ...(differences.settings ? [{ key: 'settings', label: t('workflows.page.saveStatus.compareSettings'), word: changed }] : []),
+        ];
+}
+
 /**
  * What differs between your edits and the newer saved version, named as the editor names it: the steps by
  * their names, the Workflow's name and its settings. The exact documents stay behind Technical details.
  */
 function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowSaveComparisonProps): React.ReactElement {
     useModalCardChrome(props.setChrome, React.useMemo((): CustomModalChromeCardConfig => ({ kind: 'card', footer: props.footer }), [props.footer]));
+    return <WorkflowDraftComparisonContent {...props} />;
+}
+
+function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): React.ReactElement {
     const { localDraft, localDescription, currentDraft, currentDescription, currentRevision, savedBy, savedAt } = props;
     const savedRevisions = props.basis === 'savedRevisions';
     const leftLabel = t(savedRevisions ? 'workflows.page.saveStatus.previousSavedVersion' : 'workflows.page.saveStatus.yourEdits');
@@ -226,26 +307,10 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
     const attribution = name !== null && savedAt !== undefined
         ? t('workflows.page.saveStatus.compareSavedBy', { name, age: formatRelativeTime(savedAt, nowMs) })
         : null;
-    const rows = React.useMemo((): readonly ComparisonRow[] => {
-        const differences = listWorkflowDraftDifferences(localDraft, currentDraft, { local: localDescription, current: currentDescription });
-        const changed = t(DIFFERENCE_WORD.changed);
-        return [
-            ...(differences.name ? [{ key: 'name', label: t('workflows.page.saveStatus.compareName'), word: changed,
-                values: { yours: localDraft.name, saved: currentDraft.name } }] : []),
-            ...(differences.description ? [{ key: 'description', label: t('workflows.page.descriptionLabel'), word: changed,
-                values: { yours: differences.description.local || t('common.notProvided'),
-                    saved: differences.description.current || t('common.notProvided') } }] : []),
-            ...differences.blocks.map(block => ({ key: `block:${block.blockId}`, word: t(savedRevisions && block.kind === 'onlyLocal'
-                ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]),
-                ...(block.field ? {
-                    label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: block.field.target.kind === 'name'
-                        ? t('workflows.page.saveStatus.compareName')
-                        : t('workflows.page.saveStatus.compareLaneName', { position: block.field.target.position }) }),
-                    values: { yours: block.field.local, saved: block.field.current },
-                } : { label: block.label }) })),
-            ...(differences.settings ? [{ key: 'settings', label: t('workflows.page.saveStatus.compareSettings'), word: changed }] : []),
-        ];
-    }, [localDraft, localDescription, currentDraft, currentDescription, savedRevisions]);
+    const differences = React.useMemo(() => listWorkflowDraftDifferences(localDraft, currentDraft,
+        { local: localDescription, current: currentDescription }, props.bundle), [localDraft, currentDraft, localDescription, currentDescription, props.bundle]);
+    const rows = React.useMemo(() => comparisonRows(differences, localDraft, currentDraft, savedRevisions),
+        [differences, localDraft, currentDraft, savedRevisions]);
     const technicalLines = React.useMemo(() => [
         { key: 'yours', label: leftLabel, value: readableDraft(localDraft, localDescription) },
         { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft, currentDescription) },
@@ -256,33 +321,100 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
     return (
         <HappierDraftComparison testID={props.testID} style={styles.comparison}>
             <Text style={styles.comparisonLead}>
-                {attribution ?? (savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions') : rows.length === 0
+                {attribution ?? (savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions') : rows.length === 0 && !differences.members?.length && !differences.automations?.length
                     ? t('workflows.page.saveStatus.compareSame')
                     : t('workflows.page.saveStatus.compareIntro'))}
             </Text>
-            {rows.length === 0 ? null : (
-                <View accessibilityRole="list">
-                    {rows.map(row => row.values ? (
-                        <View key={row.key} testID={`${props.testID}-${row.key}`} style={styles.renamed}>
-                            <Text style={styles.differenceLabel}>{row.label}</Text>
-                            {(['yours', 'saved'] as const).map(side => {
-                                const value = savedRevisions && side === 'yours' ? `${leftLabel} · ${row.values[side]}`
-                                    : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
-                                        { value: row.values[side] });
-                                return <Text key={side} testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>{value}</Text>;
-                            })}
-                        </View>
-                    ) : (
-                        <View key={row.key} testID={`${props.testID}-${row.key}`} accessibilityRole="text" style={styles.difference}>
-                            <Text style={styles.differenceLabel}>{row.label}</Text>
-                            <Text style={styles.status}>{row.word}</Text>
-                        </View>
-                    ))}
-                </View>
-            )}
+            <WorkflowComparisonSection localDraft={localDraft} currentDraft={currentDraft} rows={rows}
+                differences={differences} testID={props.testID} leftLabel={leftLabel} savedRevisions={savedRevisions}
+                showMap={props.basis === 'storeCopy'} />
+            {differences.members?.map(member => {
+                const content = props.bundle?.members.find(candidate => candidate.key === member.key);
+                if (!content) return null;
+                const local = content.local ?? content.current!;
+                const current = content.current ?? content.local!;
+                return <View key={member.key}>
+                    <Text accessibilityRole="header" style={styles.differenceLabel}>{member.label}</Text>
+                    <WorkflowMemberComparison member={member} local={local} current={current}
+                        testID={`${props.testID}-member:${member.definitionId}`} leftLabel={leftLabel} savedRevisions={savedRevisions} />
+                </View>;
+            })}
             <TechnicalDetailsDisclosure testID={`${props.testID}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
         </HappierDraftComparison>
     );
+}
+
+type ComparisonContent = NonNullable<WorkflowStoreVersionResultV1['comparison']>['members'][number]['local'];
+
+function WorkflowMemberComparison(props: Readonly<{
+    member: NonNullable<WorkflowDraftDifferences['members']>[number];
+    local: NonNullable<ComparisonContent>; current: NonNullable<ComparisonContent>;
+    testID: string; leftLabel: string; savedRevisions: boolean;
+}>): React.ReactElement {
+    const localDraft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({ draftId: props.member.key,
+        name: props.local.title, definition: props.local.definition }), [props.local, props.member.key]);
+    const currentDraft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({ draftId: props.member.key,
+        name: props.current.title, definition: props.current.definition }), [props.current, props.member.key]);
+    const differences = props.member.differences ?? { name: false, settings: false, blocks: [] };
+    const rows = React.useMemo(() => comparisonRows(differences, localDraft, currentDraft, props.savedRevisions),
+        [differences, localDraft, currentDraft, props.savedRevisions]);
+    return <>
+        {props.member.kind === 'changed' ? null : <Text style={styles.status}>{t(DIFFERENCE_WORD[props.member.kind])}</Text>}
+        <WorkflowComparisonSection {...props} localDraft={localDraft} currentDraft={currentDraft} rows={rows}
+            differences={differences} wholeKind={props.member.kind} showMap />
+    </>;
+}
+
+/** Projects the owner's differences onto the shared map; it never compares definitions itself. */
+function WorkflowComparisonSection(props: Readonly<{
+    localDraft: WorkflowEditorDraft; currentDraft: WorkflowEditorDraft; rows: readonly ComparisonRow[];
+    differences: WorkflowDraftDifferences; testID: string; leftLabel: string; savedRevisions: boolean;
+    showMap: boolean;
+    wholeKind?: 'changed' | 'onlyLocal' | 'onlyCurrent';
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
+    const projection = React.useMemo(() => {
+        if (!props.showMap) return null;
+        const local = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.localDraft));
+        const current = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.currentDraft));
+        return buildHappierWorkMap({ relationships: 'authored', nodes: [...current.nodes,
+            ...local.nodes.filter(node => !current.nodesById.has(node.nodeId))] });
+    }, [props.localDraft, props.currentDraft, props.showMap]);
+    const status = React.useMemo(() => new Map(props.differences.blocks.map(block => [block.blockId,
+        { label: t(DIFFERENCE_WORD[block.kind]) }])), [props.differences.blocks]);
+    const automations = props.differences.automations ?? [];
+    const automationRows: readonly ComparisonRow[] = automations.map((automation, index) => ({
+        key: `automation:${index}`, label: automation.name, word: t(DIFFERENCE_WORD[automation.kind]),
+        values: { yours: comparisonAutomationValue(automation.local), saved: comparisonAutomationValue(automation.current) },
+    }));
+    const rows = [...props.rows, ...automationRows];
+    return <>
+        {projection !== null && (rows.length > 0 || props.wholeKind === 'onlyLocal' || props.wholeKind === 'onlyCurrent') ?
+            <WorkMapView mode="compare" map={projection} selectedNodeId={selectedBlockId} nodeStatus={status} rootLayout="sequence"
+                testIDPrefix={`${props.testID}-map`} accessibilityLabelForNode={node => `${node.label}${status.has(node.blockId) ? ` · ${status.get(node.blockId)!.label}` : ''}`}
+                onOpen={node => setSelectedBlockId(node.blockId)} /> : null}
+        <View accessibilityRole="list">
+            {rows.map(row => {
+                const content = <>
+                    <Text style={styles.differenceLabel}>{row.label}</Text>
+                    {row.values ? (['yours', 'saved'] as const).map(side => <Text key={side}
+                        testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>
+                        {props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
+                            : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
+                                { value: row.values![side] })}
+                    </Text>) : <Text style={styles.status}>{row.word}</Text>}
+                </>;
+                return !props.showMap || row.blockId === undefined ? <View key={row.key} testID={`${props.testID}-${row.key}`}
+                    style={row.values ? styles.renamed : styles.difference}>{content}</View>
+                    : <HappierPressable key={row.key} testID={`${props.testID}-${row.key}`} accessibilityRole="button"
+                        accessibilityLabel={row.label} selected={selectedBlockId === row.blockId}
+                        onPress={() => setSelectedBlockId(row.blockId!)} style={state => [styles.renamed,
+                            selectedBlockId === row.blockId ? { backgroundColor: theme.colors.surface.elevated } : null,
+                            focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>{content}</HappierPressable>;
+            })}
+        </View>
+    </>;
 }
 
 /** Compact and full save ages share the same display boundaries. */

@@ -333,6 +333,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/executor/workflowRunApproval',
     '@happier-dev/protocol/actions/executor/workflowSessionScope',
     '@happier-dev/protocol/actions/executor/workflowStoreActions',
+    '@happier-dev/protocol/actions/executor/workflowStoreBundle',
     '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost',
     '@happier-dev/protocol/actions/executor/workflowTriggerActions',
     '@happier-dev/protocol/actions/executor/workflowTriggerConsent',

@@ -2152,11 +2152,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
         setStoreCopyUpdatePending(true);
         try {
-            const upstream = await readStoreCopyWorkflowVersion({ lineage, latestVersion: update.latestVersion, recipient: lifetime });
+            const upstream = await readStoreCopyWorkflowVersion({ definitionId: saved.definitionId, latestVersion: update.latestVersion, recipient: lifetime });
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             const localDraft = draftStore.get();
             if (localDraft === null) return;
-            setStoreCopyComparison({ localDraft, localDescription: saved.metadata.description ?? '',
+            setStoreCopyComparison({ localDraft, basis: 'storeCopy', bundle: upstream.comparison, localDescription: saved.metadata.description ?? '',
                 currentDescription: upstream.description, currentRevision: null, savedBy: null,
                 currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: localDraft.draftId, name: upstream.title,
                     definition: upstream.definition }) });

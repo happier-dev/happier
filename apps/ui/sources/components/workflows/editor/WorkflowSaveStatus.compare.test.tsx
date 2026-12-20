@@ -12,7 +12,7 @@ const viewport = vi.hoisted(() => ({
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key: string) => key });
+  return createTextModuleMock({ translate: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key });
 });
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -90,6 +90,63 @@ async function renderConflict() {
 }
 
 describe('WorkflowSaveStatus Compare width', () => {
+  it('links named member prompt and trigger differences to the shared comparison map', async () => {
+    const { useWorkflowDraftComparison } = await import('./WorkflowSaveStatus');
+    const { buildWorkflowDefinitionCandidate } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const definition = buildWorkflowDefinitionCandidate(draft);
+    const unchanged = { ...draft.blocks[0]!, id: 'ship', name: 'Ship' };
+    const notify = (channel: string) => ({ kind: 'action' as const, id: 'notify', name: 'Notify',
+      actionId: 'notifications.notify_me', input: { releaseChannel: { kind: 'literal' as const, value: channel } } });
+    const event = (sourceContractVersion: number) => ({ kind: 'pluginEvent' as const,
+      eventRef: { pluginId: 'example.release', localId: 'release-ready' }, sourceContractVersion });
+    const weekdayReview = (timezone: string) => ({ name: 'Weekday signoff', triggers: [{ kind: 'schedule' as const,
+      schedule: { kind: 'cron' as const, scheduleExpr: '0 15 * * 1-5', everyMs: null, timezone } }] });
+    const memberId = 'cda7fbaa-46e6-41f0-81d1-e54284cac59a';
+    const comparison: NonNullable<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']> = {
+        basis: 'storeCopy', localDraft: draft, currentDraft: draft, currentRevision: null, savedBy: null,
+        bundle: { automations: { local: [], current: [] }, members: [{
+        key: 'bab76a8d-4c54-4b79-9af0-ef328db3498c', definitionId: memberId,
+        local: { title: 'Release checklist', definition: { ...definition, blocks: [...definition.blocks, unchanged, notify('Preview')] }, automations: [
+          { name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] },
+          { name: 'Release event', triggers: [event(11)] },
+          weekdayReview('Europe/Amsterdam'),
+        ] },
+        current: { title: 'Release checklist', definition: { ...definition, blocks: [{ ...draft.blocks[0]!,
+          document: { ...draft.blocks[0]!.document, text: 'Check the release' } }, unchanged, notify('Production')] }, automations: [
+          { name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800100000000 } }] },
+          { name: 'Release event', triggers: [event(12)] },
+          weekdayReview('America/New_York'),
+        ] },
+        }] },
+      };
+    function StoreCompare() {
+      useWorkflowDraftComparison({ title: 'Compare', testIDPrefix: 'bundle', onRequestClose: () => {}, comparison });
+      return null;
+    }
+    const screen = await renderScreen(<ModalProvider><StoreCompare /></ModalProvider>);
+    expect(screen.getTextContent()).toContain('Release checklist');
+    expect(screen.getTextContent()).toContain('Review local changes');
+    expect(screen.getTextContent()).toContain('Check the release');
+    expect(screen.getTextContent()).toContain('Daily review');
+    const prefix = `bundle-comparison-sheet-member:${memberId}`;
+    expect(screen.findByTestId(`${prefix}-automation:0-yours`)?.props.children)
+      .not.toEqual(screen.findByTestId(`${prefix}-automation:0-saved`)?.props.children);
+    expect(screen.findByTestId(`${prefix}-automation:1-yours`)?.props.children).toContain('11');
+    expect(screen.findByTestId(`${prefix}-automation:1-saved`)?.props.children).toContain('12');
+    expect(screen.findByTestId(`${prefix}-automation:2-yours`)?.props.children).toContain('Europe/Amsterdam');
+    expect(screen.findByTestId(`${prefix}-automation:2-saved`)?.props.children).toContain('America/New_York');
+    expect(screen.findByTestId(`${prefix}-block:notify-field:0`)?.props.accessibilityLabel).toContain('Release Channel');
+    expect(screen.findByTestId(`${prefix}-block:notify-field:0-yours`)?.props.children).toContain('Preview');
+    expect(screen.findByTestId(`${prefix}-block:notify-field:0-saved`)?.props.children).toContain('Production');
+    await screen.pressByTestIdAsync(`${prefix}-block:review-field:0`);
+    const selected = screen.findAll(node => node.props.testID === `${prefix}-map-node-review` && node.props.accessibilityState?.selected === true);
+    expect(selected.length).toBeGreaterThan(0);
+    await screen.pressByTestIdAsync(`${prefix}-map-node-ship`);
+    expect(screen.findByTestId(`${prefix}-block:review-field:0`)?.props['aria-pressed']).toBe(false);
+    await screen.pressByTestIdAsync(`${prefix}-map-node-review`);
+    expect(screen.findByTestId(`${prefix}-block:review-field:0`)?.props['aria-pressed']).toBe(true);
+  });
+
   it('opens the comparison as a full-width bottom sheet on a phone instead of inside the status column', async () => {
     viewport.width = 390;
     const { screen, visible } = await renderConflict();

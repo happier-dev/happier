@@ -1854,8 +1854,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
         await screen.pressByTestIdAsync('workflow-editor-store-update-compare');
         await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeDefined());
-        expect(screen.findAllByTestId('workflow-editor-store-update-comparison-sheet').length).toBeGreaterThan(0);
-        await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-sheet-technical');
+        const comparison = 'workflow-editor-store-update-comparison-sheet';
+        expect(screen.findAllByTestId(comparison).length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId(`${comparison}-map-node-review`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${comparison}-map-node-review`);
+        expect(screen.findHostByTestId(`${comparison}-block:review-field:0`)?.props['aria-pressed']).toBe(true);
         expect(screen.getTextContent()).toContain(choice === 'unedited' ? 'Review version one' : 'Keep my local review');
         expect(screen.getTextContent()).toContain('Review version two');
         expect(registryPaths).toEqual([
