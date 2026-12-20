@@ -4,7 +4,7 @@ import type { DatabaseCapabilityV1, DatabaseEngineIdV1, DatabaseOperationClassV1
 export type { DatabaseTargetV1, DatabaseStatsObservationV1, DatabaseStatsCounterComparisonV1 } from './database/index.js';
 
 export type PluginDatabaseEngineContributionV1 = Readonly<Omit<CanonicalDeclaration, 'capabilities'> & { capabilities: readonly DatabaseCapabilityV1[] }>;
-export type PluginDatabaseEngineOpenInputV1 = Readonly<{ connectionString: string; access: DatabaseOperationClassV1; signal?: AbortSignal }>;
+export type PluginDatabaseEngineOpenInputV1 = Readonly<{ connectionString: string; access: DatabaseOperationClassV1; signal?: AbortSignal; verify?: true }>;
 
 /** Native connection values stay in-process and within the existing invocation lifetime. */
 export interface PluginDatabaseEngineRuntimeV1<TConnection = unknown> {

@@ -57,7 +57,10 @@ export type DatabaseOperationNameV1 = z.infer<typeof DatabaseOperationNameV1Sche
 export const DatabaseCapabilityV1Schema = createDatabaseEngineCapabilityV1Schema(DatabaseOperationNameV1Schema);
 export type DatabaseCapabilityV1 = z.infer<typeof DatabaseCapabilityV1Schema>;
 
-export const DatabaseDescribeInputV1Schema = z.strictObject({ operation: z.literal('describe'), ...operationContext });
+export const DatabaseDescribeInputV1Schema = z.strictObject({
+    operation: z.literal('describe'), ...operationContext,
+    // Initial Connect verifies the supplied address. A mounted Describe reuses the admitted connection.
+});
 export type DatabaseDescribeInputV1 = z.infer<typeof DatabaseDescribeInputV1Schema>;
 export const DatabaseSchemasListInputV1Schema = z.strictObject({
     operation: z.literal('schemas.list'), ...operationContext, database: z.optional(name),

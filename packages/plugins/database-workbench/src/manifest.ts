@@ -309,7 +309,7 @@ export const plugin = definePlugin({
                     if (context.input.target.kind === 'worktree') return worktreeTargets.resolve({ input: context.input, access: 'read',
                         identity: context, storage: context.daemonStorage, requester: resolveDatabaseRequesterKindV1(context),
                         databaseEngines: context.databaseEngines, worktreeEnvironment: context.worktreeEnvironment, signal: context.signal });
-                    return resolveConnection(context.input.target, context.access, context, context.input.oneTimeConnection);
+                    return resolveConnection(context.input.target, context.access, context, context.input.oneTimeConnection, context.verify);
                 },
             }),
         },

@@ -15339,7 +15339,9 @@ in-process. The same `activate(api)` scope registers the callbacks through
 `api.databaseEngines.register`; the generic contribution catalogue and activation
 owner supply discovery and withdrawal. `context.services.databaseEngines` exposes
 enabled descriptors without loading drivers and demands only the selected engine
-when opening a connection. Dynamic Resources receive the same captured service.
+when opening a connection. The explicit Connect boundary passes verification
+intent to the selected engine. Read Actions open their connection for the
+requested operation. Dynamic Resources receive the same captured service.
 The workbench selects contributed schemes through its shared connection owner
 and invokes them behind the semantic `database.*` Actions, preserving the admitted
 access class, cancellation signal, and existing connection lifetime. Missing or

@@ -49,6 +49,18 @@ For MariaDB, paste a `mysql://` or `mariadb://` connection string for an existin
 database login. The same addresses work with **A database server, once**.
 Workbench uses the MySQL connection type and detects MariaDB when it connects.
 
+### Read from ClickHouse
+
+In 0.3 development, enable the optional ClickHouse engine plugin on the Machine
+that will run the query. Enter a read login using
+`clickhouse://USERNAME:PASSWORD@HOST:PORT/DATABASE`. Workbench uses HTTPS with
+port 8443 by default. For a server using plain HTTP, add `?transport=http`
+and use its HTTP port, which defaults to 8123.
+
+Open **Console**, choose **Read**, and run the statement. **Next page** reads
+more rows from the same statement. You can reopen a saved query using its saved
+connection.
+
 ### Connect once
 
 Choose **A database server, once** and paste a connection string to use a

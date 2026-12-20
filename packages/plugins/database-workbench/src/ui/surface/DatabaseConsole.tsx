@@ -574,7 +574,21 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
         ) : (
-          <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
+          <>
+            <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
+            {sql.canContinue ? (
+              <ContentInset>
+                <Row justify="flex-end">
+                  <Action.Control
+                    {...sql.next()}
+                    title={translate('plugins.database.console.nextPage', 'Next page')}
+                    variant="secondary"
+                    disabled={sql.running}
+                  />
+                </Row>
+              </ContentInset>
+            ) : null}
+          </>
         ))}
       </Stack>
       {stacked ? (

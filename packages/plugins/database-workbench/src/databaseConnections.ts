@@ -125,7 +125,7 @@ export async function connectDatabasePrivately(input: Readonly<{
     const fields = { connectionId, ownerAccountId, label, savedSecretRef, agentAccess,
         projectKey: scope.projectKey, originScope: scope, placement: 'machine' } as const;
     const connection = await openDatabaseConnection({ connectionString, access: 'read', signal,
-        databaseEngines: services.databaseEngines, providerEndpoint });
+        databaseEngines: services.databaseEngines, providerEndpoint, verify: true });
     try {
         const record = { ...fields, engine: connection.engine, ...(providerEndpoint ? { providerEndpoint } : {}) };
         await collection.put(record, { expectedRevision: stored?.revision ?? 'absent', signal });
@@ -445,7 +445,7 @@ export type DatabaseOneTimeConnectionV1 = NonNullable<DatabaseDescribeInputV1['o
 
 /** Open a one-time connection from the address its person supplied for this Action or open workbench. */
 async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: 'connection' }>, access: DatabaseOperationClassV1,
-    oneTime: DatabaseOneTimeConnectionV1 | undefined, context: ConnectionResolution) {
+    oneTime: DatabaseOneTimeConnectionV1 | undefined, context: ConnectionResolution, verify?: true) {
     const { placement, connectionString } = oneTime ?? {};
     const host = context.chosenMachine;
     // The address lives only as long as its open workbench or Action; without it the connection has ended.
@@ -453,7 +453,7 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
         || placement.machineId !== host.machineId || placement.installationId !== host.installationId) {
         throw new PluginError({ code: 'database_target_unavailable' });
     }
-    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal });
+    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal, verify });
     const found = findDatabaseConnectionDescriptor(connectionString, context.databaseEngines);
     const { databaseName, engineVersion } = connection;
     const descriptor: DatabaseDescriptorV1 = {
@@ -469,9 +469,9 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
 
 export async function resolveConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1,
     context: ConnectionResolution & { secrets: Pick<SecretsService, 'readSavedSecret'> },
-    oneTime?: DatabaseOneTimeConnectionV1) {
+    oneTime?: DatabaseOneTimeConnectionV1, verify?: true) {
     const admitted = await admitConnection(target, access, context);
-    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context);
+    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context, verify);
     const { value, facts, savedSecretRef } = admitted;
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
     if (context.chosenMachine?.machineId !== descriptor.placement.machineId

@@ -458,7 +458,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         access: accessResource,
         console(targetKey: string): WorkbenchConsole {
             let held = consoles.get(targetKey);
-            if (!held) { held = createConsole(instance, targetKey); consoles.set(targetKey, held); }
+            if (!held) { held = createConsole(instance, targetKey, options.cataloguePageRows); consoles.set(targetKey, held); }
             return held;
         },
         async navigate(intent: Partial<WorkbenchLocation>, signal?: AbortSignal) {

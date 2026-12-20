@@ -347,7 +347,7 @@ export function useDatabaseConsole(targetKey: string) {
     const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
     const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
     return useMemo(() => ({ history, ...execution, clearHistory: controller.text.clearHistory, setText: controller.setText, setMode: controller.setMode,
-        run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
+        run: controller.run, next: controller.next, canContinue: controller.canContinue(execution.result), explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 
 /** The rail marks the open query and refreshes its list after a successful Console mutation. */

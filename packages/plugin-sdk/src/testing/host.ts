@@ -410,6 +410,7 @@ function createPluginServices(
     return Object.freeze({
         ...(fixture.machineConnectorSecrets ? { machineConnectorSecrets: fixture.machineConnectorSecrets } : {}),
         ...(fixture.deploymentDatabases ? { deploymentDatabases: fixture.deploymentDatabases } : {}),
+        ...(fixture.databaseEngines ? { databaseEngines: fixture.databaseEngines } : {}),
         ...(fixture.localInference ? { localInference: fixture.localInference } : {}),
         ...(fixture.worktreeEnvironment ? { worktreeEnvironment: fixture.worktreeEnvironment } : {}),
         ...(fixture.growthPlacement ? { growthPlacement: fixture.growthPlacement } : {}),

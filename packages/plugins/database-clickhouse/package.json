@@ -1,0 +1,44 @@
+{
+  "name": "@happier-dev/plugins-database-clickhouse",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": ["happier-plugin"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./manifest": {
+      "happier-source": "./src/manifest.ts",
+      "types": "./dist/manifest.d.ts",
+      "default": "./dist/manifest.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    ".happier-plugin",
+    ".happier-plugin-build"
+  ],
+  "scripts": {
+    "build": "happier plugins dev build .",
+    "typecheck": "happier plugins dev typecheck .",
+    "pack:plugin": "happier plugins pack ."
+  },
+  "dependencies": {
+    "@happier-dev/databases": "0.0.0",
+    "@happier-dev/plugin-sdk": "0.0.0"
+  },
+  "description": "Opt-in ClickHouse database engine for Happier Workbench.",
+  "license": "MIT",
+  "happier": {
+    "bundled": false,
+    "manifest": ".happier-plugin/plugin.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

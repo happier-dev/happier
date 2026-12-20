@@ -29,6 +29,7 @@ export { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protoc
 export type DatabaseDemandResolver = (input: Readonly<{
     input: DatabaseDescribeInputV1;
     access: DatabaseOperationClassV1;
+    verify?: true;
     requesterAccount: Readonly<{ accountId: string }>;
     secrets: Pick<SecretsService, 'readSavedSecret'>;
     signal: AbortSignal;
@@ -69,9 +70,11 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             let oneTimeConnection: DatabaseDescribeInputV1['oneTimeConnection'];
             const targetKey = workbenchTargetKey(input.target);
             const accessKey = input.target.kind === 'worktree' ? worktreeAccessKey(input.target) : undefined;
-            const open = (access: DatabaseOperationClassV1 = 'read', credential = oneTimeConnection, signal = context.signal) => options.resolve({
+            const open = (access: DatabaseOperationClassV1 = 'read', credential = oneTimeConnection,
+                signal = context.signal, verify?: true) => options.resolve({
                 input: credential === undefined ? input : { ...input, oneTimeConnection: credential },
                 access, requesterAccount, secrets, signal,
+                ...(verify ? { verify } : {}),
                 ...(context.accountStorage ? { accountStorage: context.accountStorage } : {}),
                 ...(context.chosenMachine ? { chosenMachine: context.chosenMachine } : {}),
                 ...(context.daemonStorage ? { daemonStorage: context.daemonStorage } : {}),
@@ -134,7 +137,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                             throw new PluginError({ code: 'database_target_unavailable' });
                         }
                         connecting = (async () => {
-                            const connected = await open('read', credential, invocation.signal);
+                            const connected = await open('read', credential, invocation.signal, true);
                             if (disposed || invocation.signal.aborted) {
                                 await connected.connection.close().catch(() => {});
                                 throw new PluginError({ code: 'database_target_unavailable' });

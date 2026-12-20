@@ -56,6 +56,7 @@ export function describeDatabaseConnection(connectionString: string, databaseEng
 export async function openDatabaseConnection(input: Readonly<{
     connectionString: string; access: DatabaseOperationClassV1; signal?: AbortSignal; databaseEngines?: DatabaseEnginesServiceV1;
     providerEndpoint?: DeploymentDatabaseEndpointV1;
+    verify?: true;
 }>): Promise<DatabaseWorkbenchConnection> {
     input.signal?.throwIfAborted();
     const bound = input.providerEndpoint
@@ -65,7 +66,7 @@ export async function openDatabaseConnection(input: Readonly<{
     const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
     if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
-        connectionString, access: input.access, signal: input.signal,
+        connectionString, access: input.access, signal: input.signal, verify: input.verify,
     });
     const databaseName = publicDatabaseName(descriptor.connection);
     const facts = databaseName ? { databaseName } : {};

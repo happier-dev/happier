@@ -37,6 +37,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./result-envelope": {
+      "happier-source": "./src/resultEnvelope.ts",
+      "types": "./dist/resultEnvelope.d.ts",
+      "default": "./dist/resultEnvelope.js"
+    },
     "./statements": {
       "happier-source": "./src/statements.ts",
       "types": "./dist/statements.d.ts",

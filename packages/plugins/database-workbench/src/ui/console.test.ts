@@ -254,3 +254,59 @@ it('publishes typed parameter inputs locally and submits them without persisting
     console.close();
     expect(console.parameterInputs.get('parameters')).toEqual([]);
 });
+
+it('continues the admitted read with its original SQL when the editor changes', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, engine: 'clickhouse' }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+    const gesture = { signal: new AbortController().signal };
+    await console.setText('select 1');
+    const run = console.run();
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { demand: { rows: 1 } } });
+    run.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'value', nativeType: 'INT', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '1' }] }],
+        completeness: { complete: false, reason: 'page', continuation: {
+            kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+        } },
+    }] } });
+    await console.setText('select 2');
+    expect(typeof console.next).toBe('function');
+    const next = console.next();
+    expect(next.action).toBe(run.action);
+    expect(await next.controller.prepare(gesture)).toMatchObject({ input: {
+        operation: 'statement.run', target: descriptor.target, mode: 'read', statement: { sql: 'select 1', parameters: [] },
+        demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+    } });
+    next.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'value', nativeType: 'INT', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '2' }] }],
+        completeness: { complete: true },
+    }] } });
+    expect(console.execution.get('run').result).toMatchObject({ ok: true, results: [{ rows: [
+        { cells: [{ type: 'integer', value: '2' }] },
+    ] }] });
+    expect(await next.controller.prepare(gesture)).toBeNull();
+});
+
+
+it('runs a contributed ClickHouse query from the ordinary Console cursor', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text,
+        consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, engine: 'clickhouse' }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target');
+    const sql = "SELECT number, 'a;b' FROM numbers(2)";
+    await console.setText(sql);
+    await expect(console.run().controller.prepare({ signal: new AbortController().signal })).resolves.toMatchObject({ input: {
+        operation: 'statement.run', mode: 'read', target: descriptor.target,
+        statement: { sql, parameters: [] },
+    } });
+});

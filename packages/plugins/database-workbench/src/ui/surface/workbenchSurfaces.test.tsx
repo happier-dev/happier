@@ -284,6 +284,51 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
   } finally { await page.dispose(); }
 });
 
+it('renders the next contributed SQL result page through the same mounted Console Action', async () => {
+  const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'contributed' } as const;
+  const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'clickhouse',
+    access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true }] };
+  const sql = "SELECT number, 'a;b' FROM numbers(51)";
+  const firstDemand = { rows: WORKBENCH_DISPLAY_PAGE_ROWS };
+  const secondDemand = { ...firstDemand, window: { kind: 'rows' as const, offset: WORKBENCH_DISPLAY_PAGE_ROWS } };
+  const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+    const later = (request.input as { demand?: { window?: unknown } })?.demand?.window !== undefined;
+    const result = DatabaseOperationResultV1Schema.parse({ ok: true, operation: 'statement.run', results: [{
+      columns: [{ name: 'value', nativeType: 'UInt64', semanticType: 'integer' }],
+      rows: [{ cells: [{ type: 'integer', value: later ? '201' : '101' }] }],
+      completeness: later ? { complete: true } : { complete: false, reason: 'page', continuation: {
+        kind: 'rerun', snapshot: false, input: 'original', demand: secondDemand,
+      } },
+    }] });
+    return { ok: true, result: projectNativeJsonValueForTransport(result) };
+  });
+  const control = createPluginUiActionControlTestHost(dispatched);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'contributed-console', mountNonce: 'contributed-console' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath({ mode: 'console' }, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(selected), executeAction: daemonAnswers([selected]), actionControl: control.handler,
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  try {
+    await settle(20);
+    await act(async () => control.press('Run'));
+    const action = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const input = { operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] }, subscriptionId: expect.any(String) };
+    expect(dispatched).toHaveBeenNthCalledWith(1, expect.objectContaining({ action, input: { ...input, demand: firstDemand } }));
+    expect(await page.getByText('101')).toBeTruthy();
+    await act(async () => control.press('Next page'));
+    expect(dispatched).toHaveBeenNthCalledWith(2, expect.objectContaining({ action, input: { ...input, demand: secondDemand } }));
+    expect(await page.getByText('201')).toBeTruthy();
+    expect(await page.queryByText('101')).toBeUndefined();
+  } finally { await page.dispose(); }
+});
+
 function createMountedTestScope(): PluginEphemeralSharedScope {
   const entries = new Map<string, { value: unknown; refs: number; dispose(): void }>();
   return {
