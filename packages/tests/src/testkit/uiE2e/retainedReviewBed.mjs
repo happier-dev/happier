@@ -165,6 +165,15 @@ export async function replayReviewJourney(journey, run, options = {}) {
     return data;
   };
 
+  async function readSignedProfile(authorization) {
+    assert.ok(authorization, 'The signed App Profile request must carry its own authorization');
+    const profile = await fetch(new URL('/v1/account/profile', home), {
+      headers: { Authorization: authorization }, redirect: 'error',
+    });
+    assert.equal(profile.status, 200);
+    return profile.json();
+  }
+
   async function managedBrowser(label, fn, auth) {
     step = label;
     console.log(JSON.stringify({ journey, step, homeId }));
@@ -215,7 +224,9 @@ export async function replayReviewJourney(journey, run, options = {}) {
                 const url = new URL(response.url());
                 return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
               }).then(async response => {
-                assert.equal((await response.json()).id, auth.accountId, 'Cold browser must open the paired Account');
+                const authorization = await response.request().headerValue('authorization');
+                assert.equal((await readSignedProfile(authorization)).id, auth.accountId,
+                  'Cold browser must open the paired Account');
               });
               void profile?.catch(() => {});
               try {
@@ -269,9 +280,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
       // The signed browser Profile proves which disposable Account can be erased.
       assert.ok(record.authorization, 'Sign-up did not expose a scoped cleanup credential');
       const headers = { Authorization: record.authorization, 'Content-Type': 'application/json' };
-      const profile = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
-      assert.equal(profile.status, 200);
-      assert.equal((await profile.json()).id, record.accountId);
+      assert.equal((await readSignedProfile(record.authorization)).id, record.accountId);
       const erased = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, home), { method: 'POST',
         headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), redirect: 'error' });
       assert.equal(erased.status, 200);
@@ -284,8 +293,10 @@ export async function replayReviewJourney(journey, run, options = {}) {
         const url = new URL(response.url());
         return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
       }).then(async signedProfile => {
-        ({ id: record.accountId } = await signedProfile.json());
+        // Terminal Connect can navigate and discard the browser's response body.
+        // Match the Account using the authorization from that successful Profile request.
         record.authorization = await signedProfile.request().headerValue('authorization');
+        ({ id: record.accountId } = await readSignedProfile(record.authorization));
         assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
       });
       // Record the exact disposable Account for cleanup even when pairing later fails.
