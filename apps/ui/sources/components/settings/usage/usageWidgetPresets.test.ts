@@ -93,9 +93,10 @@ describe('Usage host fragment presets', () => {
         // band as on Usage, so neither column of the 2-up runs ~300 px past the other (R4 leftover).
         expect(bandsOf('costs')).toEqual([[['usage_cost_facts']], [['usage_daily'], ['usage_breakdowns']], [['usage_efficiency']],
             [['usage_plan_fit']], [['usage_outcomes']]]);
-        // How you work: per-agent rows pair with per-agent rows and summaries with summaries, so no column holds a gap.
-        expect(bandsOf('how-you-work')).toEqual([[['usage_rhythm']], [['usage_human_loop']],
-            [['usage_parallel', 'usage_planet', 'usage_rhythm'], ['usage_run_length', 'usage_recap', 'usage_rhythm']]]);
+        // How you work: per-agent rows pair with per-agent rows and summaries with summaries, each pair its own band so
+        // the cards beside each other share their edges (owner 12-20, N3).
+        expect(bandsOf('how-you-work')).toEqual([[['usage_rhythm']], [['usage_human_loop']], [['usage_parallel'], ['usage_run_length']],
+            [['usage_planet'], ['usage_recap']], [['usage_rhythm'], ['usage_rhythm']]]);
         // Plans (lab p2sheet-D, a two-column sheet): Limits leads, where each live window lands beside what each plan is
         // worth (two short lists), then the reset planner across the days as its own band (acceptance 11-21 #3).
         expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections'], ['usage_plan_fit']], [['usage_resets']]]);

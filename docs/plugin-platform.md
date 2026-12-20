@@ -10543,8 +10543,9 @@ widget’s inputs would become invalid, the editor names that widget.
 Home and widget areas render groups through one UI owner,
 `apps/ui/sources/components/widgets/group/**`: `WidgetGroupFrame` draws the
 group in the shared widget frame (no header row when untitled) and packs the
-children with `packWidgetGroupBands` (shorter-column packing; a full-width
-child takes its own band; a lone child fills its row in view mode and keeps
+children with `packWidgetGroupBands` (shorter-column packing; a band closes
+wherever both columns end on one line, so children beside each other share
+their edges; a full-width child takes its own band; a lone child fills its row in view mode and keeps
 its half beside an empty slot while customizing; one column on phones and at
 half width). In a two-column band, stacked children keep their own content
 heights as their neighbors load. A single child can fill its column's height.
