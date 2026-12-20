@@ -17,7 +17,7 @@ const { values } = parseArgs({ options: {
   stack: { type: 'string' }, 'cli-entry': { type: 'string' }, 'cli-home': { type: 'string' },
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
-  resume: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
+  resume: { type: 'boolean' }, replay: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
   'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
 
@@ -53,6 +53,8 @@ async function runJourney() {
   assert.match(serverId, /^srv_[\w-]+$/u);
   const resume = values.resume === true;
   const mountedFirst = values['mounted-first'] === true;
+  const replay = values.replay === true;
+  assert.ok(!replay || (mountedFirst && resume), 'Replay requires Mounted First and Resume');
   const agentMcp = values['agent-mcp'] === true;
   const effort = values.effort === true;
   const mountedActionCount = [resume, agentMcp, effort, cursorBilling].filter(Boolean).length;
@@ -223,6 +225,7 @@ async function runJourney() {
   const firstInput = `Reply with the single word ${marker}. Use no tools.`;
   let signedSend;
   let settled;
+  let childReplay;
   if (mountedFirst) {
     const empty = await history();
     assert.equal(empty.data.items.length, 0, 'Mounted First requires an unused Session');
@@ -246,6 +249,10 @@ async function runJourney() {
       await sendMountedInput(page, resumedInput);
       await readMountedMarker(page, resumedMarker);
     }
+    if (replay) {
+      childReplay = await replayMountedSession(page, settled.reply.id);
+      return childReplay.pathname;
+    }
   });
   const { initial, reply, stop, before } = settled;
   function joined(row) {
@@ -268,6 +275,49 @@ async function runJourney() {
     assert.equal((await status()).data.session?.active, false);
     return { initial, reply, stop, before: await history() };
   }
+  async function replayMountedSession(page, parentReplyId) {
+    stage = 'mounted-replay-open-child';
+    const parentPath = new URL(page.url()).pathname;
+    const info = new URL(page.url());
+    info.pathname = `${parentPath}/info`;
+    await page.goto(info.href, { waitUntil: 'commit' });
+    await page.getByTestId('session-info-fork-session').click();
+    await page.getByTestId('session-fork-strategy-replay').click();
+    const isChild = url => /^\/session\/[^/?#]+$/u.test(url.pathname) && url.pathname !== parentPath;
+    const decisionOpen = page.getByTestId('session-fork-strategy-open');
+    if (!await page.waitForURL(isChild, { timeout: 40_000 }).then(() => true, () => false)) {
+      if (await decisionOpen.isVisible()) await decisionOpen.click();
+      await page.waitForURL(isChild, { timeout: 20_000 });
+    }
+    const pathname = new URL(page.url()).pathname;
+    const childId = decodeURIComponent(pathname.split('/').at(-1));
+    assert.notEqual(childId, sessionId);
+    try {
+      const readChild = () => action('session.transcript.get', { sessionId: childId }, false);
+      const before = await readChild();
+      const originalIds = new Set(before.data.items.map(row => row.id));
+      const suffix = `QACHILD${randomUUID().slice(0, 8).toUpperCase()}`;
+      const expected = `${marker} ${suffix}`;
+      stage = 'mounted-replay-child-reply';
+      await sendMountedInput(page, 'Repeat the exact QA word from your first answer in the parent conversation, then append '
+        + `${suffix} separated by a single space. Reply with only those two words. Use no tools.`);
+      await readMountedMarker(page, expected);
+      const [after, current] = await Promise.all([
+        readChild(), action('session.status.get', { sessionId: childId, live: true }),
+      ]);
+      const reply = after.data.items.find(row => row.semanticRole === 'assistant' && row.text?.trim() === expected);
+      assert.ok(reply?.id && reply.id !== parentReplyId && !originalIds.has(reply.id), 'Expected a new saved child reply');
+      assert.equal(current.data.session?.machineId, machineId);
+      assert.equal(current.data.observedControls?.model?.id, modelId);
+      return { pathname, childId, replyId: reply.id, requestIds: {
+        before: before.requestId, after: after.requestId, status: current.requestId,
+      } };
+    } finally {
+      await action('session.stop', { sessionId: childId }).catch(() => {
+        console.error('providers-managed-retained-reply could not stop Replay child', childId);
+      });
+    }
+  }
   stage = 'signed-retained-readback';
   const after = await history();
   assert.ok(after.data.items.some(row => row.id === reply.id && joined(row)));
@@ -286,9 +336,9 @@ async function runJourney() {
     assert.deepEqual(after.data.items.map(row => row.id), before.data.items.map(row => row.id));
     assert.equal(current.data.session?.active, false);
   }
-  console.log(JSON.stringify({ journey: resume ? 'providers-managed-resume' : 'providers-managed-retained-reply',
+  console.log(JSON.stringify({ journey: replay ? 'providers-managed-replay' : resume ? 'providers-managed-resume' : 'providers-managed-retained-reply',
     appRevision: values['app-revision'], serverId, machineId, sessionId, modelId, replyId: reply.id, resumedReplyId,
-    mountedFirst, requestIds: {
+    mountedFirst, childReplay, requestIds: {
       send: signedSend?.requestId, initial: initial.requestId, stop: stop.requestId, before: before.requestId, after: after.requestId,
     } }));
 
@@ -335,8 +385,8 @@ async function runJourney() {
         if (mountedActionCount || mountedFirst) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
         const page = mountedActionCount || mountedFirst ? pairingPage : await context.newPage();
         await page.goto(route.href, { waitUntil: 'commit' });
-        await exercise(page);
-        assert.equal(new URL(page.url()).pathname, route.pathname);
+        const expectedPath = await exercise(page) ?? route.pathname;
+        assert.equal(new URL(page.url()).pathname, expectedPath);
       } finally {
         await browser.close();
       }
