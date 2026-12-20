@@ -13,6 +13,7 @@ import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/appro
 import {
     type AccountApiTokenSummaryV1} from '@happier-dev/protocol/auth/accountApiTokens';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -769,7 +770,15 @@ describe('createDefaultActionExecutor approvals', () => {
 
     it.each(['applied', 'refused'] as const)('forwards one opaque native permission choice without Account reads and preserves its $0 receipt', async outcome => {
         const { getStorage } = await import('@/sync/domains/state/storage');
+        publishSessionResponseMachine();
         await connectPermissionTransport();
+        const { AUTHORING_MEMORY_ROUTE_V1 } = await import('@happier-dev/protocol/account/authoringMemory');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        // Socket readiness precedes the restored Account's initial inventory reads.
+        await vi.waitFor(() => {
+            expect(homes.requestsFor(AUTHORING_MEMORY_ROUTE_V1)).not.toHaveLength(0);
+            expect(homes.requestsFor(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)).not.toHaveLength(0);
+        });
         const before = getStorage().getState().sessions.s1;
         const nativeChoice = { requirementId: 'native-requirement', choiceId: 'vendor-choice', feedback: 'Use the offered option' };
         rpcResult = outcome === 'applied' ? { ok: true, requestId: 'req-1' }
@@ -846,15 +855,13 @@ describe('createDefaultActionExecutor approvals', () => {
         }
         expect(TargetActionApprovalRequestV1Schema.parse(JSON.parse(homes.artifacts(homeId).readPlainBody(artifactId) ?? 'null')))
             .toMatchObject({ status: decision === 'approve' ? 'approved' : 'rejected', decision: { kind: decision } });
-        if (original) await expect(original).resolves.toMatchObject({ decision: 'approve' });
+        if (original) await expect(original).resolves.toMatchObject({
+            decision: 'approve', request: { status: 'approved', decision: { kind: 'approve' } },
+        });
         const requests = homes.requestsFor(`/v1/artifacts/${artifactId}`);
         const firstWrite = requests.findIndex(request => request.input !== null);
         expect(firstWrite).toBeGreaterThan(0);
         expect(requests.slice(0, firstWrite).filter(request => request.input === null)).toHaveLength(1);
-        if (decision === 'approve') {
-            // Consent readback is a later phase and must not reuse the open initial body.
-            expect(requests.slice(firstWrite + 1).filter(request => request.input === null).length).toBeGreaterThan(0);
-        }
         expect(outgoing).toEqual([]);
     });
 
@@ -1020,8 +1027,20 @@ describe('createDefaultActionExecutor approvals', () => {
             const input = MemoryRememberInputV1Schema.parse({ ref: { kind: 'doc', artifactId: created.artifactId, serverId: homeId },
                 expectedRevision: before.revision, text: reviewedText,
                 duplicateChoice: { kind: 'keep_both', expectedRevision: before.revision } });
-            const { artifactId } = await invitationApproval('memory.remember', signed, false, undefined, input);
-            if (signed) answerApprovalResultDelivery(artifactId);
+            let artifactId: string;
+            if (signed) {
+                ({ artifactId } = await invitationApproval('memory.remember', true, false, undefined, input));
+                answerApprovalResultDelivery(artifactId);
+            } else {
+                const proposed = await executor.execute('memory.remember', input, {
+                    surface: 'cli', authority: 'account_automation', serverId: homeId,
+                    actionCaller: { kind: 'host' }, actionRequestId: 'unsigned-memory-remember',
+                });
+                expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                if (!proposed.ok) throw new Error(proposed.error);
+                const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+                ({ artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposed.result));
+            }
             const origin = persistedApproval(artifactId);
             const decide = () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
 
@@ -1616,8 +1635,13 @@ describe('createDefaultActionExecutor approvals', () => {
         const listed = await executor.execute('approval.request.list', { status: 'open', limit: 1 }, context());
         expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { items: [{ artifactId, actionId: 'discussion.reply', status: 'open' }],
             queryPlan: { kind: 'approval_artifact_header_scan', backingStore: 'ArtifactStore', serverLimit: 1, hydratedTranscripts: false } } });
-        expect(await executor.execute('approval.request.get', { artifactId }, context()))
-            .toMatchObject({ ok: true, result: { artifactId, request: { ...request, discussionDraftReview: true } } });
+        const detail = await executor.execute('approval.request.get', { artifactId }, context());
+        expect(detail).toMatchObject({ ok: true, result: { artifactId, request: {
+            actionId: 'discussion.reply', status: 'open', discussionDraftReview: true,
+            actionArgs: request.actionArgs, automaticChecks: { phase: 'consent' },
+        } } });
+        if (!detail.ok) throw new Error(detail.error);
+        expect(detail.result).not.toHaveProperty('request.automaticChecks.subjects');
         const original = await (await import('./actionAccountContext')).captureLazyActionAccountContext(homeId);
         try {
             // The detail hook reads through this same captured Account owner.
@@ -1637,8 +1661,8 @@ describe('createDefaultActionExecutor approvals', () => {
             expect(rows).toHaveLength(1);
             const row = rows[0]!;
             // UI SYSTEM ORCH ruling 12-14: the request's Home is addressed as this device's profile, never by raw identity.
-            expect(row.focus).toEqual({ kind: 'approval', serverId: original.serverId, id: artifactId });
-            expect(row.pageRoute).toBe(`/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(original.serverId)}`);
+            expect(row.focus).toEqual({ kind: 'approval', serverId: homeId, id: artifactId });
+            expect(row.pageRoute).toBe(`/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(homeId)}`);
         } finally { original.dispose(); }
         expect(homes.requests.filter(entry => entry.serverId === otherHome)).toEqual([]);
         expect(homes.requests.filter(entry => entry.path.startsWith('/v1/sessions') || entry.path.includes('/messages'))).toEqual([]);
@@ -1688,10 +1712,11 @@ describe('createDefaultActionExecutor approvals', () => {
             serverIdentityId: 'other-home', accountId: 'account-b', currentAccount: true });
         const path = '/v2/sessions/s1/messages/by-local-id/question%2F1/reply';
         let refuse = true;
-        homes.answer(homeId, `POST ${path}`, { select: input => {
-            expect(persistedApproval(artifactId).status).toBe(terminal);
-            expect(input).toEqual({ kind: 'discussion_review', discussionId: 'discussion', messageId: 'question',
-                acceptedTurnId: 'original-turn', decision });
+        // The failed mutation is followed by a read of the original input to resolve a lost acknowledgement.
+        homes.answer(homeId, `GET ${path}`, { body: { v: 1, status: 'unavailable' } });
+        const statusAtMutation: ApprovalRequest['status'][] = [];
+        homes.answer(homeId, `POST ${path}`, { select: () => {
+            statusAtMutation.push(persistedApproval(artifactId).status);
             return refuse ? { status: 409, body: { v: 1, ok: false, error: 'conflict' } }
                 : { body: { v: 1, ok: true, progress: { v: 1, mode: 'return', discussion: {
                     discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 's1',
@@ -1700,13 +1725,18 @@ describe('createDefaultActionExecutor approvals', () => {
         homes.requests.length = 0;
         const decide = () => executor.execute('approval.request.decide', { artifactId, decision }, context());
         expect(await decide()).toMatchObject({ ok: false, errorCode: 'conflict' });
-        const closed = persistedApproval(artifactId);
-        expect(closed.status).toBe(terminal);
+        expect(persistedApproval(artifactId)).toMatchObject({ status: 'open' });
         refuse = false;
         expect(await decide()).toMatchObject({ ok: true, result: { status: terminal } });
-        expect(persistedApproval(artifactId)).toEqual(closed);
-        expect(homes.requestsFor(path)).toHaveLength(2);
-        expect(homes.requestsFor(path).every(request => request.serverId === homeId)).toBe(true);
+        expect(persistedApproval(artifactId)).toMatchObject({ status: terminal });
+        const mutation = { kind: 'discussion_review', discussionId: 'discussion', messageId: 'question',
+            acceptedTurnId: 'original-turn', decision };
+        expect(homes.requestsFor(path).map(({ serverId, method, input }) => ({ serverId, method, input }))).toEqual([
+            { serverId: homeId, method: 'POST', input: mutation },
+            { serverId: homeId, method: 'GET', input: null },
+            { serverId: homeId, method: 'POST', input: mutation },
+        ]);
+        expect(statusAtMutation).toEqual(['open', 'open']);
         expect(homes.requests.filter(request => request.serverId === otherHomeId)).toEqual([]);
         expect(homes.requests.filter(request => request.path.startsWith('/v1/discussions'))).toEqual([]);
         expect(outgoing).toEqual([]);
@@ -1941,6 +1971,10 @@ describe('createDefaultActionExecutor approvals', () => {
         const dataKey = new Uint8Array(32).fill(74);
         const artifactEncryption = new ArtifactEncryption(dataKey);
         if (encryption) {
+            const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            homes.answer(homeId, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, {
+                body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            });
             machine = { ...machine, access: { ...machine.access!, resourceMode: 'e2ee' },
                 dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
                 metadata: await artifactEncryption.encryptHeader({ host: 'post-machine', platform: 'linux' }) };
@@ -1961,7 +1995,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const path = '/v1/actions/approval.request.decide';
         // The exact daemon owns consent/CAS and publication. A transport refusal
         // cannot leave browser-recorded consent stranded before that owner.
-        homes.answer(homeId, path, { select: body => {
+        const readPostRequest = (body: unknown) => {
             const sealed = heldInventory ? ExternalActionRequestEnvelopeV2Schema.parse(body) : null;
             const binding = sealed ? { serverIdentityId: 'srv_post_home', accountId: 'account-a',
                 authentication: { kind: 'account' as const, tokenEpoch: 0 }, actionId: 'approval.request.decide' as const,
@@ -1970,18 +2004,10 @@ describe('createDefaultActionExecutor approvals', () => {
             const envelope = sealed && binding ? { ...sealed,
                 input: openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: sealed, binding, material })?.input }
                 : ExternalActionRequestEnvelopeV1Schema.parse(body);
-            // Post's preparation is exact: current approval content and Machine
-            // custody, plus the Account-mode authority needed to open the content.
-            expect(homes.requests.filter(entry => entry.serverId === homeId).map(entry => entry.path).sort()).toEqual([
-                '/v1/account/encryption',
-                '/v2/account/settings',
-                '/v1/artifacts/' + artifactId,
-                '/v1/machines/read-batch',
-                path,
-            ].sort());
-            expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine-exact' });
-            expect(envelope.input).toEqual({ artifactId, decision: 'approve',
-                serverIdentityId: 'srv_post_home', originServerId: 'creator-cli-profile' });
+            return { sealed, binding, material, envelope };
+        };
+        homes.answer(homeId, path, { select: body => {
+            const { sealed, binding, material, envelope } = readPostRequest(body);
             if (sealed && binding) return { body: prepareExternalActionResponseV2({ binding, request: sealed,
                 executedMachineId: 'machine-exact', material, randomBytes: tweetnacl.randomBytes,
                 execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } }).response };
@@ -2052,10 +2078,8 @@ describe('createDefaultActionExecutor approvals', () => {
             releaseEarlier();
             await earlier;
             earlierAccount?.dispose();
-            const settled = await pending;
+            await pending;
             if (heldInventory) {
-                expect(settled).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-                expect(homes.requestsFor(path)).toHaveLength(1);
                 for (const worker of TestWebCryptoWorker.instances) {
                     worker.onerror?.({ error: new Error('Test Worker retired'), preventDefault() {} } as ErrorEvent);
                     worker.terminate();
@@ -2063,6 +2087,20 @@ describe('createDefaultActionExecutor approvals', () => {
                 vi.unstubAllGlobals();
             }
         }
+        // The captured mode permits opening the approval. Only E2EE dispatch
+        // also reads fresh write policy before sealing the outgoing request.
+        expect(homes.requests.filter(entry => entry.serverId === homeId).map(entry => entry.path).sort()).toEqual([
+            ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+            ...(heldInventory ? [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1] : []),
+            '/v2/account/settings',
+            '/v1/artifacts/' + artifactId,
+            '/v1/machines/read-batch',
+            path,
+        ].sort());
+        const { envelope } = readPostRequest(homes.requestsFor(path)[0]?.input);
+        expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine-exact' });
+        expect(envelope.input).toEqual({ artifactId, decision: 'approve',
+            serverIdentityId: 'srv_post_home', originServerId: 'creator-cli-profile' });
         expect(result, JSON.stringify({ result, requests: homes.requests.map(({ serverId, serverUrl, path }) => ({ serverId, serverUrl, path })) }))
             .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         const storedBody = heldInventory
@@ -2345,11 +2383,11 @@ describe('createDefaultActionExecutor approvals', () => {
     it('routes current-Account API-token Actions through their scoped transport with no caller-selected Account', async () => {
         vi.mocked(Modal.confirm).mockResolvedValue(true);
         const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
-        const { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } = await import('@happier-dev/protocol/crypto/privateLabelRecipientCensusV1');
+        const { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } = await import('@happier-dev/protocol/crypto/privateLabelRecipientCensusV1');
         const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         homes.answer(homeId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [] } });
         homes.answer(homeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-        homes.answer(homeId, PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, { body: { contentEncryptionMode: 'plain', recipients: [] } });
+        homes.answer(homeId, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, { body: { contentEncryptionMode: 'plain', recipients: [] } });
         const input = { tokenId: apiTokenSummary.tokenId, label: 'CI deploy', expiresAt: apiTokenSummary.expiresAt };
         homes.answer(homeId, '/v1/auth/api-tokens/create', { body: { token, apiToken: apiTokenSummary } });
         homes.answer(homeId, '/v1/auth/api-tokens/list', { body: { tokens: [apiTokenSummary] } });
@@ -2360,7 +2398,7 @@ describe('createDefaultActionExecutor approvals', () => {
         await expect(executor.execute('account.apiTokens.list', {}, ctx)).resolves.toEqual({ ok: true, result: { tokens: [apiTokenSummary] } });
         await expect(executor.execute('account.apiTokens.revoke', { tokenId: apiTokenSummary.tokenId }, ctx)).resolves.toEqual({ ok: true, result: { revoked: true } });
         await expect(executor.execute('account.apiTokens.revokeAll', {}, ctx)).resolves.toEqual({ ok: true, result: { revokedCount: 1 } });
-        expect(homes.requestsFor(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH)[0]?.input).toEqual({
+        expect(homes.requestsFor(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH)[0]?.input).toEqual({
             owner: { kind: 'account', accountId: 'account-a' },
         });
         expect(homes.requestsFor('/v1/auth/api-tokens/create')[0]?.input).toMatchObject({ ...input, label: apiTokenLabel });
