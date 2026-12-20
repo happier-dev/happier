@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+import { createWorkspaceBundleLockPriorityScope } from './workspaceBundleLock.mjs';
 import { SERVER_SCHEMA_SYNC } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { mountInstalledNodeModules } from './buildInputConvergence.mjs';
 import { flipDependencyGeneration, newDependencyGenerationName, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
@@ -369,6 +370,28 @@ test('sweep reports old idle unregistered worktrees without closing them', async
   for (const path of [old, held, registered.path]) {
     assert.equal(await readFile(join(path, 'source.txt'), 'utf8'), 'base\n');
   }
+});
+
+test('a waiting lane gets the registry before the sweep inspects another released tree', async t => {
+  const repo = await fixture(t);
+  const lockPath = join(repo.repo, '.git', 'p03-lane-worktrees.json.lock');
+  const waiter = createWorkspaceBundleLockPriorityScope({ resources: [{ path: lockPath }] });
+  t.after(() => waiter.dispose());
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => true });
+  for (const lane of ['first', 'second']) {
+    await run('create', lane);
+    await run('release', lane);
+  }
+  const inspected = [];
+  await runLaneWorktreeCommand({ ...repo, args: ['sweep'], write() {}, isInUse: async path => {
+    inspected.push(path);
+    waiter.activate();
+    return true;
+  } });
+  assert.equal(inspected.length, 1, 'a pending foreground operation must interrupt the batch');
+  waiter.dispose();
+  const next = await runLaneWorktreeCommand({ ...repo, args: ['sweep'], write() {}, isInUse: async () => false });
+  assert.deepEqual(next.removed.map(item => item.lane).sort(), ['first', 'second']);
 });
 
 test('release closes an idle registered worktree immediately and preserves unregistered trees', async t => {

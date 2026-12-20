@@ -15,7 +15,7 @@ import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../..
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
-import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 
 const exec = promisify(execFile);
 const advisoryBytes = 2 * CONTROLLER_DISK_FLOOR_BYTES;
@@ -537,6 +537,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     return await finish({ inventory, removed: [], held: [] });
   }
 
+  const lockPath = `${registry}.lock`;
   const result = await withWorkspaceBundleLock(async ({ assertOwned }) => {
     const saved = await loadRegistry(registry, main);
     const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
@@ -560,6 +561,9 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       const held = [];
       let remaining = current;
       for (const record of selected) {
+        // A sweep owns no priority scope. Finish each closeout atomically,
+        // then let a waiting lane proceed before another open-handle scan.
+        if (operation === 'sweep' && readWorkspaceBundleLockPriorityState(lockPath).firstScopeId) break;
         assertOwned();
         let result;
         try {
@@ -625,7 +629,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       throw error;
     }
     return record;
-  }, { lockPath: `${registry}.lock`, env, wait: operation !== 'sweep' });
+  }, { lockPath, env, wait: operation !== 'sweep' });
   if (withInstall) {
     try { await installLaneDependencies(result.path, gitEnv); }
     catch (error) {
