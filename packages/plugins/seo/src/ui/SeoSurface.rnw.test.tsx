@@ -350,6 +350,7 @@ describe('the site surface', () => {
     const site = SITES[0]!;
     const boundary = handlers(false, []);
     const credentialRef = { service: dataForSeoAccountRef, accountId: 'research' };
+    const otherCredential = { ...credentialRef, accountId: 'other-research' };
     const admissions = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const paidSearch = vi.fn(async () => json({
       redirectEvidenceError: null,
@@ -365,7 +366,7 @@ describe('the site surface', () => {
       ...boundary,
       async openConnectedAccounts({ request }) {
         expect(request).toMatchObject({ service: credentialRef.service });
-        return { kind: 'selected', account: credentialRef };
+        return { kind: 'selected', account: request.accountId ? otherCredential : credentialRef };
       },
       async executeAction(call) {
         const { action, input } = call;
@@ -401,6 +402,9 @@ describe('the site surface', () => {
     expect(text).toContain('No destination suggested');
     expect(text).toContain('https://referrer.example/review');
     expect(admissions).toHaveBeenCalledTimes(2);
+    expect(paidSearch).toHaveBeenCalledOnce();
+    await mounted!.pressByName('Change DataForSEO account');
+    expect(mounted!.text()).not.toContain('https://fathom.dev/broken-product');
     expect(paidSearch).toHaveBeenCalledOnce();
     expect(executed.mock.calls.filter(([call]) => {
       const { action } = call;
