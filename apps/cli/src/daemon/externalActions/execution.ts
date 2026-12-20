@@ -1556,6 +1556,11 @@ resolveServerFeaturesSnapshot?: () =>
           // The installed replay and all its nested effects retain the same
           // Account/Home holder. Ambient profile changes belong to later work.
           : actionId === 'approval.request.decide' ? async () => credentials
+          // An admitted API-token invocation acts with that token, which Home
+          // verifies on every call. The stored profile is this Machine's
+          // custodian, never the token's Account.
+          : credentials.token === context?.externalActionExecutionAuthorization?.token
+            && 'credentialId' in context.externalActionExecutionAuthorization.binding ? async () => credentials
           : async () => await readStoredCredentialsForServerId(params.serverId),
         ...(requesterAccountContext
           ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(readRequesterAccountSnapshot, requesterAccountContext.savedSecretOperationContext) }

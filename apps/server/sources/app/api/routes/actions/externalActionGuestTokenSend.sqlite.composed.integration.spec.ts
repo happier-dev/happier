@@ -54,11 +54,20 @@ import { projectInstalledAccountEncryption } from '../../../../../../cli/src/dae
 import { prepareInstalledRequesterAccountActionContext, projectInstalledCredentialsForCall } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitRequesterSessionBootstrap, resolveRequesterSessionBootstrapFromCustody } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { encodeRequesterCredentials, type StoredCredentials } from '../../../../../../cli/src/persistence';
+import { encodeRequesterCredentials, type StoredCredentials, writeStoredCredentialsForServerId } from '../../../../../../cli/src/persistence';
 import { registerExternalActionRpcHandler } from '../../../../../../cli/src/rpc/handlers/externalAction';
 import { buildSessionMetadataEnvelopeFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { createDaemonExternalActionExecution } from '../../../../../../cli/src/daemon/externalActions/execution';
+import { createDaemonShutdownCancellationDomains } from '../../../../../../cli/src/daemon/startup/shutdownCancellationDomains';
+import { readInstallationIdentityIfExistsSync } from '../../../../../../cli/src/daemon/identity/store';
 import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
+
+// Daemon capabilities the guest-token Session path never reaches; any use fails the test loudly.
+const unmounted = <T,>(name: string): T => {
+    const unavailable = () => { throw new Error(`Unexpected daemon capability: ${name}`); };
+    return new Proxy(unavailable, { get: unavailable }) as T;
+};
 
 const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
 const actionPath = '/v1/actions/' + actionId;
@@ -242,13 +251,9 @@ it.each([
                     [own, { token: ownToken, encryption } satisfies StoredCredentials, guest.id],
                 ] as const) {
                     const resolveTarget = createDaemonExternalActionTargetResolver({ credentials: installed, serverApiUrl: server.baseUrl });
-                    const createExecutor = (selected: StoredCredentials) => createCliActionExecutorFromCredentials({
-                        credentials: selected, serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
-                        machineId: machine.id, externalActionMachineInstallationId: machine.installationId,
-                        externalActionMachineRequestPrivateKey: machine.keys.secretKey, resolveServerFeaturesSnapshot: () => snapshot,
-                        // The Session publisher transport is the observation boundary. Routing, grant checks,
-                        // requester custody and Session encryption are performed by the installed code.
-                        machineAdmissionTransport: async (request, options) => {
+                    // The Session publisher transport is the observation boundary. Routing, grant checks,
+                    // requester custody and Session encryption are performed by the installed code.
+                    const machineAdmissionTransport: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['machineAdmissionTransport']> = async (request, options) => {
                             const authorization = options?.callerInputAuthorization;
                             expect(authorization?.binding).toMatchObject({ accountId: guest.id,
                                 credentialId: token.tokenId });
@@ -267,12 +272,52 @@ it.each([
                             }
                             accepted.push(request.localId);
                             return { status: 'accepted', localId: request.localId };
-                        },
+                    };
+                    const createExecutor = (selected: StoredCredentials) => createCliActionExecutorFromCredentials({
+                        credentials: selected, serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
+                        machineId: machine.id, externalActionMachineInstallationId: machine.installationId,
+                        externalActionMachineRequestPrivateKey: machine.keys.secretKey, resolveServerFeaturesSnapshot: () => snapshot,
+                        machineAdmissionTransport,
                     });
                     const scopedExecutor = (selected: StoredCredentials) => ({
                         execute: (...args: Parameters<ReturnType<typeof createExecutor>['execute']>) =>
                             createExecutor(projectInstalledCredentialsForCall(selected, args[2]?.externalActionExecutionAuthorization)).execute(...args),
                     });
+                    // The live daemon builds the admitted guest token's executor with its own factory,
+                    // beside the custodian's stored sign-in. Only the Machine socket client is a boundary.
+                    if (machine === shared) await writeStoredCredentialsForServerId(server.homeId, installed);
+                    const machineClient = new Proxy({ enqueueSessionPendingByMachine: machineAdmissionTransport }, {
+                        get: (target, key) => key in target ? target[key as keyof typeof target]
+                            : typeof key === 'string' ? () => unmounted(`apiMachine.${key}`) : undefined,
+                    }) as unknown as NonNullable<ReturnType<Parameters<typeof createDaemonExternalActionExecution>[0]['params']['getApiMachineForSessions']>>;
+                    const daemonExecution = createDaemonExternalActionExecution({
+                        params: { machineId: machine.id, serverId: server.homeId, serverBaseUrl: server.baseUrl, credentials: installed,
+                            getApiMachineForSessions: () => machineClient, resolveServerFeaturesSnapshot: () => snapshot,
+                            resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: machine.id, serverIdentityId: server.homeId }) },
+                        requiresPortableSessionSpawnServerIdentity: () => false,
+                        requesterAccountOperationContext: unmounted('requesterAccountOperationContext'),
+                        acquireDaemonPluginRuntimeRegistryLease: unmounted('pluginRegistry'),
+                        shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
+                        isSessionCallerCurrent: async () => true,
+                        externalActionApprovalExecutionOriginCurrentness: unmounted('approvalOrigin'),
+                        externalActionIngressOwner: undefined, externalActionContributedApprovalReplay: null,
+                        observeContributedPluginExecution: unmounted('pluginObservation'),
+                        relayDiscussionAgentPublication: unmounted('discussion'),
+                        externalActionInstallationIdentity: readInstallationIdentityIfExistsSync(),
+                        ownerRemainder: unmounted('processRemainder'), isRuntimePublicationQuiescing: () => false,
+                        // A daemon without a loaded plugin runtime offers no composer attachments.
+                        pluginRuntimeController: new Proxy({ tryAcquireRuntimeRegistry: () => null }, {
+                            get: (target, key) => key in target ? target[key as keyof typeof target] : unmounted(`plugins.${String(key)}`),
+                        }) as unknown as Parameters<typeof createDaemonExternalActionExecution>[0]['pluginRuntimeController'],
+                        connectedAccountRequestAuthRegistry: unmounted('connectedAccounts'),
+                        requireConnectedAccountRequestAuthHttpPort: unmounted('connectedAccountHttp'),
+                        localServicesActionFeatureGate: unmounted('localServicesGate'),
+                        localServicesRuntimeActionRoutes: unmounted('localServicesRoutes'), localServicesRuntime: unmounted('localServices'),
+                        externalActionContributedInvoker: null, externalActionContributedDefinitionLister: null,
+                        externalActionTranscriptFollowLeaseRegistry: null,
+                    });
+                    const createApiTokenSessionExecutor = machine === shared
+                        ? (selected: StoredCredentials) => daemonExecution(selected) : scopedExecutor;
                     registerExternalActionRpcHandler({ registerHandler: (method, handler) => {
                         if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) receivers.set(machine.id, handler);
                     } }, { machineId: machine.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
@@ -297,7 +342,7 @@ it.each([
                                 });
                                 return recovered ? { ...recovered, release: recovered.dispose } : null;
                             },
-                            createApiTokenSessionExecutor: scopedExecutor,
+                            createApiTokenSessionExecutor,
                             createExecutor: () => { throw new Error('Scoped Session operation opened an Account sign-in'); } }),
                     });
                 }
