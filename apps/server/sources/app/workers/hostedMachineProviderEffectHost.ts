@@ -13,6 +13,7 @@ import { createManagedNativeObservationWait } from '@happier-dev/cli-common/mach
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 const UTF8_DECODER = new TextDecoder();
@@ -155,7 +156,7 @@ export async function openHostedProvider(
 
 type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
+    choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
     requireRestrictedInstallation?: true;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean; requestId?: string;
@@ -198,7 +199,7 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)
         : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
-            { managedId: input.managedId, launch: input.choices, finiteRun: true }));
+            { managedId: input.managedId, launch: input.choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }) }));
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
             // The provider may have created the resource. Reconcile only; a

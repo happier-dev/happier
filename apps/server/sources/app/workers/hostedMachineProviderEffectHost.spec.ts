@@ -4,6 +4,7 @@ import { createManagedMachineProviderEffectContext, runManagedMachineProviderSan
 
 const signal = new AbortController().signal;
 const policy = { pluginId: 'test.machine', localId: 'sandbox', signal,
+    retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' } as const,
     allowedOrigins: ['https://api.e2b.app'], allowedHttpsHostSuffixes: ['e2b.app'],
     allowedMethods: ['GET', 'POST'], materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const,
         headers: { 'x-api-key': 'secret' } })) };

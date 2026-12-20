@@ -1038,7 +1038,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             let expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
             const provisioned = await runManagedMachineProviderSandboxProvision({
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
-                choices: launch.choices, signal, fetch: request, requestId: job.requestId,
+                choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
                 ...policy,
                 ...(escrow ? { requireRestrictedInstallation: true } : {}),
                 retainedResult: opened.nativeResult,

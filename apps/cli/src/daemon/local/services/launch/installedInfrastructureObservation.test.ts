@@ -1,7 +1,10 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { nativeCaddyImage } from '@happier-dev/cli-common/machineSetup';
+import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
+import { readInstalledCaddyService } from './installedCaddyObservation';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, MachineServiceRowV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -645,40 +648,77 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             .toEqual({ status: 'absent' });
     });
 
-    it('reconciles caddy, cloudflared, and tailscaled independently through readInstalledInfrastructureServices', async () => {
-        const fakeEvents = createFakeEvents();
-        const io: InstalledInfrastructureIo = {
-            platform: 'linux',
-            engineId: 'engine-cf-1',
-            async run(request) {
-                if (request.command === 'docker' && request.args[0] === 'container' && request.args[1] === 'ls') {
-                    return { exitCode: 0, stdout: `${JSON.stringify(CONTAINER_ID)}\n`, stderr: '' };
-                }
-                if (request.command === 'docker' && (request.args[0] === 'container' && request.args[1] === 'inspect' || request.args[0] === 'inspect')) {
-                    return { exitCode: 0, stdout: JSON.stringify([cloudflaredContainerRow({ running: true })]), stderr: '' };
-                }
-                if (request.command === 'docker' && request.args[0] === 'info') {
-                    return { exitCode: 0, stdout: 'engine-1\n', stderr: '' };
-                }
-                if (request.command === 'systemctl') {
-                    return { exitCode: 0, stdout: 'LoadState=loaded\nActiveState=active\nSubState=running\n', stderr: '' };
-                }
-                if (request.command === 'journalctl') {
-                    return { exitCode: 1, stdout: '', stderr: 'No journal files were opened due to insufficient permissions.\n' };
-                }
-                return { exitCode: 1, stdout: '', stderr: 'not found' };
-            },
-            openDockerEvents: () => fakeEvents.events,
+    it('registers independent infrastructure rows and health when Caddy engine inspection becomes unavailable', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-caddy-engine-unavailable-'));
+        const nativeCaddy = {
+            Id: 'c'.repeat(64), Name: '/observed-caddy', State: { Running: true },
+            Config: { Image: nativeCaddyImage, Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' },
+                Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'] },
+            HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [] },
+            NetworkSettings: { Networks: {} },
         };
-        const sources = await readInstalledInfrastructureServices('machine-all', new AbortController().signal, {
-            io,
-            readCaddy: async () => ({ status: 'absent' }),
-        });
-        expect(sources.map(s => [s.sourceId, s.status])).toEqual([
-            ['caddy', 'absent'],
-            ['cloudflared', 'ready'],
-            ['tailscaled', 'ready'],
-        ]);
+        const owner = createOwner();
+        const lifetime = new AbortController();
+        const target = { serverId: 'home', machineId: 'machine-all' };
+        try {
+            await createOwnServerDockerBoundary(directory, { nativeCaddy });
+            vi.stubEnv('PATH', `${directory}${delimiter}${process.env.PATH ?? ''}`);
+            // Control reaches the same real declaration and native engine readers.
+            expect(await readInstalledCaddyService(target.machineId, lifetime.signal)).toMatchObject({ status: 'ready' });
+            await createOwnServerDockerBoundary(directory, { nativeCaddy, engineId: '' });
+            const fakeEvents = createFakeEvents();
+            const io: InstalledInfrastructureIo = {
+                platform: 'linux',
+                engineId: 'engine-cf-1',
+                async run(request) {
+                    if (request.command === 'docker' && request.args[0] === 'container' && request.args[1] === 'ls') {
+                        return { exitCode: 0, stdout: `${JSON.stringify(CONTAINER_ID)}\n`, stderr: '' };
+                    }
+                    if (request.command === 'docker' && (request.args[0] === 'container' && request.args[1] === 'inspect' || request.args[0] === 'inspect')) {
+                        return { exitCode: 0, stdout: JSON.stringify([cloudflaredContainerRow({ running: true })]), stderr: '' };
+                    }
+                    if (request.command === 'docker' && request.args[0] === 'info') {
+                        return { exitCode: 0, stdout: 'engine-1\n', stderr: '' };
+                    }
+                    if (request.command === 'systemctl') {
+                        return { exitCode: 0, stdout: 'LoadState=loaded\nActiveState=active\nSubState=running\n', stderr: '' };
+                    }
+                    if (request.command === 'journalctl') {
+                        return { exitCode: 1, stdout: '', stderr: 'No journal files were opened due to insufficient permissions.\n' };
+                    }
+                    return { exitCode: 1, stdout: '', stderr: 'not found' };
+                },
+                openDockerEvents: () => fakeEvents.events,
+                openSystemdUnitMonitor: async () => ({ async dispose() {} }),
+            };
+            const sources = await readInstalledInfrastructureServices(target.machineId, lifetime.signal, { io });
+            expect(sources.map(s => [s.sourceId, s.status])).toEqual([
+                ['caddy', 'unavailable'],
+                ['cloudflared', 'ready'],
+                ['tailscaled', 'ready'],
+            ]);
+            for (const source of sources) {
+                if (source.status === 'unavailable') continue;
+                await owner.reconcileInfrastructureServices({ ...target, sourceId: source.sourceId },
+                    source.status === 'ready' ? source.declarations : []);
+            }
+            const handles = owner.listInfrastructureServices();
+            expect(handles.map(handle => handle.serviceId).sort()).toEqual(['cloudflared', 'tailscaled']);
+            const tailscaled = handles.find(handle => handle.serviceId === 'tailscaled');
+            if (!tailscaled) throw new Error('Expected independent Tailscale registration');
+            expect(owner.machineServiceRows.read(tailscaled)).toMatchObject({
+                state: 'running', native: { phase: 'running' }, health: { freshness: 'current' },
+            });
+            const cancelled = new AbortController();
+            const reason = new Error('Infrastructure observation cancelled');
+            cancelled.abort(reason);
+            await expect(readInstalledCaddyService(target.machineId, cancelled.signal)).rejects.toBe(reason);
+        } finally {
+            lifetime.abort();
+            await owner.dispose();
+            vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('excludes custodian-only infrastructure services from shared Machine summary counts', async () => {

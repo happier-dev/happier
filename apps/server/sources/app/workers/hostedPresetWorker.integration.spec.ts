@@ -394,6 +394,96 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
+it.each([
+    { lifetime: 'finite Run', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, stopWhenQuiet: undefined, autoStopInterval: 60 },
+    { lifetime: 'persistent Machine', retention: { kind: 'until-delete' }, stopWhenQuiet: undefined, autoStopInterval: 0 },
+    { lifetime: 'never quiet-stop Machine', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, stopWhenQuiet: false, autoStopInterval: 0 },
+] as const)('Daytona lifetime: preserves the admitted $lifetime in the native create request', async ({ retention, stopWhenQuiet, autoStopInterval }) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const resourceId = randomUUID();
+    const presetId = randomUUID();
+    const secret = 'daytona_hosted_worker_secret';
+    await db.savedSecretResource.create({ data: {
+        id: resourceId, ownerAccountId: account.id, displayName: 'Daytona', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+            content: { t: 'plain', v: { v: 1, name: 'Daytona', kind: 'token', value: secret,
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } },
+        }),
+    } });
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention, wakeOnAcceptedMessage: true,
+                ...(stopWhenQuiet === undefined ? {} : { stopWhenQuiet }),
+                content: { t: 'plain', v: { v: 1, name: 'Daytona sandbox',
+                    hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+                    launch: { provider: { pluginId: 'happier.machine.daytona', localId: 'daytona' },
+                        schemaVersion: 1, name: 'Daytona sandbox', choices: { snapshot: 'daytona-small' } },
+                } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        v: 2, templateVersion: 2, triggerEvidence: null,
+        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+        presetTarget: { homeId, presetId },
+    });
+    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Daytona Run',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+    const now = new Date();
+    const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+        automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+        manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+    }));
+    expect(admitted.kind).toBe('admitted');
+    if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+    const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+        homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
+    }));
+    const opened = await admitHostedPresetSandbox({ job });
+    expect(opened.machine.retention).toEqual(autoStopInterval === 0 ? { kind: 'until-delete' } : retention);
+    const key = tweetnacl.sign.keyPair().publicKey;
+    const creates: unknown[] = [];
+    // Only the third-party HTTP boundary is stubbed; admission, hosted dispatch,
+    // credential materialization and the Daytona adapter all execute normally.
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+        const location = new URL(String(url));
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+        if (location.origin === 'https://app.daytona.io' && location.pathname === '/api/sandbox' && init?.method === 'POST') {
+            creates.push(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)));
+            return Response.json({ id: 'daytona-owned', name: `happier-${opened.machine.id}`, state: 'started',
+                organizationId: 'org-owned', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox',
+                labels: { 'happier-managed-id': opened.machine.id }, autoDeleteInterval: -1 });
+        }
+        if (location.origin === 'https://proxy.app.daytona.io'
+            && location.pathname === '/toolbox/daytona-owned/process/execute') {
+            return Response.json({ exitCode: 0, result: JSON.stringify({ exitCode: 0,
+                stdoutBase64: encodeBase64(new TextEncoder().encode(encodeBase64(key, 'base64url')), 'base64'),
+                stderrBase64: '',
+            }) });
+        }
+        throw new Error(`Unexpected Daytona request: ${location.href}`);
+    });
+    const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: request });
+    await expect(provision({ job, managed: opened.machine,
+        ...('presetContent' in opened ? { presetContent: opened.presetContent } : {}),
+        signal: new AbortController().signal,
+    })).resolves.toMatchObject({ nativeResource: { sandboxId: 'daytona-owned' }, installationPublicKey: key });
+    expect(creates).toEqual([expect.objectContaining({
+        autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
+    })]);
+    expect(creates[0]).not.toHaveProperty('ttlMinutes');
+});
+
 it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
