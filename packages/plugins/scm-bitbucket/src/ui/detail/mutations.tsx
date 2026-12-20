@@ -21,7 +21,9 @@ import {
   useReviewCommentProposalsForEntry,
   usePluginTranslation,
   useReviewPublicationSelection,
-  reviewPublicationBlockedReason,
+  ReviewPublicationEntry,
+  ReviewPublicationSheet,
+  type ReviewPublicationBlockedCause,
   reviewPublicationFindingTitle,
   type PluginActionExecution,
   type PluginTranslate,
@@ -408,8 +410,8 @@ function bitbucketReviewPublicationTarget(
 }
 
 function BitbucketReviewPublicationControls({
-  input,
-}: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+  input, open, onOpenChange,
+}: Readonly<{ input: TriageDetailSurfaceInputV1; open: boolean; onOpenChange: (open: boolean) => void }>): React.ReactElement {
   const text = usePluginTranslation();
   const completeMutation = useTriagePostMutationCompletion();
   const { instance, localRef } = useTriageDetailRequest(input);
@@ -422,18 +424,21 @@ function BitbucketReviewPublicationControls({
   });
   // The shared publication owner decides the default selection and keeps the person's choices across pages.
   const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
-  const [verdict, setVerdict] = React.useState<'comment' | 'approve' | 'requestChanges'>('comment');
+  const [requestedVerdict, setVerdict] = React.useState<'comment' | 'approve' | 'requestChanges'>('comment');
   const [summary, setSummary] = React.useState('');
+  const summaryBody = summary.trim();
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const revision = input.observation.snapshot.reviewRevision;
-  const { quality, range, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
-    input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal, revision?.headSha,
+  const { quality, range, walkthrough, blockedReason, supportedVerdicts } = useHappierReviewPublicationEvidence(
+    open ? input.admittedReview?.reviewId : undefined, input.admittedReview?.roundOrdinal, revision?.headSha,
   );
-  const verdictOptions = React.useMemo(() => [
+  const verdict = supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'comment';
+  const summaryMissing = summaryBody === '';
+  const verdictOptions = React.useMemo(() => ([
     { value: 'comment', label: text('plugins.bitbucket.ui.mutations.review.comment', 'Comment') },
     { value: 'approve', label: text('plugins.bitbucket.ui.mutations.review.approve', 'Approve') },
     { value: 'requestChanges', label: text('plugins.bitbucket.ui.mutations.review.requestChanges', 'Request changes') },
-  ] as const, [text]);
+  ] as const).filter(option => supportedVerdicts.includes(option.value)), [supportedVerdicts, text]);
   const draftFindings = React.useMemo(
     () => proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
     [proposals],
@@ -448,6 +453,7 @@ function BitbucketReviewPublicationControls({
     [includeWalkthrough, walkthroughOffered],
   );
   const draft = useTriageReviewPublicationDraftV1({
+    open,
     continuation: { title: text('plugins.triage.detailStory.showMore', 'Read more'),
       pending: status === 'loading', loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,
   });
@@ -462,9 +468,16 @@ function BitbucketReviewPublicationControls({
     () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
     [selected],
   );
-  const trimmedSummary = summary.trim();
   const target = React.useMemo(() => bitbucketReviewPublicationTarget(input, null), [input]);
-  const canSubmit = target !== null && revision !== undefined && trimmedSummary !== '' && !blockedReason;
+  const blocked: ReviewPublicationBlockedCause | null = blockedReason ?? (revision === undefined ? 'revisionUnknown'
+    : summaryMissing ? 'summaryMissing'
+      : target === null ? 'planRejected' : null);
+  const summaryPreview = React.useMemo(() => open && blocked === null && revision
+    ? buildReviewPublicationSummaryV1({
+      verdict: { kind: verdict, body: summaryBody }, headRevision: revision.headSha, findings: selectedFindings,
+      reviewId: input.admittedReview?.reviewId, quality, range, walkthrough: includeWalkthrough ? walkthrough : undefined,
+    }) : null, [open, blocked, revision, verdict, summaryBody, selectedFindings, input.admittedReview?.reviewId,
+      quality, range, includeWalkthrough, walkthrough]);
   const single = React.useMemo(() => (target === null || revision === undefined || entries.length !== 1 ? null : {
     target,
     baseRevision: revision.baseSha,
@@ -476,88 +489,69 @@ function BitbucketReviewPublicationControls({
     completeMutation, execution, bitbucketReviewPublicationMayHaveChangedProviderStateV1,
   );
 
+  if (!open) return <ReviewPublicationEntry forgeName="Bitbucket" proposalCount={proposals.length}
+    selectedCount={selected.length} onPress={() => onOpenChange(true)} />;
   return (
-    <Stack gap="small">
-      <Text variant="label" valueKey="plugins.bitbucket.ui.mutations.review.title" fallback="Review publication" />
-      {status === 'loading' ? <Text variant="micro" tone="neutral" valueKey="plugins.bitbucket.ui.mutations.review.loadingProposals" fallback="Reading linked review proposals…" /> : null}
-      {status === 'failed' ? <Banner tone="danger" title="Review proposals are unavailable" titleKey="plugins.bitbucket.ui.mutations.review.proposalsUnavailable" /> : null}
-      {status === 'ready' && proposals.length === 0 ? <Text variant="micro" tone="neutral" valueKey="plugins.bitbucket.ui.mutations.review.noProposals" fallback="No proposed review comments are linked to this pull request." /> : null}
-      {loadMore === undefined || draft.loadMore === undefined ? null : (
-        <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
-          variant="secondary" busy={status === 'loading'} onPress={draft.loadMore} />
-      )}
-      {proposals.length > 0 ? (
-        <Form.Select
-          label={text('plugins.bitbucket.ui.mutations.review.comments', 'Review comments')}
-          options={proposals.map((proposal) => ({ value: proposal.id, label: proposal.body }))}
-          value={selectedIds}
-          multiple
-          required
-          onChange={(value) => { if (Array.isArray(value)) draft.setSelectedIds(value.filter((item): item is string => typeof item === 'string')); }}
-        />
-      ) : null}
-      <Form.Select
-        label={text('plugins.bitbucket.ui.mutations.review.verdict', 'Review verdict')}
-        value={verdict}
-        options={verdictOptions}
-        onChange={(value) => {
-          if (typeof value === 'string') draft.setVerdict(value);
-        }}
-      />
-      <Form.TextField label={text('plugins.bitbucket.ui.mutations.review.summary', 'Review summary')} value={summary} onChange={setSummary} />
-      {blockedReason ? <Text variant="micro" tone="warning" value={reviewPublicationBlockedReason(text, blockedReason, 'Bitbucket')} /> : null}
-      {walkthroughOffered ? (
-        <Form.Toggle
-          label={text('happier.plugin-ui.reviewPublication.includeWalkthrough', 'Include the walkthrough')}
-          value={includeWalkthrough}
-          onChange={draft.setWalkthroughIncluded}
-        />
-      ) : null}
-      <Row gap="small">
-        <Action.Control title={text('plugins.bitbucket.ui.mutations.review.submit', 'Submit review')} disabled={!canSubmit} action={SUBMIT_REVIEW_ACTION} controller={{
-            prepare() {
-              if (!canSubmit || target === null || revision === undefined) return null;
-              const plan: ReviewCommentPublicationPlanV1 = {
-                target,
-                baseRevision: revision.baseSha,
-                headRevision: revision.headSha,
-                entries,
-                // The shared summary formatter: the person's words, the findings it posts and the round's evidence.
-                verdict: { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(buildReviewPublicationSummaryV1({
-                  verdict: { kind: verdict, body: trimmedSummary },
-                  headRevision: revision.headSha,
-                  findings: selectedFindings,
-                  reviewId: input.admittedReview?.reviewId,
-                  quality,
-                  range,
-                  walkthrough: includeWalkthrough ? walkthrough : undefined,
-                })) },
-              };
-              setSubmitExecution({ status: 'pending' });
-              return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, publicationPlan: plan } };
-            },
-            onSettled(execution) {
-              const settled = projectPluginActionControlExecutionV1(execution, text);
-              setSubmitExecution(settled);
-              void complete(settled);
-            },
-          }} />
-        <Action.Control title={text('plugins.bitbucket.ui.mutations.reviewComment.publish', 'Publish comment')} variant="secondary" disabled={single === null} action={CREATE_REVIEW_COMMENT_ACTION} controller={{
-            prepare() {
-              if (single === null) return null;
-              setCreateExecution({ status: 'pending' });
-              return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, publicationPlan: single } };
-            },
-            onSettled(execution) {
-              const settled = projectPluginActionControlExecutionV1(execution, text);
-              setCreateExecution(settled);
-              void complete(settled);
-            },
-          }} />
-      </Row>
-      <SettledMutationBanner settled={reviewPublicationBanner(submitExecution, text)} />
-      <SettledMutationBanner settled={reviewPublicationBanner(createExecution, text)} />
-    </Stack>
+    <ReviewPublicationSheet
+      forgeName="Bitbucket"
+      verdict={{ options: verdictOptions, value: verdict, onChange: draft.setVerdict }}
+      summary={<Form.TextField label={text('plugins.bitbucket.ui.mutations.review.summary', 'Review summary')}
+        value={summary} onChange={setSummary} />}
+      proposals={proposals}
+      selectedIds={selectedIds}
+      onSelectedIdsChange={draft.setSelectedIds}
+      walkthrough={walkthroughOffered && walkthrough ? {
+        included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount: walkthrough.length,
+      } : null}
+      preview={summaryPreview}
+      inlineCommentCount={entries.length}
+      blocked={blocked}
+      onCancel={() => onOpenChange(false)}
+      notices={<>
+        {status === 'loading' ? <Text variant="micro" tone="neutral" valueKey="plugins.bitbucket.ui.mutations.review.loadingProposals" fallback="Reading linked review proposals…" /> : null}
+        {status === 'failed' ? <Banner tone="danger" title="Review proposals are unavailable" titleKey="plugins.bitbucket.ui.mutations.review.proposalsUnavailable" /> : null}
+        {loadMore === undefined || draft.loadMore === undefined ? null : (
+          <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
+            variant="secondary" busy={status === 'loading'} onPress={draft.loadMore} />
+        )}
+      </>}
+      actions={<Stack gap="small">
+        <Row gap="small">
+          <Action.Control title={text('plugins.bitbucket.ui.mutations.review.submit', 'Submit review')}
+            disabled={summaryPreview === null} action={SUBMIT_REVIEW_ACTION} controller={{
+              prepare() {
+                if (summaryPreview === null || target === null || revision === undefined) return null;
+                const publicationPlan: ReviewCommentPublicationPlanV1 = {
+                  target, baseRevision: revision.baseSha, headRevision: revision.headSha, entries,
+                  verdict: { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(summaryPreview) },
+                };
+                setSubmitExecution({ status: 'pending' });
+                return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, publicationPlan } };
+              },
+              onSettled(execution) {
+                const settled = projectPluginActionControlExecutionV1(execution, text);
+                setSubmitExecution(settled);
+                void complete(settled);
+              },
+            }} />
+          <Action.Control title={text('plugins.bitbucket.ui.mutations.reviewComment.publish', 'Publish comment')}
+            variant="secondary" disabled={single === null} action={CREATE_REVIEW_COMMENT_ACTION} controller={{
+              prepare() {
+                if (single === null) return null;
+                setCreateExecution({ status: 'pending' });
+                return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, publicationPlan: single } };
+              },
+              onSettled(execution) {
+                const settled = projectPluginActionControlExecutionV1(execution, text);
+                setCreateExecution(settled);
+                void complete(settled);
+              },
+            }} />
+        </Row>
+        <SettledMutationBanner settled={reviewPublicationBanner(submitExecution, text)} />
+        <SettledMutationBanner settled={reviewPublicationBanner(createExecution, text)} />
+      </Stack>}
+    />
   );
 }
 
@@ -673,6 +667,7 @@ export function BitbucketMutationControls({
   const { instance, localRef } = useTriageDetailRequest(input);
   const [mergeExecution, setMergeExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [declineExecution, setDeclineExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
+  const [publishing, setPublishing] = React.useState(false);
   const [strategy, setStrategy] = React.useState<BitbucketMergeStrategyV1 | null>(null);
   const [closeSourceBranch, setCloseSourceBranch] = React.useState(false);
   const [message, setMessage] = React.useState('');
@@ -719,15 +714,13 @@ export function BitbucketMutationControls({
 
   return (
     <Stack gap="large">
-      <Divider />
-      <Text
-        variant="label"
-        valueKey="plugins.bitbucket.ui.mutations.title"
-        fallback="Pull request actions"
-      />
-      <BitbucketReviewPublicationControls input={input} />
-      <Divider />
-      {!affordances.merge ? null : <Stack gap="small">
+      {publishing ? null : <>
+        <Divider />
+        <Text variant="label" valueKey="plugins.bitbucket.ui.mutations.title" fallback="Pull request actions" />
+      </>}
+      <BitbucketReviewPublicationControls input={input} open={publishing} onOpenChange={setPublishing} />
+      {publishing ? null : <Divider />}
+      {publishing || !affordances.merge ? null : <Stack gap="small">
         <Form.Select
           label={text('plugins.bitbucket.ui.mutations.merge.strategy', 'Merge strategy')}
           options={[
@@ -800,7 +793,7 @@ export function BitbucketMutationControls({
         </Row>
         <SettledMutationBanner settled={mergeSettled} />
       </Stack>}
-      {!affordances.decline ? null : <Stack gap="small">
+      {publishing || !affordances.decline ? null : <Stack gap="small">
         <Text
           variant="micro"
           tone="neutral"

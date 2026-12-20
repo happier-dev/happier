@@ -216,6 +216,7 @@ let nextOverview: JsonValue = {
   branchUpdateEligibility: 'behind',
 };
 
+let nextRoundRevision: { roundOrdinal: number; reviewedHead: string; range?: { kind: 'revisionRange'; baseOid: string; headOid: string } } | undefined;
 let nextAdmittedReview: { reviewId: string; roundOrdinal: number } | undefined;
 
 async function mountDetail(
@@ -350,6 +351,18 @@ async function mountDetail(
           return executeBoundary(request);
         },
         actionControl: controls.handler,
+        ...(nextRoundRevision === undefined ? {} : {
+          readResource: async ({ resource }) => ({
+            contentType: 'application/json',
+            bytes: new TextEncoder().encode(JSON.stringify(
+              typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'review.get'
+                ? { review: { reviewId: nextAdmittedReview?.reviewId, state: 'completed', currentRoundOrdinal: 2 },
+                    roundRevision: nextRoundRevision }
+                : { status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [], rows: [] },
+            )),
+            digest: `sha256:${'1'.repeat(64)}`,
+          }),
+        }),
         presentActionFailure({ failure }) {
           const technicalDetails = [
             { key: 'code', label: 'Code', value: failure.errorCode },
@@ -474,6 +487,7 @@ afterEach(async () => {
   nextActionGate = null;
   nextOverviewGate = null;
   nextAdmittedReview = undefined;
+  nextRoundRevision = undefined;
   nextActionError = null;
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
@@ -1152,6 +1166,27 @@ describe('the mounted GitHub write controls', () => {
     await expect(detail.getByText('Write a summary to publish.')).resolves.toBeDefined();
     await expect(act(async () => { await actionHost(detail).press('Publish 1 comment'); })).rejects.toThrow();
     expect(recorded.filter((entry) => typeof entry.action === 'object')).toHaveLength(0);
+  });
+
+  it.each(['range', 'full'] as const)('offers verdicts supported by the selected %s round', async coverage => {
+    nextAdmittedReview = { reviewId: 'review-publication', roundOrdinal: 2 };
+    nextRoundRevision = { roundOrdinal: 2, reviewedHead: OBSERVED_HEAD,
+      ...(coverage === 'range' ? { range: { kind: 'revisionRange', baseOid: 'a'.repeat(40), headOid: OBSERVED_HEAD } } : {}) };
+    const detail = await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', [], undefined, 'actions');
+    await openPublication(detail);
+    await writePublicationSummary('Scope-specific review summary.');
+    await vi.waitFor(() => expect(actionHost(detail).presentation('Publish review')?.disabled).toBe(false));
+
+    if (coverage === 'range') {
+      expect(await detail.queryByRole('radio', { name: 'Approve' })).toBeUndefined();
+      expect(await detail.queryByRole('radio', { name: 'Request changes' })).toBeUndefined();
+    } else {
+      await act(async () => detail.press(await detail.getByRole('radio', { name: 'Approve' })));
+    }
+    await act(async () => { await actionHost(detail).press('Publish review'); });
+    expect(recorded.filter(entry => typeof entry.action === 'object').at(-1)?.input).toMatchObject({
+      publicationPlan: { verdict: { kind: coverage === 'range' ? 'comment' : 'approve' } },
+    });
   });
 
   it('keeps approve inert until its separate verdict summary is supplied', async () => {

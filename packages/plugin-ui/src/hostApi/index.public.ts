@@ -5,7 +5,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
-import type { ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
+import type { ReviewCommentPublicationVerdictV1, ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmRevisionRangeV1 } from '@happier-dev/plugin-sdk/scm';
 
 import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
@@ -234,12 +234,17 @@ export function useLivePluginResourceProjection<T, Selected>(
   return useMemo(() => ({ value, getSnapshot: selected.getSnapshot, refresh }), [value, selected, refresh]);
 }
 
-type ReviewPublicationEvidence =
+type PublicationVerdictKind = ReviewCommentPublicationVerdictV1['kind'];
+const FULL_REVIEW_VERDICTS: readonly PublicationVerdictKind[] = Object.freeze(['comment', 'approve', 'requestChanges']);
+const RANGE_REVIEW_VERDICTS: readonly PublicationVerdictKind[] = Object.freeze(['comment']);
+
+type ReviewPublicationEvidence = Readonly<{ supportedVerdicts: readonly PublicationVerdictKind[] }> & (
   | Readonly<{ status: 'current'; roundOrdinal: number; reviewedHead: string; blockedReason?: undefined;
       quality?: ReviewPrRoundQualityV1; range?: ScmRevisionRangeV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
   | Readonly<{ status: 'moved'; roundOrdinal: number; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; range?: undefined; walkthrough?: undefined }>
   | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown';
-      quality?: undefined; range?: undefined; walkthrough?: undefined }>;
+      quality?: undefined; range?: undefined; walkthrough?: undefined }>
+);
 
 function useReviewDetailEvidence(reviewId: string | undefined, roundOrdinal: number | undefined, includeWalkthrough?: false) {
   return useLivePluginResourceProjection(
@@ -277,12 +282,14 @@ export function useHappierReviewPublicationEvidence(
   const newerDetail = useReviewDetailEvidence(reviewId, newerOrdinal, options?.includeWalkthrough);
   const evidence = newerOrdinal === undefined ? detail : newerDetail;
   return useMemo(() => {
-    if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal };
-    if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead };
+    if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal, supportedVerdicts: FULL_REVIEW_VERDICTS };
+    if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead, supportedVerdicts: FULL_REVIEW_VERDICTS };
     if (matchingOrdinal !== undefined) return { status: 'current', roundOrdinal: matchingOrdinal, reviewedHead: observedHead,
+      supportedVerdicts: range === undefined ? FULL_REVIEW_VERDICTS : RANGE_REVIEW_VERDICTS,
       range, quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
-    if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved' };
-    return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown' };
+    if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved',
+      supportedVerdicts: FULL_REVIEW_VERDICTS };
+    return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown', supportedVerdicts: FULL_REVIEW_VERDICTS };
   }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
 }
 

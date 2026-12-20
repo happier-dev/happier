@@ -364,16 +364,17 @@ export function GitlabMergeRequestPublicationControls({
   const completePostMutation = useTriagePostMutationCompletion();
   const [submitExecution, setSubmitExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals.proposals);
-  const [verdict, setVerdict] = React.useState<GitlabVerdictChoice>('none');
+  const [requestedVerdict, setVerdict] = React.useState<GitlabVerdictChoice>('none');
   const [summary, setSummary] = React.useState('');
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  const { quality, range, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, blockedReason, supportedVerdicts } = useHappierReviewPublicationEvidence(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
     headRevision,
   );
+  const verdict = requestedVerdict === 'none' || supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'none';
   const verdictBlocked = verdict === 'none' ? undefined : blockedReason;
 
   React.useEffect(() => {
@@ -393,7 +394,7 @@ export function GitlabMergeRequestPublicationControls({
     () => walkthroughOffered ? { included: includeWalkthrough, setIncluded: setIncludeWalkthrough } : null,
     [includeWalkthrough, walkthroughOffered],
   );
-  const verdictOptions = React.useMemo(() => GITLAB_VERDICT_CHOICES.map((value) => ({
+  const verdictOptions = React.useMemo(() => GITLAB_VERDICT_CHOICES.filter(value => value === 'none' || supportedVerdicts.includes(value)).map((value) => ({
     value,
     label: value === 'none'
       ? text('plugins.gitlab.ui.publication.verdict.none', 'No verdict')
@@ -402,7 +403,7 @@ export function GitlabMergeRequestPublicationControls({
         : value === 'requestChanges'
           ? text('plugins.gitlab.ui.publication.verdict.requestChanges', 'Request changes')
           : text('plugins.gitlab.ui.publication.verdict.comment', 'Comment'),
-  })), [text]);
+  })), [supportedVerdicts, text]);
   const draft = useTriageReviewPublicationDraftV1({
     open, continuation: { title: text('plugins.triage.detailStory.showMore', 'Read more'),
       pending: proposals.status === 'loading', loadMore: proposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,

@@ -42,6 +42,7 @@ const mounted: PluginUiTestkit[] = [];
 type MountedFixture = PluginUiTestkit & { controls: ReturnType<typeof createPluginUiActionControlTestHost> };
 
 let nextResult: JsonValue = { kind: 'unavailable', failure: { class: 'transient', code: 'unset' } };
+let embeddedReview = false;
 let nextActionError: unknown | null = null;
 let completedMutations = 0;
 
@@ -222,6 +223,26 @@ async function mountDetail(
       launchInput,
       handlers: {
         actionControl: controls.handler,
+        ...(embeddedReview ? {
+          readResource: async ({ resource }) => {
+            const review = typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'review.get';
+            const finding = { id: 'embedded-finding', title: 'Reuse the admitted provider checkout',
+              severity: 'high', category: 'correctness', summary: 'The current Review retains this finding.' };
+            const value = review ? {
+              review: { reviewId: 'embedded-review', currentRoundOrdinal: 1, state: 'completed', counts: { total: 1, needsDecision: 1 } },
+              human: { needsYou: { needsYou: true } },
+              roundRevision: { roundOrdinal: 1, reviewedHead: FIXTURE.detailInput.observation.snapshot.reviewRevision?.headSha },
+            } : {
+              status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [],
+              rows: [{ rowId: REVIEW_PROPOSAL.id, finding,
+                comment: { ...REVIEW_PROPOSAL, finding, bodyVersion: 2, reviewId: 'embedded-review',
+                  body: 'Persisted review finding body.', state: 'open', author: { kind: 'plugin', pluginId: 'review-engine' },
+                  transitions: [], edits: [] } }],
+            };
+            return { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(value)),
+              digest: `sha256:${'1'.repeat(64)}` };
+          },
+        } : {}),
         ...(navigation === undefined ? {} : { setPageNavigation: ({ navigation: descriptor }: { navigation: PluginUiPageNavigationV1 | null }) => { navigation.push(descriptor); } }),
         executeAction: async ({ action, input }) => {
           if (typeof action !== 'string' && Object.values(AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS).some(localId => localId === action.localId)) {
@@ -263,6 +284,7 @@ afterEach(async () => {
   recorded.splice(0);
   readResults = {};
   extraProposals = [];
+  embeddedReview = false;
   nextActionError = null;
   completedMutations = 0;
   for (const fixture of mounted.splice(0)) await fixture.dispose();
@@ -598,6 +620,7 @@ describe('the mounted Azure DevOps review request', () => {
 describe('the mounted Azure DevOps review publication', () => {
   it('mounts review and one-comment publication against the frozen comparison', async () => {
     const detail = await mountDetail(REVIEW_INPUT);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
 
     await expect(detail.getByRole('checkbox', { name: 'Please keep this branch explicit.' }))
       .resolves.toMatchObject({ state: { checked: true } });
@@ -640,6 +663,17 @@ describe('the mounted Azure DevOps review publication', () => {
     });
   });
 
+  it('opens the persisted finding from the embedded Review', async () => {
+    embeddedReview = true;
+    const detail = await mountDetail({
+      ...FIXTURE.detailInput,
+      panel: 'overview',
+      admittedReview: { reviewId: 'embedded-review', roundOrdinal: 1 },
+    } as JsonValue);
+    await act(async () => detail.press(await detail.findByRole('button', { name: 'Reuse the admitted provider checkout' })));
+    await expect(detail.getByText('Persisted review finding body.')).resolves.toBeDefined();
+  });
+
   it('starts with the shared selection (nits unchecked) and posts the shared summary', async () => {
     extraProposals = [{
       id: 'azure-review-comment-nit',
@@ -647,7 +681,8 @@ describe('the mounted Azure DevOps review publication', () => {
       finding: { id: 'finding-nit', severity: 'nit', category: 'style', title: 'Spelling in the comment', summary: 'Spelling.' },
     }];
     const detail = await mountDetail(REVIEW_INPUT);
-    await expect(detail.findByRole('checkbox', { name: 'Spelling in the comment.' }))
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
+    await expect(detail.findByRole('checkbox', { name: 'Spelling in the comment' }))
       .resolves.toMatchObject({ state: { checked: false } });
     await expect(detail.getByRole('checkbox', { name: 'Please keep this branch explicit.' }))
       .resolves.toMatchObject({ state: { checked: true } });
@@ -658,6 +693,11 @@ describe('the mounted Azure DevOps review publication', () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Keep the branch named before merging.');
       field!.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await expect(detail.getByText('Preview of the summary on Azure DevOps')).resolves.toBeDefined();
+    expect(recordedWrites()).toEqual([]);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Cancel' })));
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
+    await expect(detail.getByText('Preview of the summary on Azure DevOps')).resolves.toBeDefined();
     await act(async () => detail.controls.press('Submit review'));
     const submitted = recordedWrites().at(-1) as { input: { publicationPlan: { entries: { happierCommentId: string }[]; verdict: { body: string } } } };
     expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['azure-review-comment-1']);
@@ -710,6 +750,7 @@ describe('the mounted Azure DevOps review publication', () => {
       },
     } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
 
     await act(async () => detail.controls.press('Submit review'));
 
@@ -741,6 +782,7 @@ describe('the mounted Azure DevOps review publication', () => {
       },
     } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
 
     await act(async () => detail.controls.press('Submit review'));
 
@@ -753,6 +795,7 @@ describe('the mounted Azure DevOps review publication', () => {
   it('re-observes and prevents a repeat when a success result is unreadable', async () => {
     nextResult = { kind: 'unexpected-publication-result' } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
 
     await act(async () => detail.controls.press('Publish as new thread'));
 

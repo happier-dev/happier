@@ -33,6 +33,7 @@ const mounted: PluginUiTestkit[] = [];
 type MountedFixture = PluginUiTestkit & { controls: ReturnType<typeof createPluginUiActionControlTestHost> };
 
 let nextResult: JsonValue = { kind: 'unavailable', failure: { class: 'transient', code: 'unset' } };
+let embeddedReview = false;
 let nextActionError: unknown | null = null;
 let completedMutations = 0;
 
@@ -97,6 +98,26 @@ async function mountDetail(
       launchInput,
       handlers: {
         actionControl: controls.handler,
+        ...(embeddedReview ? {
+          readResource: async ({ resource }) => {
+            const review = typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'review.get';
+            const finding = { id: 'embedded-finding', title: 'Reuse the admitted provider checkout',
+              severity: 'high', category: 'correctness', summary: 'The current Review retains this finding.' };
+            const value = review ? {
+              review: { reviewId: 'embedded-review', currentRoundOrdinal: 1, state: 'completed', counts: { total: 1, needsDecision: 1 } },
+              human: { needsYou: { needsYou: true } },
+              roundRevision: { roundOrdinal: 1, reviewedHead: FIXTURE.detailInput.observation.snapshot.reviewRevision?.headSha },
+            } : {
+              status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [],
+              rows: [{ rowId: 'review-comment-1', finding,
+                comment: { id: 'review-comment-1', finding, bodyVersion: 2, reviewId: 'embedded-review',
+                  body: 'Persisted review finding body.', state: 'open', author: { kind: 'plugin', pluginId: 'review-engine' },
+                  transitions: [], edits: [] } }],
+            };
+            return { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(value)),
+              digest: `sha256:${'1'.repeat(64)}` };
+          },
+        } : {}),
         executeAction: async ({ action, input }) => {
           if (typeof action !== 'string' && Object.values(BITBUCKET_TRIAGE_MUTATION_ACTION_IDS).some(localId => localId === action.localId)) {
             throw new Error('A press write must execute through the host Action control.');
@@ -152,6 +173,7 @@ afterEach(async () => {
   recorded.splice(0);
   extraProposals = [];
   readResults = {};
+  embeddedReview = false;
   nextActionError = null;
   completedMutations = 0;
   for (const fixture of mounted.splice(0)) await fixture.dispose();
@@ -177,6 +199,7 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
     } as unknown as JsonValue);
 
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     await expect(Promise.resolve(detail.controls.presentation('Submit review'))).resolves.toBeDefined();
     await expect(Promise.resolve(detail.controls.presentation('Publish comment'))).resolves.toBeDefined();
     await act(async () => detail.controls.press('Publish comment'));
@@ -213,6 +236,17 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
     });
   });
 
+  it('opens the persisted finding from the embedded Review', async () => {
+    embeddedReview = true;
+    const detail = await mountDetail({
+      ...FIXTURE.detailInput,
+      panel: 'overview',
+      admittedReview: { reviewId: 'embedded-review', roundOrdinal: 1 },
+    } as JsonValue);
+    await act(async () => detail.press(await detail.findByRole('button', { name: 'Reuse the admitted provider checkout' })));
+    await expect(detail.getByText('Persisted review finding body.')).resolves.toBeDefined();
+  });
+
   it('starts with the shared selection (nits unchecked) and posts the shared summary', async () => {
     extraProposals = [{
       id: 'review-comment-nit',
@@ -223,7 +257,8 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       ...FIXTURE.detailInput,
       linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
     } as unknown as JsonValue);
-    await expect(detail.findByRole('checkbox', { name: 'Spelling in the comment.' }))
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
+    await expect(detail.findByRole('checkbox', { name: 'Spelling in the comment' }))
       .resolves.toMatchObject({ state: { checked: false } });
     await expect(detail.findByRole('checkbox', { name: 'Please keep this invariant explicit.' }))
       .resolves.toMatchObject({ state: { checked: true } });
@@ -233,6 +268,11 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Looks right once the invariant is named.');
       field!.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await expect(detail.getByText('Preview of the summary on Bitbucket')).resolves.toBeDefined();
+    expect(recordedWrites()).toEqual([]);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Cancel' })));
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
+    await expect(detail.getByText('Preview of the summary on Bitbucket')).resolves.toBeDefined();
     await act(async () => detail.controls.press('Submit review'));
     const submitted = recordedWrites().at(-1) as { input: { publicationPlan: { entries: { happierCommentId: string }[]; verdict: { body: string } } } };
     expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['review-comment-1']);
@@ -260,6 +300,7 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       'plugins.bitbucket.ui.mutations.review.outcomeCounts': '{published} publié · {uncertain} incertain · {failed} non publié',
     });
 
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     await act(async () => detail.controls.press('Publish comment'));
 
     await expect(detail.queryByText('1 publié · 0 incertain · 0 non publié')).resolves.toBeDefined();
