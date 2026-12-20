@@ -1301,7 +1301,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
   function resolveAvailabilityForContext(spec: ActionSpec | ActionDefinitionSummaryV1, ctx: ActionExecutorContext,
     hostInternal = false, purpose?: 'catalog_search', readSettings = readHostActionsSettings,
-    settingsActionId?: QualifiedPluginActionId): ActionSurfaceAvailability | null {
+    settingsActionId?: QualifiedPluginActionId, boundRpcCarrier = false): ActionSurfaceAvailability | null {
     ctx = actionPolicyContext(spec.id, ctx);
     const surface = parseActionSurfaceKey(ctx.surface);
     if (!surface) return null;
@@ -1317,7 +1317,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // from an exact lookup or invocation and explain it to the person.
       ...(isMemoryWriteActionV1(spec.id) && !(surface === 'voice' && purpose === 'catalog_search')
         ? { sessionMemoryEnabled: deps.readSessionMemoryEnabled?.(ctx) } : {}),
-      ...(hostInternal ? { hostInternal: true, placement: ctx.placement } : {}),
+      ...(hostInternal || boundRpcCarrier ? { hostInternal: true } : {}),
+      ...(hostInternal ? { placement: ctx.placement } : {}),
     });
   }
 
@@ -3461,9 +3462,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     const liveEnvironmentScope = existingAdmission?.approvalScope?.kind === 'environment' || spec.approvalScope === 'environment';
+    // Home already admitted this Session write. The carrier supplies exposure
+    // while the semantic Review Action still owns settings and policy.
+    const boundReviewRunRpc = options?.reviewRunRpcCarrier === true && ctx.surface === 'rpc'
+      && ctx.rpcSessionAuthorization?.authority === 'sessionOwner'
+      && readRecord(input).sessionId === ctx.rpcSessionAuthorization.sessionId;
     const availability = options?.sessionTargetLeaf || existingAdmission && !liveEnvironmentScope || hostInternal
       ? null : resolveAvailabilityForContext(spec, ctx, false, undefined, readInvocationSettings,
-        readForeignAudiencePolicyActionId(actionId, input, ctx));
+        readForeignAudiencePolicyActionId(actionId, input, ctx), boundReviewRunRpc);
     const isApprovalAction = isApprovalActionId(actionId);
     // A host-selected child is a semantic effect of its admitted parent, not
     // another external ingress. Keep the original context for requester and
@@ -9780,11 +9786,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     preparationOptions?: import('./executor/types.js').ActionPrepareOptions,
     inheritedWorkflowSessionScope?: CoreOptions['workflowSessionScope'],
     onEffectDispatch?: CoreOptions['onEffectDispatch'],
+    reviewRunRpcCarrier?: true,
   ): Promise<PrivatePrepareResult> => {
-    // Public Run aliases share the semantic Action's admission and preferences.
-    // Its private host child still dispatches the retained Run without recursion.
-    const reviewRun = !hostInternal && projectReviewNewRoundRunInvocationV1(actionId, input, context ?? {});
-    if (reviewRun) ({ actionId, input } = reviewRun);
     const normalizedContext = normalizeActionCallerContext(context ?? {});
     if (!normalizedContext) return settlePrepareResult(actionId, {
       ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
@@ -9890,7 +9893,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ctx,
         false,
         undefined,
-        { prepareOnly: true, hostInternal, dispatchImmediately, workflowSessionScope: inheritedWorkflowSessionScope,
+        { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, workflowSessionScope: inheritedWorkflowSessionScope,
           onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
           ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),
         ...(preparationOptions?.resolveWorkflowApproval ? { resolveWorkflowApproval: true as const } : {}),
@@ -10002,7 +10005,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ctx,
       true,
       undefined,
-      { prepareOnly: true, hostInternal, dispatchImmediately, admittedInputSchema: semanticInputSchema,
+      { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, admittedInputSchema: semanticInputSchema,
         workflowSessionScope: inheritedWorkflowSessionScope,
         onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
         ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),
@@ -10044,7 +10047,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     onEffectDispatch?: CoreOptions['onEffectDispatch'],
   ): Promise<PrivatePrepareResult> => {
     try {
-      return await prepareInvocationCore(actionId, input, context, hostInternal, dispatchImmediately, preparationOptions, inheritedWorkflowSessionScope, onEffectDispatch);
+      // Public Run aliases share semantic Review admission. The private child
+      // still dispatches the retained Run without entering this projection.
+      const reviewRun = !hostInternal && projectReviewNewRoundRunInvocationV1(actionId, input, context ?? {});
+      const reviewRunRpcCarrier = reviewRun && context?.surface === 'rpc' ? true : undefined;
+      const prepared = await prepareInvocationCore(reviewRun ? reviewRun.actionId : actionId,
+        reviewRun ? reviewRun.input : input, context, hostInternal, dispatchImmediately, preparationOptions,
+        inheritedWorkflowSessionScope, onEffectDispatch, reviewRunRpcCarrier);
+      if (!reviewRunRpcCarrier) return prepared;
+
+      // The registered RPC still returns the Execution Run Action envelope.
+      const projectRpcResult = (result: ActionExecuteResult): ActionExecuteResult =>
+        result.ok ? settleActionOutput(actionId, { ...result, result: { ok: true, result: result.result } }) : result;
+      return prepared.kind === 'ready'
+        ? { ...prepared, invocation: createOneShotInvocation(async () => projectRpcResult(await prepared.invocation.run())) }
+        : { ...prepared, result: projectRpcResult(prepared.result) };
     } catch (error) {
       if (error instanceof ActionCatalogUnavailableError) {
         return settlePrepareResult(actionId, { ok: false, ...normalizeActionExecutorThrownError(error) });

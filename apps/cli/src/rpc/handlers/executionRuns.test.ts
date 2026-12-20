@@ -25,6 +25,8 @@ import {
   accountSettingsParse,
   FeaturesResponseSchema,
   SCM_OPERATION_ERROR_CODES,
+  ExecutionRunActionResponseSchema,
+  ExecutionRunStartResponseSchema,
   type ActionId,
   type ActionExecutorDeps,
   type ApprovalRequestV1,
@@ -34,6 +36,7 @@ import {
   type ExecutionRunStartResponse,
 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createExecutionRunRpcApprovalDeps } from './executionRuns/createExecutionRunRpcApprovalDeps';
 import type { Credentials } from '@/persistence';
@@ -70,6 +73,8 @@ import {
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { logger } from '@/ui/logger';
 import type { AgentStartContextV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
@@ -79,6 +84,7 @@ import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, type ReviewArtifactBodyV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 
 type TestExecutionRunRuntimeFactory = (opts: Readonly<{
@@ -175,7 +181,8 @@ const approvalStoreMockState = vi.hoisted(() => ({
   approvalsGet: vi.fn(),
 }));
 
-vi.mock('@/session/actions/approvals/artifactStore', () => ({
+vi.mock('@/session/actions/approvals/artifactStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/actions/approvals/artifactStore')>(),
   createCliApprovalsArtifactStore: vi.fn(() => ({
     approvalsList: vi.fn(),
     approvalsCreate: vi.fn(),
@@ -4425,6 +4432,166 @@ describe('installed Account Review custody for another Account Run on this Machi
     expect(vi.mocked(axios.get).mock.calls.map(([url]) => String(url))).toEqual(expect.arrayContaining([
       expect.stringContaining('/v1/artifacts/alice-review'),
     ]));
+  });
+
+  it('scopes attached Review rounds to the bound Session and uses the requesting Agent Session’s Account', async () => {
+    const installedCredentials = { token: aliceToken, encryption: null };
+    const reviewSessionId = 'sess_review';
+    const serverId = 'srv_execution_run_test';
+    const homeIdentity = 'srv_review_custody_home';
+    const reviewerId = reviewReviewerIdForSelectionV1(0);
+    const record = (ownerAccountId: string) => ({ ownerAccountId, version: 1, body: ReviewArtifactBodyV1Schema.parse({
+      v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: [reviewerId], runs: [] }],
+    }) });
+    const reviews = new Map([['bob-review', record('bob')], ['alice-review', record('alice')]]);
+    const reviewReads: { reviewId: string; actor: string }[] = [];
+    const reviewWrites: { reviewId: string; actor: string }[] = [];
+    let bobToken: string;
+    const actorFor = (authorization: unknown) => authorization === `Bearer ${aliceToken}` ? 'alice'
+      : authorization === `Bearer ${bobToken}` ? 'bob' : 'unknown';
+    const f = await createProjectSessionRuntimeFixture({
+      accountId: 'bob', serverId, homeServerIdentityId: homeIdentity, boundSessionId: reviewSessionId,
+      machineAccess: { custodianAccountId: 'alice', role: 'use' }, additionalAccountCredentials: [installedCredentials],
+      readAdditionalHttpResponse: async (url, config) => {
+        const reviewId = new URL(url).pathname.split('/').at(-1) ?? '';
+        const stored = reviews.get(reviewId);
+        if (!stored) return undefined;
+        const actor = actorFor(config?.headers?.Authorization);
+        reviewReads.push({ reviewId, actor });
+        // Bob shared his Review with Alice. Alice's Review remains private.
+        if (actor !== stored.ownerAccountId && !(actor === 'alice' && stored.ownerAccountId === 'bob')) {
+          return { status: 404, data: { error: 'Artifact not found' } };
+        }
+        return { status: 200, data: {
+          id: reviewId, ownerAccountId: stored.ownerAccountId, access: actor === stored.ownerAccountId ? 'owner' : 'edit',
+          encryptionMode: 'plain', publicAudience: 'none',
+          header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId, title: reviewId }),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify(stored.body) }),
+          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: stored.version,
+          seq: 1, createdAt: 1, updatedAt: 1,
+        } };
+      },
+    });
+    bobToken = f.bootstrap.credentials.token;
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
+      const reviewId = path.split('/').at(-1) ?? '';
+      const stored = reviews.get(reviewId);
+      const actor = actorFor(config?.headers?.Authorization);
+      if (!stored || (actor !== stored.ownerAccountId && !(actor === 'alice' && stored.ownerAccountId === 'bob'))) {
+        throw new Error(`Unexpected write by ${actor} to ${path}`);
+      }
+      const content = decodePlainArtifactStoredContent(body.body);
+      if (typeof content !== 'object' || content === null || !('body' in content) || typeof content.body !== 'string') {
+        throw new Error('Missing Review body');
+      }
+      reviewWrites.push({ reviewId, actor });
+      stored.body = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
+      return { status: 200, data: { success: true, headerVersion: 1, bodyVersion: ++stored.version } };
+    });
+    onTestFinished(() => { post.mockRestore(); });
+
+    const reviewer = resolveRoleSelectionV1({ roleId: 'reviewer',
+      defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
+    if (!reviewer.ok) throw new Error('Built-in reviewer is unavailable');
+    const registerSession = (sessionId: string) => {
+      let actionHandler: RpcHandler<unknown, unknown> | undefined;
+      const authorization = { kind: 'session.write', sessionId, authority: 'sessionOwner' } as const;
+      const client = createEncryptedRpcTestClientBase({ scopePrefix: sessionId, callerAuthority: 'present_user', authorization,
+        registerHandlers: rpc => {
+          const registrations = vi.spyOn(rpc, 'registerHandler');
+          registerExecutionRunHandlers(rpc, {
+            sessionId, cwd: process.cwd(), parentProvider: 'claude', runtimeAccountId: 'alice',
+            machineId: f.bootstrap.attribution.machineId, serverUrl: f.bootstrap.serverHttpBaseUrl,
+            sessionInteractionHost: { ...createRunningSessionInteractionHost(sessionId, {
+              work: { sessionRolesV1: { overrides: {}, sessionRoles: { reviewer: reviewer.selection }, notes: '' } },
+            }), machineId: f.bootstrap.attribution.machineId },
+            readPromptCredentials: async () => installedCredentials,
+            resolveAccountSettingsSnapshot: createOwnAccountSettingsResolver(installedCredentials),
+            createBackend: () => createStaticBackend(JSON.stringify({ reviewOutcome: 'complete', summary: 'Clean',
+              overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [] })),
+            sendAcp: async () => {},
+            actionApprovalDeps: createExecutionRunRpcApprovalDeps({ readCredentials: async () => installedCredentials }),
+          });
+          actionHandler = registrations.mock.calls.find(([method]) => method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION)?.[1];
+          registrations.mockRestore();
+        },
+      });
+      if (!actionHandler) throw new Error('The attached Run Action handler must be registered');
+      return { client, authorization, actionHandler, bridge: executionRunTestManagers.at(-1)! };
+    };
+    const destination = registerSession(reviewSessionId);
+    const otherSession = registerSession('sess_other');
+    const startReview = async (reviewId: string) => {
+      const result = await destination.client.call<unknown, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+        intent: 'review', modelSelection: null, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+        intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: reviewerId,
+          reviewRoundSettlement: 'execution' },
+      });
+      expect(result).toMatchObject({ runId: expect.any(String) });
+      const { runId } = ExecutionRunStartResponseSchema.parse(result);
+      await destination.bridge.waitForTerminal(runId);
+      expect(destination.bridge.get(runId)).toMatchObject({ status: 'succeeded', sessionId: reviewSessionId });
+      return { runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { fresh: true } };
+    };
+    const owned = await startReview('bob-review');
+    const privateReview = await startReview('alice-review');
+    expect(reviews.get('alice-review')?.body.rounds).toMatchObject([{ ordinal: 1, state: 'completed' }]);
+    expect(await readRetainedExecutionRunRecord(privateReview.runId)).toMatchObject({ state: { sessionId: reviewSessionId } });
+
+    reviewReads.length = 0;
+    reviewWrites.length = 0;
+    await expect(otherSession.client.call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, privateReview))
+      .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+    expect(reviewReads).toEqual([]);
+    expect(reviewWrites).toEqual([]);
+
+    const actionAutomationPort = createEmptyActionAutomationPort(f.bootstrap.attribution.accountId);
+    onTestFinished(() => { actionAutomationPort.dispose(); });
+    const newRoundAsAgent = async (input: typeof owned, requestId: string) => {
+      const sessionActionOrigin = resolveSessionRoleRpcOrigin({
+        actionRequestId: requestId,
+        actionCaller: { kind: 'session', sessionId: reviewSessionId, starterDepth: 0, turnDepth: 0 },
+        sessionInputSource: { sourceSessionId: reviewSessionId, sourceTurnId: 'bob-agent-turn' },
+        callerPermissionMode: 'read-only',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      });
+      const { machineId, installationId } = f.bootstrap.attribution;
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-review-round', binding: {
+        ...binding, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, requestId, serverIdentityId: homeIdentity, machineId, installationId,
+        target: { kind: 'machine', machineId }, sessionActionOrigin, sessionActionSource: { machineId, installationId },
+      } });
+      const callerInputAuthorization = await f.bootstrap.projectExternalActionAuthorization(root, homeIdentity);
+      if (!callerInputAuthorization) throw new Error('The Agent Session’s requester Account custody was not bound');
+      // Enter at the registered handler with the Home-admitted origin and private custody.
+      return await destination.actionHandler({ ...input, sessionId: reviewSessionId }, {
+        callerAuthority: 'account_automation', authorization: destination.authorization, sessionActionOrigin, callerInputAuthorization,
+        localActionContext: { actionAutomationPort },
+      });
+    };
+    const next = await newRoundAsAgent(owned, 'bob-new-round');
+    expect(next).toMatchObject({ runId: expect.any(String), reviewRound: { reviewId: 'bob-review', roundOrdinal: 2 } });
+    const nextRunId = ExecutionRunStartResponseSchema.parse(next).runId;
+    await destination.bridge.waitForTerminal(nextRunId);
+    const finished = destination.bridge.get(nextRunId);
+    expect(finished, finished?.error?.message).toMatchObject({ status: 'succeeded' });
+    expect(reviews.get('bob-review')?.body.rounds).toMatchObject([
+      { ordinal: 1, state: 'completed' }, { ordinal: 2, state: 'completed', runs: [{ runId: nextRunId, sessionId: reviewSessionId }] },
+    ]);
+    expect(reviewWrites).toEqual(expect.arrayContaining([{ reviewId: 'bob-review', actor: 'bob' }]));
+    expect(reviewWrites.every(({ actor }) => actor === 'bob')).toBe(true);
+
+    const denied = await newRoundAsAgent(privateReview, 'bob-cannot-open-alice-review');
+    expect(denied).toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
+    expect(reviewReads.filter(({ reviewId }) => reviewId === 'alice-review')).toEqual([{ reviewId: 'alice-review', actor: 'bob' }]);
+    expect(reviewWrites.some(({ reviewId }) => reviewId === 'alice-review')).toBe(false);
+    expect(reviews.get('alice-review')?.body.rounds).toMatchObject([{ ordinal: 1, state: 'completed' }]);
+
+    const installed = ExecutionRunActionResponseSchema.parse(await destination.client.call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, privateReview));
+    expect(installed).toMatchObject({ ok: true, result: { reviewRound: { reviewId: 'alice-review', roundOrdinal: 2 } } });
+    await destination.bridge.waitForTerminal(ExecutionRunStartResponseSchema.parse(installed.result).runId);
   });
 
   it.each([
