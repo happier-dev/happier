@@ -306,6 +306,26 @@ describe('the Happier exception detail', () => {
     expect(window.bucketMs % HOUR).toBe(0);
   });
 
+  it('dates the unfinished Spread bucket at the collector read', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, okRead);
+      await vi.waitFor(async () => {
+        await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected' })).resolves.toBeDefined();
+      });
+      await act(async () => {
+        await page.press(await page.getByRole('button', { name: 'Details' }));
+      });
+      const chart = document.querySelector('[role="table"][aria-label="Events every 2 hours"]');
+      expect(chart).not.toBeNull();
+      const readings = [...chart!.querySelectorAll('[role="row"][aria-label]')];
+      expect(readings.at(-2)?.getAttribute('aria-label')).toMatch(/^4 hours ago[: ·]/u);
+      expect(readings.at(-1)?.getAttribute('aria-label')).toMatch(/^now[: ·]/u);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('demands its Account record\'s counts once when the overview opens, so Events, the tab and Requests affected agree', async () => {
     // The record was written at the first occurrence; later arrivals reach only the collector (P7 F18a).
     const refreshAction = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1);

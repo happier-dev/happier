@@ -415,7 +415,8 @@ export type TriageDetailTrendV1 = Readonly<{
   label: string;
   /** The window the series covers, beside the step title ("Last 24 hours"). */
   windowLabel: string;
-  points: readonly Readonly<{ atMs: number; count: number }>[];
+  partialLabel?: string;
+  points: readonly Readonly<{ atMs: number; count: number; partial?: boolean }>[];
 }>;
 
 /**
@@ -439,8 +440,10 @@ export function TriageDetailSpread({ tiles, trend, locale, nowMs }: Readonly<{
     </Stack>)}
   </Row>;
   const chart = trend === null || points.length === 0 ? null : <Chart style="line" label={trend.label}
+    {...(trend.partialLabel === undefined ? {} : { partialLabel: trend.partialLabel })}
     points={points.map((point) => ({
       x: formatTriageTimestampV1(locale, point.atMs, 'relative', nowMs), y: point.count,
+      ...(point.partial === undefined ? {} : { partial: point.partial }),
     }))} />;
   return <Step marker={{ kind: 'number', value: 2 }} title="Spread" titleKey="plugins.triage.detailStory.spread"
     trailing={trend === null ? undefined : <Text variant="micro" tone="neutral" value={trend.windowLabel} />}>

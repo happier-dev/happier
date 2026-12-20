@@ -299,29 +299,29 @@ function spreadTiles(
 function trendOf(
   controller: ExceptionOccurrencesControllerV1 | null,
   text: Translate,
+  locale: string,
+  nowMs: number,
 ): Readonly<{ trend: TriageDetailTrendV1 | null; requestsAffected: number | null }> {
   const state = controller?.state;
   if (state === undefined || state.kind !== 'ready')
     return { trend: null, requestsAffected: null };
+  const snapshot = state.trend;
+  if (snapshot === null) return { trend: null, requestsAffected: state.requestsAffected };
+  const last = snapshot.buckets.at(-1);
+  const partial = last !== undefined && last.since <= snapshot.readAtMs && snapshot.readAtMs < last.until ? last : undefined;
   return {
     requestsAffected: state.requestsAffected,
-    trend:
-      state.trend === null
-        ? null
-        : {
-            label: text(
-              'plugins.telemetry.exceptions.trendLabel',
-              'Events every {hours} hours',
-            ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
-            windowLabel: text(
-              'plugins.telemetry.exceptions.trendWindow',
-              'Last 7 days',
-            ),
-            points: state.trend.map((bucket) => ({
-              atMs: bucket.since,
-              count: bucket.count,
-            })),
-          },
+    trend: {
+      label: text(
+        'plugins.telemetry.exceptions.trendLabel',
+        'Events every {hours} hours',
+      ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
+      windowLabel: text('plugins.telemetry.exceptions.trendWindow', 'Last 7 days'),
+      ...(partial === undefined ? {} : { partialLabel: formatTimestamp(locale, snapshot.readAtMs, 'relative', nowMs) }),
+      points: snapshot.buckets.map(bucket => bucket === partial
+        ? { atMs: snapshot.readAtMs, count: bucket.count, partial: true }
+        : { atMs: bucket.since, count: bucket.count }),
+    },
   };
 }
 
@@ -390,7 +390,7 @@ function OverviewPanel({
     if (active) demand?.();
   }, [active, demand]);
   useDemandedIssueCounts(data, active ? refresh : null);
-  const { trend, requestsAffected } = trendOf(controller, text);
+  const { trend, requestsAffected } = trendOf(controller, text, locale, nowMs);
   // The Resolved-in tile states a named fix; the sentence speaks only when there is no version to name.
   const sentence =
     data.resolution?.version === undefined
