@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildProviderThinkingControlBody, isProviderThinkingSwitchValue, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 
 export const FX_GATEWAY_CONNECTION_URL = 'https://ai-gateway.vercel.sh/coding-agent/v1';
 export const FX_PROVIDER_OWNED_ENV_KEYS = [
@@ -8,10 +9,24 @@ export const FX_PROVIDER_OWNED_ENV_KEYS = [
 ] as const;
 
 /** Native configured-provider settings shared by Provider and account launch. */
-export function buildFxConfiguredProviderSettings(input: Readonly<{ modelId: string; baseUrl: string; hasCredential: boolean }>) {
+export function buildFxConfiguredProviderSettings(input: Readonly<{ modelId: string; baseUrl: string; hasCredential: boolean;
+  reasoningEfforts?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }>) {
   return { provider: 'happier', models: { happier: input.modelId },
     providers: { happier: { protocol: 'openai-chat-completions', base_url: input.baseUrl,
-      auth: input.hasCredential ? { type: 'bearer', env: 'HAPPIER_FX_PROVIDER_API_KEY' } : { type: 'none' }, tool_choice_mode: 'omit' } } };
+      auth: input.hasCredential ? { type: 'bearer', env: 'HAPPIER_FX_PROVIDER_API_KEY' } : { type: 'none' }, tool_choice_mode: 'omit',
+      // FX advertises its effort control only for a model whose metadata names its levels.
+      ...(input.reasoningEfforts ? { model_metadata: { [input.modelId]: { reasoning_efforts: input.reasoningEfforts } } } : {}) } } };
+}
+
+/** The selected Provider model's declared levels as FX Chat request fields; absent levels stay absent. */
+function readFxReasoningEfforts(model: AgentProviderBindingMaterializeInput['binding']['selection']['model']) {
+  const levels = (readProviderReasoningEffortOption(model)?.options ?? []).flatMap(({ value }) => {
+    const body = isProviderThinkingSwitchValue(value)
+      ? buildProviderThinkingControlBody(model.thinkingControl, 'openai-chat', value)
+      : { reasoning_effort: value };
+    return body ? [[value, body] as const] : [];
+  });
+  return levels.length > 0 ? Object.fromEntries(levels) : undefined;
 }
 
 const unsupported = () => new PluginError({ code: 'fx_provider_binding_unsupported',
@@ -42,7 +57,8 @@ export const FX_PROVIDER_BINDING_ADAPTER = Object.freeze({
     const settings = gateway ? {
       provider, credential_source: 'ai_gateway_api_key', models: { [provider]: binding.selection.model.id },
     } : buildFxConfiguredProviderSettings({ modelId: binding.selection.model.id,
-      baseUrl: binding.endpoint.normalizedUrl, hasCredential: credential.kind !== 'none' });
+      baseUrl: binding.endpoint.normalizedUrl, hasCredential: credential.kind !== 'none',
+      reasoningEfforts: readFxReasoningEfforts(binding.selection.model) });
     // Native saved model preferences take precedence over FX_MODEL. Overlay
     // selected settings in the host-owned home while retaining native history.
     const values: Readonly<Record<string, string>> = {

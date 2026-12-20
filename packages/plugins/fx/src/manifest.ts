@@ -33,7 +33,7 @@ export const FX_PLUGIN = definePlugin({
           { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
         ] },
         authIsolation: { suppressConnectedServiceIds: [FX_CODEX_SERVICE.localId], ownedEnvKeys: [...FX_PROVIDER_OWNED_ENV_KEYS] },
-        materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
+        materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true, supportsReasoningEffort: true,
       },
       cli: {
         displayName: 'FX CLI', executable: { binaryName: 'fx', knownUserBinDirSuffixes: ['.local/bin'], sourcePreference: 'system-first', systemCommandResolutionStrategy: 'path-first' },
