@@ -111,9 +111,10 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
         focus(returnTo, allowLateFocal) {
             const web = webElement();
             const target = this.focal(returnTo);
-            // A late QR can take over the heading while it still owns browser focus.
-            focals.awaitingFocalFrom.current = allowLateFocal && web && !focals.focal.current && target instanceof HTMLElement
-                ? target : null;
+            // A late focal takes over only while focus is still at the initial destination.
+            focals.awaitingFocalFrom.current = allowLateFocal && web && !focals.focal.current
+                ? (target instanceof HTMLElement ? target : web.ownerDocument.body)
+                : null;
             focusStepTarget(target, this.focal());
         },
         paintOpacity(values, durationMs, delayMs) {

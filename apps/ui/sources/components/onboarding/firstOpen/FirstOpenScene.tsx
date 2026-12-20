@@ -72,4 +72,8 @@ export function buildFirstOpenDestination(epoch: number, options?: Readonly<{ in
     });
 }
 
-export { skipStepMotion as skipFirstOpenDestination, createOpeningPlanet, openingSceneSeconds };
+export function skipFirstOpenDestination(options?: Readonly<{ focusDestination: boolean }>): void {
+    skipStepMotion(options?.focusDestination ? FIRST_RUN_WORKFLOW_LAYER : undefined);
+}
+
+export { createOpeningPlanet, openingSceneSeconds };

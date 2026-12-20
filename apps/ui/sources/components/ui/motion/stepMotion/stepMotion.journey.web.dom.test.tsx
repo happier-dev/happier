@@ -9,12 +9,13 @@ import { glyphFrame } from '@happier-dev/brand/glyph-scene';
 import type { GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import { HomePlanet } from '@/components/atmosphere/HomePlanet';
 import { useGlyphClock } from '@/components/atmosphere/moments/useMomentClock';
+import { skipFirstOpenDestination } from '@/components/onboarding/firstOpen/FirstOpenScene';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { isHomeArrivalMotionPending } from '@/components/hub/homeArrival';
 
 import { StepEntranceBody } from './StepEntranceBody';
-import { StepMotionLayer } from './StepMotionLayer';
+import { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } from './StepMotionLayer';
 import { holdFirstArrivalStep, playBuild, runStepMove, skipStepMotion, StepMotionStage, useOpeningBuildGlyphs, usePrepareStepBuild } from './StepMotionStage';
 import { stepMotionTiming } from './stepMotionTiming';
 import { useStepFocal } from './useStepFocal';
@@ -588,7 +589,7 @@ it.each([false, true])('keeps Welcome → Approve choreography available after t
     }
 });
 
-it('settles an opening build through the entrance animation when the layer has no layout', async () => {
+it('can focus Welcome after the opening build has settled through the entrance animation', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     setReducedMotionPreferenceOverride(false);
     const previousAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
@@ -599,14 +600,19 @@ it('settles an opening build through the entrance animation when the layer has n
     const root = createRoot(container);
     try {
         await act(async () => root.render(<StepMotionStage>
-            <StepMotionLayer layerKey="workflow"><h1>Welcome</h1></StepMotionLayer>
+            <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}><h1>Welcome</h1></StepMotionLayer>
         </StepMotionStage>));
         await act(async () => { await vi.dynamicImportSettled(); });
         const settled = vi.fn();
-        await act(async () => { void playBuild({ layer: 'workflow', choreography: 'opening' }).then(settled); });
+        await act(async () => { void playBuild({ layer: FIRST_RUN_WORKFLOW_LAYER, choreography: 'opening' }).then(settled); });
         expect(entrance.onfinish).toBeTypeOf('function');
         await act(async () => entrance.onfinish?.());
         expect(settled).toHaveBeenCalledExactlyOnceWith('settled');
+        const heading = container.querySelector('h1');
+        expect(heading).not.toBeNull();
+        expect(document.activeElement).not.toBe(heading);
+        await act(async () => skipFirstOpenDestination({ focusDestination: true }));
+        expect(document.activeElement).toBe(heading);
     } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -617,7 +623,12 @@ it('settles an opening build through the entrance animation when the layer has n
     }
 });
 
-it.each([false, true])('hands focus to the arriving QR only if it stayed on the heading (user moved: %s)', async (userMoved) => {
+it.each([
+    { heading: true, userMoved: false },
+    { heading: true, userMoved: true },
+    { heading: false, userMoved: false },
+    { heading: false, userMoved: true },
+])('hands focus to a late QR without stealing moved focus (heading: $heading, user moved: $userMoved)', async ({ heading, userMoved }) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     setReducedMotionPreferenceOverride(true);
     const container = document.createElement('div');
@@ -629,7 +640,7 @@ it.each([false, true])('hands focus to the arriving QR only if it stayed on the 
         const [ready, setReady] = React.useState(false);
         showQr = () => setReady(true);
         return <>
-            <h1>Approve</h1>
+            {heading && <h1>Approve</h1>}
             {ready && <div ref={focal} data-testid="approval-code" />}
             <button>Use a recovery key</button>
         </>;
@@ -647,7 +658,7 @@ it.each([false, true])('hands focus to the arriving QR only if it stayed on the 
     try {
         await act(async () => root.render(<Journey />));
         await act(async () => container.querySelector('button')!.click());
-        expect(document.activeElement).toBe(container.querySelector('h1'));
+        expect(document.activeElement).toBe(heading ? container.querySelector('h1') : document.body);
         if (userMoved) container.querySelector('button')!.focus();
         await act(async () => showQr());
         expect(document.activeElement).toBe(container.querySelector(userMoved ? 'button' : '[data-testid="approval-code"]'));

@@ -255,6 +255,13 @@ test('firstOpen.02.F2 and firstOpen.02.F3 remember a first open across a second 
     }
 });
 
+type OpeningPress = { trusted: boolean; scene: boolean; hitLogin: boolean; opacity: number | null; prevented: boolean };
+
+function welcomeSignInDestination(page: Page) {
+    return page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-pairing-link-input'))
+        .filter({ visible: true }).first();
+}
+
 test('firstOpen.02.F5 opens a usable welcome in the Still form with system reduced motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const sceneMounted = await observeOpeningScene(page);
@@ -263,20 +270,31 @@ test('firstOpen.02.F5 opens a usable welcome in the Still form with system reduc
     await expect(page.getByTestId('welcome-primary-start')).toBeEnabled({ timeout: 60_000 });
     await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
     await page.getByTestId('welcome-scan-existing-home').click();
-    await expect(page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-sign-in-ways')).first()).toBeVisible();
+    await expect(welcomeSignInDestination(page)).toBeVisible();
     expect(await sceneMounted()).toBe(false);
 });
 
 test('firstOpen.02.F4 skips a playing opening with Escape and lands focus in welcome', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.bringToFront();
+    await page.addInitScript(() => {
+        window.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && event.isTrusted) {
+                document.documentElement.dataset.openingEscapeHandled = String(event.defaultPrevented);
+            }
+        });
+    });
     await openApp(page);
     const welcome = page.getByTestId('welcome-decision-panel');
-    await expect(welcome).toBeAttached({ timeout: 60_000 });
-
     const scene = page.getByTestId('first-open.scene');
-    await expect(scene.locator('[data-glyph-first-draw-ms]')).toBeAttached();
-    await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
+    await expect(scene.locator('[data-glyph-first-draw-ms]')).toBeAttached({ timeout: 60_000 });
+    await page.waitForFunction(() => {
+        const welcome = document.querySelector('[data-testid="welcome-decision-panel"]');
+        return welcome?.getAnimations({ subtree: true }).some(animation => animation.effect instanceof KeyframeEffect
+            && animation.effect.getKeyframes().some(frame => 'visibility' in frame));
+    }, undefined, { timeout: 60_000 });
     await page.keyboard.press('Escape');
+    await expect(page.locator('html')).toHaveAttribute('data-opening-escape-handled', 'true');
     await expect(scene).not.toBeAttached();
     await expect(welcome.getByTestId('welcome-primary-start')).toBeVisible();
     await expect(welcome.getByRole('heading').first()).toBeFocused();
@@ -287,60 +305,65 @@ for (const phase of ['covered', 'revealed'] as const) {
     test(`firstOpen.04.F6 handles a trusted ${phase} Welcome press on first boot`, async ({ page }) => {
         await page.emulateMedia({ reducedMotion: 'no-preference' });
         await page.bringToFront();
+        await page.exposeFunction('pressDuringOpening', (x: number, y: number) => page.mouse.click(x, y));
         await page.addInitScript(() => {
-            const openingPressProbe = {
-                readControlOpacity(control: Element) {
-                    const welcome = control.closest('[data-testid="welcome-decision-panel"]');
-                    for (let node: Element | null = control; node && node !== welcome; node = node.parentElement) {
-                        if (node.getAnimations().some(animation => animation.effect instanceof KeyframeEffect
-                            && animation.effect.getKeyframes().some(frame => 'opacity' in frame))) {
-                            return Number(getComputedStyle(node).opacity);
-                        }
+            const readLogin = () => document.querySelector<HTMLElement>('[data-testid="welcome-scan-existing-home"]');
+            const readOpeningLoginOpacity = (login: HTMLElement) => {
+                const panel = login.closest('[data-testid="welcome-decision-panel"]');
+                for (let node: HTMLElement | null = login; node && node !== panel; node = node.parentElement) {
+                    if (node.getAnimations().some(animation => animation.effect instanceof KeyframeEffect
+                        && animation.effect.getKeyframes().some(frame => 'visibility' in frame))) {
+                        return Number(getComputedStyle(node).opacity);
                     }
-                    return null;
-                },
+                }
+                return null;
             };
-            Object.assign(window, { openingPressProbe });
-            document.addEventListener('pointerdown', event => {
-                const target = event.target instanceof Element
-                    ? event.target.closest('[data-testid="welcome-scan-existing-home"]')
-                    : null;
-                if (!target) return;
-                document.documentElement.dataset.openingPress = JSON.stringify({
+            let readOpeningPress: () => OpeningPress | null = () => null;
+            Object.assign(window, { readOpeningLoginOpacity, readOpeningPress: () => readOpeningPress() });
+            window.addEventListener('pointerdown', event => {
+                const login = readLogin();
+                const press = {
                     trusted: event.isTrusted,
                     scene: document.querySelector('[data-testid="first-open.scene"]') !== null,
-                    opacity: openingPressProbe.readControlOpacity(target),
-                });
+                    hitLogin: event.target instanceof Node && Boolean(login?.contains(event.target)),
+                    opacity: login ? readOpeningLoginOpacity(login) : null,
+                };
+                readOpeningPress = () => ({ ...press, prevented: event.defaultPrevented });
             }, true);
         });
         await openApp(page);
         const login = page.getByTestId('welcome-scan-existing-home');
         const scene = page.getByTestId('first-open.scene');
-        const restore = page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-sign-in-ways')).first();
-        const target = await page.waitForFunction(phase => {
-            const login = document.querySelector('[data-testid="welcome-scan-existing-home"]');
-            const opening = document.querySelector('[data-testid="first-open.scene"]');
-            if (!(login instanceof HTMLElement) || !opening) return false;
-            const opacity = (window as Window & { openingPressProbe: { readControlOpacity: (control: Element) => number | null } })
-                .openingPressProbe.readControlOpacity(login);
+        const restore = welcomeSignInDestination(page);
+        await page.waitForFunction(phase => {
+            const login = document.querySelector<HTMLElement>('[data-testid="welcome-scan-existing-home"]');
+            if (!login || !document.querySelector('[data-testid="first-open.scene"]')) return false;
+            const probe = window as Window & {
+                readOpeningLoginOpacity: (login: HTMLElement) => number | null;
+                pressDuringOpening: (x: number, y: number) => Promise<void>;
+            };
+            const opacity = probe.readOpeningLoginOpacity(login);
             if (opacity === null || (phase === 'covered' ? opacity !== 0 : opacity < 0.05)) return false;
             const { x, y, width, height } = login.getBoundingClientRect();
-            const center = { x: x + width / 2, y: y + height / 2 };
-            return login.contains(document.elementFromPoint(center.x, center.y)) && center;
+            const left = Math.round(x + width / 2);
+            const top = Math.round(y + height / 2);
+            const hit = document.elementFromPoint(left, top);
+            // A covered control is hidden from hit testing at its own position.
+            if (!hit || login.contains(hit) !== (phase === 'revealed')) return false;
+            return probe.pressDuringOpening(left, top).then(() => true);
         }, phase, { timeout: 60_000 });
-        const { x, y } = await target.jsonValue();
-        await page.mouse.click(x, y);
-        const press = await page.evaluate(() => JSON.parse(document.documentElement.dataset.openingPress ?? 'null'));
-        expect(press).toMatchObject({ trusted: true, scene: true });
+        const press = await page.evaluate(() => (window as Window & { readOpeningPress: () => OpeningPress | null }).readOpeningPress());
+        expect(press).toMatchObject({ trusted: true, scene: true, hitLogin: phase === 'revealed' });
         if (phase === 'covered') {
-            expect(press.opacity).toBe(0);
+            expect(press?.opacity).toBe(0);
+            expect(press?.prevented).toBe(true);
             await expect(scene).not.toBeAttached();
             await expect(restore).toBeHidden();
             await expect(login).toBeVisible();
             await expect(page.getByTestId('welcome-decision-panel').getByRole('heading').first()).toBeFocused();
             await login.click();
         } else {
-            expect(press.opacity).toBeGreaterThan(0);
+            expect(press?.opacity).toBeGreaterThan(0);
         }
         await expect(restore).toBeVisible();
     });
@@ -2030,10 +2053,11 @@ test('firstOpen.F14.returning | firstOpen.03.F14 reopens the recovery-key way af
 
 test('firstOpen.02.F6 | firstOpen.03.F12 | firstOpen.F12.inviteOutcomes remembers first open on the invitation route and preserves its invalid outcome', async ({ page }) => {
     await openApp(page, '/join/invalid');
-    await expect(page.getByTestId('team-join-invalid')).toBeVisible({ timeout: 60_000 });
+    const invalid = page.getByTestId('team-join-invalid');
+    await expect(invalid).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
     await expect(page.getByTestId('home-hub')).toBeHidden();
-    await page.getByTestId('unauth-shell-back-chevron').click();
+    await invalid.getByTestId('unauth-shell-leave').click();
     await expect(page.getByTestId('welcome-decision-panel')).toBeVisible();
 });
 
@@ -2226,8 +2250,7 @@ test('firstOpen.04.F7 keeps Back usable and returns focus under the system reduc
     const login = page.getByTestId('welcome-scan-existing-home');
     const checkContinuity = await sampleWelcomeMove(page);
     await login.press('Enter');
-    const qr = page.getByTestId('restore-requester-qr');
-    await expect(qr.or(page.getByTestId('restore-sign-in-ways')).first()).toBeVisible();
+    await expect(welcomeSignInDestination(page)).toBeVisible();
     await checkContinuity();
     await page.getByTestId('unauth-shell-back-chevron').click();
     await expect(login).toBeVisible();

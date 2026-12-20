@@ -181,8 +181,8 @@ function createStepMotionStage(
         syncPresentation();
     }
 
-    function skip(focusDestination: boolean) {
-        const destination = focusDestination && active ? findLayer(active.layer) : undefined;
+    function skip(focusLayer?: string) {
+        const destination = focusLayer === undefined ? undefined : findLayer(focusLayer);
         settle();
         destination?.focus();
     }
@@ -545,7 +545,7 @@ function createStepMotionStage(
                 if (!control || layerFor(control, 'shell')?.key !== build.layer) {
                     pointerCommits.set(event.pointerId, null);
                     event.preventDefault();
-                    skip(true);
+                    skip(build.layer);
                     return;
                 }
             }
@@ -661,10 +661,10 @@ function createStepMotionStage(
             if (layers.has(layer) && pending?.layoutReady) enter(layer);
         },
         claimNativeOpeningTouch(event: GestureResponderEvent) {
-            const opening = active?.openingInput;
-            if (!opening || opening.native(event)) return false;
+            const build = active;
+            if (!build?.openingInput || build.openingInput.native(event)) return false;
             handledNativeTouches.add(event.nativeEvent);
-            skip(true);
+            skip(build.layer);
             return true;
         },
         nativeTouch(event: GestureResponderEvent, layer?: View) {
@@ -924,8 +924,8 @@ export function playBuild(build: StepBuild): Promise<StepBuildResult> {
     return rootStage?.build(build) ?? Promise.resolve('skipped');
 }
 
-export function skipStepMotion(options?: Readonly<{ focusDestination: boolean }>): void {
-    rootStage?.skip(options?.focusDestination === true);
+export function skipStepMotion(focusLayer?: string): void {
+    rootStage?.skip(focusLayer);
 }
 
 export function settleStepMotionOnNativeInput(): void {

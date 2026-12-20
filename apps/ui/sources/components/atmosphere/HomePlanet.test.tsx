@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react';
+import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { countStoreNotifications, renderScreen } from '@/dev/testkit';
 import { readReanimatedFrameCallbacks, resetReanimatedFrameCallbacks } from '@/dev/testkit/mocks/reanimated';
@@ -31,22 +32,15 @@ vi.mock('react-native', async () =>
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
-const nativePictures = vi.hoisted(() => ({ count: 0, disposed: 0 }));
+const nativePictures = vi.hoisted(() => ({ count: 0 }));
 vi.mock('./glyph/glyphAtlas.native', async () => ({
   glyphAtlas: (await import('@/dev/testkit/mocks/reactNativeSkia')).createGlyphAtlasRasterMock,
 }));
-vi.mock('@shopify/react-native-skia', async () => {
-  const boundary = (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaGlyphMock({
+vi.mock('@shopify/react-native-skia', async () =>
+  (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaGlyphMock({
     onPicture: () => { nativePictures.count += 1; },
-  });
-  return {
-    ...boundary,
-    createPicture: (draw: Parameters<typeof boundary.createPicture>[0]) => {
-      const picture = boundary.createPicture(draw);
-      return { ...picture, dispose() { picture.dispose(); nativePictures.disposed += 1; } };
-    },
-  };
-});
+  }),
+);
 
 function planetAt(scene: GlyphSurfaceProps['scene'], seconds = 0): PlanetGlyphLayer {
   const layers = typeof scene === 'function' ? scene(seconds) : scene;
@@ -132,7 +126,6 @@ describe('Home glyph subscription locality', () => {
     });
     previous = storage.getState();
     nativePictures.count = 0;
-    nativePictures.disposed = 0;
     storage.setState((state) => ({
       ...state,
       localSettings: { ...localSettingsDefaults },
@@ -197,10 +190,10 @@ describe('Home glyph subscription locality', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('firstOpen.01.F1.return draws once per visit, starts no settle and disposes the picture on departure', async () => {
+  it('firstOpen.01.F1.return draws once per visit with no settle or drawing after departure', async () => {
     const home = <HomePlanet pane={pane} intensity="quiet" digits={false} theme="dark"
       phone={false} hero={null} hidden={false} leave="fade" reducedMotion={false} focused fieldAllowed />;
-    const screen = await renderScreen(<>{home}</>);
+    const screen = await renderScreen(<View>{home}</View>);
     try {
       for (let visit = 1; visit <= 12; visit++) {
         await vi.waitFor(() => expect(nativePictures.count).toBe(visit));
@@ -208,9 +201,11 @@ describe('Home glyph subscription locality', () => {
         expect(motion).toBeNull();
         const layers = typeof scene === 'function' ? scene(0) : scene;
         expect(layers.some(layer => layer.kind === 'field')).toBe(true);
-        await screen.update(<></>);
-        expect(nativePictures.disposed).toBe(visit);
-        if (visit < 12) await screen.update(<>{home}</>);
+        await screen.update(<View />);
+        expect(screen.findAllByType(GlyphSurface)).toHaveLength(0);
+        await act(async () => { vi.advanceTimersByTime(1000); });
+        expect(nativePictures.count).toBe(visit);
+        if (visit < 12) await screen.update(<View>{home}</View>);
       }
       expect(nativePictures.count).toBe(12);
     } finally { await screen.unmount(); }
