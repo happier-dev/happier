@@ -5531,14 +5531,17 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
         if (isReviewInitialRunActionIdV1(root) && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
-            // The installed host resolves the initial Review's Project source from
-            // the requester's workspace refs and organizations across source namespaces.
+            // Attached Review status reads workspace refs on the bound Home.
+            // Other initial Review source reads also resolve organization across source namespaces.
             if (proof.method.toUpperCase() !== 'POST') return false;
             const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
             if (!rows.success) return false;
             const { kinds, serverId, includeAuthoringSession } = rows.data;
-            if (kinds?.length !== 2 || !kinds.includes('workspace-ref') || !kinds.includes('project-organization')
-                || serverId !== undefined || includeAuthoringSession !== undefined) return false;
+            const attachedStatus = root === REVIEW_START_ACTION_ID_V1 && verified.binding.target.kind === 'session'
+                && kinds?.length === 1 && kinds[0] === 'workspace-ref' && serverId === verified.binding.serverIdentityId;
+            const initialSource = kinds?.length === 2 && kinds.includes('workspace-ref')
+                && kinds.includes('project-organization') && serverId === undefined;
+            if (includeAuthoringSession !== undefined || !attachedStatus && !initialSource) return false;
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
         }

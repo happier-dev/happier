@@ -5640,6 +5640,60 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('resolves an attached Review through its own Home workspace rows', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const homeId = await getOrCreateServerIdentityId();
+        const session = await db.session.create({ data: {
+            accountId: fixture.account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } });
+        await db.accessKey.create({ data: {
+            accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id, data: 'review-session-key',
+        } });
+        const { app } = await createApp(fixture.team.id, false,
+            async ({ sessionId }) => sessionId === session.id ? fixture.machine.id : null);
+        const actionId = 'review.start';
+        const target = { kind: 'session' as const, sessionId: session.id };
+        const path = '/v1/account/project-rows/list';
+        const selection = { kinds: ['workspace-ref'], serverId: homeId };
+        try {
+            const person = await auth.createToken(fixture.account.id, undefined,
+                { signIn: { none: 'attached-review' }, kind: 'account', authority: 'present_user' });
+            const key = { kind: 'workspace-ref', serverId: homeId, id: 'attached-review-workspace' };
+            const graph = { kind: 'relationship-graph' };
+            const mutation = ProjectAccountRowMutationRequestV1Schema.parse({ mutations: [
+                { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: {
+                    id: key.id, serverId: homeId, machineId: fixture.machine.id, rootPath: '/workspace', projectKey: key.id, createdAtMs: 1,
+                } } } },
+                { key: graph, expectedRevision: 'absent', content: { t: 'plain', v: { key: graph, value: { relationships: [] } } } },
+            ], expectedRefs: [], topologyChange: true });
+            const seeded = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', payload: mutation,
+                headers: { authorization: `Bearer ${person}` } });
+            expect(seeded.statusCode, seeded.body).toBe(200);
+            expect(seeded.json()).toMatchObject({ status: 'updated' });
+            const issue = (token: string) => mint(app, fixture, actionId, { ...fixture.envelope, requestId: crypto.randomUUID(), target,
+                input: { sessionId: session.id, reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review the Session changes.' },
+            }, token);
+            const send = (authorization: Awaited<ReturnType<typeof issue>>, body: Readonly<Record<string, unknown>>) => app.inject({
+                method: 'POST', url: path, payload: body,
+                headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                    method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }),
+            });
+            const scopedPat = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Session only'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [session.id], machines: [] } } });
+            const scoped = await send(await issue(scopedPat.token), selection);
+            expect.soft(scoped.statusCode, scoped.body).toBe(403);
+            expect.soft(scoped.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+
+            const root = await issue(fixture.pat.token);
+            const listed = await send(root, selection);
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(ProjectAccountRowListResponseV1Schema.parse(listed.json())).toMatchObject({
+                status: 'listed', rows: [{ key, content: { t: 'plain', v: { value: { rootPath: '/workspace' } } } }],
+            });
+        } finally { await app.close(); }
+    });
+
     it('spends the admitted mixed Review start on reviewer registration without admitting unrelated effects', async () => {
         const { registerReviewHumanRoutes } = await import('@/app/reviews/reviewHumanRoutes');
         const { ReviewHumanStateV1Schema } = await import('@happier-dev/protocol/reviews/reviewHumanV1');
