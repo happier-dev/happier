@@ -13,6 +13,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiActionFailureV1, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
+import type { ResourceAccessGrantRowV1 } from '@happier-dev/protocol/teams';
 import type { NavigationListDestination } from '../components/NavigationList.js';
 import type { ItemProps } from '../components/List.js';
 import type { HappierUiPalette, HappierUiTypography } from '../environment/types.js';
@@ -299,6 +300,10 @@ export type PluginUiPresentationHost = Readonly<{
   shareSheet?: ShareSheetHost;
   renderCodeEditor?(request: HappierCodeEditorRequest): ReactNode;
   usePeopleDirectory?(request: HostPeopleDirectoryRequest): HostPeopleDirectory | null;
+  /** Group display names from already-admitted Project folder grant rows. */
+  useProjectFolderAudienceGroupNames?(
+    grants: readonly Pick<ResourceAccessGrantRowV1, 'principal' | 'groupName'>[],
+  ): ReadonlyMap<string, string | null>;
   /** Same-realm factories reuse the app's Activity and viewer-device last-look owners. */
   databaseWorkbench?: HostDatabaseWorkbench;
   renderDeploymentInsights?(input: DeploymentInsightsPresentation): ReactNode;
@@ -761,6 +766,15 @@ export function PluginUiPopoverScrollSourceProvider(props: Readonly<{
 
 export function useOptionalPluginUiPresentationHost(): PluginUiPresentationHost | null {
   return useContext(PluginUiPresentationHostContext);
+}
+
+const EMPTY_PROJECT_FOLDER_GROUP_NAMES: ReadonlyMap<string, string | null> = new Map();
+
+export function useProjectFolderAudienceGroupNames(
+  grants: readonly Pick<ResourceAccessGrantRowV1, 'principal' | 'groupName'>[],
+): ReadonlyMap<string, string | null> {
+  const host = useOptionalPluginUiPresentationHost();
+  return host?.useProjectFolderAudienceGroupNames?.(grants) ?? EMPTY_PROJECT_FOLDER_GROUP_NAMES;
 }
 
 export function useOptionalPluginUiPopoverScrollSource(): RefObject<unknown> | null {

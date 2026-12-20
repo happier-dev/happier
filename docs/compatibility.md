@@ -19322,8 +19322,11 @@ contract.
 
 Artifact placement previews keep the existing response for requests without
 `includeAccessDowngrade=1`. When requested, the Home adds `accessDowngraded`
-with the effective role before and after the move. Current clients also accept
-the original response when an earlier 0.3 Home ignores the selector.
+with the effective role before and after the move, and `accessRetained` naming
+other people who have access both before and after it. A person whose role
+decreases remains in the retained audience. The Home derives both projections
+from its effective audience facts; clients display them without inferring access
+from local grants. Current clients accept omission of either enriched field.
 ## Native Agent rollback scope (unreleased 0.3)
 
 The existing `session.rollback` Action and v1 Session RPC accept an optional

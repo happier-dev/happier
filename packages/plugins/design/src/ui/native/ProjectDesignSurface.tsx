@@ -88,6 +88,7 @@ import {
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
+import { ProjectSharedFoldersSection } from './ProjectSharedFoldersSection.js';
 
 type Preferences = Readonly<{
   breakpoints?: readonly number[];
@@ -904,6 +905,12 @@ export function ProjectDesignPage({
             onOpen={openRepoWork}
           />
         ) : null}
+        <ProjectSharedFoldersSection
+          key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.projectKey])}
+          hostApi={hostApi}
+          projectKey={project.projectKey}
+          onOpenWork={(id) => go(designStudioWorkPath(id))}
+        />
         <WorksSection
           works={works}
           covers={covers}

@@ -80,6 +80,8 @@ export function presentSharedFolderFailure(
         message: t('shareSheet.folders.errors.failed'),
         retryable: true,
       };
+    default:
+      return { code, message: t('shareSheet.folders.errors.failed'), retryable: false };
   }
 }
 

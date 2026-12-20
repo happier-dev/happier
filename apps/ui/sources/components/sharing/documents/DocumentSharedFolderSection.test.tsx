@@ -18,7 +18,8 @@ import { t } from '@/text';
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
-const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '', promptAnswer: null as string | null }));
+const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '',
+  lastFacts: [] as readonly Readonly<{ label: string; value: string }>[], promptAnswer: null as string | null }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({
@@ -26,6 +27,7 @@ vi.mock('@/modal', async () => {
     spies: {
       confirm: async (title: string, body?: string, options?: Readonly<{ facts?: readonly Readonly<{ label: string; value: string }>[] }>) => {
         modal.lastTitle = title;
+        modal.lastFacts = options?.facts ?? [];
         modal.lastBody = [body ?? '', ...(options?.facts ?? []).map((fact) => `${fact.label}: ${fact.value}`)].join('\n');
         return modal.confirm;
       },
@@ -60,11 +62,77 @@ afterEach(async () => {
   modal.confirm = true;
   modal.lastTitle = '';
   modal.lastBody = '';
+  modal.lastFacts = [];
   modal.promptAnswer = null;
   await standardCleanup();
 });
 
 describe('DocumentSharedFolderSection', () => {
+  it('honors the shared-folder Action setting before a mounted move writes to Home', async () => {
+    let writes = 0;
+    const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
+      ownerAccountId: accountId, access: 'owner' };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true,
+        settings: { actionsSettingsV1: { v: 1, actions: {
+          'artifact.folders.shared.placement.set': { disabledSurfaces: ['ui'] },
+        } } } }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') return Response.json({ folder: null });
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder] });
+        if (request.path.startsWith('/v1/artifacts/art-1/folder/preview')) return Response.json({ currentFolderId: null, accessLost: [] });
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
+          writes += 1;
+          return Response.json({ folder, prepare: [] });
+        }
+        return undefined;
+      },
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable />);
+    await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.option.destination')).not.toBeNull());
+    await screen.pressByTestIdAsync('document-shared-folder.option.destination');
+    expect(writes).toBe(0);
+    await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
+  });
+
+  it('preserves the folder owner refusal and presents its reason before any placement write', async () => {
+    let writes = 0;
+    const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
+      ownerAccountId: accountId, access: 'owner' };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') return Response.json({ folder: null });
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder] });
+        if (request.path.startsWith('/v1/artifacts/art-1/folder/preview')) {
+          return Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
+          writes += 1;
+          return Response.json({ folder, prepare: [] });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const { previewArtifactSharedFolderPlacement } = await import('@/sync/api/artifacts/apiArtifactSharedFolders');
+    expect(await previewArtifactSharedFolderPlacement(scope, 'art-1', folder.id)).toMatchObject({
+      ok: false, code: 'artifact_folder_access_forbidden',
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection scope={scope} artifactId="art-1" editable />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.option.destination')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.option.destination');
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.forbidden'));
+      expect(writes).toBe(0);
+      expect(screen.findByTestId('document-shared-folder.undo')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('renders reader-only Via folder visibility without move controls', async () => {
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
@@ -134,7 +202,8 @@ describe('DocumentSharedFolderSection', () => {
           const body = request.body as { folderId: string | null };
           return Response.json({
             currentFolderId: currentFolder ? String(currentFolder.id) : null,
-            accessLost: [],
+            accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : [],
+            accessRetained: body.folderId === 'folder-2' ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }] : [],
             accessDowngraded:
               body.folderId === 'folder-2'
                 ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera', fromAccess: 'edit', toAccess: 'view' }]
@@ -172,6 +241,8 @@ describe('DocumentSharedFolderSection', () => {
       // Declining the server-owned access downgrade confirmation makes zero PUT writes.
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
+      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.loses'))?.value).toContain('Alice Chen');
+      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.retains'))?.value).toBe('Bob Rivera');
       expect(modal.lastBody).toContain('Can edit');
       expect(modal.lastBody).toContain('Can view');
       expect(modal.lastTitle).toContain('Team Docs');
@@ -252,8 +323,16 @@ describe('DocumentSharedFolderSection', () => {
           token: `eyJhbGciOiJub25lIn0.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.sig`,
           secret: ownerCredentials.secret,
         },
+      }, {
+        // Keep a different Home focused so initial delivery and the later Retry must retain the addressed requester.
+        key: 'installed', serverUrl: 'https://installed.example.test', accountId: 'installed-account', currentAccount: true,
       }],
       route: (request) => {
+        if (request.path.startsWith('/v1/artifacts/') || request.path.startsWith('/v1/artifact-folders')) {
+          if (request.home !== 'home' || request.accountId !== accountId) {
+            return Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
+          }
+        }
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') {
           return Response.json({ folder: currentFolder });
         }
@@ -367,6 +446,9 @@ describe('DocumentSharedFolderSection', () => {
         await vi.waitFor(() => expect(grantWrites + committed.length).toBe(4), { timeout: 5000 });
         expect(grantWrites).toBe(1);
         expect(committed).toHaveLength(3);
+        expect(committed.map(request => [request.home, request.accountId])).toEqual([
+          ['home', accountId], ['home', accountId], ['home', accountId],
+        ]);
         expect(recipientReads['art-granted-ready']).toBe(1);
         expect(recipientReads['art-granted']).toBe(2);
         await vi.waitFor(() => expect(share.getCurrent().notice).toBeUndefined(), { timeout: 5000 });

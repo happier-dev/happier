@@ -18555,7 +18555,7 @@ const shareSheetTranslations = { pl: {
             newFolderMessage: "Osoby dodane do folderu dostają wszystko, co do niego przeniesiesz.",
             namePlaceholder: "Nazwa folderu",
             create: "Utwórz",
-            moveOut: { title: ({ name }) => `Przenieść poza ${name}?`, message: "Przeniesienie poza folder usuwa dostęp, który dawał folder.", loses: "Traci to, co dawał folder", confirm: "Przenieś i usuń dostęp" },
+            moveOut: { title: ({ name }) => `Przenieść poza ${name}?`, message: "Przeniesienie poza folder usuwa dostęp, który dawał folder.", loses: "Traci to, co dawał folder", retains: "Zachowuje dostęp", confirm: "Przenieś i usuń dostęp" },
             inside: "W",
             topLevel: "Najwyższy poziom",
             preparingKeys: ({ completed, total }) => `Przygotowywanie kluczy · ${completed} z ${total}`,

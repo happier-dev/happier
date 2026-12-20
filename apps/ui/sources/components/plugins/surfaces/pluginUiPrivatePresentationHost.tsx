@@ -34,6 +34,7 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -791,6 +792,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
         renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
+        useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
         renderActionForm?: PluginUiPresentationHost['renderActionForm'];
@@ -966,11 +968,22 @@ export function createPluginUiPrivatePresentationHost(
     const automations = options?.automations;
     const checkout = automations?.target.kind === 'project' ? automations.target.checkout : undefined;
     const lifetime = automations?.accountLifetime;
+    const projectAudienceLifetime = automations?.target.kind === 'project' ? lifetime : undefined;
+    const subscribeProjectAudienceScope = (notify: () => void) => {
+        const retirement = projectAudienceLifetime?.onRetire(notify);
+        return () => retirement?.dispose();
+    };
+    const readProjectAudienceScope = () => projectAudienceLifetime?.isCurrent() && automations?.isCurrent()
+        ? projectAudienceLifetime.scope : null;
     const markdownWorkspace = options?.markdownWorkspace;
     const openableSqliteTarget = options?.openableSqliteTarget;
     return Object.freeze({
         ...presentationRenderers,
         supporterRingsEnabled: options?.supporterRingsEnabled === true,
+        useProjectFolderAudienceGroupNames(grants) {
+            const scope = React.useSyncExternalStore(subscribeProjectAudienceScope, readProjectAudienceScope, readProjectAudienceScope);
+            return useResourceGrantGroupDisplayNames({ scope, grants });
+        },
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
         ...(options?.renderActionFailureRecovery ? { renderActionFailureRecovery: options.renderActionFailureRecovery } : {}),
         ...(automations && checkout && lifetime && areServerProfileIdentifiersEquivalent(checkout.serverId, lifetime.scope.serverId) ? {

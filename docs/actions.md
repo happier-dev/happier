@@ -3776,6 +3776,21 @@ lists the canonical Actions, admission and surface declarations; the generated
 projects their exact input and result contracts. This is development source
 behavior; loaded-runtime validation remains an integration obligation.
 
+### Shared folders (development)
+
+The `artifact.folders.shared.*` Actions list and create shared folders, move them
+within the folder tree, manage their grants, and read, preview or change a
+document's placement. They run against the requesting Account on the selected
+Home. Reads and the placement preview leave access untouched. Changing a
+parent, grant or placement requires Action approval for agent invocations and
+can change the access people inherit.
+
+Home returns the changed document and recipient pairs after a mutation. The
+requester's keyholding host prepares those pairs using the existing Artifact
+recipient key protocol. The result reports `keyPreparation.failedArtifactIds`
+alongside the acknowledged folder result when delivery is incomplete. Plain
+documents require no recipient envelope.
+
 ### Session Bot marker (development)
 
 `session.bot.set` promotes a regular Session to a Bot with `bot: { kind: 'bot' }`

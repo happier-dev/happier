@@ -1841,6 +1841,11 @@ export type ActionExecutorDeps = Readonly<{
   memoryLibrary?: import('./memoryDocumentActions.js').MemoryLibraryActionPortV1;
   usageActions?: import('./usageActions.js').UsageActionPorts;
   publicProfileActions?: import('./publicProfileActions.js').PublicProfileActionPorts;
+  sharedArtifactFolderAction?: (args: Readonly<{
+    actionId: import('../../prompts/library/artifactFolderActionIdsV1.js').SharedArtifactFolderActionIdV1;
+    input: unknown;
+    context: ActionExecutorContext;
+  }>) => Promise<unknown>;
   artifactFolders?: import('../../prompts/library/promptFolderActionsV1.js').ArtifactFolderActionPortV1;
   promptStacks?: import('../../prompts/library/promptLibraryCatalogV1.js').PromptLibraryStackActionPortV1;
   skillRules?: import('../../prompts/library/skillRulesActionsV1.js').SkillRulesActionPortV1;

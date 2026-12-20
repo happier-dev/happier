@@ -1,4 +1,8 @@
 import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, isSharedArtifactFolderActionIdV1,
+} from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -5479,6 +5483,17 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return verified.effectActionId === root && proof.method.toUpperCase() === 'GET'
             && proof.body === undefined && proof.path === '/v1/account/public-profile/view'
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
+    }
+    if (isSharedArtifactFolderActionIdV1(root)) {
+        if (verified.effectActionId !== root) return false;
+        // The folder transaction supplies the changed pairs; Artifact routes own key eligibility and currentness.
+        if (ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[root].prepared && isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
+        if (root === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement && proof.routeInput) {
+            // The canonical preview URL carries this fixed query switch, outside the Action intent.
+            const { includeAccessDowngrade: _includeAccessDowngrade, ...routeInput } = proof.routeInput as Record<string, unknown>;
+            return isAccountActionHttpOperation(root, { ...proof, routeInput });
+        }
+        return isAccountActionHttpOperation(root, proof);
     }
     if (root === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 || root === ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1) {
         return verified.effectActionId === root

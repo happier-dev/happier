@@ -1,17 +1,12 @@
 import {
-  ArtifactSharedFolderCreateInputV1Schema,
+  ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
+  ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1,
+  bindArtifactSharedFolderActionV1,
   ArtifactSharedFolderFailureV1Schema,
-  ArtifactSharedFolderGrantRemoveInputV1Schema,
-  ArtifactSharedFolderGrantSetInputV1Schema,
-  ArtifactSharedFolderGrantsMutationResponseV1Schema,
   ArtifactSharedFolderGrantsV1Schema,
   ArtifactSharedFolderListResponseV1Schema,
-  ArtifactSharedFolderParentInputV1Schema,
-  ArtifactSharedFolderPlaceArtifactInputV1Schema,
-  ArtifactSharedFolderPlaceArtifactResponseV1Schema,
   ArtifactSharedFolderPlacementPreviewV1Schema,
   ArtifactSharedFolderPlacementV1Schema,
-  ArtifactSharedFolderReparentResponseV1Schema,
   ArtifactSharedFolderV1Schema,
   type ArtifactSharedFolderCreateInputV1,
   type ArtifactSharedFolderFailureV1,
@@ -19,13 +14,22 @@ import {
   type ArtifactSharedFolderKeyPreparationV1,
   type ArtifactSharedFolderV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import {
+  completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, type SharedFolderKeyPreparationProgress,
+} from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import {
+  SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as action, type SharedArtifactFolderActionIdV1,
+} from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { z } from 'zod/mini';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
 import { HappyError } from '@/utils/errors/errors';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import {
   buildHttpConditionalCacheKey,
@@ -45,18 +49,20 @@ import {
 import {
   captureLazyActionAccountContext,
   captureActionAccountTransport,
+  type LazyActionAccountContext,
 } from '@/sync/ops/actions/actionAccountContext';
 
 export type ArtifactSharedFolderFailureCode =
   | ArtifactSharedFolderFailureV1['error']
   | 'unavailable'
   | 'action_account_scope_changed'
-  | 'failed';
+  | 'failed'
+  | NonNullable<ActionExecuteFailure['errorCode']>;
 
 export type ArtifactSharedFolderFailure = Readonly<{
   ok: false;
   code: ArtifactSharedFolderFailureCode;
-}>;
+}> & Pick<ActionExecuteFailure, 'details' | 'failureCause' | 'effectAttempted' | 'requestId'>;
 
 export type ArtifactSharedFolderResult<T> =
   | Readonly<{ ok: true; value: T }>
@@ -70,7 +76,7 @@ export type SharedFolderKeyPreparationOutcome = Readonly<{
   retry?: () => Promise<SharedFolderKeyPreparationOutcome>;
 }>;
 
-export type SharedFolderKeyPreparationProgress = Readonly<{ completed: number; total: number }>;
+export type { SharedFolderKeyPreparationProgress };
 
 export type SharedFolderKeyPreparationOptions = Readonly<{
   signal?: AbortSignal;
@@ -78,6 +84,11 @@ export type SharedFolderKeyPreparationOptions = Readonly<{
   /** Optional key opener override for tests or callers with an already-opened key cache. */
   openDataKey?: (artifactId: string, encryptedDataKey: string) => Promise<Uint8Array | null>;
   openProvenanceDataKey?: (artifactId: string, encryptedProvenanceDataKey: string) => Promise<Uint8Array | null>;
+}>;
+
+export type SharedFolderKeyPreparationPresentation = SharedFolderKeyPreparationOptions & Readonly<{
+  /** Private outcome for the mounted caller; never enters Action input or output. */
+  onPrepared?: (outcome: SharedFolderKeyPreparationOutcome) => void;
 }>;
 
 function projectFolderFailure(status: number, body: unknown): ArtifactSharedFolderFailure {
@@ -95,12 +106,13 @@ export function resetArtifactSharedFolderHttpCacheForTests(): void {
 
 async function requestSharedFolder<T>(
   scope: ServerAccountScope,
-  path: string,
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  actionId: SharedArtifactFolderActionIdV1,
+  input: unknown,
   schema: z.ZodMiniType<T>,
-  body?: unknown,
   signal?: AbortSignal,
+  account?: LazyActionAccountContext,
 ): Promise<ArtifactSharedFolderResult<T>> {
+  const { method, path, body } = bindArtifactSharedFolderActionV1(actionId, input);
   const isConditionalGet = method === 'GET' && body === undefined;
   if (!isConditionalGet) {
     invalidateConditionalHttpCacheForServerAccount(
@@ -109,9 +121,9 @@ async function requestSharedFolder<T>(
       scope.accountId,
     );
   }
-  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | undefined;
+  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | LazyActionAccountContext | undefined;
   try {
-    transport = await captureActionAccountTransport(scope, signal);
+    transport = account ?? await captureActionAccountTransport(scope, signal);
     const resolvedScope = isConditionalGet
       ? resolveHttpConditionalScope({
         namespace: ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
@@ -162,7 +174,7 @@ async function requestSharedFolder<T>(
     }
     return { ok: false, code: 'failed' };
   } finally {
-    transport?.dispose();
+    if (!account) transport?.dispose();
   }
 }
 
@@ -172,127 +184,110 @@ async function requestSharedFolder<T>(
  */
 export async function prepareSharedFolderArtifactKeys(
   scope: ServerAccountScope,
-  prepare: readonly ArtifactSharedFolderKeyPreparationV1[],
+  changes: readonly ArtifactSharedFolderKeyPreparationV1[],
   options: SharedFolderKeyPreparationOptions = {},
+  account?: LazyActionAccountContext,
 ): Promise<SharedFolderKeyPreparationOutcome> {
-  const byArtifact = new Map<string, Set<string>>();
-  for (const entry of prepare) {
-    if (entry.recipientAccountIds.length === 0) continue;
-    let set = byArtifact.get(entry.artifactId);
-    if (!set) {
-      set = new Set<string>();
-      byArtifact.set(entry.artifactId, set);
-    }
-    for (const id of entry.recipientAccountIds) set.add(id);
-  }
-  if (byArtifact.size === 0) {
+  if (!changes.some(change => change.recipientAccountIds.length > 0)) {
     return { preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [] };
   }
-
-  let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
-  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | null = null;
+  let acquired: Awaited<ReturnType<typeof captureActionAccountTransport>> | LazyActionAccountContext | undefined;
   const artifactDataKeys: ArtifactDataKeyCache = new Map();
-  let preparedPairs = 0;
-  let skippedPlain = 0;
-  let failedArtifactIds: string[] = [];
-  let completed = 0;
+  let outcome: SharedFolderKeyPreparationOutcome;
   try {
-    options.onProgress?.({ completed, total: byArtifact.size });
-    if (options.openDataKey) {
-      transport = await captureActionAccountTransport(scope, options.signal);
-    } else {
-      accountContext = await captureLazyActionAccountContext(scope.serverId, options.signal, undefined, scope);
-    }
-    const credentials = accountContext ? accountContext.credentials : transport!.credentials;
-    const request = accountContext ? accountContext.request : transport!.request;
-    const accessApi = createArtifactAccessApi(credentials, {
-      request,
-      serverId: scope.serverId,
+    const keyholder = account ?? (options.openDataKey ? undefined
+      : await captureLazyActionAccountContext(scope.serverId, options.signal, undefined, scope));
+    acquired = account ? undefined : keyholder ?? await captureActionAccountTransport(scope, options.signal);
+    const transport = account ?? acquired!;
+    const accessApi = createArtifactAccessApi(transport.credentials, { request: transport.request, serverId: scope.serverId });
+    outcome = await prepareChangedSharedFolderArtifactKeysV1({
+      changes, signal: options.signal, homeId: transport.serverIdentityId, randomBytes: getRandomBytes,
+      onProgress: options.onProgress,
+      readCensus: artifactId => accessApi.readRecipients(artifactId, options.signal),
+      openKeys: async census => {
+        const { artifactId } = census;
+        const envelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
+        if (!envelope) return null;
+        const encryption = keyholder ? (await keyholder.resolveAccountEncryption(options.signal)).encryption : null;
+        const dataKey = options.openDataKey
+          ? await options.openDataKey(artifactId, envelope)
+          : await resolveArtifactDataKey({ artifact: { id: artifactId, dataEncryptionKey: envelope },
+              encryption, artifactDataKeys, workClass: 'interactive' });
+        if (!dataKey) return null;
+        const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
+        if (!provenanceEnvelope) return { dataKey };
+        const provenanceDataKey = options.openProvenanceDataKey
+          ? await options.openProvenanceDataKey(artifactId, provenanceEnvelope)
+          : keyholder ? await resolveArtifactProvenanceDataKey({ artifact: { id: artifactId, provenanceDataEncryptionKey: provenanceEnvelope },
+              encryption, artifactDataKeys, workClass: 'interactive' }) : null;
+        return { dataKey, ...(provenanceDataKey ? { provenanceDataKey } : {}) };
+      },
+      commit: input => accessApi.commitKeyEnvelopes(input, options.signal),
     });
-    const resolvedEncryption = accountContext
-      ? (await accountContext.resolveAccountEncryption(options.signal)).encryption
-      : null;
-    const entries = [...byArtifact.entries()];
-    const workerCount = Math.min(6, entries.length);
-    let nextIndex = 0;
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-      for (;;) {
-        if (options.signal?.aborted) return;
-        const index = nextIndex;
-        if (index >= entries.length) return;
-        nextIndex = index + 1;
-        const [artifactId, recipientSet] = entries[index]!;
-        try {
-          const census = await accessApi.readRecipients(artifactId, options.signal);
-          if (census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey) {
-            skippedPlain += 1;
-            continue;
-          }
-          const callerEnvelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
-          const dataKey = options.openDataKey
-            ? await options.openDataKey(artifactId, callerEnvelope)
-            : await resolveArtifactDataKey({
-                artifact: { id: artifactId, dataEncryptionKey: callerEnvelope },
-                encryption: resolvedEncryption,
-                artifactDataKeys,
-                workClass: 'interactive',
-              });
-          if (!dataKey) {
-            failedArtifactIds.push(artifactId);
-            continue;
-          }
-          const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
-          const provenanceDataKey = provenanceEnvelope
-            ? options.openProvenanceDataKey
-              ? (await options.openProvenanceDataKey(artifactId, provenanceEnvelope)) ?? undefined
-              : accountContext
-                ? (await resolveArtifactProvenanceDataKey({
-                    artifact: { id: artifactId, provenanceDataEncryptionKey: provenanceEnvelope },
-                    encryption: resolvedEncryption,
-                    artifactDataKeys,
-                    workClass: 'interactive',
-                  })) ?? undefined
-                : undefined
-            : undefined;
-          const committed = await runArtifactRecipientKeyPreparationV1({
-            artifactId,
-            homeId: accountContext?.serverIdentityId ?? transport?.serverIdentityId,
-            dataKey,
-            openedDataEncryptionKey: callerEnvelope,
-            recipientAccountIds: [...recipientSet],
-            ...(provenanceDataKey !== undefined ? { provenanceDataKey } : {}),
-            ...(provenanceEnvelope
-              ? { openedProvenanceDataEncryptionKey: provenanceEnvelope }
-              : {}),
-            randomBytes: getRandomBytes,
-            readCensus: () => Promise.resolve(census),
-            commit: (input) => accessApi.commitKeyEnvelopes(input, options.signal),
-            signal: options.signal,
-          });
-          preparedPairs += committed.appliedRecipientAccountIds.length;
-        } catch {
-          failedArtifactIds.push(artifactId);
-        } finally {
-          completed += 1;
-          options.onProgress?.({ completed, total: byArtifact.size });
-        }
-      }
-    }));
   } catch {
-    failedArtifactIds = [...byArtifact.keys()];
+    const failedArtifactIds = [...new Set(changes.filter(change => change.recipientAccountIds.length > 0)
+      .map(change => change.artifactId))];
+    outcome = { preparedPairs: 0, skippedPlain: 0, failedArtifactIds };
   } finally {
-    accountContext?.dispose();
-    transport?.dispose();
+    acquired?.dispose();
   }
-  if (failedArtifactIds.length === 0) return { preparedPairs, skippedPlain, failedArtifactIds };
-  const failed = new Set(failedArtifactIds);
-  const pending = prepare.filter((entry) => failed.has(entry.artifactId));
-  return {
-    preparedPairs,
-    skippedPlain,
-    failedArtifactIds,
-    retry: () => prepareSharedFolderArtifactKeys(scope, pending, options),
+  if (outcome.failedArtifactIds.length === 0) return outcome;
+  const failed = new Set(outcome.failedArtifactIds);
+  const pending = changes.filter(change => failed.has(change.artifactId));
+  return { ...outcome, retry: () => prepareSharedFolderArtifactKeys(scope, pending, options, account) };
+}
+
+export function createUiSharedArtifactFolderAction(account: LazyActionAccountContext, presentation?: SharedFolderKeyPreparationPresentation): NonNullable<ActionExecutorDeps['sharedArtifactFolderAction']> {
+  const scope = account.accountLifetime.scope;
+  return async ({ actionId, input, context }) => {
+    const operation = ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[actionId];
+    if (!operation.prepared) {
+      const result = await requestSharedFolder<unknown>(scope, actionId, input, operation.response, context.signal, account);
+      return result.ok ? result.value : { ok: false, errorCode: result.code, error: result.code };
+    }
+    const result = await requestSharedFolder<z.infer<typeof operation.response>>(scope, actionId, input, operation.response, context.signal, account);
+    if (!result.ok) return { ok: false, errorCode: result.code, error: result.code };
+    return completeSharedFolderMutationV1(result.value, async changes => {
+      const outcome = await prepareSharedFolderArtifactKeys(scope, changes, {
+        ...presentation, signal: context.signal,
+        onProgress: progress => {
+          context.operationProgress?.update({ current: progress.completed, total: progress.total });
+          presentation?.onProgress?.(progress);
+        },
+      }, account);
+      presentation?.onPrepared?.(outcome);
+      const { retry: _retry, ...wireOutcome } = outcome;
+      return wireOutcome;
+    });
   };
+}
+
+/** Mounted mutations use the same Action admission as CLI and agent invocations. */
+async function executeSharedFolderMutation<T extends object>(
+  scope: ServerAccountScope, actionId: SharedArtifactFolderActionIdV1, input: unknown,
+  schema: z.ZodMiniType<T>, options: SharedFolderKeyPreparationOptions = {},
+): Promise<ArtifactSharedFolderResult<T>> {
+  const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+  const local: { outcome?: SharedFolderKeyPreparationOutcome } = {};
+  const executor = createDefaultActionExecutor({ sharedFolderKeyPreparation: {
+    ...options, onPrepared: outcome => { local.outcome = outcome; },
+  } });
+  const result = await executor.execute(actionId, input, {
+    surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
+    signal: options.signal, actionRequestId: randomUUID(),
+  });
+  try {
+    requireActionSuccess(result);
+    const parsed = schema.safeParse(result.result);
+    if (!parsed.success) return { ok: false, code: 'invalid_action_output' };
+    const value = local.outcome && 'keyPreparation' in parsed.data
+      ? { ...parsed.data, keyPreparation: local.outcome } : parsed.data;
+    return { ok: true, value };
+  } catch (error) {
+    if (!(error instanceof HappyError)) throw error;
+    return { ok: false, code: error.code ?? 'action_failed', details: error.details,
+      failureCause: error.failureCause, effectAttempted: error.effectAttempted, requestId: error.requestId };
+  }
 }
 
 export async function listArtifactSharedFolders(
@@ -300,15 +295,7 @@ export async function listArtifactSharedFolders(
   query?: Readonly<{ projectKey?: string }>,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<readonly ArtifactSharedFolderV1[]>> {
-  const search = query?.projectKey ? `?projectKey=${encodeURIComponent(query.projectKey)}` : '';
-  const result = await requestSharedFolder(
-    scope,
-    `/v1/artifact-folders${search}`,
-    'GET',
-    ArtifactSharedFolderListResponseV1Schema,
-    undefined,
-    signal,
-  );
+  const result = await requestSharedFolder(scope, action.list, query ?? {}, ArtifactSharedFolderListResponseV1Schema, signal);
   return result.ok ? { ok: true, value: result.value.folders } : result;
 }
 
@@ -317,8 +304,7 @@ export function createArtifactSharedFolder(
   input: ArtifactSharedFolderCreateInputV1,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderV1>> {
-  const body = ArtifactSharedFolderCreateInputV1Schema.parse(input);
-  return requestSharedFolder(scope, '/v1/artifact-folders', 'POST', ArtifactSharedFolderV1Schema, body, signal);
+  return executeSharedFolderMutation(scope, action.create, input, ArtifactSharedFolderV1Schema, { signal });
 }
 
 export async function reparentArtifactSharedFolder(
@@ -327,18 +313,8 @@ export async function reparentArtifactSharedFolder(
   parentId: string | null,
   options: SharedFolderKeyPreparationOptions = {},
 ): Promise<ArtifactSharedFolderResult<Readonly<{ folder: ArtifactSharedFolderV1; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
-  const body = ArtifactSharedFolderParentInputV1Schema.parse({ parentId });
-  const result = await requestSharedFolder(
-    scope,
-    `/v1/artifact-folders/${encodeURIComponent(folderId)}/parent`,
-    'PUT',
-    ArtifactSharedFolderReparentResponseV1Schema,
-    body,
-    options.signal,
-  );
-  if (!result.ok) return result;
-  const keyPreparation = await prepareSharedFolderArtifactKeys(scope, result.value.prepare, options);
-  return { ok: true, value: { folder: result.value.folder, keyPreparation } };
+  return executeSharedFolderMutation(scope, action.reparent, { folderId, parentId },
+    ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.reparent], options);
 }
 
 export function readArtifactSharedFolderGrants(
@@ -346,14 +322,7 @@ export function readArtifactSharedFolderGrants(
   folderId: string,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderGrantsV1>> {
-  return requestSharedFolder(
-    scope,
-    `/v1/artifact-folders/${encodeURIComponent(folderId)}/access/grants`,
-    'GET',
-    ArtifactSharedFolderGrantsV1Schema,
-    undefined,
-    signal,
-  );
+  return requestSharedFolder(scope, action.listGrants, { folderId }, ArtifactSharedFolderGrantsV1Schema, signal);
 }
 
 export async function setArtifactSharedFolderGrant(
@@ -362,21 +331,8 @@ export async function setArtifactSharedFolderGrant(
   input: Readonly<{ principal: PrincipalRefV1; accessLevel: ResourceContributedAccessLevelV1 }>,
   options: SharedFolderKeyPreparationOptions = {},
 ): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderGrantsV1 & Readonly<{ keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
-  const body = ArtifactSharedFolderGrantSetInputV1Schema.parse(input);
-  const result = await requestSharedFolder(
-    scope,
-    `/v1/artifact-folders/${encodeURIComponent(folderId)}/access/grants`,
-    'PUT',
-    ArtifactSharedFolderGrantsMutationResponseV1Schema,
-    body,
-    options.signal,
-  );
-  if (!result.ok) return result;
-  const keyPreparation = await prepareSharedFolderArtifactKeys(scope, result.value.prepare, options);
-  return {
-    ok: true,
-    value: { folder: result.value.folder, grants: result.value.grants, keyPreparation },
-  };
+  return executeSharedFolderMutation(scope, action.setGrant, { folderId, ...input },
+    ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.setGrant], options);
 }
 
 export async function removeArtifactSharedFolderGrant(
@@ -385,21 +341,8 @@ export async function removeArtifactSharedFolderGrant(
   input: Readonly<{ principal: PrincipalRefV1 }>,
   options: SharedFolderKeyPreparationOptions = {},
 ): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderGrantsV1 & Readonly<{ keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
-  const body = ArtifactSharedFolderGrantRemoveInputV1Schema.parse(input);
-  const result = await requestSharedFolder(
-    scope,
-    `/v1/artifact-folders/${encodeURIComponent(folderId)}/access/grants`,
-    'DELETE',
-    ArtifactSharedFolderGrantsMutationResponseV1Schema,
-    body,
-    options.signal,
-  );
-  if (!result.ok) return result;
-  const keyPreparation = await prepareSharedFolderArtifactKeys(scope, result.value.prepare, options);
-  return {
-    ok: true,
-    value: { folder: result.value.folder, grants: result.value.grants, keyPreparation },
-  };
+  return executeSharedFolderMutation(scope, action.removeGrant, { folderId, ...input },
+    ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.removeGrant], options);
 }
 
 export function readArtifactSharedFolderPlacement(
@@ -407,14 +350,7 @@ export function readArtifactSharedFolderPlacement(
   artifactId: string,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<Readonly<{ folder: ArtifactSharedFolderV1 | null }>>> {
-  return requestSharedFolder(
-    scope,
-    `/v1/artifacts/${encodeURIComponent(artifactId)}/folder`,
-    'GET',
-    ArtifactSharedFolderPlacementV1Schema,
-    undefined,
-    signal,
-  );
+  return requestSharedFolder(scope, action.readPlacement, { artifactId }, ArtifactSharedFolderPlacementV1Schema, signal);
 }
 
 export function previewArtifactSharedFolderPlacement(
@@ -423,15 +359,7 @@ export function previewArtifactSharedFolderPlacement(
   folderId: string | null,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>>> {
-  const body = ArtifactSharedFolderPlaceArtifactInputV1Schema.parse({ folderId });
-  return requestSharedFolder(
-    scope,
-    `/v1/artifacts/${encodeURIComponent(artifactId)}/folder/preview?includeAccessDowngrade=1`,
-    'POST',
-    ArtifactSharedFolderPlacementPreviewV1Schema,
-    body,
-    signal,
-  );
+  return requestSharedFolder(scope, action.previewPlacement, { artifactId, folderId }, ArtifactSharedFolderPlacementPreviewV1Schema, signal);
 }
 
 export async function placeArtifactInSharedFolder(
@@ -440,16 +368,6 @@ export async function placeArtifactInSharedFolder(
   folderId: string | null,
   options: SharedFolderKeyPreparationOptions = {},
 ): Promise<ArtifactSharedFolderResult<Readonly<{ folder: ArtifactSharedFolderV1 | null; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
-  const body = ArtifactSharedFolderPlaceArtifactInputV1Schema.parse({ folderId });
-  const result = await requestSharedFolder(
-    scope,
-    `/v1/artifacts/${encodeURIComponent(artifactId)}/folder`,
-    'PUT',
-    ArtifactSharedFolderPlaceArtifactResponseV1Schema,
-    body,
-    options.signal,
-  );
-  if (!result.ok) return result;
-  const keyPreparation = await prepareSharedFolderArtifactKeys(scope, result.value.prepare, options);
-  return { ok: true, value: { folder: result.value.folder, keyPreparation } };
+  return executeSharedFolderMutation(scope, action.setPlacement, { artifactId, folderId },
+    ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.setPlacement], options);
 }

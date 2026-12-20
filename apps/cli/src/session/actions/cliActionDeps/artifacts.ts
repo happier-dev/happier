@@ -1,4 +1,5 @@
 import type { CliMachineActionCall } from './machineTransport';
+import type { CliProjectAdmission } from './projectAdmission';
 import type { CliActionDepsParams } from './types';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
@@ -29,7 +30,7 @@ type RoleSettingsCustody = Readonly<{
 export function createCliArtifactsActionDeps(
   params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'credentials' | 'happyHomeDir' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId'
     | 'serverIdentityId'>,
-  { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
+  { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent, projectHomeAdmission }: Readonly<{
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
     homeAccountId: string | null;
@@ -48,8 +49,9 @@ export function createCliArtifactsActionDeps(
     readWidgetTitles: CliWidgetActionDeps['readWidgetTitles'];
     widgetAccountScope: NonNullable<ActionExecutorDeps['widgetAccountScope']>;
     isWidgetScopeCurrent: CliWidgetActionDeps['isWidgetScopeCurrent'];
+    projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
-): Pick<ActionExecutorDeps, 'artifactAction' | 'artifactAccessAction'> {
+): Pick<ActionExecutorDeps, 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
   return {
     artifactAction: async (args) => {
       const authorization = args.context.externalActionExecutionAuthorization;
@@ -223,6 +225,29 @@ export function createCliArtifactsActionDeps(
       return params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => execute({ ...args, context }))
         : execute({ ...args, context });
+    },
+    sharedArtifactFolderAction: async ({ actionId, input, context }) => {
+      const wrongHome = await projectHomeAdmission(context.serverId, context);
+      if (wrongHome) return wrongHome;
+      const authorization = context.externalActionExecutionAuthorization;
+      const requester = authorization?.binding.accountId ?? context.externalActionCredential?.accountId
+        ?? context.runtimeAccountId ?? homeAccountId;
+      const signed = authorization !== undefined || context.externalActionCredential !== undefined;
+      const requesterStore = readRequesterDeploymentArtifactStore(authorization);
+      const store = requesterStore ?? roleArtifactStore;
+      if (!store || !requester || (!signed && requester !== homeAccountId)) {
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      }
+      const authorizationHeaders: ArtifactRequestAuthorizationHeaders | undefined = signed ? async request => {
+        const headers = resolveServerRequestHeaders(context, actionId, request);
+        if (!headers) throw Object.assign(new Error('execution_not_authorized'), { code: 'execution_not_authorized' });
+        return { ...headers };
+      } : undefined;
+      const execute = () => store.executeSharedFolderAction(actionId, input, {
+        signal: context.signal, authorizationHeaders,
+        keyholder: requesterStore !== null || requester === homeAccountId,
+      });
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, execute) : execute();
     },
     artifactAccessAction: async (args) => {
       if (!roleArtifactStore) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

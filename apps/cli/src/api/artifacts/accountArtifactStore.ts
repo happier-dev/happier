@@ -41,7 +41,13 @@ import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/pr
 import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import {
+  ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
+  ArtifactSharedFolderFailureV1Schema,
+  bindArtifactSharedFolderActionV1,
+} from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { SharedArtifactFolderActionIdV1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1, ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1,
@@ -1721,6 +1727,49 @@ export function createAccountArtifactStore(params: Readonly<{
 
   const store = {
     read,
+    executeSharedFolderAction: async (
+      actionId: SharedArtifactFolderActionIdV1,
+      input: unknown,
+      options: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal; keyholder: boolean }>,
+    ) => {
+      const operation = ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[actionId];
+      const { method, path, body } = bindArtifactSharedFolderActionV1(actionId, input);
+      const url = `${resolveServerHttpBaseUrl()}${path}`;
+      const { signal, authorizationHeaders } = options;
+      const config = await authorizedArtifactRequestConfig(url, method, signal, authorizationHeaders, body);
+      const response = method === 'GET' ? await axios.get<unknown>(url, config)
+        : method === 'POST' ? await axios.post<unknown>(url, body, config)
+        : method === 'PUT' ? await axios.put<unknown>(url, body, config)
+        : await axios.delete<unknown>(url, { ...config, data: body });
+      if (response.status < 200 || response.status >= 300) {
+        const refusal = ArtifactSharedFolderFailureV1Schema.safeParse(response.data);
+        if (refusal.success) return { ok: false, errorCode: refusal.data.error, error: refusal.data.error };
+        return projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
+          { ok: false, errorCode: 'action_failed', error: 'action_failed' }, response.status, response.data);
+      }
+      if (!operation.prepared) return operation.response.parse(response.data);
+      return completeSharedFolderMutationV1(operation.response.parse(response.data), async changes =>
+        prepareChangedSharedFolderArtifactKeysV1({
+          changes, signal, randomBytes: getRandomBytes,
+          homeId: options.keyholder && changes.length > 0 ? await resolveHomeId() ?? undefined : undefined,
+          readCensus: async artifactId => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
+            await axios.get(accessUrl(artifactId, 'recipients'), await authorizedAccessConfig(artifactId, 'recipients', 'GET', signal, authorizationHeaders)))),
+          openKeys: async census => {
+            if (!options.keyholder) return null;
+            const envelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
+            if (!envelope) return null;
+            const codec = await openCodec(contentCredentials, envelope, 'e2ee');
+            if (codec.mode !== 'e2ee') return null;
+            const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
+            if (!provenanceEnvelope) return { dataKey: codec.dataKey };
+            const provenance = await openCodec(contentCredentials, provenanceEnvelope, 'e2ee', 'artifact-provenance');
+            return { dataKey: codec.dataKey, ...(provenance.mode === 'e2ee' ? { provenanceDataKey: provenance.dataKey } : {}) };
+          },
+          commit: async input => ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse(requireAccessResponse(
+            await axios.post(accessUrl(input.artifactId, 'key-envelopes'), input,
+              await authorizedAccessConfig(input.artifactId, 'key-envelopes', 'POST', signal, authorizationHeaders, input)))),
+        }));
+    },
     /** The callback's read and CAS are one admission; retained update handles remain separate operations. */
     withUpdate: async <T>(artifactId: string,
       operation: (artifact: AccountArtifact | null, write: (input: UpdateInput) => Promise<AccountArtifactUpdateResult>) => Promise<T>,

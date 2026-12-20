@@ -1797,6 +1797,141 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `name` (text, required): Name
 - `expectedRevision` (json, required): Expected revision
 
+## `artifact.folders.shared.create`
+
+**Create shared folder** — Create a shared folder in a Project or inside another shared folder.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `name` (text, required): Name
+- `parentId` (json): Parent id
+- `projectKey` (json): Project key
+
+## `artifact.folders.shared.grants.list`
+
+**List shared folder access** — Read the people and groups with direct access to a shared folder.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `folderId` (text, required): Folder id
+
+## `artifact.folders.shared.grants.remove`
+
+**Remove shared folder access** — Remove a direct folder grant and the access inherited from it.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `principal` (json, required): Principal
+- `folderId` (text, required): Folder id
+
+## `artifact.folders.shared.grants.set`
+
+**Grant shared folder access** — Share a folder and eligible documents inside it with a person, Team, or Group.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `principal` (json, required): Principal
+- `accessLevel` (select, required): Access level
+- `folderId` (text, required): Folder id
+
+## `artifact.folders.shared.list`
+
+**List shared folders** — List the shared folders you can access, optionally in a Project.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `projectKey` (text): Project key
+- `includeSummary` (text): Include summary
+
+## `artifact.folders.shared.placement.preview`
+
+**Preview document folder access** — See who would lose access or receive a lower role if a document moves.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `folderId` (json, required): Folder id
+- `artifactId` (text, required): Artifact id
+
+## `artifact.folders.shared.placement.read`
+
+**Read document shared folder** — Read the shared folder containing a document.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `artifactId` (text, required): Artifact id
+
+## `artifact.folders.shared.placement.set`
+
+**Move document to shared folder** — Place or unfile a document and update its inherited access.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `folderId` (json, required): Folder id
+- `artifactId` (text, required): Artifact id
+
+## `artifact.folders.shared.reparent`
+
+**Move shared folder** — Change a shared folder’s parent and update its inherited access.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `parentId` (json, required): Parent id
+- `folderId` (text, required): Folder id
+
 ## `artifact.get`
 
 **Read document** — Open one document and read what is in it.
@@ -2305,6 +2440,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `interval` (select, required): Interval
 - `amountMinor` (text): Amount (minor units)
 - `storeProductId` (text): Store product
+- `expectedStorePrice` (text): Expected store price
 - `clientId` (text): Client id
 
 ## `billing.manage.open`
@@ -5163,15 +5299,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `machineId` (text, required): Machine
-- `provider` (select): Computer driver
-- `retentionClass` (select): Retention class
-- `target.kind` (select): Share
-- `target.displayId` (json): Display id
-- `target.pid` (json): Pid
-- `target.windowId` (json): Window id
-- `sourceId` (text): Source id
-- `mediaTarget` (json, required): Media target
+- `machineId` (json, required): Machine id
+- `provider` (json): Provider
+- `target` (json): Target
+- `sourceId` (json): Source id
+- `retentionClass` (json): Retention class
+- `mediaTarget` (json): Media target
+- `destination` (json): Destination
 
 ## `computer.recording.status`
 
@@ -7127,6 +7261,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `contentArtifactId` (text, required): Prepared content
 - `contentHeaderVersion` (number, required): Content header revision
 - `contentBodyVersion` (number, required): Content body revision
+- `patch.serviceEdit` (json): Service edit
 
 ## `deployments.health.current`
 
@@ -7454,6 +7589,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `controllerMachineId` (text): Controller Machine
 - `credentialRef` (json): Connected account
 - `hostedCredential` (json): Hosted credential
+- `newProject` (json): New project
 - `brokerInspection` (json): Broker inspection
 
 ## `deployments.targets.link`
@@ -9011,7 +9147,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `intent` (select, required): Intent — Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.
 - `backendTarget` (textarea, required): Backend target (json)
 - `instructions` (textarea): Instructions
-- `permissionMode` (select, required): Permission intent — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
+- `permissionMode` (select, required): Permission intent — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `retentionPolicy` (text, required): Retention policy
 - `runClass` (text, required): Run class
 - `ioMode` (text, required): IO mode
@@ -9178,7 +9314,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `file.view.get`
 
-**Read File page view** — Read the mounted File page mode, Changes scope and blame visibility on this client. Omit tabId for the active file.
+**Read File page view** — Read the active File page mode, Changes scope and blame visibility on this client.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -14966,6 +15102,66 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target` (json, required): Picture occurrence
 - `clientId` (text): Client id
 
+## `media.pexels.acquire`
+
+**Copy Pexels stock media** — Read the image bytes, licence, and credit for an item returned by Pexels search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `itemRef` (text, required): Item ref
+
+## `media.pexels.search`
+
+**Search Pexels stock media** — Find Pexels stock media and return item references, previews, and credit. Pass the next cursor to continue a search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `query` (text, required): Query
+- `cursor` (text): Cursor
+- `collection` (text): Collection
+
+## `media.pixabay.acquire`
+
+**Copy Pixabay stock media** — Read the image bytes, licence, and credit for an item returned by Pixabay search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `itemRef` (text, required): Item ref
+
+## `media.pixabay.search`
+
+**Search Pixabay stock media** — Find Pixabay stock media and return item references, previews, and credit. Pass the next cursor to continue a search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `query` (text, required): Query
+- `cursor` (text): Cursor
+- `collection` (text): Collection
+
 ## `memory.clear_index`
 
 **Clear memory index** — Clear the machine-local derived memory index. Agent calls require approval by default.
@@ -15764,6 +15960,36 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `webhookEndpointId` (text, required): Webhook endpoint id
 - `expectedRevision` (integer, required): Expected revision
 - `expectedPreviousCredentialVersionId` (text, required): Expected previous credential version id
+
+## `plugin.webhook.endpoint.credential.private.write`
+
+**Update private webhook credential** — Enroll, rotate or withdraw the signed credential for one webhook endpoint on its private Broker.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
+
+### Input guidance
+
+- `request.operation` (text): Credential operation
+- `request.endpointId` (text): Webhook endpoint
+- `request.endpointRevision` (number): Endpoint revision
+- `request.brokerId` (json, required): Broker id
+- `request.homeId` (json, required): Home id
+- `request.accountId` (json, required): Account id
+- `request.tenantId` (json, required): Tenant id
+- `request.projectId` (json, required): Project id
+- `request.resourceId` (json, required): Resource id
+- `request.resourceRevision` (json, required): Resource revision
+- `request.provider` (text): Provider
+- `request.routeId` (json, required): Route id
+- `request.issuedAt` (json, required): Issued at
+- `request.expiresAt` (json, required): Expires at
+- `request.envelope` (json): Envelope
+- `signature` (text, required): Signature
+- `clientId` (text): Client id
 
 ## `plugin.webhook.endpoint.credential.rotate`
 
@@ -18488,6 +18714,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedAccountTarget` (json): Connected account target
 - `connectedAccountSourcePurpose` (json): Connected account source purpose
 - `connectedServices` (json): Connected services
+- `includeSavedConnections` (boolean): Include saved connections
 - `sourceCatalog` (boolean): Source catalog
 - `nativeSource` (json): Native source
 - `teamCredentialResources` (json): Team credential resources
@@ -19697,6 +19924,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `commentIds` (json): Selected comments — Canonical comment ids within the Review. Omit to apply all accepted findings; an empty selection applies none.
 - `reviews` (json): Reviewed findings — Historical Run identities and findings, instead of a Review id. Current acceptance and revisions are read before sending.
 
+## `review.creation_audience.preview`
+
+**Preview Review audience** — Read the Team audience a new Review would receive for the selected Project Source.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
+
+### Input guidance
+
+- `projectSourceId` (text, required): Project source
+
 ## `review.engines.list`
 
 **List review engines** — List review engines available for an authorized Session or detached Machine.
@@ -19717,6 +19958,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requireNativeStartReadiness` (boolean): Check native Review readiness — Omit to check readiness. Set false when discovering saved Review decoders.
 - `engineIds` (text_list): Engine ids
 - `profileSelections` (json): Profile selections
+- `includeNarrationCapabilities` (boolean): Include narration capabilities
 
 ## `review.explain_findings`
 
@@ -19891,6 +20133,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `narrator.engineId` (select): Narrator — Optional explicit capable engine; defaults to the first selected capable reviewer.
 - `narrator.modelId` (text): Narrator model
 - `instructions` (textarea, required): Instructions — What you want the reviewers to focus on.
+- `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `teamCredentialModel` (json): Team credential model (json) — Optional inherited Team credential selection for a single engine. Mixed reviewers select credentials on each engine entry.
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `changeType` (select, required): Change type — Which changes to review.
@@ -19919,7 +20162,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `engines` (json): Engines
 - `scmReviewScope` (json): Scm review scope
 - `scmPullRequestReviewScope` (json): Scm pull request review scope
-- `permissionMode` (text): Permission mode
 - `profileId` (text): Profile id
 - `profileSourceCustody` (json): Profile source custody
 - `connectedServices` (json): Connected services
@@ -22374,7 +22616,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -23161,7 +23403,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.continuation.inspect`
 
-**Inspect Agent continuation** — Inspect one exact Agent selection for this Session through the hosting machine. Eligibility grants no mutation authority; switching rechecks it.
+**Inspect Agent continuation** — Inspect one exact Agent selection or a batch for this Session through the hosting machine. Eligibility grants no mutation authority; switching rechecks it.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -23172,7 +23414,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `sessionId` (text, required): Session id
-- `selection` (json, required): Exact target Agent selection
+- `selection` (json): Exact target Agent selection
+- `selections` (json): Exact target Agent selections
 
 ## `session.continue_with_replay`
 
@@ -24492,7 +24735,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.permission_mode.set`
 
-**Set session permission mode** — Update the permission intent (read_only/default/auto/yolo) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted.
+**Set session permission mode** — Update the permission intent (read_only/default/auto/yolo) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -24643,6 +24886,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `through` (text): Latest departure in the batch (epoch ms)
 - `policyStartsAt` (text): Policy start (epoch ms)
+- `batchId` (json): Batch id
 - `clientId` (json): Client id
 
 ## `session.retention.leaving.keep`
@@ -24875,7 +25119,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agentTarget` (json, required): Agent target — Copy the selected catalog row's complete agentTarget. A configured Agent uses &#123;kind:"agent",identity:&#123;pluginId,localId&#125;,definitionId&#125;; definitionId belongs beside identity.
 - `modelSelection` (json): Model selection — Native model options carry a model id in option.value. Use &#123;v:1,ref:&#123;agentTargetKey,providerConnectionId:null,modelId:option.value&#125;,updatedAt:&lt;milliseconds&gt;&#125;, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.
 - `title` (text): Title
-- `permissionMode` (text): Permission mode — Canonical intent: default, read-only, safe-yolo, yolo, plan. Use "read-only" for read-only access.
+- `permissionMode` (text): Permission mode — Canonical intent: default, read-only, safe-yolo, yolo, plan. Use "read-only" for reading and planning; some agents can still make edits.
 - `allowedTools` (json): Allowed tool rules
 - `unlistedTools` (select): Unlisted tools
 - `agentModeId` (text): Agent mode
@@ -25873,7 +26117,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `sessions.spawn.capabilities.preview`
 
-**Preview session capabilities** — Preview the selected Machine’s session capabilities. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.
+**Preview session capabilities** — Preview session capabilities for the selected Machine or Temporary Computer. Preview a Temporary Computer from a signed-in Happier app, CLI, or Session with access to the Account. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -25888,6 +26132,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `directory` (text): Directory
 - `projectKey` (text): Project key
 - `profileId` (text): Profile id
+- `sessionPlacement` (json): Session placement
 - `capabilitySelection` (json): Capability selection
 
 ## `sessions.spawn.connected_services.list`
@@ -25994,21 +26239,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (select): Parent session id
 - `beforeSeq` (text): Earlier transcript cursor
-
-## `sessions.subagents.watch`
-
-**Watch session subagents** — Register the bounded host subagent watcher path and return its initial typed projection snapshot.
-
-- Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `rpc`, `api`.
-
-### Input guidance
-
-- `parentSessionId` (text): Parent session id
-- `id` (text): Subagent id
 
 ## `settings.column.filter.clear`
 
@@ -26637,7 +26867,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `subagents.delegate.start`
 
-**Start delegate run** — No additional description is published.
+**Hand off a task** — No additional description is published.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -26647,9 +26877,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agent backend targets — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
+- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
 - `instructions` (textarea, required): Instructions — What you want the delegate(s) to do.
-- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
+- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
@@ -26680,8 +26910,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agent backend targets — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
+- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
 - `instructions` (textarea, required): Instructions — What you want the planner(s) to do.
+- `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Mutually exclusive with modelSelection.
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
@@ -26691,7 +26922,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
-- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
 - `runClass` (select): Run class
@@ -30255,14 +30485,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agent backend targets — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
+- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
 - `instructions` (textarea, required): Instructions — Initial instructions for the voice agent run.
 - `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (json): Connected services per target (json) — Optional per-target override using the exact selected backend target key.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
-- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
+- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
 - `runClass` (select): Run class
@@ -31869,6 +32099,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `display` (json): Display
 - `approvalProfileId` (json): Approval profile id
 - `privateProvisionArm` (json): Private provision arm
+- `privateGscSchedule` (json): Private gsc schedule
 - `executionTarget` (json): Execution target
 - `inputs` (json): Inputs
 - `visibleTeamId` (json): Visible team id
@@ -31979,6 +32210,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger
 - `patch` (json, required): Changes — For a reviewed legacy conversion, include the reviewed target and project, and optionally enabled.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
+- `privateGscEnrollment` (json): Private gsc enrollment
 - `armingCustody` (json): Arming custody
 - `termsAcceptance` (json): Terms acceptance
 - `armingIssuer` (json): Arming issuer

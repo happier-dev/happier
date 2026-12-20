@@ -61,7 +61,8 @@ import { HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1, HOME_RUNTIME_ACTION_OUTPUT_SCHEMA
 import { REMOTE_HOST_ACTION_INPUT_SCHEMAS_V1, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1, type RemoteHostActionIdV1 } from '../remoteHosts/remoteHostActionsV1.js';
 import { ARTIFACT_FOLDER_ACTION_SPECS_V1 } from './specs/artifactFolders.js';
 import { ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 } from '../prompts/library/promptFolderActionSchemasV1.js';
-import type { ArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 } from '../artifacts/artifactSharedFolderV1.js';
+import type { ArtifactFolderActionIdV1, SharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { PROFILE_ACTION_INPUT_SCHEMAS_V1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, type ProfileActionIdV1 } from '../profiles/profileActionsV1.js';
 import { MANAGED_MACHINE_ACTION_SPECS } from './specs/managedMachines.js';
 import { ManagedMachineActionInputSchemasV1, ManagedMachineActionResultSchemasV1, type ManagedMachineActionIdV1 } from '../machines/managed/actionsV1.js';
@@ -1102,6 +1103,12 @@ type CanonicalActionSchemaDefinition<
   requiredAuthority: TRequiredAuthority;
 }>;
 
+type SharedArtifactFolderActionSpecDefinition = {
+  [Id in SharedArtifactFolderActionIdV1]: CanonicalActionSchemaDefinition<Id,
+    (typeof ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1)[Id],
+    (typeof ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1)[Id]>;
+}[SharedArtifactFolderActionIdV1];
+
 type LiteralActionSpecDefinition<TSpec> = TSpec extends Readonly<{
   id: infer TActionId;
 }>
@@ -1172,7 +1179,7 @@ type NonRuntimeActionSpecDefinition<TSpec> = TSpec extends Readonly<{
   // row factories must not reintroduce widened schema unions into the catalog.
   ? TActionId extends RuntimeActionIdV1 | SessionTerminalActionId | SessionAgentTransitionActionId | SessionWorkspaceReturnActionIdV1 | ThemeActionId | MachineTerminalActionId | WorkspaceActionId | ProjectDefinitionActionId
     | WidgetInstanceActionIdV1 | WidgetDefinitionActionIdV1 | WidgetLayoutFragmentActionIdV1 | PluginCollectionSharingActionIdV1
-    | ArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId | AutomationOccurrenceActionId
+    | ArtifactFolderActionIdV1 | SharedArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId | AutomationOccurrenceActionId
     | typeof PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID
     ? never
     : TSpec
@@ -1589,6 +1596,7 @@ export type CanonicalActionSpecDefinition =
   | { [Id in ArtifactFolderActionIdV1]: CanonicalActionSchemaDefinition<Id,
       (typeof ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1)[Id], (typeof ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1)[Id], never, 'account_automation'>
     }[ArtifactFolderActionIdV1]
+  | SharedArtifactFolderActionSpecDefinition
   | { [Id in ProfileActionIdV1]: CanonicalActionSchemaDefinition<Id,
       (typeof PROFILE_ACTION_INPUT_SCHEMAS_V1)[Id], (typeof PROFILE_ACTION_OUTPUT_SCHEMAS_V1)[Id], never, 'account_automation'>
     }[ProfileActionIdV1]

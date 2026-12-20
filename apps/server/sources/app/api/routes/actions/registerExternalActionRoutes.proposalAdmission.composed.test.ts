@@ -1,6 +1,8 @@
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { CAPABILITY_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
+import { bindArtifactSharedFolderActionV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import fastify, { type FastifyRequest } from 'fastify';
@@ -52,6 +54,7 @@ import { hasCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessio
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import { registerArtifactSharedFolderRoutes } from '../artifacts/registerArtifactSharedFolderRoutes';
 import { enableAuthentication } from '../../utils/enableAuthentication';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { installedSessionExternalActionStorage as storage } from '../../testkit/installedSessionExternalActionStorage';
@@ -146,6 +149,92 @@ function verifyProposalCurrentness(authorization: ExternalActionExecutionAuthori
 }
 
 describe('installed Session proposal admission at the Home mint route', () => {
+    it('authenticates the shared-folder preview for the original Session and rejects a different signed effect', async () => {
+        const { app, mint } = createApp('account');
+        const actionId = SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement;
+        const input = { artifactId: 'document', folderId: 'folder' };
+        try {
+            const minted = await mint(actionId, proposal(actionId, input));
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            const request = bindArtifactSharedFolderActionV1(actionId, input);
+            const verify = (effect: string, routeInput: unknown) => verifyExternalActionDomainExecutionRequest(
+                signedRequestProof(authorization, request.path, request.body, effect, request.method, routeInput));
+            const routeInput = { ...input, includeAccessDowngrade: '1' };
+            const verified = await verify(actionId, routeInput);
+            expect(verified?.binding.accountId).toBe('account');
+            expect(await verify(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement, routeInput)).toBeNull();
+            expect(await verify(actionId, { ...routeInput, artifactId: 'another-document' })).toBeNull();
+        } finally { await app.close(); }
+    });
+
+    it('dispatches the minted shared-folder create through real HTTP authentication and the folder writer', async () => {
+        const { app, mint } = createApp('account');
+        const domain = createAuthenticatedTestApp({ authentication: 'real' });
+        domain.decorate('resolveCurrentSessionMachine', async () => storage.state.bound ? 'machine' : null);
+        registerArtifactSharedFolderRoutes(domain);
+        type StoredFolder = Readonly<{ id: string; accountId: string; name: string; parentId: string | null; projectKey: string | null }>;
+        const folders: StoredFolder[] = [];
+        const transaction = storage.db.$transaction;
+        type BoundaryTransaction = Parameters<Parameters<typeof transaction>[0]>[0];
+        // Extend only the existing database boundary; the HTTP authentication,
+        // folder service and transaction owner execute without substitution.
+        const folderDatabase = vi.spyOn(storage.db, '$transaction').mockImplementation(
+            async <T>(run: (tx: BoundaryTransaction) => Promise<T>) => transaction(async tx => {
+                const boundary = { ...tx, artifactSharedFolder: {
+                    create: async ({ data }: { data: Omit<StoredFolder, 'id'> }) => {
+                        const folder = { id: randomUUID(), ...data };
+                        folders.push(folder);
+                        return folder;
+                    },
+                } };
+                return run(boundary);
+            }),
+        );
+        const actionId = SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.create;
+        const input = { name: 'Signed folder', projectKey: 'requester-project' };
+        try {
+            const minted = await mint(actionId, proposal(actionId, input));
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            const request = bindArtifactSharedFolderActionV1(actionId, input);
+            const create = (body: typeof input = input, effectActionId: string = actionId) => domain.inject({
+                method: 'POST', url: request.path, payload: body, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId, target: authorization.binding.target,
+                        installationId: authorization.binding.installationId, requestId: authorization.binding.requestId,
+                        method: request.method, path: request.path, body: input, privateKey: installation.secretKey,
+                    }),
+                },
+            });
+            for (const refused of [await create(input, SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement),
+                await create({ ...input, name: 'Different intent' })]) {
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(refused.json()).toMatchObject({ error: 'invalid_token' });
+            }
+            storage.state.sessionOwners.set('session', 'other-account');
+            const foreign = await create();
+            expect(foreign.statusCode, foreign.body).toBe(401);
+            expect(foreign.json()).toMatchObject({ error: 'invalid_token' });
+            expect(folders).toEqual([]);
+            storage.state.sessionOwners.delete('session');
+            const accepted = await create();
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toEqual({ id: expect.any(String), ...input,
+                parentId: null, ownerAccountId: 'account', access: 'owner' });
+            expect(folders).toEqual([{ id: accepted.json<{ id: string }>().id, ...input,
+                parentId: null, accountId: 'account' }]);
+        } finally {
+            storage.state.sessionOwners.delete('session');
+            folderDatabase.mockRestore();
+            await domain.close();
+            await app.close();
+        }
+    });
+
     it.each(['teams.groups.update', 'teams.credentials.create'] as const)('keeps encrypted %s intent within signed Team preparation and the sealed mutation grammar', async actionId => {
         const previousMode = storage.account.encryptionMode;
         storage.account.encryptionMode = 'e2ee';

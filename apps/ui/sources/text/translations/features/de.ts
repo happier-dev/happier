@@ -18337,7 +18337,7 @@ const shareSheetTranslations = { de: {
             newFolderMessage: "Personen, die du zum Ordner hinzufügst, erhalten alles, was du hineinverschiebst.",
             namePlaceholder: "Ordnername",
             create: "Erstellen",
-            moveOut: { title: ({ name }) => `Aus ${name} verschieben?`, message: "Das Herausverschieben entfernt den Zugriff, den der Ordner gab.", loses: "Verliert, was der Ordner gab", confirm: "Verschieben und Zugriff entfernen" },
+            moveOut: { title: ({ name }) => `Aus ${name} verschieben?`, message: "Das Herausverschieben entfernt den Zugriff, den der Ordner gab.", loses: "Verliert, was der Ordner gab", retains: "Behält Zugriff", confirm: "Verschieben und Zugriff entfernen" },
             inside: "In",
             topLevel: "Oberste Ebene",
             preparingKeys: ({ completed, total }) => `Schlüssel werden vorbereitet · ${completed} von ${total}`,

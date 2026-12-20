@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { ArtifactSharedFolderCreateInputV1, ArtifactSharedFolderFailureV1, ArtifactSharedFolderGrantsV1, ArtifactSharedFolderKeyPreparationV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ArtifactSharedFolderCreateInputV1, ArtifactSharedFolderFailureV1, ArtifactSharedFolderGrantsV1, ArtifactSharedFolderKeyPreparationV1, ArtifactSharedFolderListQueryV1, ArtifactSharedFolderListResponseV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { withdrawBoundApiTokenGrantsForProfilesInTx } from '@/app/auth/apiTokenProfileBindings';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -19,9 +19,9 @@ import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
-import { artifactVisibleWhere } from './artifactClassification';
+import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactAccessFactsSelect, artifactFactsAllowForeignWrites, artifactGrantFacts, resolveArtifactInheritedAudienceAccessFromFacts,
+import { artifactAccessFactsSelect, artifactAccessSqlPredicate, artifactFactsAllowForeignWrites, artifactGrantFacts, resolveArtifactInheritedAudienceAccessFromFacts,
     withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
@@ -40,15 +40,46 @@ function projectFolder(path: ArtifactSharedFolderPath, access: ResourceGrantAcce
         parentId: parent && parentPath && resolveArtifactSharedFolderAccess(parentPath, actorAccountId) ? parent.id : null };
 }
 
-export async function listArtifactSharedFoldersInTx(tx: Tx, input: FolderActor & Readonly<{ projectKey?: string }>) {
-    const ids = await readReadableArtifactFolderIdsInTx(tx, input.actorAccountId);
-    const paths = await readArtifactSharedFolderPathsInTx(tx, ids, input.actorAccountId);
-    const folders = [...paths.values()].flatMap(path => {
-        if (input.projectKey !== undefined && !path.some(folder => folder.accountId === input.actorAccountId && folder.projectKey === input.projectKey)) return [];
-        const access = resolveArtifactSharedFolderAccess(path, input.actorAccountId);
-        return access ? [projectFolder(path, access, input.actorAccountId)] : [];
+export async function listArtifactSharedFoldersInTx(tx: Tx, input: FolderActor & ArtifactSharedFolderListQueryV1): Promise<ArtifactSharedFolderListResponseV1> {
+    const { actorAccountId, projectKey, includeSummary } = input;
+    const ids = await readReadableArtifactFolderIdsInTx(tx, actorAccountId);
+    const paths = await readArtifactSharedFolderPathsInTx(tx, ids, actorAccountId);
+    const admitted = new Map<string, ArtifactSharedFolderV1>();
+    const folders: ArtifactSharedFolderV1[] = [];
+    for (const path of paths.values()) {
+        const inProject = projectKey === undefined || path.some(folder => folder.accountId === actorAccountId && folder.projectKey === projectKey);
+        if (!inProject && !includeSummary) continue;
+        const access = resolveArtifactSharedFolderAccess(path, actorAccountId);
+        if (!access) continue;
+        const projection = projectFolder(path, access, actorAccountId);
+        admitted.set(projection.id, projection);
+        if (inProject) folders.push(projection);
+    }
+    folders.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    if (!includeSummary || folders.length === 0) return { folders };
+    const ancestorIds = new Set<string>();
+    const lineages = folders.map(folder => {
+        const lineage = [];
+        let current: ArtifactSharedFolderV1 | undefined = folder;
+        while (current) {
+            lineage.push(current.id);
+            ancestorIds.add(current.id);
+            current = current.parentId === null ? undefined : admitted.get(current.parentId);
+        }
+        return lineage;
     });
-    return { folders: folders.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) };
+    const counts = await readFolderItemCountsInTx(tx, folders.map(folder => folder.id), actorAccountId);
+    const grants = await readAdmittedFolderGrantsByIdInTx(tx, [...ancestorIds], actorAccountId);
+    return { folders: folders.map((folder, index) => {
+        const audience = new Map<string, Pick<ArtifactSharedFolderGrantsV1['grants'][number], 'principal' | 'display' | 'groupName'>>();
+        for (const id of lineages[index]!) {
+            for (const { principal, display, groupName } of grants.get(id) ?? []) {
+                const key = JSON.stringify(principal);
+                if (!audience.has(key)) audience.set(key, { principal, display, ...(groupName === undefined ? {} : { groupName }) });
+            }
+        }
+        return { ...folder, summary: { itemCount: counts.get(folder.id) ?? 0, audience: [...audience.values()] } };
+    }) };
 }
 
 /** Creating inside an existing folder uses its live edit decision. */
@@ -237,20 +268,53 @@ export async function moveArtifactSharedFolderInTx(tx: Tx, input: FolderActor & 
         prepare: await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before, after }) } };
 }
 
-async function readAdmittedFolderGrantsInTx(tx: Tx, folderId: string, actorAccountId: string): Promise<ArtifactSharedFolderGrantsV1['grants']> {
-    const grants = projectResourceGrantRows(await tx.artifactSharedFolderGrant.findMany({ where: { folderId }, include: {
+async function readFolderItemCountsInTx(tx: Tx, folderIds: readonly string[], actorAccountId: string) {
+    const { sql, identifier: name, mysql } = storageSql();
+    const folderId = sql.sql`a.${name('sharedFolderId')}`;
+    const access = artifactAccessSqlPredicate(actorAccountId);
+    const counts = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: folderIds, bindingsPerValue: 1, fixedBindings: access.values.length })) {
+        const rows = await tx.$queryRaw<Array<{ folderId: string; count: bigint | number | string }>>(sql.sql`
+            SELECT ${folderId} AS ${name('folderId')}, COUNT(*) AS ${name('count')} FROM ${name('Artifact')} a
+            WHERE ${folderId} IN (${sql.join([...ids])}) AND a.${name('deletedAt')} IS NULL
+                AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))} AND ${access}
+            GROUP BY ${folderId}`);
+        for (const row of rows) counts.set(row.folderId, Number(row.count));
+    }
+    return counts;
+}
+
+async function readAdmittedFolderGrantsByIdInTx(tx: Tx, folderIds: readonly string[], actorAccountId: string) {
+    const read = (ids: readonly string[]) => tx.artifactSharedFolderGrant.findMany({ where: { folderId: { in: [...ids] } }, include: {
         account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT }, team: { select: { name: true } }, teamGroup: { select: { teamId: true, name: true } },
-    } }));
+    } });
+    const byFolder = new Map<string, Awaited<ReturnType<typeof read>>>();
+    for (const ids of portableQueryChunks({ values: folderIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        for (const row of await read(ids)) {
+            const group = byFolder.get(row.folderId);
+            if (group) group.push(row);
+            else byFolder.set(row.folderId, [row]);
+        }
+    }
     const info = (grant: { accessLevel: ResourceContributedAccessLevelV1; createdAt: Date; createdByAccountId: string }) => ({
         accessLevel: grant.accessLevel, createdAt: grant.createdAt.getTime(), createdByAccountId: grant.createdByAccountId,
     });
-    return [
-        ...grants.accountGrants.map(row => ({ ...info(row), principal: { kind: 'account' as const, accountId: row.accountId },
-            display: { name: resolveAccountDisplayLabelV1(row.account), username: row.account.username } })),
-        ...grants.teamGrants.map(row => ({ ...info(row), principal: { kind: 'team' as const, teamId: row.teamId }, display: { name: row.team.name } })),
-        ...grants.groupGrants.map(row => ({ ...info(row), principal: { kind: 'group' as const, teamId: row.teamGroup.teamId, groupId: row.teamGroupId },
-            display: { name: null }, groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: actorAccountId }) })),
-    ];
+    const projected = new Map<string, ArtifactSharedFolderGrantsV1['grants']>();
+    for (const [id, rows] of byFolder) {
+        const grants = projectResourceGrantRows(rows);
+        projected.set(id, [
+            ...grants.accountGrants.map(row => ({ ...info(row), principal: { kind: 'account' as const, accountId: row.accountId },
+                display: { name: resolveAccountDisplayLabelV1(row.account), username: row.account.username } })),
+            ...grants.teamGrants.map(row => ({ ...info(row), principal: { kind: 'team' as const, teamId: row.teamId }, display: { name: row.team.name } })),
+            ...grants.groupGrants.map(row => ({ ...info(row), principal: { kind: 'group' as const, teamId: row.teamGroup.teamId, groupId: row.teamGroupId },
+                display: { name: null }, groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: actorAccountId }) })),
+        ]);
+    }
+    return projected;
+}
+
+async function readAdmittedFolderGrantsInTx(tx: Tx, folderId: string, actorAccountId: string): Promise<ArtifactSharedFolderGrantsV1['grants']> {
+    return (await readAdmittedFolderGrantsByIdInTx(tx, [folderId], actorAccountId)).get(folderId) ?? [];
 }
 
 export async function readArtifactSharedFolderGrantsInTx(tx: Tx, input: FolderActor & Readonly<{ folderId: string }>): Promise<FolderResult<ArtifactSharedFolderGrantsV1>> {
@@ -347,13 +411,15 @@ export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: Fo
     const beforeLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(decision.value.before));
     const afterLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(decision.value.after));
     const lost = [...beforeLevels.keys()].filter(accountId => !afterLevels.has(accountId));
+    const retained = input.includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, access]) =>
+        access !== 'owner' && afterLevels.has(accountId) ? [accountId] : []) : [];
     const downgraded = input.includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, fromAccess]) => {
         const toAccess = afterLevels.get(accountId);
         if (toAccess === undefined || hasResourceAccessLevelV1(toAccess, fromAccess) || fromAccess === 'owner' || toAccess === 'owner') return [];
         return [{ accountId, fromAccess, toAccess }];
     }) : [];
     const displayNames = new Map<string, string | null>();
-    const affectedAccountIds = [...new Set([...lost, ...downgraded.map(({ accountId }) => accountId)])].sort();
+    const affectedAccountIds = [...new Set([...lost, ...retained, ...downgraded.map(({ accountId }) => accountId)])].sort();
     for (const ids of portableQueryChunks({ values: affectedAccountIds, bindingsPerValue: 1, fixedBindings: 0 })) {
         const people = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } });
         for (const person of people) displayNames.set(person.id, resolveAccountDisplayLabelV1(person));
@@ -364,10 +430,16 @@ export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: Fo
             const displayName = displayNames.get(accountId);
             return displayName === undefined ? [] : [{ accountId, displayName }];
         }),
-        ...(input.includeAccessDowngrade ? { accessDowngraded: downgraded.flatMap(({ accountId, fromAccess, toAccess }) => {
-            const displayName = displayNames.get(accountId);
-            return displayName === undefined ? [] : [{ accountId, displayName, fromAccess, toAccess }];
-        }) } : {}),
+        ...(input.includeAccessDowngrade ? {
+            accessRetained: retained.flatMap(accountId => {
+                const displayName = displayNames.get(accountId);
+                return displayName === undefined ? [] : [{ accountId, displayName }];
+            }),
+            accessDowngraded: downgraded.flatMap(({ accountId, fromAccess, toAccess }) => {
+                const displayName = displayNames.get(accountId);
+                return displayName === undefined ? [] : [{ accountId, displayName, fromAccess, toAccess }];
+            }),
+        } : {}),
     } };
 }
 

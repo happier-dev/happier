@@ -1,7 +1,12 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { ARTIFACT_FOLDER_ACTION_IDS_V1, type ArtifactFolderActionIdV1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_FOLDER_ACTION_IDS_V1, SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, type ArtifactFolderActionIdV1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1 } from '../../prompts/library/artifactFolderOptionsV1.js';
 import { ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/promptFolderActionSchemasV1.js';
+import {
+  ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1,
+  ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
+  ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1,
+} from '../../artifacts/artifactSharedFolderV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
 type ArtifactFolderActionSpec = ActionSpecProjectionMetadata & {
@@ -23,7 +28,7 @@ const ARTIFACT_FOLDER_ACTION_COPY = {
   'artifact.folder.set': ['Move document to folder', 'Put a document in a folder, or take it out of one.'],
 } as const satisfies Record<ArtifactFolderActionIdV1, readonly [title: string, summary: string]>;
 
-export const ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = lazyActionSpecArray(() => ARTIFACT_FOLDER_ACTION_IDS_V1.map(id => ({
+const PERSONAL_ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = lazyActionSpecArray(() => ARTIFACT_FOLDER_ACTION_IDS_V1.map(id => ({
   id, approval: { result: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'none' : 'required' }, title: ARTIFACT_FOLDER_ACTION_COPY[id][0],
   description: ARTIFACT_FOLDER_ACTION_COPY[id][1],
   safety: 'safe', sideEffectClass: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'read' : 'write',
@@ -41,3 +46,26 @@ export const ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = lazyA
       ? [{ path: 'artifactIds', title: 'Artifact IDs', widget: 'json' as const }] : [] },
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
 }) satisfies PreNormalizedActionSpec));
+
+const SHARED_ARTIFACT_FOLDER_ACTION_SPECS_V1 = lazyActionSpecArray(() =>
+  Object.values(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1).map(id => {
+    const operation = ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[id];
+    const read = operation.method === 'GET' || id === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement;
+    return {
+      id, title: operation.title, description: operation.description,
+      approval: { result: read ? 'none' : 'required' },
+      ...(read ? {} : { approvalPolicy: { uiConfirmation: 'direct' } }),
+      safety: operation.prepared ? 'danger' : 'safe', sideEffectClass: read ? 'read' : 'write',
+      requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
+      surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: true },
+      bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
+      inputSchema: ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[id],
+      serverTransport: { method: operation.method, path: operation.path },
+      cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
+    } satisfies PreNormalizedActionSpec;
+  }));
+
+export const ARTIFACT_FOLDER_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
+  ...PERSONAL_ARTIFACT_FOLDER_ACTION_SPECS_V1,
+  ...SHARED_ARTIFACT_FOLDER_ACTION_SPECS_V1,
+]);

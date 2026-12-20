@@ -438,7 +438,7 @@ import { REMOTE_HOST_ACTION_IDS_V1 } from '../remoteHosts/remoteHostActionIdsV1.
 import { HOME_RUNTIME_ACTION_IDS_V1 } from '../home/runtime/actionIdsV1.js';
 import { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionIdsV1.js';
 export { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
-import { ARTIFACT_FOLDER_ACTION_IDS_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_FOLDER_ACTION_IDS_V1, SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_IDS } from '../usage/usageSourcesActionIdsV1.js';
 import { WORKFLOW_AUTHORING_ACTION_IDS } from './workflowAuthoringActionIds.js';
 import { PROMPT_INVOCATION_ACTION_IDS } from './promptInvocationActionIds.js';
@@ -759,7 +759,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   remote_hosts: REMOTE_HOST_ACTION_IDS_V1,
   home_runtime: HOME_RUNTIME_ACTION_IDS_V1,
   account_lifecycle: ACCOUNT_LIFECYCLE_ACTION_IDS,
-  artifact_folders: ARTIFACT_FOLDER_ACTION_IDS_V1,
+  artifact_folders: [...ARTIFACT_FOLDER_ACTION_IDS_V1, ...Object.values(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1)] as const,
   discovery: [
     ACTION_SPEC_SEARCH_ACTION_ID_V1,
     ACTION_SPEC_GET_ACTION_ID_V1,

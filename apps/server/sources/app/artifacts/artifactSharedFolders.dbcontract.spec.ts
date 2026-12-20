@@ -10,7 +10,7 @@ import { readArtifactAudienceFactsV1 } from '@happier-dev/protocol/artifacts/art
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
-import type { ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ArtifactSharedFolderPlacementPreviewV1Schema, type ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
@@ -245,6 +245,28 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await exact(reader)).json()).toMatchObject({ access: 'edit' });
             expect((await reparent(owner, child, root)).statusCode).toBe(200);
             expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
+            // A6: the same move removes the Team-derived reader but preserves the
+            // independent direct grant. Retained access also includes a lower surviving role.
+            const moveOutPreview = await request(owner, 'POST', `/v1/artifacts/${item.id}/folder/preview?includeAccessDowngrade=1`, { folderId: null });
+            expect(moveOutPreview.statusCode, moveOutPreview.body).toBe(200);
+            const moveOutAudience = ArtifactSharedFolderPlacementPreviewV1Schema.parse(moveOutPreview.json());
+            expect(moveOutAudience.accessLost).toEqual(expect.arrayContaining([
+                { accountId: reader.id, displayName: null },
+            ]));
+            expect(moveOutAudience.accessLost).not.toEqual(expect.arrayContaining([
+                expect.objectContaining({ accountId: direct.id }),
+            ]));
+            expect(moveOutAudience.accessDowngraded).toEqual(expect.arrayContaining([
+                { accountId: direct.id, displayName: null, fromAccess: 'comment', toAccess: 'view' },
+            ]));
+            expect(moveOutAudience).toHaveProperty('accessRetained', expect.arrayContaining([
+                expect.objectContaining({ accountId: direct.id, displayName: null }),
+            ]));
+            expect(moveOutAudience).not.toHaveProperty('accessRetained', expect.arrayContaining([
+                expect.objectContaining({ accountId: reader.id }),
+            ]));
+            // Preview is read-only: the losing reader still opens the document until admission.
+            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
             expect((await move(item.id, null)).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
             expect((await move(item.id, child)).statusCode).toBe(200);
@@ -357,6 +379,44 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(await cursor(admin.id)).toBe(adminBeforeMove);
             expect.soft(await cursor(owner.id), 'the Artifact owner receives the wake for another Account’s move')
                 .toBeGreaterThan(ownerBeforeAdminMove);
+        });
+    });
+
+    it('lists Project shared folder summaries from the admitted item and audience projections', async () => {
+        const [owner, outsider] = await Promise.all(['plain', 'plain'].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Design readers' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const projectKey = randomUUID();
+        const root = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Design', projectKey } });
+        const child = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Campaign', parentId: root.id } });
+        const other = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Outside Project' } });
+        await db.artifactSharedFolderGrant.create({ data: {
+            folderId: root.id, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const place = (folderId: string, deletedAt?: Date) => db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, sharedFolderId: folderId, kind: deriveArtifactStoredKindV1({ kind: 'markdown' }),
+            header: plain({ title: 'Folder document', kind: 'markdown' }), body: plain({ body: 'Document' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1, deletedAt,
+        } });
+        await Promise.all([place(child.id), place(child.id, new Date()), place(other.id)]);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const list = (accountId: string, includeSummary: boolean) => app.inject({
+                method: 'GET', url: `/v1/artifact-folders?projectKey=${projectKey}${includeSummary ? '&includeSummary=1' : ''}`,
+                headers: { 'x-test-user-id': accountId },
+            });
+            const result = await list(owner.id, true);
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ folders: [
+                { id: child.id, summary: { itemCount: 1, audience: [{ principal: { kind: 'team', teamId: team.id }, display: { name: team.name } }] } },
+                { id: root.id, summary: { itemCount: 0, audience: [{ principal: { kind: 'team', teamId: team.id }, display: { name: team.name } }] } },
+            ] });
+            const legacy = await list(owner.id, false);
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(legacy.json().folders[0]).not.toHaveProperty('summary');
+            const refused = await list(outsider.id, true);
+            expect(refused.statusCode, refused.body).toBe(200);
+            expect(refused.json()).toEqual({ folders: [] });
         });
     });
 

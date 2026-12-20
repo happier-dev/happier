@@ -90,7 +90,7 @@ export type ShareSheetTranslations = Readonly<{
         newFolderMessage: string;
         namePlaceholder: string;
         create: string;
-        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; confirm: string }>;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; retains: string; confirm: string }>;
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
@@ -242,7 +242,7 @@ export const shareSheetTranslationsEnglish = { en: {
             newFolderMessage: "People you add to the folder get everything you move into it.",
             namePlaceholder: "Folder name",
             create: "Create",
-            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", confirm: "Move and remove access" },
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", retains: "Keeps access", confirm: "Move and remove access" },
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,

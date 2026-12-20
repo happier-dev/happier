@@ -18513,7 +18513,7 @@ const shareSheetTranslations = { pt: {
             newFolderMessage: "As pessoas que adicionares à pasta recebem tudo o que moveres para ela.",
             namePlaceholder: "Nome da pasta",
             create: "Criar",
-            moveOut: { title: ({ name }) => `Tirar de ${name}?`, message: "Tirá-lo remove o acesso que a pasta dava.", loses: "Perde o que a pasta dava", confirm: "Mover e remover acesso" },
+            moveOut: { title: ({ name }) => `Tirar de ${name}?`, message: "Tirá-lo remove o acesso que a pasta dava.", loses: "Perde o que a pasta dava", retains: "Mantém o acesso", confirm: "Mover e remover acesso" },
             inside: "Dentro de",
             topLevel: "Nível superior",
             preparingKeys: ({ completed, total }) => `A preparar chaves · ${completed} de ${total}`,

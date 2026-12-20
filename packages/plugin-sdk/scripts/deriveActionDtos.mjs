@@ -152,10 +152,20 @@ function selectSchemaRows(protocol, keys, readSource) {
     if (!ts.isTypeQueryNode(node) || !ts.isIdentifier(node.exprName)) return null;
     const found = variable(path, node.exprName.text);
     if (!found) return null;
-    // A schema family can derive its maps through a typed shared definition.
-    // Let the same checker infer the keyed schema rather than requiring literal rows.
-    return property(found.path, found.node, key)
-      ?? { path: found.path, node: found.node.parent.name, key };
+    const row = property(found.path, found.node, key);
+    if (row) return row;
+    const initializer = unwrapped(found.node);
+    if (ts.isObjectLiteralExpression(initializer) && initializer.properties.every(member => {
+      if (!ts.isPropertyAssignment(member) && !ts.isShorthandPropertyAssignment(member)) return false;
+      if (!ts.isComputedPropertyName(member.name)) return true;
+      try {
+        return typeof catalogReader.evaluate(found.path, member.name.expression) === 'string';
+      } catch {
+        return false;
+      }
+    })) return null;
+    // Typed factories still need the checker to recover a row from their return type.
+    return { path: found.path, node: found.node.parent.name, key };
   };
   const query = (path, node, key) => {
     if (ts.isIndexedAccessTypeNode(node)) return fromType(path, node, key);

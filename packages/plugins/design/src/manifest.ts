@@ -134,7 +134,7 @@ export const plugin = definePlugin({
             requiredHostMethods: ['executeAction', 'openSurface'],
         }, {
             id: DESIGN_PROJECT_RENDERER, kind: 'reactNative', artifact: DESIGN_PROJECT_ARTIFACT,
-            requiredHostMethods: ['executeAction', 'openSurface'],
+            requiredHostMethods: ['executeAction', 'openSurface', 'openResource'],
         }, {
             id: DESIGN_SETTINGS_RENDERER, kind: 'reactNative', artifact: DESIGN_SETTINGS_ARTIFACT,
             requiredHostMethods: ['executeAction'],

@@ -193,6 +193,7 @@ import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileReco
 import { readProfileCatalogProjectionInContext, writeProfileRecordInContext } from '@/sync/api/account/apiProfileCatalog';
 import { AcpCatalogOperationError, readAcpCatalogInContext, updateAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
@@ -984,6 +985,8 @@ function deferActionPort<T>(create: () => T): () => T {
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: ArtifactSignedInLinkOpenSink;
   artifactView?: ArtifactViewCapture;
+  /** Mounted key-delivery progress and Retry result; never serialized in an Action. */
+  sharedFolderKeyPreparation?: import('@/sync/api/artifacts/apiArtifactSharedFolders').SharedFolderKeyPreparationPresentation;
   hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
   openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;
   openedReviewHumanState?: Readonly<{ scope: ServerAccountScope; state: import('@happier-dev/protocol/reviews/reviewHumanV1').ReviewHumanStateV1 }>;
@@ -2701,7 +2704,9 @@ function deferActionPort<T>(create: () => T): () => T {
     get mcpServerAction() { return readMcpServerAction(); },
     get providerActionExecute() { return readProviderAction(); },
     get remoteHostActionExecute() { return readRemoteHostAction(); },
-    ...(accountContext ? { artifactAccessAction: createArtifactAccessActionsV1({
+    ...(accountContext ? {
+      sharedArtifactFolderAction: createUiSharedArtifactFolderAction(accountContext, opts?.sharedFolderKeyPreparation),
+      artifactAccessAction: createArtifactAccessActionsV1({
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
       transport: accountContext.artifactAccessGrants,
       prepareSharing: (resource, signal) => prepareWidgetAreaSharingV1(accountContext, resource, signal),

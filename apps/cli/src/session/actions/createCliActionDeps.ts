@@ -1103,7 +1103,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody,
     createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,
     readWidgetTitles: (...args) => widgetDeps.readWidgetTitles(...args), widgetAccountScope: () => widgetDeps.widgetAccountScope?.() ?? null,
-    isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent() });
+    isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent(), projectHomeAdmission });
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
   const settingsDeps = createCliSettingsActionDeps(params, { callMachineAction });
   const machineDeps = createCliMachineActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, resolveServerRequestHeaders });
@@ -2115,6 +2115,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       admit: context => admitAccountStorage(projectHomeId, context),
       resolveHeaders: resolveAccountStorageHeaders }),
     artifactAccessAction: artifactsDeps.artifactAccessAction,
+    sharedArtifactFolderAction: artifactsDeps.sharedArtifactFolderAction,
     ...createCliBotTemplateActionDeps(params, { artifactCallerContext, homeAccountId, isSameActionHomeId,
       content: promptsDeps,
       registryPort: approvalsStore?.promptLibraryStore.organization,

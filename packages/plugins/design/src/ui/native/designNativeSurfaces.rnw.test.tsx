@@ -68,6 +68,7 @@ async function mount(
 ) {
   const calls: Call[] = [];
   const opened: Opened[] = [];
+  const openedResources: unknown[] = [];
   const sideChats: unknown[] = [];
   let page: PluginUiTestkit | undefined;
   await act(async () => {
@@ -93,6 +94,7 @@ async function mount(
             (input ?? {}) as Record<string, unknown>,
           ) as JsonValue;
         },
+        openResource: ({ resource }) => { openedResources.push(resource); },
         openSurface: ({ view, input, subPath }) => {
           opened.push({
             // A bare local id reaches the host bound to this plugin.
@@ -124,6 +126,7 @@ async function mount(
     page: page!,
     calls,
     opened,
+    openedResources,
     sideChats,
     settle,
     text: () => document.body.textContent ?? '',
@@ -1319,6 +1322,53 @@ describe('Project Design tab (native)', () => {
       && (call.input as { artifactId: string }).artifactId === 'northstar')).toHaveLength(1);
     await view.press('Open component library in Studio');
     expect(view.opened).toEqual([studio('system/northstar', { ...LAUNCH, systemTab: 'components' })]);
+  });
+
+  it('creates a Project shared folder and opens its audience, Artifacts and Share sheet', async () => {
+    const folder = { id: 'release-assets', name: 'Release assets', parentId: null,
+      projectKey: 'landing', ownerAccountId: 'person', access: 'owner',
+      summary: { itemCount: 2, audience: [
+        { principal: { kind: 'team', teamId: 'design' }, display: { name: 'Design team' } },
+      ] } };
+    const created = { ...folder, id: 'client-deliverables', name: 'Client deliverables',
+      summary: { itemCount: 0, audience: [] } };
+    const folders = [folder];
+    const view = await mount(renderProject, respond({
+      'artifact.folders.shared.list': () => ({ folders: [...folders] }),
+      'artifact.folders.shared.create': input => {
+        expect(input).toEqual({ projectKey: 'landing', name: created.name });
+        folders.push(created);
+        return { id: created.id, name: created.name, parentId: null,
+          projectKey: 'landing', ownerAccountId: 'person', access: 'owner' };
+      },
+      'artifact.list': input => input.sharedFolderId === folder.id ? {
+        ...list([
+          header('campaign', DESIGN_WORK_ARTIFACT_KIND_V1, 'Campaign draft'),
+          header('checklist', 'markdown.v1', 'Release checklist'),
+        ]),
+        sharedFolder: { id: folder.id, coverage: 'complete' },
+      } : list([]),
+    }), { target });
+    expect(view.text()).toContain('Shared folders');
+    expect(view.text()).toContain('2 items');
+    await view.press('New shared folder');
+    await view.type('design.home.folder.new.name', created.name);
+    await view.press('Create folder');
+    expect(view.text()).toContain(created.name);
+    await view.pressStarting(folder.name);
+    expect(view.calls.find(call => call.id === 'artifact.folders.shared.list')?.input).toEqual({ projectKey: 'landing', includeSummary: '1' });
+    expect(view.calls.filter(call => call.id === 'artifact.list')
+      .map(call => call.input).find(input => typeof input === 'object' && input && 'sharedFolderId' in input))
+      .toEqual({ sharedFolderId: folder.id });
+    expect(view.text()).toContain('Design team');
+    await view.pressStarting('Campaign draft');
+    expect(view.opened).toEqual([studio('work/campaign', LAUNCH)]);
+    await view.pressStarting('Release checklist');
+    await view.press('Share');
+    expect(view.openedResources).toEqual([
+      { kind: 'artifact', artifactId: 'checklist' },
+      { kind: 'artifact_shared_folder', presentation: 'share', folder: { id: folder.id, name: folder.name } },
+    ]);
   });
 
   it('marks each breakpoint with its device and draws a linked Work with its cover and frame count', async () => {

@@ -18463,7 +18463,7 @@ const shareSheetTranslations = { ja: {
             newFolderMessage: "フォルダーに追加したユーザーは、移動したものすべてにアクセスできます。",
             namePlaceholder: "フォルダー名",
             create: "作成",
-            moveOut: { title: ({ name }) => `${name} から移動しますか？`, message: "移動すると、フォルダーが与えていたアクセスが削除されます。", loses: "フォルダーからのアクセスを失います", confirm: "移動してアクセスを削除" },
+            moveOut: { title: ({ name }) => `${name} から移動しますか？`, message: "移動すると、フォルダーが与えていたアクセスが削除されます。", loses: "フォルダーからのアクセスを失います", retains: "アクセスを維持", confirm: "移動してアクセスを削除" },
             inside: "場所",
             topLevel: "最上位",
             preparingKeys: ({ completed, total }) => `鍵を準備中 · ${total} 件中 ${completed} 件`,

@@ -9,6 +9,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { presentSharedFolderFailure } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -73,7 +74,7 @@ export function useDocumentSharedFolderSections(
         if (placement.code === 'unavailable' || placement.code === 'artifact_folder_not_found') {
           setAvailable(false);
         } else {
-          setErrorMessage(t('common.error'));
+          setErrorMessage(presentSharedFolderFailure(placement.code).message);
         }
         setLoaded(true);
         return;
@@ -99,7 +100,7 @@ export function useDocumentSharedFolderSections(
         if (!options?.skipPreview) {
           const preview = await previewArtifactSharedFolderPlacement(scope, artifactId, targetFolderId);
           if (!preview.ok) {
-            setErrorMessage(t('common.error'));
+            setErrorMessage(presentSharedFolderFailure(preview.code).message);
             return;
           }
           const affectedPeople = [
@@ -111,6 +112,7 @@ export function useDocumentSharedFolderSections(
           ];
           if (affectedPeople.length > 0) {
             const names = affectedPeople.join(', ');
+            const retainedPeople = (preview.value.accessRetained ?? []).map((person) => person.displayName?.trim() || person.accountId);
             const confirmed = await Modal.confirm(
               currentFolder
                 ? t('shareSheet.folders.moveOut.title', { name: currentFolder.name })
@@ -119,7 +121,10 @@ export function useDocumentSharedFolderSections(
               {
                 destructive: true,
                 confirmText: t('shareSheet.folders.moveOut.confirm'),
-                facts: [{ label: t('shareSheet.folders.moveOut.loses'), value: names }],
+                facts: [
+                  { label: t('shareSheet.folders.moveOut.loses'), value: names },
+                  ...(retainedPeople.length > 0 ? [{ label: t('shareSheet.folders.moveOut.retains'), value: retainedPeople.join(', ') }] : []),
+                ],
               },
             );
             if (!confirmed) return;
@@ -127,7 +132,7 @@ export function useDocumentSharedFolderSections(
         }
         const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId);
         if (!placed.ok) {
-          setErrorMessage(t('common.error'));
+          setErrorMessage(presentSharedFolderFailure(placed.code).message);
           return;
         }
         setCurrentFolder(placed.value.folder);
@@ -154,7 +159,7 @@ export function useDocumentSharedFolderSections(
     const created = await createArtifactSharedFolder(scope, { name, ...(projectKey ? { projectKey } : {}) });
     setBusy(false);
     if (!created.ok) {
-      setErrorMessage(t('shareSheet.folders.errors.failed'));
+      setErrorMessage(presentSharedFolderFailure(created.code).message);
       return;
     }
     setFolders((previous) => [...previous, created.value]);

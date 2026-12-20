@@ -75,6 +75,11 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "artifact.folders.delete",
   "artifact.folders.move",
   "artifact.folders.rename",
+  "artifact.folders.shared.create",
+  "artifact.folders.shared.grants.remove",
+  "artifact.folders.shared.grants.set",
+  "artifact.folders.shared.placement.set",
+  "artifact.folders.shared.reparent",
   "artifact.public_link.comments.delete",
   "artifact.public_link.comments.reply",
   "artifact.public_link.comments.set_hidden",
@@ -1453,6 +1458,21 @@ export type GeneratedActions = Readonly<{
       readonly move: (input: PublicActionInputById["artifact.folders.move"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.move">>;
       readonly read: (input: PublicActionInputById["artifact.folders.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.read">>;
       readonly rename: (input: PublicActionInputById["artifact.folders.rename"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.rename">>;
+      readonly shared: Readonly<{
+        readonly create: (input: PublicActionInputById["artifact.folders.shared.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.create">>;
+        readonly grants: Readonly<{
+          readonly list: (input: PublicActionInputById["artifact.folders.shared.grants.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.grants.list">>;
+          readonly remove: (input: PublicActionInputById["artifact.folders.shared.grants.remove"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.grants.remove">>;
+          readonly set: (input: PublicActionInputById["artifact.folders.shared.grants.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.grants.set">>;
+        }> ;
+        readonly list: (input: PublicActionInputById["artifact.folders.shared.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.list">>;
+        readonly placement: Readonly<{
+          readonly preview: (input: PublicActionInputById["artifact.folders.shared.placement.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.placement.preview">>;
+          readonly read: (input: PublicActionInputById["artifact.folders.shared.placement.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.placement.read">>;
+          readonly set: (input: PublicActionInputById["artifact.folders.shared.placement.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.placement.set">>;
+        }> ;
+        readonly reparent: (input: PublicActionInputById["artifact.folders.shared.reparent"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.folders.shared.reparent">>;
+      }> ;
     }> ;
     readonly get: (input: PublicActionInputById["artifact.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.get">>;
     readonly list: (input: PublicActionInputById["artifact.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.list">>;
@@ -5030,6 +5050,21 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           move: (input: PublicActionInputById["artifact.folders.move"], options?: ActionExecutionOptions) => execute("artifact.folders.move", input, options),
           read: (input: PublicActionInputById["artifact.folders.read"], options?: ActionExecutionOptions) => execute("artifact.folders.read", input, options),
           rename: (input: PublicActionInputById["artifact.folders.rename"], options?: ActionExecutionOptions) => execute("artifact.folders.rename", input, options),
+          shared: {
+            create: (input: PublicActionInputById["artifact.folders.shared.create"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.create", input, options),
+            grants: {
+              list: (input: PublicActionInputById["artifact.folders.shared.grants.list"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.grants.list", input, options),
+              remove: (input: PublicActionInputById["artifact.folders.shared.grants.remove"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.grants.remove", input, options),
+              set: (input: PublicActionInputById["artifact.folders.shared.grants.set"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.grants.set", input, options),
+            },
+            list: (input: PublicActionInputById["artifact.folders.shared.list"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.list", input, options),
+            placement: {
+              preview: (input: PublicActionInputById["artifact.folders.shared.placement.preview"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.placement.preview", input, options),
+              read: (input: PublicActionInputById["artifact.folders.shared.placement.read"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.placement.read", input, options),
+              set: (input: PublicActionInputById["artifact.folders.shared.placement.set"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.placement.set", input, options),
+            },
+            reparent: (input: PublicActionInputById["artifact.folders.shared.reparent"], options?: ActionExecutionOptions) => execute("artifact.folders.shared.reparent", input, options),
+          },
         },
         get: (input: PublicActionInputById["artifact.get"], options?: ActionExecutionOptions) => execute("artifact.get", input, options),
         list: (input: PublicActionInputById["artifact.list"], options?: ActionExecutionOptions) => execute("artifact.list", input, options),

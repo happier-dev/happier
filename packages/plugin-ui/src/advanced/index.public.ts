@@ -30,6 +30,7 @@ export type {
   PluginUiSessionPartPresentation,
   PluginUiWidgetAreaPresentation,
 } from '../presentationHost/context.js';
+export { useProjectFolderAudienceGroupNames } from '../presentationHost/context.js';
 /** The same claim owner backs author-side suppression and host-side Session arrangements. */
 export {
   createSessionPartClaims,

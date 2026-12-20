@@ -18463,7 +18463,7 @@ const shareSheetTranslations = { es: {
             newFolderMessage: "Las personas que añadas a la carpeta reciben todo lo que muevas a ella.",
             namePlaceholder: "Nombre de la carpeta",
             create: "Crear",
-            moveOut: { title: ({ name }) => `¿Sacar de ${name}?`, message: "Sacarlo quita el acceso que daba la carpeta.", loses: "Pierde lo que daba la carpeta", confirm: "Mover y quitar acceso" },
+            moveOut: { title: ({ name }) => `¿Sacar de ${name}?`, message: "Sacarlo quita el acceso que daba la carpeta.", loses: "Pierde lo que daba la carpeta", retains: "Conserva el acceso", confirm: "Mover y quitar acceso" },
             inside: "Dentro de",
             topLevel: "Nivel superior",
             preparingKeys: ({ completed, total }) => `Preparando claves · ${completed} de ${total}`,

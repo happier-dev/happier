@@ -241,7 +241,7 @@ import { SetSessionPinRequestSchema, SetSessionPinResponseSchema } from '../sess
 import { readSessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
 import { isMemoryWriteActionV1, MEMORY_DOCUMENT_ACTION_IDS_V1, MemoryDocReadInputV1Schema, MemoryListInputV1Schema } from '../prompts/library/memoryActionsV1.js';
 import { readMemoryDocInLibrary, listMemoryDocsInLibrary, projectLegacySkillRegistryInstallActionResultV1 } from '../prompts/library/promptLibraryActionOperations.js';
-import { isArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { isArtifactFolderActionIdV1, isSharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { executeArtifactFolderActionV1 } from '../prompts/library/promptFolderActionsV1.js';
 import { redactBugReportSensitiveText } from '../bugs/reports/redaction.js';
 import { assertMemoryHomeV1, readMemoryWriteAdmissionV1, bindMemoryWriteApprovalInputV1, executeMemoryWriteV1, type MemoryWriteAdmissionV1 } from './executor/memoryDocumentActions.js';
@@ -6291,6 +6291,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return readActionFailureEnvelope(result) ?? {
           ok: true, result: SocialScheduledPostActionOutputSchemasV1[cloudSocialPostActionId].parse(result),
         };
+      }
+      if (isSharedArtifactFolderActionIdV1(actionId)) {
+        if (!deps.sharedArtifactFolderAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        return completeActionResult(await deps.sharedArtifactFolderAction({ actionId, input: parsed.data, context: ctx }));
       }
       const artifactAccessActionId = isActionFamilyId(actionId, ArtifactAccessActionIdV1Schema) ? actionId : null;
       if (artifactAccessActionId !== null) {

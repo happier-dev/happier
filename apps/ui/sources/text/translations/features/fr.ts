@@ -18603,7 +18603,7 @@ const shareSheetTranslations = { fr: {
             newFolderMessage: "Les personnes que tu ajoutes au dossier obtiennent tout ce que tu y déplaces.",
             namePlaceholder: "Nom du dossier",
             create: "Créer",
-            moveOut: { title: ({ name }) => `Sortir de ${name} ?`, message: "Le sortir retire l’accès que le dossier donnait.", loses: "Perd ce que le dossier donnait", confirm: "Déplacer et retirer l’accès" },
+            moveOut: { title: ({ name }) => `Sortir de ${name} ?`, message: "Le sortir retire l’accès que le dossier donnait.", loses: "Perd ce que le dossier donnait", retains: "Conserve l’accès", confirm: "Déplacer et retirer l’accès" },
             inside: "Dans",
             topLevel: "Niveau supérieur",
             preparingKeys: ({ completed, total }) => `Préparation des clés · ${completed} sur ${total}`,

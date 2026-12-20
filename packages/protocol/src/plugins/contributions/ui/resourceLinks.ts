@@ -45,6 +45,12 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
     }, { policy: 'closed' }),
     name: defineProtocolString({ minLength: 1 }), repoSaveBasis: defineProtocolJsonValue(),
   }, { policy: 'closed' }),
+  defineProtocolObject({
+    kind: defineProtocolLiteral('artifact_shared_folder'), presentation: defineProtocolLiteral('share'),
+    folder: defineProtocolObject({
+      id: defineProtocolString({ minLength: 1 }), name: defineProtocolString({ minLength: 1 }),
+    }, { policy: 'closed' }),
+  }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('automation'), automationId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('workspace_source_control'),
