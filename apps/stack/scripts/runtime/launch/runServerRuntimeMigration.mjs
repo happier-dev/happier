@@ -77,9 +77,9 @@ export async function runServerRuntimeMigration({
   const shared = await assertSharedDatabaseMigrationsApplied({ serverDir: serverLaunchSpec?.serverDir,
     databaseOwnerDir: sourceServerDir, env });
   // Shared consumers can only inspect the ledger, regardless of a stale launch spec.
-  if (shared) return;
+  if (shared) return false;
   if (serverLaunchSpec?.migration?.mode === 'disabled' || serverLaunchSpec?.migration?.mode === 'in-process') {
-    return;
+    return false;
   }
   throwIfStartupCancelled(isCancellationRequested, serverLaunchSpec?.migration);
   const migration = await validateRuntimeServerMigration(serverLaunchSpec);
@@ -133,6 +133,7 @@ export async function runServerRuntimeMigration({
     const index = children?.indexOf(child) ?? -1;
     if (index >= 0) children.splice(index, 1);
   }
+  return true;
 }
 
 export async function spawnRuntimeServerAfterMigration({

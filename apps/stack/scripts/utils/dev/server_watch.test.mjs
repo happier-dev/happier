@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,6 +17,7 @@ import {
 import { resolveSpawnedProcessGroupListenPid } from '../server/listener_ownership.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { reclaimSourceBundles } from '../../build/build_source_runtime.mjs';
+import { killProcessTree } from '../proc/proc.mjs';
 
 test('server restart preflight delegates runtime validation to the package-manager owner', async (t) => {
   await withTempServerDir(t, async (serverDir) => {
@@ -746,6 +747,59 @@ test('startDevServer admits migrations from the resolved server env, including s
     }
   });
 });
+
+test('cold start of a captured SQLite server runs its external migration once', async (t) => {
+  await assertCapturedColdStartMigration(t, 'sqlite');
+});
+
+test('cold start of a captured PGlite server still migrates after preflight defers', async (t) => {
+  await assertCapturedColdStartMigration(t, 'pglite');
+});
+
+async function assertCapturedColdStartMigration(t, dbProvider) {
+  await withTempServerDir(t, async (stackBaseDir) => {
+    const bundleDir = join(stackBaseDir, 'bundle');
+    const serverDir = join(bundleDir, 'apps', 'server');
+    const entrypoint = join(serverDir, 'dist', 'main.mjs');
+    const migrationScript = join(serverDir, 'scripts', 'migrate.mjs');
+    const invocations = join(stackBaseDir, 'migration-invocations');
+    const identity = 'fixture-source-generation';
+    await mkdir(join(serverDir, 'dist'), { recursive: true });
+    await mkdir(join(serverDir, 'scripts'), { recursive: true });
+    await mkdir(join(stackBaseDir, 'source-runtime'));
+    // Use real child processes. The fixture sidecar records each invocation instead of opening a database.
+    await writeFile(entrypoint, 'process.stdin.resume(); setInterval(() => {}, 60_000);\n');
+    await writeFile(migrationScript, `import { appendFileSync } from 'node:fs';
+      appendFileSync(${JSON.stringify(invocations)}, 'migration\\n');\n`);
+    await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({ identity, entrypoint, serverDir,
+      serverComponent: 'happier-server-light', dbProvider,
+      migration: { mode: 'external', command: migrationScript, cwd: serverDir } }));
+    await writeFile(join(stackBaseDir, 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint }));
+
+    const children = [];
+    try {
+      await startDevServer({
+        autostart: { baseDir: stackBaseDir, stackName: 'captured-server-fixture' },
+        baseEnv: { HAPPIER_DB_PROVIDER: dbProvider, RUN_MIGRATIONS: '1' },
+        serverDir,
+        serverComponentName: 'happier-server-light',
+        serverPort: 34567,
+        internalServerUrl: 'http://127.0.0.1:34567',
+        sourceRuntimeOptions: { stackBaseDir, logger: { log() {} } },
+        preparedSourceIdentity: identity,
+        children,
+        quiet: true,
+      }, {
+        // The fixture uses no listener. Keep OS readiness and port ownership outside the test.
+        waitForServerReadyImpl: async () => {},
+        assertServerPortOwnedBySpawnedProcessGroupImpl: async () => null,
+      });
+      assert.equal(await readFile(invocations, 'utf8'), 'migration\n');
+    } finally {
+      for (const child of children) await killProcessTree(child, 'SIGTERM');
+    }
+  });
+}
 
 test('startDevServer validates workspace package exports before spawning a server process', async (t) => {
   await withTempServerDir(t, async (serverDir) => {

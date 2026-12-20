@@ -700,11 +700,10 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
   const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
     migrationsEnabled: !preparedMigrations && resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
     stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
-  if (!preparedMigrations) {
-    await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
-      stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
-  }
-  return launchSpec;
+  if (preparedMigrations) return launchSpec;
+  const appliedCapturedMigrations = await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
+    stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
+  return appliedCapturedMigrations ? { ...launchSpec, migration: { mode: 'disabled' } } : launchSpec;
 }
 
 export async function preflightDevServerRestart(
