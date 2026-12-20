@@ -30,7 +30,7 @@ it('restores an empty Sentence snapshot after an invalid operand without leaving
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-value')).toBeNull();
 });
 
-it('renders the 4-way attentionKind selector for needsYou triggers and updates /attentionKind filter clauses', async () => {
+it('combines selected Attention choices in one clause and lets each be removed', async () => {
     let current: SessionLifecycleWhen = { kind: 'needsYou' };
     function Habit() {
         const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
@@ -52,11 +52,17 @@ it('renders the 4-way attentionKind selector for needsYou triggers and updates /
     await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
     expect(current.filter).toEqual({
         v: 1,
-        all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }],
+        all: [{ field: '/attentionKind', op: 'in', values: ['blocked', 'decision'] }],
     });
 
-    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-blocked');
+    expect(current.filter).toEqual({
+        v: 1,
+        all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }],
+    });
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
     expect(current.filter).toBeUndefined();
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
 });
 
 it('renders numeric threshold quick-select chips for contextNearLimit and costThresholdReached triggers', async () => {

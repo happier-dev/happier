@@ -19,13 +19,13 @@ import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automa
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 
-import { readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
+import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
 
-export { readSessionAttentionKindFilter } from './formatTriggerSummary';
+export { readSessionAttentionKindFilter };
 
 /**
  * What a session or Account trigger's popover edits (FIN 04 §5.4–§5.5; 07 S16, S16b): **When** and
@@ -101,13 +101,22 @@ export function setSessionAttentionKindFilter(
     const remaining = (filter?.all ?? []).filter(
         (candidate) => candidate.field !== SESSION_ATTENTION_KIND_FILTER_POINTER,
     );
-    if (option === 'any') {
+    const selected = readSessionAttentionKindFilter(filter);
+    const previousKinds = selected.kind === 'kinds' ? selected.kinds : [];
+    let kinds: readonly AutomationSessionLifecycleAttentionKind[] = [];
+    if (option !== 'any') {
+        kinds = previousKinds.includes(option)
+            ? previousKinds.filter(kind => kind !== option)
+            : [...previousKinds, option];
+    }
+    const firstKind = kinds[0];
+    if (firstKind === undefined) {
         return remaining.length === 0 ? undefined : { v: 1, all: remaining };
     }
-    return {
-        v: 1,
-        all: [{ field: SESSION_ATTENTION_KIND_FILTER_POINTER, op: 'eq', value: option }, ...remaining],
-    };
+    const attention: AutomationEventFilterV1['all'][number] = kinds.length === 1
+        ? { field: SESSION_ATTENTION_KIND_FILTER_POINTER, op: 'eq', value: firstKind }
+        : { field: SESSION_ATTENTION_KIND_FILTER_POINTER, op: 'in', values: [...kinds] };
+    return { v: 1, all: [attention, ...remaining] };
 }
 
 export type SessionNumericThresholdField = '/contextUsagePercent' | '/costUsd' | '/idleMinutes';

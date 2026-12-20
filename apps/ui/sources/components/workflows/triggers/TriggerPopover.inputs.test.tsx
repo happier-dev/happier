@@ -121,7 +121,7 @@ const DAILY_TRIGGER = { kind: 'schedule' as const, enabled: true,
     schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Zurich' } };
 
 describe('Run a workflow trigger inputs', () => {
-    it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {
+    it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('saves and reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {
         const { AccountTriggerEditorPopover } = await import('./AccountTriggersSection');
         const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture,
@@ -129,9 +129,10 @@ describe('Run a workflow trigger inputs', () => {
         const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const automations = createWorkflowAutomationHttpBoundary();
-        const restoredFilter = attentionKind === 'decision-or-blocked' ? {
-            v: 1 as const, all: [{ field: '/attentionKind', op: 'in' as const, values: ['decision', 'blocked'] }],
-        } : undefined;
+        const kinds = attentionKind === 'decision-or-blocked' ? ['decision', 'blocked'] : [attentionKind];
+        const expectedClause = attentionKind === 'decision-or-blocked'
+            ? { field: '/attentionKind', op: 'in', values: kinds }
+            : { field: '/attentionKind', op: 'eq', value: attentionKind };
         const automationId = `session-attention-${attentionKind}`;
         const triggerId = AutomationTriggerIdSchema.parse(`attention-${attentionKind}`);
         const subject = { kind: 'session' as const, serverId, sessionId: 'original-source-session' };
@@ -145,8 +146,7 @@ describe('Run a workflow trigger inputs', () => {
             ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
             triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
                 triggerId, trigger: { kind: 'sessionLifecycle', enabled: true, subject,
-                    events: ['userActionRequired'], policy: { kind: 'everyMatch' },
-                    ...(restoredFilter === undefined ? {} : { filter: restoredFilter }) },
+                    events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
             })],
         });
         // Requester custody reads the actual assigned Machine's explicit Full access class.
@@ -180,25 +180,21 @@ describe('Run a workflow trigger inputs', () => {
         }
         const mount = async () => renderScreen(<ModalProvider><SavedEditor saved={await readSaved()} /></ModalProvider>);
         let screen = await mount();
-        if (restoredFilter === undefined) {
-            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-' + attentionKind);
-            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
-            await waitForHomeGovernance(() => expect(automations.reconciles, screen.getTextContent()).toHaveLength(1));
-            const saved = await readSaved();
-            expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'],
-                filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: attentionKind }] } });
-            await screen.unmount();
-            screen = await mount();
-        } else {
-            const saved = await readSaved();
-            expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'],
-                filter: restoredFilter });
+        for (const kind of kinds) {
+            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-' + kind);
         }
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(automations.reconciles, screen.getTextContent()).toHaveLength(1));
+        const authored = await readSaved();
+        expect(authored.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'],
+            filter: { v: 1, all: [expectedClause] } });
+        await screen.unmount();
+        screen = await mount();
         // The saved kind is selected by the same When control as the two available alternatives.
         for (const [kind, checked] of [['needsYou', true], ['schedule', false], ['pluginEvent', false]] as const) {
             expect(screen.findHostByTestId('workflows-column-trigger-popover-when:' + kind)?.props['aria-checked']).toBe(checked);
         }
-        for (const kind of (restoredFilter === undefined ? [attentionKind] : ['decision', 'blocked'])) {
+        for (const kind of kinds) {
             expect(screen.findHostByTestId('session-lifecycle-attention-kind-' + kind)?.props['aria-pressed']).toBe(true);
         }
         expect(screen.findByTestId('automation-event-filter-add-clause')).not.toBeNull();
@@ -211,7 +207,7 @@ describe('Run a workflow trigger inputs', () => {
         }
         await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
-        await waitForHomeGovernance(() => expect(automations.reconciles).toHaveLength(restoredFilter === undefined ? 2 : 1));
+        await waitForHomeGovernance(() => expect(automations.reconciles).toHaveLength(2));
         const saved = await readSaved();
         expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'] });
         expect(saved.triggers[0] && 'filter' in saved.triggers[0] ? saved.triggers[0].filter : undefined).toBeUndefined();

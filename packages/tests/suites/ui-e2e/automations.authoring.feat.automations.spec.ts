@@ -1554,25 +1554,24 @@ test.describe('ui e2e: automations authoring', () => {
             return WorkflowTriggerListResultV1Schema.parse(response.data).sets
                 .filter(set => set.automationId === automationId)
                 .flatMap(set => set.triggers.filter(trigger => trigger.kind === 'sessionLifecycle')
-                    .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter,
-                        subject: trigger.subject, events: trigger.events, policy: trigger.policy, setRevision: set.revision })));
+                    .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter })));
         };
         await expect.poll(readAttention, { message: 'Save the disabled attention trigger on the original placement', timeout: 60_000 })
             .toMatchObject([{ enabled: false, filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] } }]);
         const [created] = await readAttention();
         if (!created) throw new Error('The saved attention trigger is missing on the next read');
-        // An imported multi-kind filter opens with both matching chips selected.
+        await page.setViewportSize({ width: 390, height: 900 });
+        await openEditor();
+        await expect(attention('decision')).toHaveAttribute('aria-pressed', 'true');
+        await expect(attention('blocked')).toHaveAttribute('aria-pressed', 'false');
+        await attention('blocked').click();
+        await page.getByTestId('workflow-editor-save').click();
         const filter = { v: 1, all: [{ field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] }] };
-        const imported = await invokeP04Action(context, 'attention-import', 'workflow.trigger.update', {
-            automationId, triggerId: created.id, expectedRevision: created.setRevision,
-            patch: { trigger: { kind: 'sessionLifecycle', subject: created.subject, events: created.events, policy: created.policy, filter } },
-        });
-        expect(imported.ok, JSON.stringify(imported.error ?? null)).toBe(true);
-        await expect.poll(readAttention, { timeout: 60_000 }).toMatchObject([{ id: created.id, enabled: false, filter }]);
+        await expect.poll(readAttention, { message: 'Save both choices on the same disabled trigger', timeout: 60_000 })
+            .toMatchObject([{ id: created.id, enabled: false, filter }]);
         const [saved] = await readAttention();
         if (!saved) throw new Error('The saved attention trigger is missing on the next read');
-
-        await page.setViewportSize({ width: 390, height: 900 });
+        expect(saved.revision).toBeGreaterThan(created.revision);
         await openEditor();
         await expect(attention('decision')).toHaveAttribute('aria-pressed', 'true');
         await expect(attention('blocked')).toHaveAttribute('aria-pressed', 'true');
