@@ -291,16 +291,20 @@ function posthogSpread(
     const occurrences = field('posthog/occurrences');
     const users = field('posthog/users');
     const firstSeen = field('posthog/first-seen');
+    const windowLabel = text('plugins.posthog.ui.spread.configuredWindow', 'Configured window');
     const tiles: TriageDetailSpreadTileV1[] = [
         ...(occurrences?.kind !== 'number' ? [] : [{
+            kind: 'count' as const,
             id: 'occurrences', label: posthogFactLabel(occurrences, text),
-            value: formatNumber(locale, occurrences.value, 'compact'),
+            value: formatNumber(locale, occurrences.value, 'compact'), windowLabel,
         }]),
         ...(users?.kind !== 'number' ? [] : [{
+            kind: 'count' as const,
             id: 'users', label: text('plugins.posthog.ui.spread.users', 'Users affected'),
-            value: formatNumber(locale, users.value, 'compact'),
+            value: formatNumber(locale, users.value, 'compact'), windowLabel,
         }]),
         ...(firstSeen?.kind !== 'timestamp' || !firstSeenTile ? [] : [{
+            kind: 'text' as const,
             id: 'first-seen', label: posthogFactLabel(firstSeen, text),
             value: formatTimestamp(locale, firstSeen.atMs, 'relative', nowMs),
         }]),
@@ -312,7 +316,7 @@ function posthogSpread(
             label: text('plugins.posthog.ui.spread.trend', 'Occurrences'),
             windowLabel: text(
                 'plugins.posthog.ui.spread.windowSummary',
-                'Peak {peak} · {total} in window',
+                'Peak {peak} · {total} in configured window',
                 {
                     peak: formatNumber(locale, peak, 'compact'),
                     total: formatNumber(locale, total, 'compact'),

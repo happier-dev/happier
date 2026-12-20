@@ -3902,6 +3902,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.shortened'
     | 'plugins.posthog.ui.shortened.description'
     | 'plugins.posthog.ui.showingSample'
+    | 'plugins.posthog.ui.spread.configuredWindow'
     | 'plugins.posthog.ui.spread.trend'
     | 'plugins.posthog.ui.spread.users'
     | 'plugins.posthog.ui.spread.window'
@@ -4063,6 +4064,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.showingSelection'
     | 'plugins.sentry.ui.showingSelectionRecorded'
     | 'plugins.sentry.ui.spread.description'
+    | 'plugins.sentry.ui.spread.issueLifetime'
     | 'plugins.sentry.ui.spread.toggle14d'
     | 'plugins.sentry.ui.spread.toggle24h'
     | 'plugins.sentry.ui.spread.trend'
@@ -4524,6 +4526,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.resolvedAt'
     | 'plugins.telemetry.exceptions.resolvedIn'
     | 'plugins.telemetry.exceptions.resolvedInTile'
+    | 'plugins.telemetry.exceptions.retentionWindow'
     | 'plugins.telemetry.exceptions.retry'
     | 'plugins.telemetry.exceptions.selectedOccurrence'
     | 'plugins.telemetry.exceptions.service'
@@ -9869,6 +9872,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.shortened",
   "plugins.posthog.ui.shortened.description",
   "plugins.posthog.ui.showingSample",
+  "plugins.posthog.ui.spread.configuredWindow",
   "plugins.posthog.ui.spread.trend",
   "plugins.posthog.ui.spread.users",
   "plugins.posthog.ui.spread.window",
@@ -10030,6 +10034,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.showingSelection",
   "plugins.sentry.ui.showingSelectionRecorded",
   "plugins.sentry.ui.spread.description",
+  "plugins.sentry.ui.spread.issueLifetime",
   "plugins.sentry.ui.spread.toggle14d",
   "plugins.sentry.ui.spread.toggle24h",
   "plugins.sentry.ui.spread.trend",
@@ -10491,6 +10496,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.resolvedAt",
   "plugins.telemetry.exceptions.resolvedIn",
   "plugins.telemetry.exceptions.resolvedInTile",
+  "plugins.telemetry.exceptions.retentionWindow",
   "plugins.telemetry.exceptions.retry",
   "plugins.telemetry.exceptions.selectedOccurrence",
   "plugins.telemetry.exceptions.service",

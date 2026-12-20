@@ -259,6 +259,23 @@ const collectorRead = (input: Record<string, unknown>, localId: string): Promise
 };
 
 describe('the Happier exception detail', () => {
+  it('keeps the Spread chart mounted while its first collector read is pending', async () => {
+    const collector = Promise.withResolvers<void>();
+    const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, async (input) => {
+      if (input.window !== undefined) await collector.promise;
+      return okRead(input);
+    });
+    try {
+      await expect(page.getByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeDefined();
+      await expect(page.getByText('Last 7 days')).resolves.toBeDefined();
+      await expect(page.queryByText('Requests affected')).resolves.toBeUndefined();
+    } finally {
+      await act(async () => collector.resolve());
+    }
+    await expect(page.queryByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeUndefined();
+    await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
+  });
+
   it('offers Resolve to the entry header from every panel but the actions panel, which keeps all writes (lab p7Issues/issue)', async () => {
     const offered: (TriageDetailPrimaryWriteV1 | null)[] = [];
     const disclosure = { available: false, disclose: async () => ({ kind: 'inert' as const }),
@@ -292,9 +309,9 @@ describe('the Happier exception detail', () => {
     await vi.waitFor(async () => {
       await expect(page.getByRole('group', { name: 'Resolved in: v1.42, Resolved in' })).resolves.toBeDefined();
     });
-    await expect(page.getByRole('group', { name: 'Events: ~312, Events' })).resolves.toBeDefined();
+    await expect(page.getByRole('group', { name: 'Events: ~312, Events · Collector retention window' })).resolves.toBeDefined();
     await vi.waitFor(async () => {
-      await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected' })).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
     });
     await expect(page.getByText('Last 7 days')).resolves.toBeDefined();
     // One read serves the trend and the first occurrence page; the window is whole hours over seven days.
@@ -311,7 +328,7 @@ describe('the Happier exception detail', () => {
     try {
       const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, okRead);
       await vi.waitFor(async () => {
-        await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected' })).resolves.toBeDefined();
+        await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
       });
       await act(async () => {
         await page.press(await page.getByRole('button', { name: 'Details' }));
@@ -409,7 +426,7 @@ describe('the Happier exception detail', () => {
       okRead,
     );
     await vi.waitFor(async () => {
-      await expect(page.getByRole('group', { name: 'Events: ~312, Events' })).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name: 'Events: ~312, Events · Collector retention window' })).resolves.toBeDefined();
     });
     expect(calls).toEqual([]);
   });

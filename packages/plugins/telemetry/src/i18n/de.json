@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Tracker-Link",
   "plugins.telemetry.exceptions.trackerLink.open": "Verknüpftes Issue im Tracker öffnen",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Der Tracker-Link konnte nicht geöffnet werden",
+  "plugins.telemetry.exceptions.retentionWindow": "Aufbewahrungszeitraum des Collectors",
   "plugins.telemetry.exceptions.trendLabel": "Ereignisse je {hours} Stunden",
   "plugins.telemetry.exceptions.trendWindow": "Letzte 7 Tage",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "Der Anfrageverlauf für {version} ist nicht verfügbar.",

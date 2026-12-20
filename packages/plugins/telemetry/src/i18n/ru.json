@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Ссылка на задачу в трекере",
   "plugins.telemetry.exceptions.trackerLink.open": "Открыть связанную задачу в трекере",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Не удалось открыть ссылку на задачу в трекере",
+  "plugins.telemetry.exceptions.retentionWindow": "Период хранения коллектора",
   "plugins.telemetry.exceptions.trendLabel": "Интервал группировки событий: {hours} ч",
   "plugins.telemetry.exceptions.trendWindow": "Последние 7 дней",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "История трафика для версии {version} недоступна.",

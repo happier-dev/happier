@@ -53,7 +53,7 @@ export function DataTable(props: DataRowsProps): ReactElement {
   return <HappierDataTable {...props} theme={usePluginTheme()} />;
 }
 
-export type ChartProps = Pick<HappierDataChartProps, 'label' | 'style' | 'points' | 'partialLabel' | 'testID'>;
+export type ChartProps = Pick<HappierDataChartProps, 'label' | 'style' | 'points' | 'partialLabel' | 'pending' | 'testID'>;
 
 /** One series: bars for counts per period, a line for a rate. */
 export function Chart(props: ChartProps): ReactElement {

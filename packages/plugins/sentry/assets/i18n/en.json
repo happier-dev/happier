@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "Showing the last observation",
   "plugins.sentry.ui.sentryNow": "Sentry now",
   "plugins.sentry.ui.spread.users": "Users affected",
+  "plugins.sentry.ui.spread.issueLifetime": "Issue lifetime",
   "plugins.sentry.ui.spread.trend": "Events per hour",
   "plugins.sentry.ui.spread.window": "Last 24 hours",
   "plugins.sentry.ui.noTagValues.description": "Sentry recorded no values for this tag on this issue.",

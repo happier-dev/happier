@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "問題追蹤連結",
   "plugins.telemetry.exceptions.trackerLink.open": "在問題追蹤系統中開啟連結的問題",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "無法開啟問題追蹤連結",
+  "plugins.telemetry.exceptions.retentionWindow": "收集器保留期",
   "plugins.telemetry.exceptions.trendLabel": "每 {hours} 小時的事件數",
   "plugins.telemetry.exceptions.trendWindow": "過去 7 天",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "無法取得 {version} 的流量記錄。",

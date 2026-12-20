@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Enllaç al gestor d’incidències",
   "plugins.telemetry.exceptions.trackerLink.open": "Obre la incidència enllaçada al gestor",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "No s’ha pogut obrir l’enllaç al gestor d’incidències",
+  "plugins.telemetry.exceptions.retentionWindow": "Finestra de retenció del col·lector",
   "plugins.telemetry.exceptions.trendLabel": "Esdeveniments cada {hours} hores",
   "plugins.telemetry.exceptions.trendWindow": "Últims 7 dies",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "L’historial de trànsit de {version} no està disponible.",

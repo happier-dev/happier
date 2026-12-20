@@ -257,33 +257,39 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
 function spreadTiles(
   data: ExceptionDetailDataV1,
   requestsAffected: number | null,
+  trendWindowLabel: string,
   text: Translate,
   locale: string,
 ): readonly TriageDetailSpreadTileV1[] {
   return [
     // Counts cover the collector's retained window, so the total is approximate.
     {
+      kind: 'count',
       id: 'events',
       label: text('plugins.telemetry.exceptions.events', 'Events'),
       value: `~${formatCount(locale, data.count, 'compact')}`,
+      windowLabel: text('plugins.telemetry.exceptions.retentionWindow', 'Collector retention window'),
     },
     // Distinct traces the group reached in the trend's window; occurrences without trace context aren't counted.
     ...(requestsAffected === null
       ? []
       : [
           {
+            kind: 'count' as const,
             id: 'requests-affected',
             label: text(
               'plugins.telemetry.exceptions.requestsAffected',
               'Requests affected',
             ),
             value: formatCount(locale, requestsAffected, 'compact'),
+            windowLabel: trendWindowLabel,
           },
         ]),
     ...(data.resolution?.version === undefined
       ? []
       : [
           {
+            kind: 'text' as const,
             id: 'resolved-in',
             label: text(
               'plugins.telemetry.exceptions.resolvedInTile',
@@ -295,16 +301,25 @@ function spreadTiles(
   ];
 }
 
-/** The collector's per-bucket counts as the shared Spread trend; absent until the window was read. */
+/** The collector's per-bucket counts and first-read state as the shared Spread trend. */
 function trendOf(
   controller: ExceptionOccurrencesControllerV1 | null,
   text: Translate,
+  windowLabel: string,
   locale: string,
   nowMs: number,
 ): Readonly<{ trend: TriageDetailTrendV1 | null; requestsAffected: number | null }> {
   const state = controller?.state;
-  if (state === undefined || state.kind !== 'ready')
+  if (state === undefined || state.kind === 'disabled' || state.kind === 'unavailable')
     return { trend: null, requestsAffected: null };
+  const labels = {
+    label: text(
+      'plugins.telemetry.exceptions.trendLabel',
+      'Events every {hours} hours',
+    ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
+    windowLabel,
+  };
+  if (state.kind !== 'ready') return { trend: { ...labels, pending: true }, requestsAffected: null };
   const snapshot = state.trend;
   if (snapshot === null) return { trend: null, requestsAffected: state.requestsAffected };
   const last = snapshot.buckets.at(-1);
@@ -312,11 +327,7 @@ function trendOf(
   return {
     requestsAffected: state.requestsAffected,
     trend: {
-      label: text(
-        'plugins.telemetry.exceptions.trendLabel',
-        'Events every {hours} hours',
-      ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
-      windowLabel: text('plugins.telemetry.exceptions.trendWindow', 'Last 7 days'),
+      ...labels,
       ...(partial === undefined ? {} : { partialLabel: formatTimestamp(locale, snapshot.readAtMs, 'relative', nowMs) }),
       points: snapshot.buckets.map(bucket => bucket === partial
         ? { atMs: snapshot.readAtMs, count: bucket.count, partial: true }
@@ -390,7 +401,8 @@ function OverviewPanel({
     if (active) demand?.();
   }, [active, demand]);
   useDemandedIssueCounts(data, active ? refresh : null);
-  const { trend, requestsAffected } = trendOf(controller, text, locale, nowMs);
+  const trendWindowLabel = text('plugins.telemetry.exceptions.trendWindow', 'Last 7 days');
+  const { trend, requestsAffected } = trendOf(controller, text, trendWindowLabel, locale, nowMs);
   // The Resolved-in tile states a named fix; the sentence speaks only when there is no version to name.
   const sentence =
     data.resolution?.version === undefined
@@ -414,7 +426,7 @@ function OverviewPanel({
   ];
   const spread = (
     <TriageDetailSpread
-      tiles={spreadTiles(data, requestsAffected, text, locale)}
+      tiles={spreadTiles(data, requestsAffected, trendWindowLabel, text, locale)}
       trend={trend}
       locale={locale}
       nowMs={nowMs}

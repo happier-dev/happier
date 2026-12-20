@@ -236,6 +236,30 @@ describe('DetailsPane (host details pane binding)', () => {
     view.unmount();
   });
 
+  it('keeps the pushed story’s item actions alongside its title', async () => {
+    const view = mountWithPane(
+      <PushedDetailHeader title="Checkout failed" subtitle="Sentry · CHECKOUT-12"
+        leading={<span>Issue mark</span>}
+        actions={<><button>Pin issue</button><button>Open at source</button></>}
+        onClose={() => undefined} placement="story" />,
+      null,
+      { host: { pageChrome: { showsTitle: true, navigationBackSpendsStep: true } } },
+    );
+    try {
+      await flush();
+      const heading = view.container.querySelector('[role="heading"]')!;
+      const [pin, open] = view.container.querySelectorAll('button');
+      expect(heading.textContent).toBe('Checkout failed');
+      expect(pin?.textContent).toBe('Pin issue');
+      expect(open?.textContent).toBe('Open at source');
+      expect(heading.compareDocumentPosition(pin!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      let titleLine = heading.parentElement;
+      while (titleLine !== null && !titleLine.contains(pin!)) titleLine = titleLine.parentElement;
+      expect(titleLine?.contains(open!)).toBe(true);
+      expect(titleLine?.textContent).not.toContain('Sentry · CHECKOUT-12');
+    } finally { view.unmount(); }
+  });
+
   it('keeps the identity mark beside the title and the mark leading the line when the detail is pushed', async () => {
     const view = mountWithPane(
       <DetailsPane

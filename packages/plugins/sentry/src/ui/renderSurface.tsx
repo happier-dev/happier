@@ -61,7 +61,7 @@ import {
   type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { TriageActivityTimeline, TriageDetailInstance, TriageDetailPanel, TriageDetailStory, useTriageEvidenceDisclosure, useTriageSourcePanelIntentV1, triageEvidenceDisclosureActionResultV1, type TriageActivityEventV1, type TriageActivityKindV1, type TriageSourcePanelCommandV1 } from '@happier-dev/triage-sources/ui';
-import { TriageDetailSpread, TriageSourceWrites, useTriageDetailPanelOpener, useTriageDetailRequest, type TriageDetailSpreadTileV1, type TriageDetailTrendV1, type TriageSourceWriteV1 } from '@happier-dev/triage-sources/ui';
+import { projectTriageDetailStateChangeV1, TriageDetailSpread, TriageSourceWrites, useTriageDetailPanelOpener, useTriageDetailRequest, type TriageDetailSpreadTileV1, type TriageSourceWriteV1 } from '@happier-dev/triage-sources/ui';
 // The presentation rules used below are projections of the Triage contract's own
 // closed fact and failure vocabularies, so they are consumed from the one published
 // owner rather than re-spelled here: six copies is how one declared `compact` number
@@ -423,12 +423,14 @@ function LiveSummary({
   locale,
   nowMs,
   part,
+  observedState,
 }: Readonly<{
   summary: SentryReadStateV1<SentryIssueSummaryV1>;
   locale: string;
   nowMs: number;
   /** The story shows the status in its chapter and the rest behind its Facts line; absent, both together. */
   part?: 'status' | 'facts';
+  observedState?: TriageDetailSurfaceInputV1['observation']['snapshot']['state'];
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (part === 'facts' && summary.kind !== 'ready') return null;
@@ -482,7 +484,10 @@ function LiveSummary({
       fallback="Sentry counts what it retained for this project’s window, never every occurrence."
     />
   );
-  if (part === 'status') return status;
+  if (part === 'status') return observedState !== undefined && projectTriageDetailStateChangeV1(observedState, {
+    presentation: value.statePresentation,
+    ...(value.nativeStateLabel === undefined ? {} : { nativeLabel: value.nativeStateLabel }),
+  }) === null ? null : status;
   if (part === 'facts') {
     return <Stack gap="small">{entries.length === 0 ? null : <Metadata entries={entries} />}{caveat}</Stack>;
   }
@@ -724,36 +729,35 @@ function observedCount(fields: readonly SentryDetailFieldV1[], id: string): numb
 
 /**
  * The observation owns the issue totals, including the Occurrences tab count. The
- * separate live summary supplies the release and the explicitly windowed trend.
+ * separate live summary supplies the release. The history chart owns its selected sample window.
  */
-function useSentrySpread(
+function useSentrySpreadTiles(
   summary: SentryReadStateV1<SentryIssueSummaryV1>,
   fields: readonly SentryDetailFieldV1[],
   locale: string,
-): Readonly<{ tiles: readonly TriageDetailSpreadTileV1[]; trend: TriageDetailTrendV1 | null }> {
+): readonly TriageDetailSpreadTileV1[] {
   const text = usePluginTranslation();
   const live = summary.kind === 'ready' ? summary.value : null;
   const eventCount = observedCount(fields, 'events');
   const events = eventCount === null ? null : formatNumber(locale, eventCount, 'compact');
   const userCount = observedCount(fields, 'users');
   const firstRelease = live?.firstRelease?.version ?? null;
-  const tiles: TriageDetailSpreadTileV1[] = [
-    ...(events === null ? [] : [{ id: 'events', label: text('plugins.sentry.ui.metadata.events', 'Events'), value: events }]),
+  const windowLabel = text('plugins.sentry.ui.spread.issueLifetime', 'Issue lifetime');
+  return [
+    ...(events === null ? [] : [{
+      kind: 'count' as const, id: 'events', label: text('plugins.sentry.ui.metadata.events', 'Events'), value: events, windowLabel,
+    }]),
     ...(userCount === null ? [] : [{
+      kind: 'count' as const,
       id: 'users',
       label: text('plugins.sentry.ui.spread.users', 'Users affected'),
       value: formatNumber(locale, userCount, 'compact'),
+      windowLabel,
     }]),
     ...(firstRelease === null ? [] : [{
-      id: 'first-release', label: text('plugins.sentry.ui.metadata.firstSeenIn', 'First seen in'), value: firstRelease,
+      kind: 'text' as const, id: 'first-release', label: text('plugins.sentry.ui.metadata.firstSeenIn', 'First seen in'), value: firstRelease,
     }]),
   ];
-  const trend = live?.eventTrend === undefined || live.eventTrend.length === 0 ? null : {
-    label: text('plugins.sentry.ui.spread.trend', 'Events per hour'),
-    windowLabel: text('plugins.sentry.ui.spread.window', 'Last 24 hours'),
-    points: live.eventTrend,
-  };
-  return { tiles, trend };
 }
 
 function OverviewPanel({
@@ -810,7 +814,7 @@ function OverviewPanel({
     return value === null ? [] : [{ id: field.id, entry: { label: factLabel(field), value } satisfies MetadataEntry }];
   });
   const entries: readonly MetadataEntry[] = factEntries.map(({ entry }) => entry);
-  const { tiles } = useSentrySpread(summary, overview.fields, locale);
+  const tiles = useSentrySpreadTiles(summary, overview.fields, locale);
   const liveSummary = summary.kind === 'ready' ? summary.value : null;
   const volumeHistogram = (
     <OccurrenceVolumeHistogram
@@ -845,7 +849,8 @@ function OverviewPanel({
         {overview.summary === null ? null : <Text variant="meta">{overview.summary}</Text>}
         {/* One reading state at a time (N7-S): while the occurrence reads, its line speaks for the step; the issue's own
             read then says itself as the same quiet line, never a centred loading page inside the story. */}
-        {summary.kind !== 'loading' ? <LiveSummary summary={summary} locale={locale} nowMs={nowMs} part="status" />
+        {summary.kind !== 'loading' ? <LiveSummary summary={summary} locale={locale} nowMs={nowMs} part="status"
+          observedState={input.observation.snapshot.state} />
           : selectedEvent.read.kind === 'idle' || selectedEvent.read.kind === 'loading' ? null
             : <Status tone="muted" pulsing label={text('plugins.sentry.ui.readingIssue', 'Reading this issue from Sentry')} />}
         {statusFields.length === 0 ? null : (

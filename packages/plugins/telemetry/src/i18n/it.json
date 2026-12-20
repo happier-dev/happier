@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Link al tracker",
   "plugins.telemetry.exceptions.trackerLink.open": "Apri l’issue collegata nel tracker",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Impossibile aprire il link al tracker",
+  "plugins.telemetry.exceptions.retentionWindow": "Periodo di conservazione del raccoglitore",
   "plugins.telemetry.exceptions.trendLabel": "Eventi ogni {hours} ore",
   "plugins.telemetry.exceptions.trendWindow": "Ultimi 7 giorni",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "La cronologia del traffico per {version} non è disponibile.",

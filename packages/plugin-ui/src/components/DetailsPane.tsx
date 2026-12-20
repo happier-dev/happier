@@ -365,12 +365,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // When the route draws Back instead, the route already has the actions.
   const localBackActions = !backInBand && placement !== 'story' && chrome?.largeTitle === true
     ? chrome.renderNavigationActions?.(null, 'page') : null;
-  // The item's quiet controls (pin, open at the source) stand above the title, on its far edge (lab polish-1130 phone
-  // push bar): on this header's own Back row where it draws one, else on a row of their own where the navigation's
-  // band has the way back. The title row keeps only the mark and the name, and the facts run from the mark's edge
-  // under both, on every pushed detail (delta checks 29 and 30).
-  const actionsInBackRow = !backInBand && props.actions != null;
-  const actionsAboveTitle = !inlineSplit && backInBand && props.actions != null && placement !== 'backOnly';
+  // The scrolling story's item controls belong to its title. Navigation controls stay beside Back.
+  const actionsInBackRow = !backInBand && placement !== 'story' && props.actions != null;
+  const actionsAboveTitle = placement === 'band' && backInBand && props.actions != null;
   const backRowActions = actionsInBackRow || localBackActions != null;
   const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
@@ -425,8 +422,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
             onPress={props.onClose}
           />
         </View> } : actionsInBackRow || actionsAboveTitle ? {} : { actions: props.actions })}
-        // The mark hangs from the title's first line; the item's actions stand above the title (see above).
-        actionsLayout="hang"
+        actionsLayout={placement === 'story' ? 'inline' : 'hang'}
         // On the header's back line (a row) the way back grows to the line's end, so its actions stand on the far edge.
         // Standing alone above the detail (a column) it already spans the width; growing there took the detail's height.
         renderBack={backInBand || placement === 'story' ? null : (style) => back([style, backRowActions ? BACK_LINE_GROW : null])}

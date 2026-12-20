@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Link do systemu zgłoszeń",
   "plugins.telemetry.exceptions.trackerLink.open": "Otwórz powiązane zgłoszenie w systemie zgłoszeń",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Nie udało się otworzyć linku do systemu zgłoszeń",
+  "plugins.telemetry.exceptions.retentionWindow": "Okres przechowywania w kolektorze",
   "plugins.telemetry.exceptions.trendLabel": "Zdarzenia w odstępach {hours} godz.",
   "plugins.telemetry.exceptions.trendWindow": "Ostatnie 7 dni",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "Historia ruchu dla wersji {version} jest niedostępna.",

@@ -660,9 +660,15 @@ describe('the mounted Sentry issue detail body', () => {
     const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, () => 'overview', false, withFacts);
 
     await expect(page.getByRole('heading', { name: 'Spread' })).resolves.toBeDefined();
-    await expect(page.getByRole('group', { name: 'Users affected: 112, Users affected' })).resolves.toBeDefined();
-    await expect(page.getByRole('group', { name: 'First seen in: checkout@4.12.0, First seen in' })).resolves.toBeDefined();
+    const spreadFigures = Array.from(document.querySelectorAll('[role="group"][aria-label]'),
+      figure => figure.getAttribute('aria-label'));
+    expect(spreadFigures).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^Events: 18\.3k, Events · Issue lifetime$/iu),
+      'Users affected: 112, Users affected · Issue lifetime',
+      'First seen in: checkout@4.12.0, First seen in',
+    ]));
     await expect(page.getByText('Last 24 hours')).resolves.toBeDefined();
+    await expect(page.queryByText('Unresolved')).resolves.toBeUndefined();
     // Users and events are read once and shown once: the tile, not a Facts row or a "Sentry now" row too.
     const bodyText = document.body.textContent ?? '';
     expect(bodyText.match(/112/gu) ?? []).toHaveLength(1);
@@ -681,6 +687,16 @@ describe('the mounted Sentry issue detail body', () => {
     // Stack trace is the frame's own panel: the inline control asks the frame for it.
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Open the stack trace' })); });
     expect(select).toHaveBeenCalledWith('stack-trace');
+  });
+
+  it('states a live status change in What happened when the observation has an older status', async () => {
+    frameNavigation = { panels: ['overview'], select: vi.fn() };
+    const harness = createHarness({
+      readSummary: async () => ({ ...(ISSUE_BODY as Readonly<Record<string, JsonValue>>),
+        statePresentation: 'resolved', nativeStateLabel: 'Resolved' }),
+    });
+    const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, 'overview');
+    await expect(page.getByText('Resolved')).resolves.toBeDefined();
   });
 
   it('reads one occurrence because Overview asked, and reads it once', async () => {

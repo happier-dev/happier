@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Link para o rastreador de issues",
   "plugins.telemetry.exceptions.trackerLink.open": "Abrir a issue vinculada no rastreador",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Não foi possível abrir o link para o rastreador",
+  "plugins.telemetry.exceptions.retentionWindow": "Período de retenção do coletor",
   "plugins.telemetry.exceptions.trendLabel": "Eventos a cada {hours} horas",
   "plugins.telemetry.exceptions.trendWindow": "Últimos 7 dias",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "O histórico de tráfego da versão {version} está indisponível.",

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, Card, HappierBodyEdgeContext, Chart, Column, Columns, HAPPIER_PRESS_FEEDBACK_V1, HappierPressable, HappierSkeletonRows, happierFocusRingStyle, Icon, List, Metric, Progress, Row, ScrollArea, Stack, Step, Text, usePluginTheme, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Button, Card, HappierBodyEdgeContext, Chart, Column, Columns, HAPPIER_PRESS_FEEDBACK_V1, HappierDataMetric, HappierPressable, HappierSkeletonRows, happierFocusRingStyle, Icon, List, Progress, Row, ScrollArea, Stack, Step, Text, usePluginTheme, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
 import { summarizeTriageChangesV1, type TriageChangedFileV1, type TriageChangeTotalsV1 } from './changeSummary.js';
@@ -404,10 +404,13 @@ export function TriageDetailChecks({ title, titleKey, rollup, failing, latestCom
   </Step>;
 }
 
-const SPREAD_TILE_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+const SPREAD_TILE_STYLE = Object.freeze({ flexShrink: 0, maxWidth: '100%' as const });
 
 /** One stated fact of an error group's reach, already formatted by the source that read it. */
-export type TriageDetailSpreadTileV1 = Readonly<{ id: string; label: string; value: string }>;
+export type TriageDetailSpreadTileV1 = Readonly<{ id: string; label: string; value: string } & (
+  | { kind: 'count'; windowLabel: string }
+  | { kind: 'text' }
+)>;
 
 /** The source's own occurrence series: counts per period, oldest first. */
 export type TriageDetailTrendV1 = Readonly<{
@@ -415,9 +418,10 @@ export type TriageDetailTrendV1 = Readonly<{
   label: string;
   /** The window the series covers, beside the step title ("Last 24 hours"). */
   windowLabel: string;
-  partialLabel?: string;
-  points: readonly Readonly<{ atMs: number; count: number; partial?: boolean }>[];
-}>;
+} & (
+  | { pending: true }
+  | { pending?: false; partialLabel?: string; points: readonly Readonly<{ atMs: number; count: number; partial?: boolean }>[] }
+)>;
 
 /**
  * Step ② of an error group: how far it reaches — the counts the source states, and the
@@ -430,21 +434,25 @@ export function TriageDetailSpread({ tiles, trend, locale, nowMs }: Readonly<{
   locale: string;
   nowMs: number;
 }>): React.ReactElement | null {
-  const points = trend === null ? [] : trend.points;
-  if (tiles.length === 0 && points.length === 0) return null;
-  // One line of facts on every width: a narrow pane shrinks each tile (its caption wraps under its figure) rather than
-  // dropping the last tile alone onto a second line at figure size.
-  const tileRow = tiles.length === 0 ? null : <Row gap="large">
+  const theme = usePluginTheme();
+  const points = trend === null || trend.pending ? [] : trend.points;
+  const chart = trend !== null && (trend.pending || points.length > 0) ? (
+    <Chart style="line" label={trend.label} pending={trend.pending === true}
+      {...(trend.pending || trend.partialLabel === undefined ? {} : { partialLabel: trend.partialLabel })}
+      points={points.map((point) => ({
+        x: formatTriageTimestampV1(locale, point.atMs, 'relative', nowMs), y: point.count,
+        ...(point.partial === undefined ? {} : { partial: point.partial }),
+      }))} />
+  ) : null;
+  if (tiles.length === 0 && chart === null) return null;
+  const tileRow = tiles.length === 0 ? null : <Row gap="large" wrap align="flex-start">
     {tiles.map((tile) => <Stack key={tile.id} style={SPREAD_TILE_STYLE}>
-      <Metric size="stat" label={tile.label} value={tile.value} caption={tile.label} />
+      <HappierDataMetric theme={theme} size="stat" label={tile.label} value={tile.value}
+        caption={tile.kind === 'count' ? `${tile.label} · ${tile.windowLabel}` : tile.label}>
+        {tile.kind === 'text' ? <Text variant="heading" value={tile.value} /> : undefined}
+      </HappierDataMetric>
     </Stack>)}
   </Row>;
-  const chart = trend === null || points.length === 0 ? null : <Chart style="line" label={trend.label}
-    {...(trend.partialLabel === undefined ? {} : { partialLabel: trend.partialLabel })}
-    points={points.map((point) => ({
-      x: formatTriageTimestampV1(locale, point.atMs, 'relative', nowMs), y: point.count,
-      ...(point.partial === undefined ? {} : { partial: point.partial }),
-    }))} />;
   return <Step marker={{ kind: 'number', value: 2 }} title="Spread" titleKey="plugins.triage.detailStory.spread"
     trailing={trend === null ? undefined : <Text variant="micro" tone="neutral" value={trend.windowLabel} />}>
     {tileRow === null || chart === null ? tileRow ?? chart

@@ -29,6 +29,7 @@ import type {
     TriageSourceFailureV1,
     TriageSourceObservationV1,
 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageDetailStateChangeV1 } from '@happier-dev/triage-sources/ui';
 
 import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from '../../posthogContracts.js';
 import { POSTHOG_ENTRY_KIND } from '../../source/map/entrySnapshot.js';
@@ -128,12 +129,6 @@ export type PosthogDetailLiveReadV1 =
         trend?: PosthogNativeOverviewResultV1['trend'] }>
     | Readonly<{ kind: 'failed'; failure: TriageSourceFailureV1 }>;
 
-export type PosthogDetailNativeStateV1 = Readonly<{
-    presentation: TriageSourceEntrySnapshotV1['state']['presentation'];
-    /** PostHog's own word, kept because the shared presentation enum is lossy. */
-    nativeLabel: string | null;
-}>;
-
 export type PosthogDetailSurfaceModelV1 = Readonly<{
     read: PosthogDetailReadV1;
     body: PosthogDetailBodyV1;
@@ -142,7 +137,7 @@ export type PosthogDetailSurfaceModelV1 = Readonly<{
      * already showing, and `null` otherwise. The shell owns the state chrome; this is the
      * provider-native disagreement it cannot know about, not a second copy of it.
      */
-    nativeStateNow: PosthogDetailNativeStateV1 | null;
+    nativeStateNow: ReturnType<typeof projectTriageDetailStateChangeV1>;
     /** The live read's occurrence series across the detail window; only a settled live read has one. */
     trend?: NonNullable<PosthogNativeOverviewResultV1['trend']>;
 }>;
@@ -320,11 +315,6 @@ export function projectPosthogDetailSurface(
         };
     }
 
-    const appliedState = input.observation.snapshot.state;
-    const liveState = live.snapshot.state;
-    const stateChanged = liveState.presentation !== appliedState.presentation
-        || (liveState.nativeLabel ?? null) !== (appliedState.nativeLabel ?? null);
-
     const body = projectBody(
         'live',
         live.snapshot,
@@ -343,9 +333,7 @@ export function projectPosthogDetailSurface(
                     value: severity }
                 : field),
         },
-        nativeStateNow: stateChanged
-            ? { presentation: liveState.presentation, nativeLabel: liveState.nativeLabel ?? null }
-            : null,
+        nativeStateNow: projectTriageDetailStateChangeV1(input.observation.snapshot.state, live.snapshot.state),
         ...(liveRead.trend === undefined ? {} : { trend: liveRead.trend }),
     };
 }

@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "イシュートラッカーへのリンク",
   "plugins.telemetry.exceptions.trackerLink.open": "イシュートラッカーでリンク先を開く",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "イシュートラッカーへのリンクを開けませんでした",
+  "plugins.telemetry.exceptions.retentionWindow": "コレクターの保持期間",
   "plugins.telemetry.exceptions.trendLabel": "{hours} 時間ごとのイベント数",
   "plugins.telemetry.exceptions.trendWindow": "過去 7 日間",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "バージョン {version} のトラフィック履歴を利用できません。",

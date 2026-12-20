@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "顯示最近一次的觀察",
   "plugins.sentry.ui.sentryNow": "現在",
   "plugins.sentry.ui.spread.users": "受影響的使用者",
+  "plugins.sentry.ui.spread.issueLifetime": "自問題首次發生以來",
   "plugins.sentry.ui.spread.trend": "每小時事件數",
   "plugins.sentry.ui.spread.window": "過去 24 小時",
   "plugins.sentry.ui.noTagValues.description": "Sentry 在這個問題上沒有為這個標籤記錄值",

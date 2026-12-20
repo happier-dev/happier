@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "问题跟踪链接",
   "plugins.telemetry.exceptions.trackerLink.open": "打开关联的问题",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "无法打开问题跟踪链接",
+  "plugins.telemetry.exceptions.retentionWindow": "采集器保留期",
   "plugins.telemetry.exceptions.trendLabel": "每 {hours} 小时的事件数",
   "plugins.telemetry.exceptions.trendWindow": "过去 7 天",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "{version} 的流量历史记录不可用。",

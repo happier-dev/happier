@@ -87,6 +87,7 @@
   "plugins.telemetry.exceptions.trackerLink": "Lien vers l’outil de suivi",
   "plugins.telemetry.exceptions.trackerLink.open": "Ouvrir le ticket associé dans l’outil de suivi",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Impossible d’ouvrir le lien vers l’outil de suivi",
+  "plugins.telemetry.exceptions.retentionWindow": "Période de rétention du collecteur",
   "plugins.telemetry.exceptions.trendLabel": "Événements par tranche de {hours} h",
   "plugins.telemetry.exceptions.trendWindow": "7 derniers jours",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "L’historique du trafic pour {version} est indisponible.",
