@@ -3267,7 +3267,13 @@ has unread Session activity. The note persists through turn end and projects
 its own timestamp when it predates that turn end. Archived rows and rows whose
 content cannot be opened omit these status details.
 
-In 0.3 development source, an acknowledged Session birth can survive a failed
+In 0.3 development source, a confirmed Home
+`session-content-root-upgrade-pending` refusal reaches foreground launch and
+daemon Start with the same code. A later launch can proceed once the Machine
+has its Account content root. When the original birth reply was lost, its
+outcome remains uncertain and reconciliation uses the same creation key.
+
+An acknowledged Session birth can survive a failed
 first native open without a published Agent runtime identity. Inactive recovery
 uses the canonical qualified-target reader to recover that birth's admitted
 creation target, keeping its existing Session, workspace and Pending custody.

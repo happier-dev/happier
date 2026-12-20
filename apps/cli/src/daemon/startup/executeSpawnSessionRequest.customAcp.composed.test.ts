@@ -1308,7 +1308,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(effects).toEqual([]);
   });
 
-  it('refuses a busy local guest at Session birth before any target preparation or runner launch', async () => {
+  it.each([
+    { code: 'session-managed-target-busy', kind: 'session_creation_managed_target_busy' },
+    { code: 'session-content-root-upgrade-pending', kind: 'launch_error' },
+  ] as const)('preserves $code at Session birth before any target preparation or runner launch', async ({ code, kind }) => {
     const effects: string[] = [];
     const previousGet = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation((url, config) => new URL(String(url)).pathname === '/v1/account/profile'
@@ -1328,7 +1331,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (new URL(String(url)).pathname === '/v1/sessions') {
         effects.push('birth');
         throw Object.assign(new Error('Incumbent Session owns this guest'), { isAxiosError: true,
-          response: { status: 409, data: { error: 'session-managed-target-busy' } } });
+          response: { status: 409, data: { error: code } } });
       }
       return previousPost(url, body, config);
     });
@@ -1347,7 +1350,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       sessionCreationTag, sessionCreationCorrespondence: correspondence,
       managedTargetPlacement: { managedId: 'busy-local', workspaceRoot: '/workspace' } } });
     expect(result, JSON.stringify({ result, effects })).toMatchObject({ type: 'error',
-      errorDetail: { kind: 'session_creation_managed_target_busy', code: 'session-managed-target-busy' } });
+      errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { kind, code } });
+    if (result.type !== 'error') throw new Error('Home refused Session creation');
+    expect(projectSessionSpawnFailure(result)).toMatchObject({ type: 'error', retryable: true, launchError: { code } });
     expect(effects).toEqual(['birth']);
   });
   it.each(['failure', 'transport-disconnect', 'person-cancel', 'permanent-refusal'] as const)(

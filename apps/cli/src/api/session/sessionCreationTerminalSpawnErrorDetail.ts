@@ -1,5 +1,6 @@
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS, SessionCreationTerminalSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
 import type { SessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { isSessionCreationCorrespondenceConflictError } from './sessionCreationCorrespondenceConflictError';
 import {
@@ -36,8 +37,13 @@ export function readSessionCreationTerminalSpawnErrorDetail(
   if (isSessionCreationCorrespondenceConflictError(error)) {
     return { kind: 'session_creation_correspondence_conflict', code: 'creation_conflict' };
   }
-  if (error instanceof HttpStatusError && 'code' in error && error.code === SESSION_MANAGED_TARGET_BUSY_CODE) {
-    return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY, code: error.code };
+  if (error instanceof HttpStatusError && 'code' in error) {
+    if (error.code === SESSION_MANAGED_TARGET_BUSY_CODE) {
+      return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY, code: error.code };
+    }
+    if (error.response.status === 409 && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+      return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR, code: error.code, message: error.message };
+    }
   }
   if (error instanceof SessionTeamCredentialBindingRejectedError) {
     return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED,

@@ -5,6 +5,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod/mini';
 import { randomUUID } from 'node:crypto';
+import axios from 'axios';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
+import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { startInstalledDaemonFixture } from '@/daemon/testkit/installedDaemon.composed.testkit';
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
@@ -26,6 +30,32 @@ beforeAll(async () => {
     registerCleanup: cleanup => { stopDaemon = cleanup; } });
 }, 120_000);
 afterAll(async () => { await stopDaemon?.(); }, 120_000);
+
+it('reports the Home content-root refusal at the foreground CLI boundary', async () => {
+  const post = axios.post;
+  let birthRequests = 0;
+  // Only the Home's Session-create response is substituted. Foreground transport,
+  // Account admission, birth and the CLI's public error use their real owners.
+  const homeBirth = vi.spyOn(axios, 'post').mockImplementation((url, body, config) => {
+    if (url !== `${f.home.baseUrl}/v1/sessions`) return post(url, body, config);
+    birthRequests += 1;
+    return Promise.resolve({ status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } });
+  });
+  try {
+    const result = await admitDaemonForegroundAgentRuntime({
+      v: 1, attemptId: randomUUID(), sessionId: randomUUID(), sessionBirth: {}, foregroundPid: process.pid,
+      directory: f.directory, agentId: 'acme.project-launch/agent',
+      backendTarget: { kind: 'backend', backendId: 'acme.project-launch/agent' },
+    });
+    expect(birthRequests).toBe(1);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'launch_error', code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } });
+    if (result.ok) throw new Error('Home refused Session creation');
+    expect(createForegroundAdmissionError(result.error)).toMatchObject({ code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE });
+    expect((await f.home.readWorkflowSessionEffects()).sessions).toEqual([]);
+  } finally {
+    homeBirth.mockRestore();
+  }
+}, 120_000);
 
 it('merges daemon-applied native factory readiness with requester physical inventory', async () => {
   const inventory = await f.invoke(RPC_METHODS.CAPABILITIES_DETECT, { requests: [

@@ -25,7 +25,7 @@ import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
-import { resolveRotatedSessionBirthCredentials, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
+import { createSessionContentRootUpgradePendingError, resolveRotatedSessionBirthCredentials, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
 import { buildSessionMetadataEnvelopeCreateFields, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -110,7 +110,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
       if (rejection) throw rejection;
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
-      throw createHttpStatusError(status, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+      throw createSessionContentRootUpgradePendingError();
     }
     // Home names this refusal in `code`; its `error` is a sentence.
     if (status === 409 && typeof data === 'object' && data !== null

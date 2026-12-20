@@ -134,11 +134,14 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
         ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) }),
     }).catch(error => {
+      const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
+      if (errorDetail) return { errorDetail };
       const status = readHttpStatus(error);
       if (status === 401 || status === 403 || status === 404 || status === 409) return null;
       throw error;
     });
     if (!birth) return refuse();
+    if ('errorDetail' in birth) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(birth.errorDetail) };
     const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
     offerBirthReceipt(birth.sessionId);
     await bindingWork;

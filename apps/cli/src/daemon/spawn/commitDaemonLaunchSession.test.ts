@@ -14,6 +14,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { configuration } from '@/configuration';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -183,6 +184,7 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'withdrawn selection', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'pending content root', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'connected grant', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'unsigned Before selection', machine: 'signed Restricted' },
@@ -295,6 +297,9 @@ describe('commitDaemonLaunchSession', () => {
           if (path === '/v1/sessions') {
             order.push('birth');
             expect(body).toMatchObject({ encryptionMode: mode, metadataLayoutVersion: 1, ...(encryptedBirth ?? {}) });
+            if (fixture === 'pending content root') {
+              return { status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
+            }
             bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 1,
               metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, agentState: body.agentState, share: null });
             return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: mode } } };
@@ -336,6 +341,14 @@ describe('commitDaemonLaunchSession', () => {
           if (fixture === 'unsigned Before selection') {
             expect(await launch).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
             expect(order).toEqual([]);
+            return;
+          }
+          if (fixture === 'pending content root') {
+            expect(await launch).toMatchObject({ ok: false, result: {
+              errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+              errorDetail: { kind: 'launch_error', code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE },
+            } });
+            expect(order).toEqual(['birth']);
             return;
           }
           await vi.waitFor(() => expect(order).toEqual(['birth', 'receipt', 'grant read']));

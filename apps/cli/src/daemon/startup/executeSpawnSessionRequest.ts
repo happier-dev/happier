@@ -11,6 +11,7 @@ import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/se
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isSessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
@@ -104,6 +105,7 @@ import { projectAgentIsolationLaunchMaterialFailure } from '../agentIsolation/ag
 import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
 import { resolveExistingSessionSpawnPreGate } from '../spawn/resolveExistingSessionSpawnPreGate';
 import { probeSessionRunnerPresence } from '../sessions/isSessionRunnerActive';
@@ -799,6 +801,7 @@ export async function executeSpawnSessionRequest(
                 }
                 const detail = result.type === 'error' ? result.errorDetail : undefined;
                 if (detail?.kind === 'provider_error') return result;
+                if (isSessionCreationTerminalSpawnErrorDetail(detail)) return result;
                 if (detail?.kind === 'launch_error' && detail.failureCause?.phase === 'workspace') {
                     return result;
                 }
@@ -2414,8 +2417,8 @@ export async function executeSpawnSessionRequest(
             return spawnResult;
         } catch (error) {
             if (!childLaunchSubmitted) await rollbackManagedAllocation();
-            const terminalDetail = readSessionCreationTerminalSpawnErrorDetail(error)
-                ?? resolveTerminalHostUnavailableSpawnErrorDetail(error);
+            const creationRefusal = readSessionCreationTerminalSpawnErrorDetail(error);
+            const terminalDetail = resolveTerminalHostUnavailableSpawnErrorDetail(error);
             const ownerCause = readSessionRuntimeFailureCause(error, 'client_start');
             const failureCause = ownerCause
                 ?? projectSessionRuntimeFailureCause(error, 'client_start', `session.launch.${launchPhase}`);
@@ -2431,6 +2434,7 @@ export async function executeSpawnSessionRequest(
             logger.debug('[DAEMON RUN] Session spawn failed after startup preparation', {
                 error: errorMessage,
             });
+            if (creationRefusal) return buildSessionCreationTerminalSpawnErrorResult(creationRefusal);
             if (error instanceof AcpCatalogUnavailableError && !incompleteRetirement) {
                 if (error.reason === 'credentials-unavailable') {
                     const { failureCause } = new ConnectedServicesDefaultUnavailableError(

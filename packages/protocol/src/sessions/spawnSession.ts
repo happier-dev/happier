@@ -18,6 +18,7 @@ import { ProviderErrorV1Schema, type ProviderErrorV1 } from '../providers/errors
 import { SpawnFailureV1Schema } from '../machines/processes/spawnFailureV1.js';
 export { SessionSpawnLaunchErrorV1Schema, SESSION_SPAWN_CHILD_STDERR_MAX_BYTES, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
 import { SessionSpawnLaunchErrorV1Schema, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from './creation/sessionCreationCorrespondenceV1.js';
 import { SessionCreationCurrentnessFailureV1Schema } from './creation/sessionSpawnLaunchErrorV1.js';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorCode } from './creation/spawnSessionErrorCode.js';
 export { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, type SpawnSessionErrorCode } from './creation/spawnSessionErrorCode.js';
@@ -173,6 +174,7 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
 
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
+  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.literal(SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) }),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),
     code: z.literal('currentness_unavailable'),
