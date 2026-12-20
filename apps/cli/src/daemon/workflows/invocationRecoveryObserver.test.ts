@@ -46,7 +46,7 @@ vi.mock('@/api/session/sockets', async (importOriginal) => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('exact Workflow recovery observation', () => {
-  it.each([7, -1])('uses a retained shell exit to distinguish stopped work from a transport refusal (%s)', async exitCode => {
+  it.each([7, -1])('distinguishes a retained shell exit from a transport refusal without progress timing (%s)', async exitCode => {
     const observed = await observeWorkflowInvocationRecoveryEvidence({
       runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
       progress: {
@@ -55,7 +55,6 @@ describe('exact Workflow recovery observation', () => {
           kind: 'action', actionId: 'machines.command.run', actionRequestId: 'invocation',
           localInputId: 'input', input: { command: 'exit 7' },
         },
-        timing: { startedAt: '2026-11-21T07:25:16.883Z', finishedAt: '2026-11-21T07:25:25.703Z' },
         result: { exitCode, stdout: '', stderr: '' }, reason: { code: 'command_failed' },
       },
       getRun: async () => { throw new Error('The shell command has no detached Agent Run'); },

@@ -280,10 +280,10 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         return { activity: 'not_active', canReattach: false, canContinueConversation: false };
       }
       if (params.progress.blockKind === 'action' && execution.actionId === 'machines.command.run'
-        && reason?.code === 'command_failed' && params.progress.timing?.finishedAt !== undefined) {
+        && reason?.code === 'command_failed') {
         const command = WorkflowMachineCommandOutputV1Schema.safeParse(params.progress.result);
-        // A positive process exit is terminal. The -1 fallback also covers
-        // refusals without a process result, so it cannot establish inactivity.
+        // The retained positive exit proves the process ended even when
+        // progress timing is absent. A -1 dispatch refusal proves no such exit.
         if (command.success && command.data.exitCode > 0) {
           return { activity: 'not_active', canReattach: false, canContinueConversation: false };
         }
