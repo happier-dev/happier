@@ -386,6 +386,7 @@ import {
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import {
     AgentSessionProviderEnvironmentV1Schema,
@@ -4871,12 +4872,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Admission, the status line and recovery all consume the exact selected credential's
     // canonical state. Picker eligibility deliberately permits signed-out executables.
     const requiresLocalAgent = !cloudSelected || cloudUi?.readiness.kind === 'native';
+    const composerMachineName = selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine);
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
         agent: selectedCredentialMachineAgent ?? null,
-        machineName: selectedMachineSentenceName ?? selectedMachineId,
-        onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: selectedMachineSentenceName ?? selectedMachineId }),
+        machineName: composerMachineName,
+        onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName }),
         connectedServicesRecoveryAction,
-    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, selectedMachineSentenceName, targetServerId, connectedServicesRecoveryAction]);
+    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, composerMachineName, targetServerId, connectedServicesRecoveryAction]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
         acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
@@ -5097,8 +5099,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
         ? { owner: selectedMachine.access.custodian.displayName || null,
-            machine: selectedMachineSentenceName ?? selectedMachine.id, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
-        : undefined, [selectedMachine, selectedMachineSentenceName, targetAccountScopeResolution, requesterSignInPurposes]);
+            machine: composerMachineName, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
+        : undefined, [selectedMachine, composerMachineName, targetAccountScopeResolution, requesterSignInPurposes]);
     const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>>();
     React.useEffect(() => {
         if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });
@@ -5118,13 +5120,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ? { text: describeInlineMachineAgentStartRefusal({
                     code: agentLaunchRefusal.code,
                     agentTitle: resolveAgentCatalogProjection(agentLaunchRefusal.agentId, { enabledAgentIds: [] }).title,
-                    machineName: selectedMachineSentenceName ?? selectedMachineId,
+                    machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,
                 }), wrapText: true }
                 : teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
         [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, launchPreparationFailure,
-            agentLaunchRefusal, selectedMachineId, selectedMachineSentenceName, agentStartBlock, credentialDefaultsBlockLine,
+            agentLaunchRefusal, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
@@ -5134,7 +5136,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
         isolationWorkKind, isolationOverride);
     const composerConnectionStatus = React.useMemo(() => {
-        if (!launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
+        if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
                 dotColor: theme.colors.state.warning.foreground, isPulsing: false,

@@ -1127,6 +1127,43 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         };
     }
 
+    it('shows current Machine recovery after a refused Side Chat Send and keeps the prompt', async () => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'side-chat-machine-recovery', target: bundledTarget });
+        const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { t } = await import('@/text');
+        const machineId = 'credential-devbox';
+        const spawn = vi.fn<NonNullable<React.ComponentProps<typeof NewSessionEmbeddedHostProvider>['host']['executeSpawnAction']>>()
+            .mockResolvedValue({ ok: true, result: { type: 'error', code: 'agent_signed_out', agentId: 'claude', retryable: false } });
+        const host = { kind: 'sideChat' as const, createdSessionPresentation: 'inPlace' as const,
+            params: { machineId, directory: '/repo' }, targetServerId: fixture.scope.serverId, executeSpawnAction: spawn,
+            setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: true };
+        function Composer() {
+            const model = useNewSessionScreenModel({ draftId: fixture.draftId });
+            return model.variant === 'simple' ? <NewSessionSimplePanel {...model.simpleProps} /> : null;
+        }
+        const screen = await renderScreen(<NewSessionEmbeddedHostProvider host={host}><Composer /></NewSessionEmbeddedHostProvider>);
+        onTestFinished(() => screen.unmount());
+        const prompt = 'Keep this Side Chat prompt';
+        const signedOutRecovery = t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' });
+        const input = () => screen.tree.findHostByTestId('new-session-composer-input');
+        await vi.waitFor(() => expect(input()).not.toBeNull());
+        await act(async () => screen.tree.changeTextByTestId('new-session-composer-input', prompt));
+        const send = 'new-session-composer-send';
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+        await screen.pressByTestIdAsync(send);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(signedOutRecovery));
+        expect(spawn).toHaveBeenCalledOnce();
+        expect(input()?.props.value).toBe(prompt);
+
+        await act(async () => { recordMachineRequestFailed({ ...fixture.scope, machineId }); });
+        // The card keeps one current Machine cause, in its existing outcome slot.
+        expect(screen.findByTestId('session-isolation-outcome')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.offline', { machine: 'tester.local' }));
+        expect(screen.getTextContent()).not.toContain(signedOutRecovery);
+        expect(input()?.props.value).toBe(prompt);
+    });
+
     it('keeps projected Agent options across unrelated launcher renders and updates favorite actions', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'picker-reprojection', target: bundledTarget, includeCodex: true, mutableSettings: true, providersEnabled: true });
         const builds = vi.spyOn(await import('./screenModel/buildNewSessionAgentPickerOptions'), 'buildNewSessionAgentPickerOptions');
