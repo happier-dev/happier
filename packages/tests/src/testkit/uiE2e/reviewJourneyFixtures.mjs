@@ -102,18 +102,6 @@ export async function waitForReviewRun(action, runId, sessionId = null) {
   return finished;
 }
 
-export async function nextDetachedRound(action, previousRunId, reviewId, ordinal) {
-  const { ReviewNativeNewRoundResultV1Schema } = await fromRepo('packages/protocol/src/reviews/reviewRoundActionsV1.ts');
-  const next = ReviewNativeNewRoundResultV1Schema.parse(await action('review.new_round', {
-    runId: previousRunId, target: { kind: 'detached' }, fresh: true,
-  }, { machine: true }));
-  assert.equal(next.reviewRound.reviewId, reviewId);
-  assert.equal(next.reviewRound.roundOrdinal, ordinal);
-  assert.notEqual(next.runId, previousRunId);
-  await waitForReviewRun(action, next.runId);
-  return next;
-}
-
 export async function grantReviewView(owner, viewer, reviewId) {
   for (const account of [owner, viewer]) {
     const username = `qa${randomUUID().replaceAll('-', '').slice(0, 14)}`;

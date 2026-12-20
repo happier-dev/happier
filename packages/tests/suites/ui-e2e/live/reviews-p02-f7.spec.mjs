@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { finishDetachedReview, grantReviewView, reviewRow } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { grantReviewView, readHuntReview, reviewRow, saveReviewHunt } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 
 const { getDefaultCollectionSpaceIdV1 } = await fromRepo('packages/protocol/src/collections/spaces/collectionSpacesV1.ts');
 const allReviews = getDefaultCollectionSpaceIdV1('review');
@@ -8,8 +8,12 @@ const name = 'Release Reviews';
 
 await replayReviewJourney('P02-F7', async owner => {
   const { action, browser, open, cwd, home } = owner;
-  const { reviewId } = await finishDetachedReview({ action, cwd });
-  const control = await finishDetachedReview({ action, cwd });
+  const hunt = await saveReviewHunt({ action, cwd });
+  const { coldRun, review: { reviewId } } = await readHuntReview(action, await hunt.start());
+  const { coldRun: controlRun, review: control } = await readHuntReview(action, await hunt.start());
+  assert.equal(coldRun.state, 'succeeded');
+  assert.equal(controlRun.state, 'succeeded');
+  assert.notEqual(reviewId, control.reviewId);
   async function openReviews(page) {
     await open(page, '/');
     const tab = visible(page, 'tabbar-tab-reviews');

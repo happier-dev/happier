@@ -1,17 +1,27 @@
 import assert from 'node:assert/strict';
 import { expect, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { finishDetachedReview, nextDetachedRound } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 import { createReviewTeam } from '../../../src/testkit/uiE2e/reviewTeamFixture.mjs';
 
 await replayReviewJourney('P02-F5', async owner => {
-  const { action, open, home, homeId } = owner;
+  const { action, open, home, homeId, cwd } = owner;
   const member = await owner.createAccount('member');
   const teamId = await createReviewTeam(owner, member);
-  const { reviewId, runId } = await finishDetachedReview(owner);
   const named = { kind: 'account', accountId: member.accountId };
+  const request = { principal: named, required: true };
+  const { reviewRound, results } = await action('review.start', {
+    target: { kind: 'detached' }, cwd, scope: 'repository',
+    reviewers: [{ kind: 'person', ...request }],
+    instructions: 'Request a named person’s review of the disposable repository.',
+  }, { machine: true });
+  assert.deepEqual(results, []);
+  assert.equal(reviewRound.roundOrdinal, 1);
+  const { reviewId } = reviewRound;
+  assert.ok(reviewId);
+  await action('review.verdict.submit', { reviewId, roundOrdinal: 1, verdict: 'comment' },
+    { expectRefusal: 'review_reviewer_not_requested' });
   await action('artifact.access.grants.set', { artifactId: reviewId, principal: named, accessLevel: 'edit' });
   await action('review.reviewers.set', { reviewId, roundOrdinal: 1,
-    reviewers: [{ principal: named, required: true }, { principal: { kind: 'team', teamId }, required: false }] });
+    reviewers: [request, { principal: { kind: 'team', teamId }, required: false }] });
   await action('review.verdict.submit', { reviewId, roundOrdinal: 1, verdict: 'comment', body: 'Optional Team verdict.' });
   const before = await member.action('review.human.get', { reviewId });
   assert.equal(before.needsYou.requestedVerdict, true);
@@ -79,10 +89,14 @@ await replayReviewJourney('P02-F5', async owner => {
     await expect(row(page)).toBeHidden();
     let navigations = 0;
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
-    await nextDetachedRound(action, runId, reviewId, 2);
+    const renewed = await action('review.new_round', { reviewId });
+    assert.equal(renewed.reviewRound.reviewId, reviewId);
+    assert.equal(renewed.reviewRound.roundOrdinal, 2);
     await expect(row(page)).toBeVisible();
     assert.equal(navigations, 0);
     assert.equal(socket.isClosed(), false);
+    await member.action('review.verdict.submit', { reviewId, roundOrdinal: 1, verdict: 'comment' },
+      { expectRefusal: 'review_round_not_admitted' });
     await submit(page, 2);
   });
   await assertResolved(2);
@@ -91,6 +105,4 @@ await replayReviewJourney('P02-F5', async owner => {
     await expect(visible(page, 'inbox.empty')).toBeVisible();
     await expect(row(page)).toBeHidden();
   });
-}, { setupAgent: ({ fakeClaudePath }) => ({
-  HAPPIER_CLAUDE_PATH: fakeClaudePath, HAPPIER_E2E_FAKE_CLAUDE_REVIEW_FINDINGS: '[]',
-}) });
+});

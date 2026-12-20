@@ -48,9 +48,9 @@ await replayReviewJourney('P01-F1', async fixture => {
   const { reviewId } = started.reviewRound;
   const first = started.workflow.runId;
   await workflowTerminal(action, first, 'succeeded');
-  const firstRead = await action('review.get', { reviewId, includeHeaderArtifact: true });
+  const firstRead = await action('review.get', { reviewId, includeContentArtifact: true });
   assert.equal(firstRead.review.state, 'completed');
-  assert.equal(firstRead.contentArtifact.encryptionMode ?? firstRead.contentArtifact.mode, 'e2ee');
+  assert.equal(firstRead.contentArtifact?.encryptionMode, 'e2ee');
   assert.deepEqual(turns.opencode, [{ model: openCode.modelId, transcript: true }]);
   assert.deepEqual(turns.codex, [{ model: codex.modelId, transcript: false }]);
   const findings = (await action('reviews.comments.list', { reviewId, limit: 30 })).items;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { finishDetachedReview } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { readHuntReview, saveReviewHunt } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 
 const { ReviewModelFindingSchema } = await fromRepo('packages/protocol/src/reviews/ReviewFinding.ts');
 const { InternalTaskListOutputSchema } = await fromRepo('packages/protocol/src/actions/internalTaskActions.ts');
@@ -19,7 +19,9 @@ const findings = [
 }));
 
 await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, accountId }) => {
-  const { reviewId } = await finishDetachedReview({ action, cwd });
+  const hunt = await saveReviewHunt({ action, cwd });
+  const { coldRun, review: { reviewId } } = await readHuntReview(action, await hunt.start());
+  assert.equal(coldRun.state, 'succeeded');
   const result = await action('reviews.comments.list', { reviewId, limit: 20 });
   const items = result.items.filter(item => item.findingIdentity);
   assert.equal(items.length, 3);

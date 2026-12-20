@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { expect, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { finishDetachedReview } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { readHuntReview, saveReviewHunt } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 import { createReviewTeam } from '../../../src/testkit/uiE2e/reviewTeamFixture.mjs';
 
 async function optOutOfEncryption(page, open) {
@@ -29,10 +29,12 @@ await replayReviewJourney('P02-F4', async encryptedOwner => {
     await owner.action('teams.groups.members.add', { v: 1, teamId, groupId,
       accountId: member.accountId, historyAccess: 'all_existing' });
 
-    const { reviewId } = await finishDetachedReview({ ...owner, cwd: encryptedOwner.cwd });
-    const review = await owner.action('review.get', { reviewId, includeHeaderArtifact: true });
+    const hunt = await saveReviewHunt({ action: owner.action, cwd: encryptedOwner.cwd });
+    const { coldRun, review: { reviewId } } = await readHuntReview(owner.action, await hunt.start());
+    assert.equal(coldRun.state, 'succeeded');
+    const review = await owner.action('review.get', { reviewId, includeContentArtifact: true });
     assert.equal(review.review.reviewId, reviewId);
-    assert.equal(review.contentArtifact.encryptionMode ?? review.contentArtifact.mode, mode);
+    assert.equal(review.contentArtifact?.encryptionMode, mode);
     const body = `Owner discussion for the ${mode} Review`;
     const comment = await owner.action('reviews.comments.create', { reviewId, roundOrdinal: 1,
       anchor: { kind: 'line', filePath: 'README.md', line: 1 }, snapshot: { kind: 'none', capturedAt: Date.now() },
