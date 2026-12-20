@@ -643,6 +643,31 @@ continuation. For an E2EE proof audience, the client uses `resolveHomeAuthentica
 binds the stable `serverIdentityId` plus `canonicalServerUrl`, never a device-local alias or a
 transport endpoint.
 
+## Forwarded certificate setup and claims
+
+The Home certificate work in development uses the actual socket peer admitted
+from the HTTP listener's startup proxy policy. An Iroh or internal socket
+cannot assert a browser certificate. The saved trust switch and the selected
+input apply at request admission. The gateway owns TLS verification and
+sanitizes identity fields before forwarding. See the [operator guide](../apps/docs/content/docs/self-hosting/auth-mtls.mdx).
+
+The Home settings owner uses one impact planner for mapping review and confirmed
+Save. It reads linked identities by provider, batches Account and Team facts
+and projects display fields only for the requested page. Confirmation binds the
+review to the settings revision, intended rule and current identity rows. The
+settings CAS and Account identity lifecycle apply the changed bindings in one
+transaction. The currently admitted login method and stored rule remain
+authoritative when review or commit refuses the operation.
+
+Browser preparation saves a challenge derived from the app's local proof,
+the exact Home and purpose, and the callback and Team where applicable.
+Completion at the verified gateway exchanges the browser reference for an
+independent one-use code. Redemption over the original Home's ordinary
+transport needs both the code and the initiating local proof. The claim owner
+rechecks the effective security configuration. Ordinary post-auth landing and
+Account enrollment keep their own lifetimes. An old code-only producer cannot
+make that exchange.
+
 ## Failure and recovery
 
 | Situation | Behavior |
