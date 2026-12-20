@@ -372,6 +372,16 @@ export function createCliMachineActionTransport(
           && input.request !== null && typeof input.request === 'object'
           && 'type' in input.request && input.request.type === 'resume-session'
           && 'sessionId' in input.request && input.request.sessionId === rollbackSessionId);
+    // A managing Session's headless Resume was admitted as session.open on the Machine
+    // that runs its child. A raw spawn back through Home cannot carry that admission.
+    const admittedManagerResume = externalRequest && boundToThisMachine && direct?.machineId === input.machineId
+      && managedBinding?.actionId === 'session.open' && input.effectActionId === managedBinding.actionId
+      && managedBinding.sessionActionOrigin !== undefined && input.context?.actionCaller?.kind === 'session'
+      && managedBinding.sessionActionOrigin.caller.sessionId === input.context.actionCaller.sessionId
+      && (input.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE
+        || (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)
+          && input.request !== null && typeof input.request === 'object'
+          && 'type' in input.request && input.request.type === 'resume-session');
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }
@@ -380,7 +390,7 @@ export function createCliMachineActionTransport(
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedQuotaRefreshPreparation || admittedRollbackWake
+        : admittedMoveStatusRead || admittedQuotaRefreshPreparation || admittedRollbackWake || admittedManagerResume
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing
@@ -481,7 +491,7 @@ export function createCliMachineActionTransport(
           ? { scmSessionWorkspace: input.scmSessionWorkspace } : {}),
         ...(admittedLocalPrComparisonRead && input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmPullRequestComparisonRead
           ? { scmPullRequestComparisonRead: input.scmPullRequestComparisonRead } : {}),
-        ...(admittedLocalRequester && input.effectActionId === 'session.open'
+        ...((admittedLocalRequester || admittedManagerResume) && input.effectActionId === 'session.open'
           && input.context?.actionCaller?.kind === 'session' && input.request
           && typeof input.request === 'object' && 'type' in input.request && input.request.type === 'resume-session'
           ? { resumeActionContext: input.context } : {}),

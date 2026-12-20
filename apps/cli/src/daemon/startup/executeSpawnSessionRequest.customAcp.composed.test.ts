@@ -188,6 +188,9 @@ import { decodeExternalActionResolvedTargetV1, EXTERNAL_ACTION_EFFECT_ACTION_HEA
   EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { projectAdmittedExternalActionMachineContext } from '../externalActions/execution';
+import { projectRequesterAccountActionAuthorization } from '../sessionEncryption/requesterAccountActionProjection';
 import { createPersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedTakeoverAdmission';
 import { resolveExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -2174,7 +2177,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
     'manager-prior-lead-hold-resume', 'manager-restart-resume', 'manager-home-replaced-resume',
     'manager-shared-child-resume', 'manager-requester-retired-resume', 'manager-forwarded-resume',
-    'manager-member-resume', 'manager-member-unowned-resume'] as const)('keeps exact resume tied to canonical runner startup while the pending capability lookup is unavailable (%s)', async outcome => {
+    'manager-member-resume', 'manager-member-unowned-resume',
+    'manager-issued-resume', 'manager-issued-member-resume', 'manager-issued-member-unowned-resume'] as const)('keeps exact resume tied to canonical runner startup while the pending capability lookup is unavailable (%s)', async outcome => {
     const retainedRequesterResume = outcome.startsWith('retained-requester-');
     const automaticRetainedResume = outcome.startsWith('retained-requester-automatic');
     const lateHomeReplacement = automaticRetainedResume && outcome !== 'retained-requester-automatic-resume';
@@ -2185,10 +2189,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const managerResume = outcome.startsWith('manager-');
     const successfulManagerResume = outcome === 'manager-child-resume' || outcome === 'manager-prior-lead-hold-resume'
       || outcome === 'manager-restart-resume' || outcome === 'manager-requester-retired-resume'
-      || outcome === 'manager-forwarded-resume' || outcome === 'manager-member-resume';
+      || outcome === 'manager-forwarded-resume' || outcome === 'manager-member-resume'
+      || outcome === 'manager-issued-resume' || outcome === 'manager-issued-member-resume';
+    // The manager's own Machine issues the root from the manager Session's custody, so the Resume
+    // crosses the installed Machine RPC admission instead of calling the lifecycle owner directly.
+    const issuedManager = outcome.startsWith('manager-issued-');
+    const unownedChild = outcome === 'manager-member-unowned-resume' || outcome === 'manager-issued-member-unowned-resume';
     // A shared-Machine member manages their own Session: the requester Account differs from the
     // Machine's installed Account, so the Stop hold clear must be signed by the member's own bearer.
-    const memberManager = outcome === 'manager-member-resume' || outcome === 'manager-member-unowned-resume';
+    const memberManager = outcome === 'manager-member-resume' || outcome === 'manager-issued-member-resume' || unownedChild;
     const accountBearer = (accountId: string, credentialId: string) => ({ token: `fixture.${Buffer.from(JSON.stringify({
       sub: accountId, tokenEpoch: 1, credentialId, provenance: { v: 1, kind: 'account', authority: 'present_user' },
     })).toString('base64url')}.signature`, encryption: null });
@@ -2784,7 +2793,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
                 && outcome !== 'automation-forged-resume' && !managerResume;
               const response = await originalFetch(`http://127.0.0.1:${control.controlPort}/session-started`, {
                 method: 'POST', headers: { 'content-type': 'application/json', 'x-happier-daemon-token': control.controlToken },
-                body: JSON.stringify({ sessionId, metadata: createTestMetadata({ path: storage.home,
+                // Like the real runner report, name the Session by the key its daemon spawn handed it.
+                body: JSON.stringify({ sessionId, ...(trackingKey ? { trackingKey } : {}), metadata: createTestMetadata({ path: storage.home,
                   happyHomeDir: storage.home, hostPid: process.pid, startedBy: 'daemon', flavor: 'custom-acp',
                   runtimeDescriptorV1: bootstrap.launch?.runtimeDescriptorV1 }) }),
               });
@@ -2928,17 +2938,36 @@ describe('Custom ACP fresh daemon launch composition', () => {
           accountId: requesterAccountId, custodianAccountId: 'df38-owner', authentication: { kind: 'account', tokenEpoch: 1 },
           accountEncryptionMode: 'plain', serverIdentityId: 'df38-home', machineId: 'df38-machine',
           installationId: installation.installationId, actionId: 'session.open', requestId: context.actionRequestId,
-          target: targetMachine, requestEnvelopeDigest: 'b'.repeat(43),
+          ...(issuedManager ? { admittedMachineRole: memberManager ? 'use' : 'manage' } : {}), target: targetMachine, requestEnvelopeDigest: 'b'.repeat(43),
           sessionActionOrigin: resolveSessionRoleRpcOrigin(context),
           sessionActionSource: forwarded ? { machineId: 'df38-manager-machine', installationId: 'df38-manager-installation' }
             : { machineId: 'df38-machine', installationId: installation.installationId },
         } });
+        const issuerAttribution = { serverId: 'df38-home', accountId: requesterAccountId, machineId: 'df38-machine',
+          installationId: installation.installationId };
+        const memberIssuer = issuedManager && memberManager ? await admitRequesterSessionBootstrap({ existingSessionId: managerId,
+          bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(managerRequesterCredentials) },
+          boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home,
+            getObservedServerIdentityId: () => 'df38-home' }, context: { signal: requesterLifetime.signal,
+            machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: requesterAccountId, custodianAccountId: 'df38-owner',
+              machineId: 'df38-machine', installationId: installation.installationId, role: 'use', encryptionMode: 'plain' }),
+            verifyMachineAdmissionCurrent: async () => true } }) : null;
+        if (issuedManager && memberManager && !memberIssuer) throw new Error('Real member manager admission refused');
+        const issueAuthorization = async () => {
+          const issued = memberIssuer ? await memberIssuer.admitted.projectExternalActionAuthorization(root, 'df38-home')
+            : await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId: 'df38-home', bootstrap: {
+              credentials: storage.credentials, attribution: issuerAttribution, serverHttpBaseUrl: configuration.serverUrl,
+              isCurrent: async () => true, getBoundSessionId: () => managerId } });
+          if (!issued) throw new Error('Session issuer refused its own root');
+          return { authorization: issued, dispose: async () => { await memberIssuer?.cleanupOnFailure(); } };
+        };
         const authorization = forwarded ? root : sealExternalActionRequesterAccountContextV1({
           authorization: root,
           credentials: encodeStoredCredentials(managerRequesterCredentials), purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
         });
-        const admitted = await control.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization });
+        const admitted = issuedManager ? await issueAuthorization()
+          : await control.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization });
         expect(admitted, JSON.stringify(refusalDiagnostics?.mock.calls)).toBeTruthy();
         if (!admitted) throw new Error('Installed manager requester unavailable');
         try {
@@ -2950,20 +2979,34 @@ describe('Custom ACP fresh daemon launch composition', () => {
             receivedResumeAuthorization = options.executionAuthorization;
             return control.spawnSession({ ...options, beforeSessionRunnerLaunch: resumeOptions.beforeSessionRunnerLaunch });
           } });
+          // The issuer path reaches the lifecycle owner through the installed Machine RPC admission.
+          const machineRpc = new RpcHandlerManager({ scopePrefix: 'df38-machine', encryptionMode: 'plain', logger: () => {},
+            authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'df38-machine',
+              resolveInstallationId: () => installation.installationId, resolveCustodianAccountId: async () => 'df38-owner',
+              verifyMachineAdmission: async () => true }) });
+          const installedLifecycle = createSpawnNewSessionLifecycleActionHandler({ serverId: 'df38-home',
+            stopSession: control.stopSession, awaitAgentSessionOpen: control.awaitAgentSessionOpen,
+            spawnSession: options => {
+              receivedResumeAuthorization = options.executionAuthorization;
+              return control.spawnSession({ ...options, beforeSessionRunnerLaunch: resumeOptions.beforeSessionRunnerLaunch });
+            } });
+          machineRpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, installedLifecycle);
+          machineRpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, installedLifecycle);
           const deps = createCliActionDeps({ token: memberManager ? managerRequesterCredentials.token : storage.credentials.token, credentials: memberManager ? managerRequesterCredentials : storage.credentials,
             sessionId: managerId, serverId: 'df38-home', serverIdentityId: 'df38-home', mode: 'plain', ctx: null,
             externalActionMachineInstallationId: installation.installationId,
             externalActionMachineRequestPrivateKey: installation.privateKey,
             actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(storage.credentials),
               getAccountSettings: () => readRequesterAccountActionContext(admitted.authorization)?.accountSettingsContext?.settings ?? null }),
-            machineActionDirectTargetTransport: { machineId: 'df38-machine', invoke: async (_method, request, options) => {
+            machineActionDirectTargetTransport: { machineId: 'df38-machine', invoke: async (method, request, options) => {
               if (outcome === 'manager-reassigned-resume') row = { ...row, manager: { sessionId: 'cfixlive22othermanager00001' } };
-              if (outcome === 'manager-shared-child-resume' || outcome === 'manager-member-unowned-resume') row = { ...row,
+              if (outcome === 'manager-shared-child-resume' || unownedChild) row = { ...row,
                 effectiveAccess: { ...row.effectiveAccess, level: 'edit' } };
               managerHomeChanged = outcome === 'manager-home-replaced-resume';
               // The request already crossed the admission owner. Withdrawal
               // affects the next request while this accepted Resume finishes.
               managerRequesterRetired = outcome === 'manager-requester-retired-resume';
+              if (issuedManager) return await machineRpc.invokeLocal(method, request, options);
               return lifecycle(request, { ...(options?.signal ? { signal: options.signal } : {}),
                 ...(memberManager && originalRequester ? { requesterSessionBootstrap: originalRequester.admitted } : {}),
                 ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}) });
@@ -2971,7 +3014,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
           });
           return await createActionExecutor(deps).execute('session.open', { sessionId, serverId: 'df38-home', intent: 'resume',
             resumeRequest: { type: 'resume-session', sessionId, directory: storage.home, agentTarget: target },
-          }, { ...context, externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: targetMachine });
+          }, issuedManager ? projectAdmittedExternalActionMachineContext({ ...context, externalActionTarget: targetMachine,
+            externalActionExecutionAuthorization: admitted.authorization, sessionActionOrigin: root.binding.sessionActionOrigin,
+            verifyMachineAdmissionCurrent: async () => true }, 'df38-machine', 'plain')
+            : { ...context, externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: targetMachine });
         } finally { await admitted.dispose(); }
       };
       const resuming = outcome === 'automation-forged-resume'
@@ -3096,7 +3142,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (managerResume) {
             // The clear is signed by the admitted requester's own credential: the sealed requester
             // bearer, or the installed own custody only when a forwarded manager spends its own Account.
-            const expectedBearer = `Bearer ${(outcome === 'manager-forwarded-resume' ? storage.credentials : managerRequesterCredentials).token}`;
+            const expectedBearer = `Bearer ${(outcome === 'manager-forwarded-resume' || issuedManager && !memberManager ? storage.credentials : managerRequesterCredentials).token}`;
             expect(acceptedMetadataBearers.length).toBeGreaterThan(0);
             expect(acceptedMetadataBearers.every(bearer => bearer === expectedBearer)).toBe(true);
             if (memberManager) expect(acceptedMetadataBearers).not.toContain(`Bearer ${storage.credentials.token}`);

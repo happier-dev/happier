@@ -169,7 +169,7 @@ import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIso
 import { createSessionAgentIsolationMemberPreparation, type SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { isOriginalOwnAccountActionCustody, prepareInstalledRequesterAccountActionContext } from "../sessionEncryption/requesterAccountActionProjection";
-import { readRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 
 
 
@@ -5112,7 +5112,7 @@ export async function startDaemonSessionControlRuntime(
     const managerContext = resumeContext?.actionCaller?.kind === 'session' ? resumeContext : undefined;
     let managerResume: Readonly<{ recheck: () => Promise<boolean>; clear: () => Promise<void> }> | undefined;
     if (managerContext && existingSessionId) {
-      const requester = readRequesterAccountActionContext(managerContext.externalActionExecutionAuthorization);
+      const requester = readRequesterAccountActionTransportContext(managerContext.externalActionExecutionAuthorization);
       const binding = requester?.authorization.binding;
       const installation = readInstallationIdentityIfExistsSync();
       const refuseManager = () => projectSpawnValidationFailure('manager_resume_authority_unavailable', 'Current manager Resume authority unavailable; Stop hold retained');
@@ -5121,7 +5121,8 @@ export async function startDaemonSessionControlRuntime(
       if (!requester || !binding || !installation || binding.actionId !== 'session.open'
         || binding.requestId !== managerContext.actionRequestId || binding.machineId !== params.machineId
         || binding.installationId !== installation.installationId
-        || binding.accountId !== (options.requesterSessionBootstrap?.attribution.accountId ?? externalActionAccountId)
+        || binding.accountId !== (options.requesterSessionBootstrap?.attribution.accountId
+          ?? options.requesterWorkAttributionV1?.accountId ?? externalActionAccountId)
         || !isDeepStrictEqual(binding.sessionActionOrigin, origin)) return refuseManager();
       const resolveAuthorizationHeaders = (request: Parameters<NonNullable<Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders']>>[0]) => {
         const result = resolveExternalActionServerRequestHeaders({ context: managerContext, effectActionId: 'session.open',
