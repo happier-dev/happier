@@ -1,9 +1,10 @@
 import type { PostgresqlCompiledStatement } from './operations.js';
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
 
-export const postgresqlReadRoleSchemas: PostgresqlCompiledStatement = {
-    text: postgresqlWorkbenchReadSql(`SELECT nspname FROM pg_catalog.pg_namespace
-        WHERE nspname <> 'information_schema' AND pg_catalog.left(nspname, 3) <> 'pg_'`),
+export const postgresqlReadRoleScope: PostgresqlCompiledStatement = {
+    text: postgresqlWorkbenchReadSql(`SELECT pg_catalog.current_database() AS database, n.nspname
+        FROM (VALUES (1)) AS database_scope(present)
+        LEFT JOIN pg_catalog.pg_namespace n ON n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'`),
     values: [],
 };
 
