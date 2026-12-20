@@ -9,6 +9,8 @@ import { registerCommitIndexScratch } from './commitGateScratch.mjs';
 import { readTreeSourcesBatch } from './commitSourceSyntax.mjs';
 
 const exec = promisify(execFile);
+// Let each lint subprocess follow the checkout's current dependency generation.
+const oxlint = fileURLToPath(new URL('../../node_modules/oxlint/bin/oxlint', import.meta.url));
 const ignoredSourcePatterns = ['**/*.generated.*', '**/generated*/**', '**/generatedBundled*'];
 const oxlintConfig = {
   categories: { correctness: 'off' },
@@ -31,7 +33,6 @@ function writeSources(repo, revision, paths, root) {
 }
 
 async function lintSources(cwd) {
-  const oxlint = fileURLToPath(new URL('./bin/oxlint', import.meta.resolve('oxlint/package.json')));
   const { stdout } = await exec(process.execPath, [
     oxlint, '--config', 'config.json', '--format', 'json', '--threads', '2', 'before', 'after',
   ], { cwd, maxBuffer: 32 * 1024 * 1024 }).catch(error => {
