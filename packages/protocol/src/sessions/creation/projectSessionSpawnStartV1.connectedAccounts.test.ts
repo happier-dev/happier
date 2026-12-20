@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
+import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2 } from './sessionSpawnNewInputV2.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../../teams/credentials/resourceV1.js';
@@ -83,4 +85,23 @@ it('overrides only the named service and skips readiness for its displaced Team 
   } });
   expect(decide(null)).toMatchObject({ ok: true, input: { connectedServices: null } });
   expect(decide()).toMatchObject({ ok: false, refusal: { code: 'update_required', purpose: auth } });
+});
+
+it.each([{}, { approvalProfileId: null }])('projects an independent Start as JSON while preserving an explicit profile clear (%j)', approval => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+  const executionTarget = { serverId: 'home', machineId: 'machine' };
+  const directory = { kind: 'path', path: '/workspace/project' } as const;
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const start = projectSessionSpawnStartV1({ agentTarget, executionTarget, directory, ...approval }, {
+    routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+    managed: {},
+  });
+  if (!start.ok) throw new Error(start.refusal.code);
+  const admitted = admitSessionSpawnNewActionInputV2(start.input);
+  const projected = projectSessionSpawnNewActionInputV2(admitted);
+  expect(() => normalizeStrictJsonValue(projected)).not.toThrow();
+  const action = normalizeStrictJsonValue(projected);
+  expect(action).toMatchObject({ agentTarget, executionTarget, directory, ...approval });
+  if (!Object.hasOwn(approval, 'approvalProfileId')) expect(action).not.toHaveProperty('approvalProfileId');
+  expect(action).not.toHaveProperty('capabilitySelection');
 });

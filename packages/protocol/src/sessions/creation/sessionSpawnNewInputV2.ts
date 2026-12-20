@@ -3,6 +3,7 @@ import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigu
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema } from './sessionSpawnNewSelectionV2.js';
 import {
@@ -359,9 +360,12 @@ export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<Session
 
 export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV2): SessionSpawnNewActionInputV2 {
   const { organizationPlacement, ...selection } = input;
-  return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
+  const action: SessionSpawnNewActionInputV2 = { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
+  // Effective Start preparation can leave undefined members for absent choices.
+  // Project them at the Action boundary while retaining explicit null choices.
+  return projectNativeJsonValueForTransport(action) as SessionSpawnNewActionInputV2;
 }
 
 const PresentSessionSpawnFirstInputV1Schema = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewInputV2BaseSchema, {
