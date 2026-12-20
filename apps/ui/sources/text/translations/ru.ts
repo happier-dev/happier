@@ -11443,6 +11443,13 @@ settingsSession: {
       codeCopied: "Код скопирован",
       copyFailed: "Ошибка копирования",
       mermaidRenderFailed: "Не удалось отобразить диаграмму mermaid",
+      mermaidViewer: {
+          title: "Диаграмма Mermaid",
+          open: "Развернуть диаграмму",
+          fit: "Вписать диаграмму в экран",
+          zoomIn: "Увеличить",
+          zoomOut: "Уменьшить",
+      },
       table: {
           open: "Открыть таблицу",
           copyCsv: "Копировать как CSV",

@@ -10857,6 +10857,13 @@ settingsSession: {
         codeCopied: 'Code copié',
         copyFailed: 'Échec de la copie',
         mermaidRenderFailed: 'Échec du rendu du diagramme mermaid',
+        mermaidViewer: {
+            title: "Diagramme Mermaid",
+            open: "Agrandir le diagramme",
+            fit: "Ajuster le diagramme à l’écran",
+            zoomIn: "Zoom avant",
+            zoomOut: "Zoom arrière",
+        },
         table: {
             open: 'Ouvrir le tableau',
             copyCsv: 'Copier en CSV',

@@ -9538,6 +9538,13 @@ settingsSession: {
         codeCopied: '程式碼已複製',
         copyFailed: '複製失敗',
         mermaidRenderFailed: '渲染 mermaid 圖表失敗',
+        mermaidViewer: {
+            title: "Mermaid 圖表",
+            open: "展開圖表",
+            fit: "將圖表配合螢幕大小",
+            zoomIn: "放大",
+            zoomOut: "縮小",
+        },
         table: {
             open: '開啟表格',
             copyCsv: '複製為 CSV',

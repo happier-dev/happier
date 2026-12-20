@@ -4,6 +4,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { pressTestInstanceAsync } from '@/dev/testkit';
 import { installMarkdownCommonModuleMocks } from './markdownTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -12,6 +13,7 @@ const mermaidMocks = vi.hoisted(() => ({
     initialize: vi.fn(),
     render: vi.fn(),
 }));
+const showModal = vi.hoisted(() => vi.fn(() => 'mermaid-viewer'));
 
 vi.mock('mermaid', () => ({
     default: mermaidMocks,
@@ -33,7 +35,12 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
-installMarkdownCommonModuleMocks();
+installMarkdownCommonModuleMocks({
+    modal: async () => {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ spies: { show: showModal } }).module;
+    },
+});
 
 describe('MermaidRenderer web boundary', () => {
     beforeEach(() => {
@@ -77,6 +84,21 @@ describe('MermaidRenderer web boundary', () => {
                 screen.find(node => typeof node.props.dangerouslySetInnerHTML?.__html === 'string')
                     .props.dangerouslySetInnerHTML.__html,
             ).toContain('settled');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('opens the selected diagram from a rendered Mermaid block', async () => {
+        mermaidMocks.render.mockResolvedValue({
+            svg: '<svg viewBox="0 0 640 120"><text>Wide diagram</text></svg>',
+        });
+        const { MermaidRenderer } = await import('./MermaidRenderer.web');
+        const screen = await renderScreen(<MermaidRenderer content="graph LR; A-->B" />);
+        try {
+            await pressTestInstanceAsync(screen.findByTestId('mermaid-expand-button'), 'expand diagram');
+            expect(showModal).toHaveBeenCalledOnce();
+            expect(mermaidMocks.render).toHaveBeenCalledOnce();
         } finally {
             await screen.unmount();
         }

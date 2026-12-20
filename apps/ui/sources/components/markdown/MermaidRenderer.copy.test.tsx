@@ -2,6 +2,8 @@ import React from 'react';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { createOnShouldStartLoadWithRequest } from 'react-native-webview/lib/WebViewShared.js';
+import { act } from 'react-test-renderer';
+import { pressTestInstanceAsync } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installMarkdownCommonModuleMocks } from './markdownTestHelpers';
 
@@ -13,6 +15,7 @@ const clipboardMocks = vi.hoisted(() => ({
 }));
 const modalMocks = vi.hoisted(() => ({
   alert: vi.fn(),
+  show: vi.fn((_config: unknown) => 'mermaid-viewer'),
 }));
 const linkingMocks = vi.hoisted(() => ({
   canOpenURL: vi.fn(async () => true),
@@ -65,6 +68,24 @@ vi.mock('react-native-webview', () => ({
 }));
 
 describe('MermaidRenderer', () => {
+  it('opens the viewer only after the native diagram renders', async () => {
+    const { MermaidRenderer } = await import('./MermaidRenderer');
+    const screen = await renderScreen(<MermaidRenderer content={'graph LR\nA-->B'} />);
+    try {
+      expect(screen.findByTestId('mermaid-expand-button')).toBeNull();
+      const onMessage = lastWebViewProps?.onMessage;
+      if (typeof onMessage !== 'function') throw new Error('Missing native diagram bridge');
+      await act(async () => {
+        onMessage({ nativeEvent: { data: JSON.stringify({ type: 'dimensions', height: 200, viewBox: '0 0 640 120' }) } });
+      });
+      modalMocks.show.mockClear();
+      await pressTestInstanceAsync(screen.findByTestId('mermaid-expand-button'), 'expand diagram');
+      expect(modalMocks.show).toHaveBeenCalledOnce();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('renders the diagram when the WebView runs the runtime after parsing the page', async () => {
     const { MermaidRenderer } = await import('./MermaidRenderer');
     const screen = await renderScreen(<MermaidRenderer content={'flowchart TD\n  A[开始] --> B[处理中] --> C[结束]'} />);
@@ -89,7 +110,8 @@ describe('MermaidRenderer', () => {
       await vi.waitFor(() => {
         expect(dom.window.document.querySelectorAll('#mermaid-container svg .node')).toHaveLength(3);
         expect(dom.window.document.querySelectorAll('#mermaid-container svg .flowchart-link')).toHaveLength(2);
-        expect(messages.mock.calls).toEqual([[JSON.stringify({ type: 'dimensions', height: 240 })]]);
+        const svg = dom.window.document.querySelector('#mermaid-container svg');
+        expect(messages.mock.calls).toEqual([[JSON.stringify({ type: 'dimensions', height: 240, viewBox: svg?.getAttribute('viewBox') })]]);
       });
     } finally {
       dom.window.close();
