@@ -517,7 +517,7 @@ test('a failed seat install passes the worker store and retires its partial chec
   assert.match(execFileSync('cat', [join(state, 'demo', 'install.log')], { encoding: 'utf8' }), /fixture-install-failed/);
 });
 
-test('one command starts a paired bed from current origin and finds it again by lane and label', t => {
+test('one command starts a paired bed at the revision acquired by the worker and finds it by lane and label', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-bed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync('git', ['init', '--quiet', root]);
@@ -526,8 +526,7 @@ test('one command starts a paired bed from current origin and finds it again by 
   const commands = {
     git: [
       'case "$1" in',
-      '  ls-remote) printf "%s refs/heads/v0.3\\n" "$TEST_REVISION";;',
-      '  bundle|merge-base|init|update-ref) exit 99;;',
+      '  ls-remote|bundle|merge-base|init|update-ref) exit 99;;',
       '  *) exec "$TEST_GIT" "$@";;',
       'esac',
     ],
@@ -536,10 +535,7 @@ test('one command starts a paired bed from current origin and finds it again by 
       'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
       '  *" app-seat memory-current"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n0\\nMemoryHigh=161061273600\\nMemoryMax=infinity\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
-      '  "node --input-type=module -e "*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481;;',
-      '  *" app-seat \'prepare\' \'/worker/nl1\' \'lane-a\' \'both\' \'demo\' "*) echo public;;',
-      '  *" app-seat \'fetch-base\' \'/worker/nl1\' \'$TEST_REVISION\'") :;;',
-      '  *" app-seat \'start\' \'/worker/nl1\' \'lane-a\' \'both\' \'demo\' \'$TEST_REVISION\' "*) printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481;;',
+      '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\' "*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
       '  *" app-seat \'list\' "*) if [ "$host" = nl1 ]; then printf "demo\\tboth\\tactive\\t7s\\thttps://nl1.test:9480\\thttps://nl1.test:9481\\n"; fi;;',
       '  *" app-seat \'stop\' \'/worker/nl1\' \'lane-a\' \'demo\'") echo "Stopped demo";;',
       '  *) exit 84;;',

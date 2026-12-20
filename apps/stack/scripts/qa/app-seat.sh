@@ -144,8 +144,7 @@ if [[ $mode == start ]]; then
       [[ -n "$home_peer" && -z "$app_peer" && ${#home_env[@]} == 0 ]] || fail 'An App-only bed requires --home=URL'
       home_origin=$home_peer ;;
   esac
-  origin_ref=$(git ls-remote --exit-code origin refs/heads/v0.3)
-  read -r revision _ <<< "$origin_ref"
+  revision=current
 else
   [[ $# == 3 ]] || { usage >&2; exit 1; }
   revision=$2
@@ -158,8 +157,8 @@ home_wait=${HAPPIER_STACK_SERVER_READY_TIMEOUT_MS:-default}
 valid_label "$label" && valid_label "$owner" || fail 'Use lowercase alphanumeric label and owner with optional hyphens (up to 40 characters)'
 [[ $reuse_label == - ]] || { [[ $mode == app ]] && valid_label "$reuse_label"; } || fail 'Reuse requires an existing App seat label'
 [[ $home_wait == default || $home_wait =~ ^[0-9]+$ ]] || fail 'Pass the Stack Home readiness timeout in milliseconds'
-[[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA'
 if [[ $current_source == false ]]; then
+  [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA'
   [[ $(git cat-file -t "$revision") == commit ]] || fail 'Pass a full commit SHA present in this checkout'
 fi
 [[ $home_origin =~ ^https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
@@ -185,6 +184,8 @@ fi
 result=$(remote start "$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "$memory_high" "$memory_max" "${home_env[@]}" < "${bundle:-/dev/null}")
 mapfile -t seat_result <<< "$result"
 if [[ $current_source == true ]]; then
+  read -r source_marker revision <<< "${seat_result[${#seat_result[@]}-1]}"
+  [[ $source_marker == SOURCE && $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Seat worker returned no acquired revision'
   if [[ $mode != app ]]; then
     home_url=${seat_result[0]}
     curl -fsS "$home_url/health" >/dev/null

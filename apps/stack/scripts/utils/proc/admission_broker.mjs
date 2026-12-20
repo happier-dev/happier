@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
-import { availableParallelism, hostname } from 'node:os';
+import { availableParallelism, hostname, loadavg } from 'node:os';
 import { promisify } from 'node:util';
 import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, resolveAdmissionDiskClass, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
@@ -422,6 +422,7 @@ export function createAdmissionBroker({ root,
   legacyRoot = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_ROOT : undefined,
   oldLockPath, oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
   readCpuPressure, readIoFullPressure, readRotationalDisk, readHostMemory = readLinuxHostMemory,
+  readHostLoad = () => loadavg()[0],
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes,
   admitDisk = request => request.cacheBaseDir
@@ -681,6 +682,11 @@ export function createAdmissionBroker({ root,
   const overdue = (item, now) => now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
   const protectedTurn = (item, now) => item.queueFirst || overdue(item, now);
   const waitingOnlyForDisk = item => item?.waitingForDisk && !item.waitingForMemory && !item.waitingForCpu;
+  // Vitest timeouts include time spent runnable behind the host's backlog.
+  // A load above one task per logical core rules out even the aged-head CPU exception.
+  let hostLoad = 0;
+  const uiLoadBlocked = item => (item.resourceClass ?? item.className) === 'focused-validation-ui'
+    && hostLoad > totalCpuCores;
   const reload = item => {
     const resourceClass = item.resourceClass ?? item.className;
     // The shared checkout server prepares repo-dev readiness under the
@@ -755,6 +761,7 @@ export function createAdmissionBroker({ root,
     return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
   }
   function readCpuForOffer() {
+    hostLoad = readHostLoad();
     const slotCharges = new Map();
     try {
       // Busy host cores over the last complete window. Before the first window
@@ -912,7 +919,7 @@ export function createAdmissionBroker({ root,
       && hostMemoryFloorFits(item, { budget });
   }
   function ordinaryCapacityWaiter(item, budget) {
-    return !isCommitEntry(item) && !item.slot && canEnterServiceOrder(item) && hasMemoryForTurn(item, budget)
+    return !isCommitEntry(item) && !item.slot && !uiLoadBlocked(item) && canEnterServiceOrder(item) && hasMemoryForTurn(item, budget)
       && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores
       && minimumFloor(item) <= (sample.achievableHostAvailableMemoryKiB ?? Infinity) - hostMarginKiB(sample);
   }
@@ -933,7 +940,7 @@ export function createAdmissionBroker({ root,
   function canHoldHead(item, budget) {
     // Keep the arrival, but never pledge capacity or the pressure exception
     // to a waiter below its physical host floor, including retained clients.
-    return eligibleForHead(item) && (item.slot || hasMemoryForTurn(item, budget));
+    return eligibleForHead(item) && (item.slot || (!uiLoadBlocked(item) && hasMemoryForTurn(item, budget)));
   }
   function canReserveHead(item, pressure, now, budget) {
     return !item.slot && canHoldHead(item, budget)
@@ -1221,7 +1228,7 @@ export function createAdmissionBroker({ root,
       return { capacityReason: 'disk', key: offerKey ?? JSON.stringify([diskKey, blockingOfferSlotId]),
         diskKey, disk, capacityOfferId, blockingOfferSlotId };
     }
-    const capacityReason = refusal.check === 'cpu' || refusal.check === 'protected-turn' ? 'slot' : 'memory';
+    const capacityReason = ['cpu', 'cpu-load', 'protected-turn'].includes(refusal.check) ? 'slot' : 'memory';
     // Keep only the actual admission inputs. This is observation of a declined
     // request, so it cannot enter waiting, reserve a slot or inherit priority.
     const { className, resourceClass, compilerBudget, compilerMemoryMeasurement, projects, arrivedAt, arrivalOrder,
@@ -1469,9 +1476,10 @@ export function createAdmissionBroker({ root,
     }
   }
   function hasCpuWait() {
-    return waiting.some(item => !item.slot && !item.blocked && item.waitingForCpu)
+    const waiters = waiting.filter(item => !item.slot && !item.blocked && item.waitingForCpu);
+    return waiters.some(item => item.waitReason?.check === 'cpu-load') || (waiters.length > 0
       && (cpu.pressure > 0 || [...slots.values()].some(slot =>
-        canRepriceCpu(slot) && (slot.cpuCores > 1 || cpu.slotCharges.get(slot) > 1)));
+        canRepriceCpu(slot) && (slot.cpuCores > 1 || cpu.slotCharges.get(slot) > 1))));
   }
   const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
   const memoryWaiting = () => waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);
@@ -2140,6 +2148,15 @@ export function createAdmissionBroker({ root,
         if (!placement) refuse(item, 'HSTACK_CPU_CAPACITY');
         continue;
       }
+      if (uiLoadBlocked(item)) {
+        if (!placement) {
+          item.waitReason = { check: 'cpu-load', load1: hostLoad, limitCores: totalCpuCores };
+          item.waitingForMemory = item.waitingForDisk = false;
+          item.waitingForCpu = true;
+          if (item.noWait) refuse(item, 'HSTACK_CPU_BUSY');
+        }
+        continue;
+      }
       if (waitsForPublicationTurn(item)) {
         if (!placement) {
           item.waitingForMemory = item.waitingForCpu = false;
@@ -2356,7 +2373,7 @@ export function createAdmissionBroker({ root,
     if (placement) return false;
     publishCapacityOfferWatches(item => {
       const order = offerOrder(item, projectedDuration(item).p99DurationMs);
-      if (order.protectedBlock || order.laterBlock || diskIoWait(item) || !hostMemoryFloorFits(item, { budget })) return false;
+      if (uiLoadBlocked(item) || order.protectedBlock || order.laterBlock || diskIoWait(item) || !hostMemoryFloorFits(item, { budget })) return false;
       const { extraGate, fits } = offerCapacity(item, order);
       return fits && !(extraGate && foundCapacityWaiter);
     });
@@ -2695,7 +2712,7 @@ export function createAdmissionBroker({ root,
         const cpuCores = valid ? minimumCpuCores(probe) : 0;
         const capacityFits = valid && memoryCapacityFits(probe);
         let budget;
-        const admitted = capacityFits && memoryFits && cpuCores <= available.unreservedCpuCores
+        const admitted = capacityFits && memoryFits && !uiLoadBlocked(probe) && cpuCores <= available.unreservedCpuCores
           && !(isCommitEntry(probe) && hasCommitEntry() && waiting.some(item => ordinaryCapacityWaiter(item, budget ??= slotResourceBudget())));
         send(socket, { kind: admitted ? 'admitted' : 'refused',
           ...(!admitted ? { reason: !valid ? 'HSTACK_INVALID_ADMISSION'
@@ -2758,6 +2775,18 @@ export function createAdmissionBroker({ root,
           else {
             returnOffer(item);
             item.waitingForMemory = true;
+            send(socket, { kind: 'capacity-wait', releasedReservation: true });
+          }
+          await releaseDecision();
+          return;
+        }
+        hostLoad = readHostLoad();
+        if (uiLoadBlocked(item)) {
+          item.waitReason = { check: 'cpu-load', load1: hostLoad, limitCores: totalCpuCores };
+          if (item.noWait) refuse(item, 'HSTACK_CPU_BUSY');
+          else {
+            returnOffer(item);
+            item.waitingForCpu = true;
             send(socket, { kind: 'capacity-wait', releasedReservation: true });
           }
           await releaseDecision();

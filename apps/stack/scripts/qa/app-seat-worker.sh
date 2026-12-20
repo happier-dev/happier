@@ -71,6 +71,8 @@ prepare() {
   printf '%s\n%s\n' "$owner" "$mode" > "$seat/owner"
 }
 
+seat_upstream=https://github.com/happier-dev/happier.git
+
 fetch_base() {
   local repo="$1/app-seats/source.git" base=$2
   (
@@ -78,7 +80,7 @@ fetch_base() {
     if ! git -C "$repo" cat-file -e "$base^{commit}" 2>/dev/null; then
       GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
         git -C "$repo" -c credential.helper= fetch --no-tags --depth=1 \
-        https://github.com/happier-dev/happier.git "$base:refs/app-seats/bases/$base"
+        "$seat_upstream" "$base:refs/app-seats/bases/$base"
     fi
   ) 7>"$repo/app-seat-shallow.lock"
 }
@@ -515,8 +517,16 @@ cleanup_failed_start() {
 
 start_seat() {
   local -a launch_args=("${@:1:10}")
-  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${11}
+  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${11} acquired_ref=
   local repo="$target_home/app-seats/source.git" seat="$target_home/app-seats/$label" cleanup_args
+  if [[ $revision == current && $base == current ]]; then
+    acquired_ref=$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+      git -c credential.helper= ls-remote --exit-code "$seat_upstream" refs/heads/v0.3)
+    read -r revision _ <<< "$acquired_ref"
+    [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Origin returned no full commit for the acquired seat'
+    launch_args[4]=$revision
+    base=$revision
+  fi
   prepare "$target_home" "$owner" "$mode" "$label" "${12}" "${13}"
   shift 13
   # On failed or interrupted startup, stop any detached writes before the
@@ -533,6 +543,7 @@ start_seat() {
   # Release the launch subprocess's port and operation locks before cleanup.
   (launch "${launch_args[@]}" "$@")
   trap - EXIT HUP INT TERM
+  if [[ -n "$acquired_ref" ]]; then printf 'SOURCE %s\n' "$revision"; fi
 }
 
 case "$1" in

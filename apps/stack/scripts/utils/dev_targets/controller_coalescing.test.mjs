@@ -48,7 +48,7 @@ async function exactSocketPeer(t) {
   return { repo: fixture.root, nextPeer, close: () => peers.return() };
 }
 
-test('controller loss fences only the offered exact attempt that its submitter acknowledged', {
+test('controller loss requeues an accepted offer before payload delivery at its original position', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {
   const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
@@ -73,8 +73,11 @@ test('controller loss fences only the offered exact attempt that its submitter a
   assert.equal(transfers, 0);
 
   attempted.socket.destroy();
+  const retried = await Promise.race([nextPeer(), attemptedResult]);
+  assert.deepEqual(retried.request, request);
+  retried.socket.end(`${JSON.stringify({ state: 'unavailable', result: { code: 'HSTACK_DISK_UNAVAILABLE' } })}\n`);
+  assert.deepEqual(await attemptedResult, { code: 'HSTACK_DISK_UNAVAILABLE' });
   pending.socket.destroy();
-  assert.deepEqual(await attemptedResult, { worker: 'nl3', code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
   const replacement = await nextPeer();
   assert.deepEqual(replacement.request, pendingRequest);
   replacement.socket.end(`${JSON.stringify({ state: 'unavailable', result: { code: 'HSTACK_DISK_UNAVAILABLE' } })}\n`);

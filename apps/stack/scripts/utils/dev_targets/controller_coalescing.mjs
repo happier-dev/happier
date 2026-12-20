@@ -681,6 +681,7 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
         }
         if (event.state === 'settled') {
           attempt.outcome = event.result;
+          if (event.result?.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' && !attempt.payloadSent) break;
           return attempt.outcome;
         }
         if (event.state === 'retired' && !attempt.grant) {
@@ -701,7 +702,11 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
         try {
           const prepared = await preparePayload({ ...attempt.grant, signal: lifetime.signal });
           attempt.cleanup = prepared.cleanup;
-          if (!socket.destroyed) send(socket, { state: 'payload-ready', attemptId: attempt.id, launch: prepared.launch });
+          if (!socket.destroyed) {
+            // After this write the worker may execute even if the reply is lost.
+            attempt.payloadSent = true;
+            send(socket, { state: 'payload-ready', attemptId: attempt.id, launch: prepared.launch });
+          }
         } catch (error) {
           if (!socket.destroyed) send(socket, { state: 'payload-failed', attemptId: attempt.id,
             code: error.code, message: error.message });
@@ -716,7 +721,8 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
       catch (error) { onCleanupError?.(error); }
     }
     signal?.throwIfAborted();
-    if (attempt) return { worker: attempt.worker, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' };
+    if (attempt?.payloadSent) return { worker: attempt.worker, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' };
+    if (attempt) process.stderr.write(`[exact-tree] admission interrupted on ${attempt.worker}; requeuing original arrival\n`);
   }
 }
 

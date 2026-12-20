@@ -1202,6 +1202,23 @@ test('memory-fitting CPU-heavy waiters admit up to cores minus runnable pressure
   assert.equal(broker.status().reservedCpuCores, 12);
 });
 
+test('host load defers UI Vitest without blocking other validation', { ...linux, timeout: 6000 }, async t => {
+  let hostLoad = 13;
+  const { root } = await fixture(t, {
+    cpuCores: 12, readCpuPressure: () => 0, readHostLoad: () => hostLoad,
+    readMemory: () => ({ availableMemoryKiB: 100 * 1024 * 1024, totalMemoryKiB: 100 * 1024 * 1024 }),
+  });
+  const ui = { resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'pnpm exec vitest' };
+  const declined = await acquire(root, 1, t, { ...ui, noWait: true });
+  assert.equal((await declined.next()).reason, 'HSTACK_CPU_BUSY');
+  const queued = await acquire(root, 1, t, ui);
+  const other = await acquire(root, 1, t, { resourceClass: 'focused-validation', component: 'apps/cli', entry: 'pnpm exec vitest' });
+  const grant = await other.admit();
+  hostLoad = 12;
+  await grant.release();
+  await queued.admit();
+});
+
 test('an idle host starts only its memory-fitting head under outside CPU pressure', { ...linux, timeout: 6000 }, async t => {
   const clock = captureRecoveryClock(t);
   let availableMemoryKiB = 20;
@@ -2387,14 +2404,14 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad = () => 0, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
-    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
+    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
