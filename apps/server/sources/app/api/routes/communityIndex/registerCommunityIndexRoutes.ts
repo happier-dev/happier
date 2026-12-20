@@ -182,7 +182,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
                 await setCommunityIndexCreatorFollow(request.userId, request.params.accountId, method === 'PUT')),
         });
     }
-    app.get(homeDomainActionPathForMethod(action.following, 'GET'), { ...native, schema: { response: { 200: CommunityIndexFollowingV1Schema } } }, async (request, reply) =>
+    app.get(homeDomainActionPathForMethod(action.following, 'GET'), {
+        preHandler: [gate, app.authenticate],
+        config: { allowAdmittedRemoteMcpAction: action.following },
+        schema: { response: { 200: CommunityIndexFollowingV1Schema } },
+    }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
     app.get(engagementPath, { ...native, schema: { params, response: {
         200: CommunityIndexEngagementV1Schema,

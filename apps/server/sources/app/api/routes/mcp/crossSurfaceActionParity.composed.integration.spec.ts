@@ -41,6 +41,11 @@ import {
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from "@happier-dev/protocol/usage/usageActionIdsV1";
+import {
+    CommunityIndexFollowingV1Schema,
+    CommunityIndexPublishInputV1Schema,
+    RegistryAssetPackPayloadV1Schema,
+} from "@happier-dev/protocol/registries";
 import { UsageModelPriceCatalogSchema } from "@happier-dev/protocol/usage/usageModelPriceSchemas";
 
 import { auth } from "@/app/auth/auth";
@@ -384,49 +389,121 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
-    it("reads Following through the same Home owner in external MCP and HTTP", async () => {
-        const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const accountToken = await auth.createToken(account.id, undefined, {
-            kind: "account", authority: "present_user", signIn: "new",
-        });
-        const { token: pat } = await auth.createApiToken({
-            accountId: account.id,
-            tokenId: crypto.randomUUID(),
-            label: await preparePlainAccountApiTokenLabel(account.id, "Store Following parity"),
-        });
-        const actionId = "community.following.list";
-        const app = createComposedParityApp();
+    describe("Community Store Following admission", () => {
+        const actionId = COMMUNITY_INDEX_ACTION_IDS_V1.following;
+        const slug = "following-parity-listing";
+        let app: AppFastify;
+        let followerToken: string;
+        let grantedToken: string;
+        let ungrantedToken: string;
+        let outsiderToken: string;
         const headers = (token: string) => ({ authorization: `Bearer ${token}` });
-        const mcp = (token: string, input: object) => app.inject(remoteMcpTestRequest({
-            method: "POST", url: "/mcp", headers: headers(token),
-            payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
-                params: { name: "action_execute", arguments: { actionId, input } } },
-        }));
+        const native = (token: string) => app.inject({
+            method: "GET", url: "/v1/community-index/following", headers: headers(token),
+        });
         const http = (token: string) => app.inject({
             method: "POST", url: `/v1/actions/${actionId}`, headers: headers(token),
             payload: { v: 1, requestId: crypto.randomUUID(), input: {} },
         });
-        try {
-            const direct = await http(accountToken);
-            expect(direct.statusCode).toBe(200);
-            expect(direct.json().execution).toMatchObject({ ok: true, result: { listings: [] } });
-            const success = await mcp(accountToken, {});
-            expect(success.statusCode).toBe(200);
-            expect(success.json().result?.isError).toBeUndefined();
-            expect(JSON.parse(success.json().result?.content[0].text ?? "null")).toEqual(direct.json().execution.result);
+        const mcp = async (token: string, input: object = {}) => {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers: headers(token),
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                    params: { name: "action_execute", arguments: { actionId, input } } },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            const { result } = readRemoteMcpTestResponse(response) as {
+                result: { isError?: boolean; content: [{ text: string }] };
+            };
+            return { isError: result.isError, value: JSON.parse(result.content[0].text) };
+        };
+        const readThroughHttp = async (token: string) => {
+            const response = await http(token);
+            expect(response.statusCode, response.body).toBe(200);
+            const { execution } = response.json();
+            expect(execution).toMatchObject({ ok: true });
+            return CommunityIndexFollowingV1Schema.parse(execution.result);
+        };
+        const readThroughMcp = async (token: string) => {
+            const result = await mcp(token);
+            expect(result.isError).toBeUndefined();
+            return CommunityIndexFollowingV1Schema.parse(result.value);
+        };
 
-            const denied = await http(pat);
-            expect(denied.json().execution).toMatchObject({ ok: false, errorCode: "present_user_required" });
-            const deniedMcp = await mcp(pat, {});
-            expect(deniedMcp.json().result.isError).toBe(true);
-            expect(JSON.parse(deniedMcp.json().result.content[0].text)).toMatchObject({ errorCode: "present_user_required" });
+        beforeAll(async () => {
+            app = createComposedParityApp();
+            const createAccount = () => db.account.create({ data: { encryptionMode: "plain" } });
+            const publisher = await createAccount();
+            const follower = await createAccount();
+            const outsider = await createAccount();
+            const person = (accountId: string) => auth.createToken(accountId, undefined, {
+                kind: "account", authority: "present_user", signIn: "new",
+            });
+            const automation = async (accountId: string, id: ActionId) => (await auth.createApiToken({
+                accountId, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(accountId, "Store Following parity"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [id] } }),
+            })).token;
+            followerToken = await person(follower.id);
+            grantedToken = await automation(follower.id, actionId);
+            ungrantedToken = await automation(follower.id, COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead);
+            outsiderToken = await automation(outsider.id, actionId);
+            const publication = RegistryAssetPackPayloadV1Schema.parse({
+                kind: "asset", version: "1", itemType: "icon",
+                items: [{ id: "notes", label: "Notes", mediaType: "image/png", contentBase64: "AAAA" }],
+            });
+            const created = await app.inject({
+                method: "POST", url: "/v1/community-index/listings", headers: headers(await person(publisher.id)),
+                payload: CommunityIndexPublishInputV1Schema.parse({
+                    slug, kind: publication.kind, title: "Release notes", summary: "", markdownDescription: "",
+                    galleryKeys: [], tags: [], cover: null, category: null, license: "CC0-1.0", publisherByline: "Release author",
+                    version: publication.version, payload: publication,
+                }),
+            });
+            expect(created.statusCode, created.body).toBe(201);
+            const followed = await app.inject({
+                method: "POST", url: `/v1/community-index/creators/${publisher.id}/follow`,
+                headers: headers(followerToken), payload: { following: true },
+            });
+            expect(followed.statusCode, followed.body).toBe(200);
+        });
 
-            const invalid = await mcp(accountToken, { unexpected: true });
-            expect(invalid.json().result.isError).toBe(true);
-            expect(JSON.parse(invalid.json().result.content[0].text)).toMatchObject({ errorCode: "invalid_parameters" });
-        } finally {
-            await app.close();
-        }
+        afterAll(async () => { await app?.close(); });
+
+        it("lets granted account automation read its populated Following list over HTTP Action and MCP", async () => {
+            const direct = await native(followerToken);
+            expect(direct.statusCode, direct.body).toBe(200);
+            const expected = CommunityIndexFollowingV1Schema.parse(direct.json());
+            expect(expected.listings.map(listing => listing.itemId)).toEqual([slug]);
+
+            expect(await readThroughHttp(followerToken)).toEqual(expected);
+            expect(await readThroughMcp(followerToken)).toEqual(expected);
+            expect(await readThroughHttp(grantedToken)).toEqual(expected);
+            expect(await readThroughMcp(grantedToken)).toEqual(expected);
+
+            const rawToken = await native(grantedToken);
+            expect(rawToken.statusCode, rawToken.body).toBe(403);
+            expect(rawToken.json()).toEqual({ error: "present_user_required" });
+            expect(await mcp(followerToken, { unexpected: true })).toMatchObject({
+                isError: true, value: { errorCode: "invalid_parameters" },
+            });
+        });
+
+        it("refuses account automation without the Following grant over HTTP Action and MCP", async () => {
+            const denied = await http(ungrantedToken);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toMatchObject({
+                error: "credential_scope_denied", authorizationRefusal: "credential_action_admission",
+            });
+            expect(await mcp(ungrantedToken)).toMatchObject({
+                isError: true, value: { errorCode: "credential_scope_denied" },
+            });
+        });
+
+        it("keeps the follower's listings out of a different granted Account's HTTP Action and MCP results", async () => {
+            expect((await readThroughHttp(outsiderToken)).listings).toEqual([]);
+            expect((await readThroughMcp(outsiderToken)).listings).toEqual([]);
+        });
     });
 
     it("preserves listing engagement refusals in native HTTP, Action HTTP, and external MCP", async () => {
