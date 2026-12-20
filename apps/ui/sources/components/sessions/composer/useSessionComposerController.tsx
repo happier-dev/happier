@@ -7222,6 +7222,7 @@ export function useSessionComposerController({
                     voiceAffordance: embeddedComposerControls.voiceAffordance,
                     engineControls: embeddedComposerControls.engineControls,
                     allowPlacementCustomization: embeddedComposerControls.allowPlacementCustomization,
+                    hostActionBarLayout: embeddedComposerControls.actionBarLayout,
                 } : {})}
                 // A walkthrough question is answered by the Run that wrote it (lab WT3-D1): its model is named, not
                 // chosen, and the Session's own engine, permission and mode controls do not apply to it.

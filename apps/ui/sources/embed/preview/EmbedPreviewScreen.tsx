@@ -233,6 +233,7 @@ function EmbedPreviewComposer(props: EmbedPreviewComposerProps & Readonly<{
             voiceAffordance={props.controls.voiceAffordance}
             engineControls={props.controls.engineControls}
             allowPlacementCustomization={props.controls.allowPlacementCustomization}
+            hostActionBarLayout={props.controls.actionBarLayout}
             onAttachmentsAdded={props.controls.attachments ? noop : undefined}
             composerInputLock={props.inputLock}
             autocompleteKinds={PREVIEW_SUGGESTION_KINDS}

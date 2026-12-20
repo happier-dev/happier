@@ -388,14 +388,11 @@ const enSideChat = {
   },
   forThisRecord: "For this record",
   active: "Active side chats",
-  recent: "Recent",
-  openExistingSession: "Open existing session…",
-  openBot: "Open a bot…",
+  recent: "Recent Sessions & Bots",
+  newOnThisScreen: "New side chat on this screen",
+  allSessions: "All Sessions",
+  agentHistory: ({ count }: { count: number }) => `Agent history · ${count}`,
   new: "New Side Chat",
-  searchSessions: "Search Sessions",
-  searchBots: "Search Bots",
-  noSessions: "No matching sessions",
-  noBots: "No matching bots",
   unavailable: "This Session can’t be opened in Side Chat.",
 };
 

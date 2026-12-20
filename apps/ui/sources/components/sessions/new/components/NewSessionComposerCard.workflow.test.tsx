@@ -26,6 +26,7 @@ import { AgentInputActionMenuPopoverContent } from '@/components/sessions/agentI
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import { NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
 import { AgentInput } from '@/components/sessions/agentInput';
+import { AgentInputScrollableChipRow } from '@/components/sessions/agentInput/layout/AgentInputScrollableChipRow';
 import { useSessionWorkflowRunChip } from '@/components/sessions/agents/launch/useSessionWorkflowRunChip';
 import { useDiscussionWorkflowRun } from '@/components/discussions/useDiscussionWorkflowRun';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -266,6 +267,22 @@ describe('New workflow entry', () => {
             expect(maxPanelHeight).toBeLessThanOrEqual(360);
         } finally {
             await screen.unmount();
+        }
+    });
+    it('wraps whole chips in a Side Chat draft instead of clipping them on a scrolling rail', async () => {
+        const host = { kind: 'sideChat', params: {}, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {},
+            demanded: true } satisfies NewSessionEmbeddedHost;
+        const card = <NewSessionComposerCard panelProps={{ ...panelProps(), machineName: 'Workstation' }} layout="embedded"
+            attachments={false} voiceAffordance="none" />;
+        const page = await renderScreen(card);
+        const sideChat = await renderScreen(<NewSessionEmbeddedHostProvider host={host}>{card}</NewSessionEmbeddedHostProvider>);
+        try {
+            // A wide page keeps the owner's scrolling rails; the narrow Side Chat card wraps its chips whole.
+            expect(page.findAllByType(AgentInputScrollableChipRow).length).toBeGreaterThan(0);
+            expect(sideChat.findAllByType(AgentInputScrollableChipRow)).toHaveLength(0);
+        } finally {
+            await page.unmount();
+            await sideChat.unmount();
         }
     });
     it('keeps ordinary Machine and Agent controls without a second prompt or Send in a creation form', async () => {

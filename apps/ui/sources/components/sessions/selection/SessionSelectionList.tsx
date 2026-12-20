@@ -55,7 +55,7 @@ function RowMeta({ row, testID }: Readonly<{ row: SessionSelectionRow; testID: s
 }
 
 /** The one word a row says about itself when there is no column for it: what needs you, else how recent. */
-function readRowStatusLine(row: SessionSelectionRow): string {
+export function readRowStatusLine(row: SessionSelectionRow): string {
     if (row.disabledReason) return row.disabledReason;
     return row.working || row.statusTone !== 'neutral' ? row.statusText : row.activityLabel;
 }

@@ -94,7 +94,7 @@ it('loads only visible record history, retires an old page and applies exact row
         expect(historyRequests()).toHaveLength(0);
         expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
         await act(async () => root.render(<Harness />));
-        await vi.waitFor(() => expect(testNode('side-chat-switcher-open-session')).not.toBeNull());
+        await vi.waitFor(() => expect(testNode('side-chat-switcher-all-sessions')).not.toBeNull());
         expect(historyRequests()).toHaveLength(0);
         expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
 
@@ -142,8 +142,10 @@ it('loads only visible record history, retires an old page and applies exact row
         expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
         expect(socketCount).toBe(initialSocketCount);
         expect(rpcCount).toBe(initialRpcCount);
+        // Besides the ordinary Session page each open switcher lists under Recent, only record history was read.
         const sessionPaths = homes.httpRequests
-            .filter(request => request.home === 'record' && /^\/v[12]\/sessions(?:\/|$)/.test(request.path))
+            .filter(request => request.home === 'record' && /^\/v[12]\/sessions(?:\/|$)/.test(request.path)
+                && request.path !== '/v2/sessions')
             .map(request => request.path);
         expect(sessionPaths).toEqual(Array(3).fill(SESSION_RECORD_HISTORY_PATH_V1));
     } finally {

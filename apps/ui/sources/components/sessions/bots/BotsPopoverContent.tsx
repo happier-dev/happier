@@ -19,8 +19,6 @@ import {
   resolveSessionListViewContextDefaults,
 } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
-import { PagedSessionSelectionList } from '@/components/sessions/selection/PagedSessionSelectionList';
-import { createOpenSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 import { readSessionRelationRecord, selectSessionReportIds } from '@/components/sessions/work/reportSubtree';
 import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -58,7 +56,6 @@ import { buildSessionOrganizationListViewStateForServers, projectAvailableSessio
 import { useStorage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay,
   readSessionPresentationInputRelations, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
@@ -201,38 +198,16 @@ function BotRosterReports(props: Readonly<{
 
 export { BOTS_ROSTER_WIDTH_PX } from './botsPopoverGeometry';
 
-type BotSessionChoice = Readonly<{ serverId: string; onSelect: (address: SessionAddress) => void }>;
 type BotsPopoverContentProps = Readonly<{
   close: () => void;
   maxHeight: number;
   presentation?: 'popover' | 'sheet';
-}> & (
-  | Readonly<{ chooseSession: BotSessionChoice; wearPet?: never }>
-  | Readonly<{
-    chooseSession?: never;
-    /** A chosen Bot opens its own face chooser wearing this pet. */
-    wearPet?: Readonly<{ pet: PetAccountReferenceV1; name: string }>;
-  }>
-);
-
-function BotSessionPicker({ close, maxHeight, chooseSession }: Pick<BotsPopoverContentProps, 'close' | 'maxHeight'> &
-  Readonly<{ chooseSession: BotSessionChoice }>) {
-  const { serverId, onSelect } = chooseSession;
-  const serverIds = React.useMemo(() => [serverId], [serverId]);
-  const queries = React.useMemo(() => new Map(buildBotsRosterQueryHomes(serverIds).map(home => [home.serverId, home.query])),
-    [serverIds]);
-  const supported = useSessionListQueryHomeSupportByServerId(serverIds, true, queries)[serverId] === true;
-  const query = supported ? queries.get(serverId) ?? null : null;
-  const readPage = React.useMemo(() => createOpenSessionPageReader(serverId, { query }), [serverId, query]);
-  return <PagedSessionSelectionList readPage={readPage} title={t('sideChat.openBot')}
-    testID="side-chat-bot-picker" searchPlaceholder={t('sideChat.searchBots')} emptyStateLabel={t('sideChat.noBots')}
-    rowPresentation="inline" liveRowDetails layout="popover" maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={close} />;
-}
+  /** A chosen Bot opens its own face chooser wearing this pet. */
+  wearPet?: Readonly<{ pet: PetAccountReferenceV1; name: string }>;
+}>;
 
 export function BotsPopoverContent(props: BotsPopoverContentProps) {
-  return props.chooseSession
-    ? <BotSessionPicker close={props.close} maxHeight={props.maxHeight} chooseSession={props.chooseSession} />
-    : <BotsRosterContent {...props} />;
+  return <BotsRosterContent {...props} />;
 }
 
 /**
@@ -241,7 +216,7 @@ export function BotsPopoverContent(props: BotsPopoverContentProps) {
  * and Ask Happier. Mounted only while the popover or sheet is open; it never wakes a machine and
  * never subscribes to transcripts.
  */
-function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSession?: never }>) {
+function BotsRosterContent(props: BotsPopoverContentProps) {
   const { theme } = useUnistyles();
   const { lanes, mark, words } = useSessionRowDisplay();
   const styles = stylesheet;

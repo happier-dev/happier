@@ -277,6 +277,8 @@ export function NewSessionComposerCard(input: Readonly<{
                         inputPresentation={input.inputPresentation}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
+                        // A Side Chat is a narrow card its host sizes: its chips wrap whole, as an embedded Session's do.
+                        {...(sideChat ? { hostActionBarLayout: 'wrap' as const } : {})}
                         isSendDisabled={(props.automationSubmit?.disabled ?? !props.canCreate) || (props.composerDocument?.composerInputLock ?? null) !== null}
                         disabled={!isNewSessionComposerEditable({
                             isSubmitting: props.isCreating || props.automationSubmit?.pending === true,
