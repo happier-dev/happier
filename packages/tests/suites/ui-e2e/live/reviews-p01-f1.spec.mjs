@@ -31,8 +31,9 @@ await replayReviewJourney('P01-F1', async fixture => {
   });
   const sessionId = await createSourceSession(fixture, { prompt: claim });
   const history = await fixture.command('read-source-transcript', [
-    'session', 'history', sessionId, '--server-id', homeId, '--tail', '10', '--format', 'raw',
+    'session', 'history', sessionId, '--machine-id', fixture.machineId, '--tail', '10', '--format', 'raw',
   ]);
+  assert.equal(history.sessionId, sessionId);
   assert.ok(JSON.stringify(history.messages).includes(claim));
   const source = { serverId: homeId, sessionId };
   const reviewers = [

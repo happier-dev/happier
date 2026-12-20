@@ -14,9 +14,10 @@ await replayReviewJourney('P03-F1', async fixture => {
     return reviewReply([{ title: 'Validate the total before rendering', filePath: 'README.md', startLine: 1,
       summary: 'The total is accepted without validation.' }]);
   });
+  const { roleInstructionsFromTextV1 } = await fromRepo('packages/protocol/src/prompts/roles/roleInstructionsV1.ts');
   const roleId = randomUUID();
   await action('roles.create', { roleId, role: { name: 'Disposable OpenCode reviewer',
-    instructions: 'Review the disposable repository without writing to it.',
+    instructions: roleInstructionsFromTextV1('Review the disposable repository without writing to it.'),
     engine: { ...selected.ref, effort: 'low' }, runsAs: { kind: 'background_run', intent: 'review' },
     workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } });
   assert.equal((await action('roles.get', { roleId })).role.engine.providerConnectionId, selected.providerConnectionId);
