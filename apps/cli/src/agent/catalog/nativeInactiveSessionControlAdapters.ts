@@ -10,7 +10,7 @@ import {
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { InactiveSessionControlLaunchInputError, InactiveSessionControlProviderError, resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
+import { resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -361,12 +361,10 @@ async function resolveNativeInvocation(params: Readonly<{
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof InactiveSessionControlProviderError || error instanceof InactiveSessionControlLaunchInputError) {
+      if (isPluginError(error) && error.code !== 'inactive_agent_launch_scope_unavailable') {
         return { resolution: { kind: 'unavailable', code: error.code, launchError: error }, release };
       }
-      const code = isPluginError(error) && error.code === 'agent_cli_not_runnable'
-        ? error.code : 'inactive_agent_launch_scope_unavailable';
-      return { resolution: { kind: 'unavailable', code }, release };
+      return { resolution: { kind: 'unavailable', code: 'inactive_agent_launch_scope_unavailable' }, release };
     }
     const built = await buildControlContext({
       registry,

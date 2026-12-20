@@ -86,6 +86,9 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
     vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', process.execPath);
     vi.stubEnv('HAPPIER_EXPERIMENTAL_CODEX_APP_SERVER', '1');
     const account = await createCodexForegroundConnectedAccountFixture(['a', 'b']);
+    const requesterCredentials = useReleasedSession
+      ? { ...account.credentials, token: 'retained-requester-token' }
+      : account.credentials;
     const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: account.runtimeOptions });
     await account.dependenciesFor(admitted.registry, root);
     const homes = new Map<string, string>();
@@ -107,7 +110,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
     // An observed empty role-overrides row list reads through to the opened Settings source.
     const snapshot = { source: 'network' as const, rawSettings, settings: { ...accountSettingsParse(rawSettings), profiles: storedProfiles },
       settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey(account.credentials) };
+      scopeKey: resolveAccountSettingsScopeKey(requesterCredentials) };
     const correspondenceFor = (id: string) => SessionCreationCorrespondenceV1Schema.parse({
       v: 1, sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: `scope-${id}` }),
       recipe: { execution: { machineId: 'machine-local', directory: { kind: 'path', path: root } },
@@ -123,7 +126,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
     let retainedCatalog = releasedPreset?.profileCatalog;
     let retainedProfiles = releasedPreset?.profilesSnapshot;
     const inputFor = (profile: string) => ({ ...commonRouteParams(profile), cwd: root, sessionMachineId: 'machine-local',
-      token: account.credentials.token, credentials: account.credentials,
+      token: requesterCredentials.token, credentials: requesterCredentials,
       rawSession: { ...rawSession(profile), path: root },
       metadata: { ...metadata(), path: root, ...(releasedPreset && profile === 'b'
         ? { ...releasedPresetSessionMetadata, path: root }
@@ -137,7 +140,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
     let accountCurrent = true;
     const retainedRole = releasedPreset?.roleArtifact;
     const operation = retainedRole ? createInvocationSavedSecretOperationContextV1({
-      credentials: account.credentials, snapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      credentials: requesterCredentials, snapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       isCurrent: async () => accountCurrent,
     }) : undefined;
     let role = retainedRole?.role;
@@ -159,6 +162,9 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           return { status: 200, data: { content: { t: 'plain', v: rawSettings }, version: snapshot.settingsVersion } };
         }
         if (path !== `/v1/artifacts/${encodeURIComponent(retainedRole.artifactId)}`) return currentGet(url, config);
+        if (config?.headers?.Authorization !== `Bearer ${requesterCredentials.token}`) {
+          throw new Error('The released Role is private to the Session requester');
+        }
         if (!role) throw new Error('The released Role was not retained');
         return { status: 200, data: { id: retainedRole.artifactId, ownerAccountId: 'retained-owner',
           access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
@@ -174,7 +180,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
     const resolveScope: ResolveInactiveSessionControlLaunchScope = async input => {
       try {
         const scope = await prepareInactiveSessionControlLaunchScope(input, {
-          credentials: account.credentials, api: account.api, activeServerDir: join(root, 'server'),
+          credentials: requesterCredentials, api: account.api, activeServerDir: join(root, 'server'),
           ...(operation ? { savedSecretOperationContext: operation } : {}),
           connectedServicesMaterializationBaseDir: join(root, 'materialized'),
           readAccountSettingsSnapshot: () => retainedCatalog && input.adapterParams.sessionId === 'b'
@@ -189,7 +195,8 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           processEnv: { ...process.env, CODEX_HOME: hostHome },
           connectedAccountRequestAuthRegistry: account.requestAuthRegistry, connectedAccountRequestAuthHttpPort: 43123,
           async assertCurrent() {
-            if (!accountCurrent || existsSync(join(root, 'account-retired'))) throw new Error('requester_session_not_current');
+            if (input.adapterParams.credentials?.token !== requesterCredentials.token
+              || !accountCurrent || existsSync(join(root, 'account-retired'))) throw new Error('requester_session_not_current');
           },
         });
         if (retireAfterAdmission) accountCurrent = false;
@@ -363,7 +370,10 @@ it('keeps stopped-Session goal, usage and plugin controls after converting a rel
     });
     await expect(fixture.usage.checkNow!(fixture.inputFor('b'))).resolves.toMatchObject({ status: 'ready' });
     fixture.editReleasedRole({ kind: 'background_run', intent: 'agent' });
-    await expect(fixture.set('b')).rejects.toMatchObject({ code: 'role_runs_as_mismatch' });
+    await expect(fixture.set('b', false)).resolves.toMatchObject({
+      ok: false, errorCode: 'role_runs_as_mismatch', status: 'unavailable',
+      diagnostic: { code: 'role_runs_as_mismatch' }, retryable: false,
+    });
     fixture.removeReleasedPreset();
     const refused = await fixture.set('b', false);
     expect(refused, `stopped Preset deletion: ${JSON.stringify(refused)}`).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable',
