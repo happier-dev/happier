@@ -1583,6 +1583,12 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
     ? 'scoped' : scope;
 }
 
+// Only a complete traversal can rule out new readers on a later parent.
+// Generator hits and deletions deliberately leave the walk unavailable.
+function completedBundledWalk(observe) {
+  return observe?.generator === undefined ? undefined : { files: observe.files, generator: observe.generator };
+}
+
 // A retry may have captured entire apps just to resolve imports. Compare the
 // actual merged trees so imports added by the packet participate in replay.
 async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
@@ -1645,7 +1651,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   const affected = await bundledPluginsReadingSharedSource({
     repo, git, base: previous.sourceTree, tree, paths: moved, bundled, observe,
   });
-  return { plan, reuse: !affected.size, walk: observe?.generator === undefined ? undefined : { files: observe.files, generator: observe.generator } };
+  return { plan, reuse: !affected.size, walk: completedBundledWalk(observe) };
 }
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous, recordRefusedInputs }) {
@@ -1670,7 +1676,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       const empty = { files: [], inputs: [...inputs], verified: () => false };
       if (observe.generator === undefined) return empty;
       return { ...empty, sourceTree: tree, sourcePaths: new Set(paths),
-        selected: new Set(), walk: { files: observe.files, generator: observe.generator } };
+        selected: new Set(), walk: completedBundledWalk(observe) };
     }
     return;
   }
@@ -1738,7 +1744,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, sourceTree: tree, sourcePaths: new Set(paths), walk: replay?.walk,
+    return { files, sourceTree: tree, sourcePaths: new Set(paths), walk: replay?.walk ?? completedBundledWalk(observe),
       selected: scoped ? publication.selected : undefined,
       inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),

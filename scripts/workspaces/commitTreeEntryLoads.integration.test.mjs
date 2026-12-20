@@ -1566,17 +1566,24 @@ test('a Website route metadata edit renders the English and localized outputs fr
   assert.equal(rendered.verified(localized), true);
 });
 
-test('empty plugin selection skips unrelated edits but follows a newly connected CLI importer', async t => {
+for (const partial of [false, true]) test((partial ? 'partial' : 'empty')
+  + ' plugin selection skips unrelated edits but follows a newly connected CLI importer', async t => {
   const shared = 'packages/shared/src/feature.ts';
   const bridge = 'apps/cli/src/bridge.ts';
-  const unrelated = 'packages/shared/src/other.ts';
+  const unrelated = 'packages/protocol/src/other.ts';
   const { repo, tree: base, write, git } = miniatureRevision(t, {
     'apps/cli/package.json': '{"name":"@fixture/cli"}',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
     'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': '',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/shared/package.json': '{"name":"@happier-dev/shared"}',
     'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
-    'packages/plugins/design/src/manifest.ts': 'export * from "../../../../apps/cli/src/bridge.ts";',
+    'packages/plugins/design/src/manifest.ts': partial
+      ? 'export * from "../../../shared/src/feature.ts";'
+      : 'export * from "../../../../apps/cli/src/bridge.ts";',
     'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
     'packages/plugins/peer/src/manifest.ts': 'export * from "../../../../apps/cli/src/bridge.ts";',
     [shared]: 'export const value = 0;',
@@ -1587,10 +1594,11 @@ test('empty plugin selection skips unrelated edits but follows a newly connected
   const render = async (path, contents, previous) => {
     write(path, contents);
     git('add', path);
-    return renderBundledProductOutputs({ repo, base, tree: git('write-tree'), paths: [shared], scopedOnly: true, previous });
+    return renderBundledProductOutputs({ repo, base, tree: git('write-tree'), paths: [shared], env: process.env, scopedOnly: true, previous });
   };
   const initial = await render(shared, 'export const value = 1;');
   assert.deepEqual(initial.files, []);
+  assert.deepEqual([...initial.selected], partial ? ['plugins-design'] : []);
   const trace = path.join(repo, 'trace');
   const prior = process.env.GIT_TRACE2_EVENT;
   let next;
@@ -1604,7 +1612,7 @@ test('empty plugin selection skips unrelated edits but follows a newly connected
   }
   const reads = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(event => event.event === 'start' && event.argv[1] === 'cat-file');
-  assert.equal(reads.length, 0, 'unrelated edits should not repeat an empty selection walk');
+  assert.equal(reads.length, 0, 'unrelated edits should not repeat a completed selection walk');
   assert.equal(recordedGeneratedInputsChanged(next.inputs, [bridge]), true);
   const linked = await render(bridge, 'export * from "../../../packages/shared/src/feature.ts";', next);
   assert.equal(linked.requiresFullPreparation, true);
