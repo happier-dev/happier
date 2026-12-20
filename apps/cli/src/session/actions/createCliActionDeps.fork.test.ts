@@ -11,7 +11,7 @@ const network = vi.hoisted(() => ({ io: vi.fn() }));
 // Socket.IO and HTTP are the remote Machine boundary; the fork port and RPC
 // serialization remain real so an omitted authority ceiling is observable.
 vi.mock('socket.io-client', () => ({ io: network.io }));
-afterEach(() => { vi.restoreAllMocks(); network.io.mockReset(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); network.io.mockReset(); });
 
 it('forks through the receiving Machine’s strict versioned request boundary', async () => {
   const sessionId = 'cmv4ztyai00jvm2gbz2hkfqyk';
@@ -48,7 +48,8 @@ it('forks through the receiving Machine’s strict versioned request boundary', 
     .resolves.toEqual({ ok: true, childSessionId: 'session-child' });
 });
 
-it('retains the automation ceiling on the serialized fork hop', async () => {
+it('delivers a replay Fork that outlasts an ordinary RPC while retaining its automation ceiling', async () => {
+  vi.useFakeTimers();
   const sessionId = 'cmv4ztyai00jvm2gbz2hkfqyk';
   const machineId = 'remote-fork-machine';
   const row = { ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain' as const,
@@ -62,19 +63,26 @@ it('retains the automation ceiling on the serialized fork hop', async () => {
     } };
     throw new Error(`Unexpected fork HTTP ${path}`);
   });
+  const issued = Promise.withResolvers<void>();
   const answer = async (event: string, payload: unknown) => {
     if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object') throw new Error('Unexpected fork RPC');
     expect(Reflect.get(payload, 'method')).toBe(`${machineId}:${RPC_METHODS.SESSION_FORK}`);
-    return { ok: true, result: { ok: true, childSessionId: 'remote-child' } };
+    const delayedResult = new Promise(resolve => {
+      setTimeout(() => resolve({ ok: true, result: { ok: true, childSessionId: 'remote-child' } }), 31_000);
+    });
+    issued.resolve();
+    return await delayedResult;
   };
   network.io.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: answer, emit: (event, [payload, callback]) => {
     if (typeof callback === 'function') void answer(event, payload).then(result => { callback(result); });
   } }));
   const deps = createCliActionDeps({ token: 'token_test', credentials: { token: 'token_test', encryption: null },
     sessionId, mode: 'plain', ctx: null });
-  await expect(deps.sessionFork({ sessionId, forkPoint: { type: 'latest' }, strategy: 'replay' },
-    { surface: 'agent', authority: 'account_automation' }))
-    .resolves.toEqual({ ok: true, childSessionId: 'remote-child' });
+  const fork = deps.sessionFork({ sessionId, forkPoint: { type: 'latest' }, strategy: 'auto' },
+    { surface: 'mcp', authority: 'account_automation' }).catch(error => ({ code: error.code }));
+  await issued.promise;
+  await vi.advanceTimersByTimeAsync(31_000);
+  await expect(fork).resolves.toEqual({ ok: true, childSessionId: 'remote-child' });
   expect(network.io).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
     auth: expect.objectContaining({ authorityCeiling: 'account_automation' }),
   }));

@@ -181,6 +181,8 @@ export function createCliSessionLifecycleActionDeps(
       return await callMachineAction({
         machineId,
         method: RPC_METHODS.SESSION_FORK,
+        // The fork owns replay preparation and child startup until the caller cancels.
+        timeoutMs: null,
         context,
         authority: context?.authority,
         effectActionId: 'session.fork',
