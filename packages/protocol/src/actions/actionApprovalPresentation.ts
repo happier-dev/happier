@@ -1552,6 +1552,9 @@ export function describeApprovalActionFields(input: Readonly<{
     const choices = selectedOptions?.map(option => option.label).join(', ');
     const value = place?.success && place.data.t === 'allMachines' ? 'Everywhere'
       : choices || literal;
+    // Settled history can discard its Session operand. The asking Session is
+    // a separate reference and cannot supply that input.
+    if (settled && field.path === 'sessionId' && value === null) continue;
     // Required context belongs to the captured invocation (or its explicit
     // review schema), never to an intentionally reduced observation preview.
     // These operands decide presence only; displayed values stay projected.

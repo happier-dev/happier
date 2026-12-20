@@ -2,7 +2,7 @@ import { readOpenWorkflowPublicationApprovalTargetV1,
     type ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { isPluginDevLoopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isPluginDevLoopActionIdV1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 
 import type { DecryptedArtifact } from './artifactTypes';
@@ -135,7 +135,7 @@ export function readOpenWorkflowPublicationApprovalId(
 function createTargetReferenceMatcher(
     target: SessionAddress | string,
     knownSessionAddresses: readonly SessionAddress[],
-): (fact: SessionReferenceFact) => boolean {
+): (fact: Pick<SessionReferenceFact, 'reference' | 'addressKey'>) => boolean {
     if (typeof target === 'string') {
         const trimmedTarget = target.trim();
         return (fact) => {
@@ -208,6 +208,22 @@ export function listOpenApprovalArtifactsForSession(
     return listSessionApprovalArtifacts(artifacts, target, options?.knownSessionAddresses ?? [], null);
 }
 
+function readComposerPendingOperand(
+    approval: ApprovalRequest,
+    matchesTarget: ReturnType<typeof createTargetReferenceMatcher>,
+): string | null {
+    // Settlement discards the queued item ID. The admitted input binding can
+    // still prove equality of the exact request, including its delivery intent.
+    if (approval.actionId !== SESSION_PENDING_SEND_NOW_ACTION_ID_V1
+        || !('requestInputDigest' in approval) || !approval.requestInputDigest
+        || approval.decision?.narrowedInput !== undefined) return null;
+    const origin = approval.executionOriginV1;
+    const sessionId = origin.target?.kind === 'session' ? origin.target.sessionId : origin.sessionId;
+    const serverId = origin.serverIdentityId ?? origin.serverId;
+    return sessionId && matchesTarget({ reference: { kind: 'exact', address: { serverId, sessionId } } })
+        ? approval.requestInputDigest : null;
+}
+
 export function listComposerApprovalArtifactsForSession(
     artifacts: readonly DecryptedArtifact[],
     target: SessionAddress | string,
@@ -217,8 +233,32 @@ export function listComposerApprovalArtifactsForSession(
     }>,
 ): OpenApprovalAttentionArtifactForSession[] {
     const presentations = options?.settledPresentations ?? [];
-    return listSessionApprovalArtifacts(artifacts, target, options?.knownSessionAddresses ?? [],
-        presentations.length > 0 ? (approval) => presentations.some((presents) => presents(approval)) : null);
+    const knownSessionAddresses = options?.knownSessionAddresses ?? [];
+    if (presentations.length === 0) return listSessionApprovalArtifacts(artifacts, target, knownSessionAddresses, null);
+    const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
+    const latestSuccessByOperand = new Map<string, number>();
+    const visible = listSessionApprovalArtifacts(artifacts, target, knownSessionAddresses, approval => {
+        if (approval.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1 && approval.status === 'executed'
+            && approval.execution?.ok === true) {
+            const result = approval.execution.result;
+            if (result && typeof result === 'object' && 'type' in result && result.type === 'committed') {
+                const operand = readComposerPendingOperand(approval, matchesTarget);
+                if (operand !== null) {
+                    latestSuccessByOperand.set(operand, Math.max(latestSuccessByOperand.get(operand) ?? -Infinity, approval.createdAtMs));
+                }
+            }
+        }
+        return presentations.some(presents => presents(approval));
+    });
+    if (latestSuccessByOperand.size === 0) return visible;
+    return visible.filter(({ approval }) => {
+        if ('kind' in approval || approval.status !== 'failed' || approval.execution?.ok !== false
+            || approval.execution.errorCode === 'approval_stale'
+            || approval.execution.errorCode === 'approval_origin_unavailable') return true;
+        const operand = readComposerPendingOperand(approval, matchesTarget);
+        const latestSuccess = operand === null ? undefined : latestSuccessByOperand.get(operand);
+        return latestSuccess === undefined || latestSuccess <= approval.createdAtMs;
+    });
 }
 
 /**
