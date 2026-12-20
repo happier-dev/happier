@@ -21255,6 +21255,10 @@ const enMarkdown = {
   codeCopied: 'Code copied',
   copyFailed: 'Failed to copy',
   mermaidRenderFailed: 'Failed to render mermaid diagram',
+  mermaidViewer: {
+    title: 'Mermaid diagram',
+    open: 'Expand diagram',
+  },
   table: {
     open: 'Open table',
     copyCsv: 'Copy as CSV',

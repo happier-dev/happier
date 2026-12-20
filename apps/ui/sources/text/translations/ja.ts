@@ -18757,6 +18757,10 @@ settingsSession: {
     codeCopied: "コードをコピーしました",
     copyFailed: "コピーに失敗しました",
     mermaidRenderFailed: "Mermaidダイアグラムのレンダリングに失敗しました",
+    mermaidViewer: {
+      title: 'Mermaid ダイアグラム',
+      open: 'ダイアグラムを拡大表示',
+    },
     table: {
         open: "表を開く",
         copyCsv: "CSVとしてコピー",

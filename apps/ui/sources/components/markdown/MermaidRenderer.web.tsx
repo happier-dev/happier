@@ -1,14 +1,13 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
 import { t } from '@/text';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useInitialPresentationProducer } from '@/components/ui/presentation/InitialPresentationReadinessContext';
+import { MermaidActions } from './MermaidActions';
+import { readMermaidDiagramSize } from './mermaidDiagramSize';
+import type { MermaidViewerDiagram } from './MermaidViewerModal';
 import { sanitizeRenderedMermaidSvg } from './mermaidSanitize';
 
 const webStyle: React.CSSProperties = {
@@ -23,6 +22,24 @@ const WebDiv: React.ElementType<{
     dangerouslySetInnerHTML?: { __html: string };
 }> = 'div';
 
+function getViewerDiagram(svg: string) {
+    const template = document.createElement('template');
+    template.innerHTML = svg;
+    const size = readMermaidDiagramSize(template.content.querySelector('svg')?.getAttribute('viewBox') ?? null);
+    // The preview remains mounted. An isolated document keeps its SVG ids and CSS local to each copy.
+    const srcDoc = `<!doctype html><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+        <style>
+            html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+            body > svg { width: 100% !important; height: 100% !important; max-width: none !important; display: block; }
+        </style>${svg}`;
+    return {
+        size,
+        content: <iframe title={t('markdown.mermaidViewer.title')} tabIndex={-1} sandbox="" srcDoc={srcDoc}
+            style={{ display: 'block', width: '100%', height: '100%', border: 0, backgroundColor: webStyle.backgroundColor }} />,
+    };
+}
+
 export const MermaidRenderer = React.memo((props: {
     content: string;
 }) => {
@@ -35,8 +52,6 @@ export const MermaidRenderer = React.memo((props: {
         status: 'pending',
         svg: null,
     }));
-    const copyFeedback = useHappierCopyFeedback();
-    const writeClipboard = useClipboardWrite();
     const currentRenderState = renderState.content === props.content
         ? renderState
         : { content: props.content, status: 'pending' as const, svg: null };
@@ -44,15 +59,6 @@ export const MermaidRenderer = React.memo((props: {
         producerKey: `mermaid:${props.content}`,
         terminal: currentRenderState.status !== 'pending',
     });
-
-    const copyMermaid = React.useCallback(async () => {
-        const copied = await writeClipboard(props.content);
-        if (copied) {
-            copyFeedback.markCopied('mermaid');
-            return;
-        }
-        Modal.alert(t('common.error'), t('markdown.copyFailed'), [{ text: t('common.ok'), style: 'cancel' }]);
-    }, [copyFeedback, props.content, writeClipboard]);
 
     React.useEffect(() => {
         let isMounted = true;
@@ -111,21 +117,14 @@ export const MermaidRenderer = React.memo((props: {
         );
     }
 
+    const svg = currentRenderState.svg;
     return (
         <View style={style.container}>
             <View style={style.diagramWrapper}>
-                <View style={style.copyButtonWrapper}>
-                    <Pressable testID="mermaid-copy-button" style={style.copyButton} onPress={copyMermaid}>
-                        {copyFeedback.isCopied('mermaid') ? (
-                            <CopiedPill visible testID="mermaid-copy-feedback" />
-                        ) : (
-                            <Text style={style.copyButtonText}>{t('common.copy')}</Text>
-                        )}
-                    </Pressable>
-                </View>
+                <MermaidActions content={props.content} getDiagram={() => getViewerDiagram(svg)} />
                 <WebDiv
                     style={webStyle}
-                    dangerouslySetInnerHTML={{ __html: currentRenderState.svg }}
+                    dangerouslySetInnerHTML={{ __html: svg }}
                 />
             </View>
         </View>
@@ -140,24 +139,6 @@ const style = StyleSheet.create((theme) => ({
     diagramWrapper: {
         position: 'relative',
         width: '100%',
-    },
-    copyButtonWrapper: {
-        position: 'absolute',
-        top: 8,
-        right: 8,
-        zIndex: 10,
-        opacity: 0.9,
-    },
-    copyButton: {
-        backgroundColor: theme.colors.surface.inset,
-        borderRadius: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-    },
-    copyButtonText: {
-        ...Typography.default('semiBold'),
-        color: theme.colors.text.primary,
-        fontSize: 12,
     },
     loadingContainer: {
         justifyContent: 'center',

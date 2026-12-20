@@ -18126,6 +18126,10 @@ settingsSession: {
     codeCopied: "代码已复制",
     copyFailed: "复制失败",
     mermaidRenderFailed: "渲染 mermaid 图表失败",
+    mermaidViewer: {
+      title: 'Mermaid 图表',
+      open: '展开图表',
+    },
     table: {
         open: "打开表格",
         copyCsv: "复制为 CSV",

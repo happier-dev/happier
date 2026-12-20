@@ -3,7 +3,7 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { flushHookEffects, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { InitialPresentationReadinessProvider } from '@/components/ui/presentation/InitialPresentationReadinessContext';
 import { installMarkdownCommonModuleMocks } from './markdownTestHelpers';
 
@@ -12,11 +12,18 @@ const mermaidMocks = vi.hoisted(() => ({
     render: vi.fn(),
 }));
 
+const showModal = vi.hoisted(() => vi.fn((_config: unknown) => 'mermaid-viewer'));
+
 vi.mock('mermaid', () => ({
     default: mermaidMocks,
 }));
 
-installMarkdownCommonModuleMocks();
+installMarkdownCommonModuleMocks({
+    modal: async () => {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ spies: { show: showModal } }).module;
+    },
+});
 const { MermaidRenderer } = await import('./MermaidRenderer.web');
 
 describe('MermaidRenderer web boundary', () => {
@@ -38,6 +45,24 @@ describe('MermaidRenderer web boundary', () => {
             expect(mermaidMocks.render).toHaveBeenCalledWith(expect.stringMatching(/^mermaid-/), 'graph TD; A-->B');
         } finally {
             act(() => screen.tree.unmount());
+        }
+    });
+
+    it('opens the selected sanitized diagram in the fullscreen stage', async () => {
+        mermaidMocks.render.mockResolvedValue({
+            svg: '<svg viewBox="0 0 640 120" onclick="evil()"><text>Wide diagram</text></svg>',
+        });
+        const screen = await renderScreen(<MermaidRenderer content="graph LR; A-->B" />);
+        try {
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            await pressTestInstanceAsync(screen.findByTestId('mermaid-expand-button'), 'expand diagram');
+            expect(showModal).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ kind: 'stage' }),
+                props: { diagram: expect.objectContaining({ size: { width: 640, height: 120 } }) },
+            }));
+            expect(mermaidMocks.render).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
         }
     });
 

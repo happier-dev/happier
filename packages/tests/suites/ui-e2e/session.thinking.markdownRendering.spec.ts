@@ -200,5 +200,48 @@ test.describe('ui e2e: thinking markdown rendering', () => {
     const surroundingStyle = await readComputedStylesForLocator(surrounding);
     expect(codeStyle.fontSize).toBe(surroundingStyle.fontSize);
     expect(codeStyle.color).toBe(surroundingStyle.color);
+
+    await test.step('expand, zoom, pan, fit, and dismiss the Mermaid diagram', async () => {
+      const expand = page.getByTestId('mermaid-expand-button');
+      await expect(expand).toBeVisible();
+      await expand.click();
+      const viewer = page.getByTestId('mermaid-viewer');
+      await expect(viewer).toBeVisible();
+      const diagram = viewer.getByTestId('mermaid-viewer-diagram');
+      await expect(diagram.frameLocator('iframe').getByText('Ready for release')).toBeVisible();
+      const viewport = viewer.getByTestId('mermaid-viewer-viewport');
+      const readDiagramLayout = async () => {
+        const [viewportBox, diagramBox] = await Promise.all([viewport.boundingBox(), diagram.boundingBox()]);
+        if (!viewportBox || !diagramBox) throw new Error('Mermaid viewer has no layout');
+        const centerX = viewportBox.x + viewportBox.width / 2;
+        return {
+          centerX,
+          centerY: viewportBox.y + viewportBox.height / 2,
+          widthRatio: diagramBox.width / viewportBox.width,
+          offsetX: diagramBox.x + diagramBox.width / 2 - centerX,
+        };
+      };
+      // The wide fixture fits to the viewport width, even while the modal opens.
+      await expect.poll(async () => (await readDiagramLayout()).widthRatio).toBeCloseTo(1);
+
+      const zoomIn = viewer.getByTestId('mermaid-zoom-in');
+      await expect(zoomIn).toBeEnabled();
+      await zoomIn.click();
+      await expect.poll(async () => (await readDiagramLayout()).widthRatio).toBeGreaterThan(1.2);
+
+      const { centerX, centerY } = await readDiagramLayout();
+      await page.mouse.move(centerX, centerY);
+      await page.mouse.down();
+      await page.mouse.move(centerX - 100, centerY, { steps: 10 });
+      await page.mouse.up();
+      await expect.poll(async () => (await readDiagramLayout()).offsetX).toBeLessThan(-20);
+
+      await viewer.getByTestId('mermaid-fit').click();
+      await expect.poll(async () => (await readDiagramLayout()).widthRatio).toBeCloseTo(1);
+      await expect.poll(async () => Math.abs((await readDiagramLayout()).offsetX)).toBeLessThan(1);
+      await page.keyboard.press('Escape');
+      await expect(viewer).toHaveCount(0);
+      await expect(expand).toBeVisible();
+    });
   });
 });

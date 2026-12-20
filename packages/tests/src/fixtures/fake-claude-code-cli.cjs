@@ -1095,7 +1095,19 @@ async function runSdkStreamUntilEof() {
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part1 }]));
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part2 }]));
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part3 }]));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
+      emitSdk(createAssistantMessage([{
+        type: 'text',
+        text: [
+          `FAKE_CLAUDE_OK_${turn}`,
+          '',
+          '```mermaid',
+          'flowchart LR',
+          'A[Collect requirements] --> B[Compare approaches] --> C[Draft implementation]',
+          'C --> D[Review the proposal] --> E[Make the changes] --> F[Verify existing behavior]',
+          'F --> G[Run validation] --> H[Review the results] --> I[Ready for release]',
+          '```',
+        ].join('\n'),
+      }]));
       emitSdk(createResultSuccess());
       continue;
     }

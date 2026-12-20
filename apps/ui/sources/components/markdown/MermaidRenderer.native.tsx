@@ -1,15 +1,15 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
-import { t } from '@/text';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { loadMermaidWebViewRuntime, readLoadedMermaidWebViewRuntime } from './mermaidWebViewRuntime';
+import { MermaidActions } from './MermaidActions';
+import { readMermaidDiagramSize, type MermaidDiagramSize } from './mermaidDiagramSize';
+import {
+    loadMermaidWebViewRuntime,
+    MERMAID_WEBVIEW_MISSING_RUNTIME_SCRIPT,
+    MERMAID_WEBVIEW_RENDER_EVENT,
+    readLoadedMermaidWebViewRuntime,
+} from './mermaidWebViewRuntime';
 
 const MAX_MERMAID_WEBVIEW_MESSAGE_BYTES = 1_024;
 const MAX_MERMAID_WEBVIEW_HEIGHT_PX = 100_000;
@@ -22,7 +22,7 @@ function handleMermaidShouldStartLoadWithRequest(request: { url: string }): bool
 }
 
 type MermaidWebViewMessage =
-    | Readonly<{ type: 'dimensions'; height: number }>
+    | Readonly<{ type: 'dimensions'; height: number; size: MermaidDiagramSize | null }>
     | Readonly<{ type: 'error' }>;
 
 export function parseMermaidWebViewMessage(raw: unknown): MermaidWebViewMessage | null {
@@ -47,20 +47,25 @@ export function parseMermaidWebViewMessage(raw: unknown): MermaidWebViewMessage 
     ) {
         return null;
     }
-    return { type: 'dimensions', height: Math.ceil(record.height) };
+    return {
+        type: 'dimensions',
+        height: Math.ceil(record.height),
+        size: readMermaidDiagramSize(typeof record.viewBox === 'string' ? record.viewBox : null),
+    };
 }
 
 export function shouldAllowMermaidWebViewNavigation(url: string): boolean {
     return url === 'about:blank';
 }
 
-export const MermaidRenderer = React.memo((props: {
+const MermaidWebView = React.memo((props: {
     content: string;
+    expanded?: boolean;
+    onDiagramMessage?: (message: MermaidWebViewMessage) => void;
 }) => {
     const { theme } = useUnistyles();
-    const [height, setHeight] = React.useState(200);
     // The runtime is a packaged asset read on the first diagram; the box keeps its size meanwhile.
-    // A failed read mounts without it, and the page's own error path reports the diagram.
+    // A failed read still triggers the page's own error path.
     const [runtime, setRuntime] = React.useState<string | null | undefined>(readLoadedMermaidWebViewRuntime);
     React.useEffect(() => {
         if (runtime !== undefined) return;
@@ -71,18 +76,6 @@ export const MermaidRenderer = React.memo((props: {
         );
         return () => { current = false; };
     }, [runtime]);
-    const copyFeedback = useHappierCopyFeedback();
-    const writeClipboard = useClipboardWrite();
-
-    const copyMermaid = React.useCallback(async () => {
-        const copied = await writeClipboard(props.content);
-        if (copied) {
-            copyFeedback.markCopied('mermaid');
-            return;
-        }
-        Modal.alert(t('common.error'), t('markdown.copyFailed'), [{ text: t('common.ok'), style: 'cancel' }]);
-    }, [copyFeedback, props.content, writeClipboard]);
-
     // Never interpolate Mermaid source into HTML; treat it as data to prevent XSS.
     // Escape '<' so sequences like '</script>' cannot terminate the script tag.
     const mermaidContentLiteral = React.useMemo(
@@ -101,7 +94,7 @@ export const MermaidRenderer = React.memo((props: {
             <style>
                 body {
                     margin: 0;
-                    padding: 16px;
+                    padding: ${props.expanded ? 0 : 16}px;
                     background-color: ${backgroundColor};
                 }
                 #mermaid-container {
@@ -114,6 +107,10 @@ export const MermaidRenderer = React.memo((props: {
                     max-width: 100%;
                     height: auto;
                 }
+                ${props.expanded ? `
+                    html, body, #mermaid-container { height: 100%; overflow: hidden; }
+                    #mermaid-container > svg { width: 100% !important; height: 100% !important; max-width: none !important; }
+                ` : ''}
                 .error {
                     color: #ff6b6b;
                     font-family: monospace;
@@ -124,7 +121,7 @@ export const MermaidRenderer = React.memo((props: {
         <body>
             <div id="mermaid-container"></div>
             <script>
-                (async function() {
+                document.addEventListener('${MERMAID_WEBVIEW_RENDER_EVENT}', async function() {
                     const content = ${mermaidContentLiteral};
                     const container = document.getElementById('mermaid-container');
 
@@ -150,8 +147,9 @@ export const MermaidRenderer = React.memo((props: {
                         container.replaceChildren(template.content);
 
                         const height = Math.max(document.body.scrollHeight || 0, container.scrollHeight || 0);
+                        const viewBox = container.querySelector('svg')?.getAttribute('viewBox');
                         if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
-                            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'dimensions', height: height }));
+                            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'dimensions', height, viewBox }));
                         }
                     } catch (error) {
                         const raw = (error && error.message) ? String(error.message) : String(error);
@@ -161,55 +159,63 @@ export const MermaidRenderer = React.memo((props: {
                             window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'error' }));
                         }
                     }
-                })();
+                }, { once: true });
             </script>
         </body>
         </html>
     `,
-    }), [backgroundColor, mermaidContentLiteral]);
+    }), [backgroundColor, mermaidContentLiteral, props.expanded]);
 
     const handleWebViewMessage = React.useCallback((event: { nativeEvent: { data: string } }) => {
-        const data = parseMermaidWebViewMessage(event.nativeEvent.data);
-        if (data?.type === 'dimensions') {
-            setHeight((prev) => (data.height > prev ? data.height : prev));
-        }
+        const message = parseMermaidWebViewMessage(event.nativeEvent.data);
+        if (message) props.onDiagramMessage?.(message);
+    }, [props.onDiagramMessage]);
+
+    return runtime === undefined ? null : (
+        <MemoizedWebView
+            source={webViewSource}
+            style={MERMAID_WEBVIEW_STYLE}
+            scrollEnabled={false}
+            originWhitelist={MERMAID_ORIGIN_WHITELIST}
+            onShouldStartLoadWithRequest={handleMermaidShouldStartLoadWithRequest}
+            injectedJavaScript={runtime ?? MERMAID_WEBVIEW_MISSING_RUNTIME_SCRIPT}
+            injectedJavaScriptForMainFrameOnly
+            javaScriptCanOpenWindowsAutomatically={false}
+            setSupportMultipleWindows={false}
+            mixedContentMode="never"
+            allowFileAccess={false}
+            allowUniversalAccessFromFileURLs={false}
+            cacheEnabled={false}
+            incognito
+            domStorageEnabled={false}
+            sharedCookiesEnabled={false}
+            thirdPartyCookiesEnabled={false}
+            onMessage={handleWebViewMessage}
+        />
+    );
+});
+
+function InlineMermaid({ content }: Readonly<{ content: string }>) {
+    const [diagram, setDiagram] = React.useState<Extract<MermaidWebViewMessage, { type: 'dimensions' }> | null>(null);
+    const onDiagramMessage = React.useCallback((message: MermaidWebViewMessage) => {
+        setDiagram(message.type === 'dimensions' ? message : null);
     }, []);
 
     return (
         <View style={style.container}>
-            <View style={[style.innerContainer, { height }]}>
-                <View style={style.copyButtonWrapper}>
-                    <Pressable testID="mermaid-copy-button" style={style.copyButton} onPress={copyMermaid}>
-                        {copyFeedback.isCopied('mermaid') ? (
-                            <CopiedPill visible testID="mermaid-copy-feedback" />
-                        ) : (
-                            <Text style={style.copyButtonText}>{t('common.copy')}</Text>
-                        )}
-                    </Pressable>
-                </View>
-                {runtime !== undefined ? <MemoizedWebView
-                    source={webViewSource}
-                    style={MERMAID_WEBVIEW_STYLE}
-                    scrollEnabled={false}
-                    originWhitelist={MERMAID_ORIGIN_WHITELIST}
-                    onShouldStartLoadWithRequest={handleMermaidShouldStartLoadWithRequest}
-                    injectedJavaScriptBeforeContentLoaded={runtime ?? undefined}
-                    injectedJavaScriptForMainFrameOnly
-                    javaScriptCanOpenWindowsAutomatically={false}
-                    setSupportMultipleWindows={false}
-                    mixedContentMode="never"
-                    allowFileAccess={false}
-                    allowUniversalAccessFromFileURLs={false}
-                    cacheEnabled={false}
-                    incognito
-                    domStorageEnabled={false}
-                    sharedCookiesEnabled={false}
-                    thirdPartyCookiesEnabled={false}
-                    onMessage={handleWebViewMessage}
-                /> : null}
+            <View style={[style.innerContainer, { height: Math.max(200, diagram?.height ?? 0) }]}>
+                <MermaidActions content={content} getDiagram={diagram ? () => ({
+                    size: diagram.size,
+                    content: <MermaidWebView content={content} expanded />,
+                }) : undefined} />
+                <MermaidWebView content={content} onDiagramMessage={onDiagramMessage} />
             </View>
         </View>
     );
+}
+
+export const MermaidRenderer = React.memo(({ content }: Readonly<{ content: string }>) => {
+    return <InlineMermaid key={content} content={content} />;
 });
 
 const style = StyleSheet.create((theme) => ({
@@ -221,23 +227,5 @@ const style = StyleSheet.create((theme) => ({
         width: '100%',
         backgroundColor: theme.colors.surface.elevated,
         borderRadius: 8,
-    },
-    copyButtonWrapper: {
-        position: 'absolute',
-        top: 8,
-        right: 8,
-        zIndex: 10,
-        opacity: 0.9,
-    },
-    copyButton: {
-        backgroundColor: theme.colors.surface.inset,
-        borderRadius: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-    },
-    copyButtonText: {
-        ...Typography.default('semiBold'),
-        color: theme.colors.text.primary,
-        fontSize: 12,
     },
 }));
