@@ -434,6 +434,9 @@ const optionPrice = lazyDefinition(() => mini.strictObject({
   /** Every selector must match; absent applicability means this owner's price always applies. */
   when: mini.optional(mini.array(optionSelector)),
 }));
+/** A withdrawn Daytona snapshot cannot launch again but still describes its existing Machine. */
+export const MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1 = 'daytona_snapshot_not_found';
+
 const optionFacts = () => ({
   available: mini.optional(mini.boolean()), prices: mini.optional(mini.array(optionPrice)),
   /** Native refusal presentation, owned by the provider rather than inferred from another dimension. */

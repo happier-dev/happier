@@ -22,6 +22,7 @@ import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/mach
 import { MACHINE_PROVISIONER_DIMENSIONS_V1, type MachineProvisionerDimensionV1, projectMachineProvisionerSelectionV1, readMachineProvisionerSelectionForLaunchV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolveDeclaredInputLeaves } from '@happier-dev/protocol/plugins/actions/inputSchemaTraversal';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
+import { removeActionInputPath } from '@/components/plugins/actions/actionInputForm';
 import { managedSizeMemoryRecommendation } from './managedSizeMemoryRecommendation';
 import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
 
@@ -226,24 +227,16 @@ function withoutBlankOptionalFields(input: Readonly<Record<string, unknown>>, hi
     let next = input;
     for (const field of resolveEffectiveInputFields({ inputHints: hints }, input, { includeHidden: true })) {
         const value = readInputPath(next, field.path);
-        if (!field.required && value !== undefined && isBlankInput(value)) next = omitInputPath(next, field.path);
+        if (!field.required && value !== undefined && isBlankInput(value)) next = removeActionInputPath(next, field.path);
     }
     return next;
 }
-function omitInputPath(input: Readonly<Record<string, unknown>>, path: string): Readonly<Record<string, unknown>> {
-    const [head, ...rest] = path.split('.');
-    if (head === undefined) return input;
-    if (rest.length === 0) { const without = { ...input }; delete without[head]; return without; }
-    const child = input[head];
-    if (child === null || typeof child !== 'object' || Array.isArray(child)) return input;
-    return { ...input, [head]: omitInputPath(child as Readonly<Record<string, unknown>>, rest.join('.')) };
-}
-/** Saved launchs use the existing persistence projection; current edits remain strictly admitted. */
+/** Saved launches use the existing persistence projection; current edits remain strictly admitted. */
 export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDraft, inputSchema: PluginJsonSchemaV2, hints?: InputHints) {
     const schema = createPluginJsonSchemaZodValueAdapter(inputSchema);
     // A fresh launch starts from the provider's declared field defaults; a saved one reads only what it stored.
     const seeded = (value: Readonly<Record<string, unknown>>) => hints ? seedInputByFieldHints({ inputHints: hints }, value) : value;
-    const parsed = draft.optionsSelectors !== undefined ? schema.safeParse(seeded(withoutBlankOptionalFields(draft.optionsSelectors, hints)))
+    const parsed = draft.optionsSelectors !== undefined ? schema.safeParse(withoutBlankOptionalFields(seeded(draft.optionsSelectors), hints))
         : draft.preset && draft.selected ? createStoredReadSchema(schema).safeParse(draft.selected.launch)
             : schema.safeParse(seeded({}));
     return parsed.success ? PluginJsonValueV2Schema.parse(parsed.data) : null;

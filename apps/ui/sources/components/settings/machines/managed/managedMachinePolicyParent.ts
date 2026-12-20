@@ -9,6 +9,7 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -90,9 +91,12 @@ async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInp
         const draft = refreshManagedConfiguratorOptions({ ...createManagedConfiguratorDraft({ provisioner, controller,
             name: machine.launch.name }), selected: { id: 'retained', title: machine.launch.name, launch: machine.launch.choices } }, native.options);
         const projection = managedConfiguratorProjection(draft);
-        // A value the provider names as no longer offered to new Machines (a deleted snapshot) still describes this one:
-        // Keep and Reset need its retained facts, not the creation verdict. A refusal naming no field stays unavailable.
-        selected = managedConfiguratorFacts(draft)?.optionStatus === 'current' || (projection?.kind === 'unavailable' && projection.unavailableReason?.fieldPath !== undefined) ? draft.selected : null;
+        // A withdrawn snapshot's retained facts still describe its existing Machine.
+        const withdrawnSnapshot = projection?.kind === 'unavailable' && projection.code === MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1;
+        if (projection?.kind === 'unavailable' && !withdrawnSnapshot) {
+            return { kind: 'failed', code: projection.code, status: projection.unavailableReason?.status };
+        }
+        selected = withdrawnSnapshot || managedConfiguratorFacts(draft, projection)?.optionStatus === 'current' ? draft.selected : null;
         // Rebuild reviews the current native effect at the retained query; Reset
         // continues to require exactly the retained executable launch.
         if (projection?.kind === 'ready' && projection.effectReview) {

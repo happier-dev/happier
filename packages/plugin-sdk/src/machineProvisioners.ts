@@ -10,6 +10,7 @@ import type { InputPredicate } from './actions/dtos/pluginActionDtoSupport.gener
 import type { PluginActionResultById } from './actions/actionTypeMap.generated.js';
 import type { PluginContributionRef } from './identity.js';
 import type { AcquireResultV1, ManagedLocalResourceFactsV1, ManagedBootstrapCarrierV1, ProviderDeletionNoticeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+export { MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 export { MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1, MANAGED_NATIVE_NO_MATCH_V1, MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 export { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 export { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';

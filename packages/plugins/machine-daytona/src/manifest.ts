@@ -3,6 +3,7 @@ import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
+  MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1,
   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema,
   MachineProvisionerPowerResultV1Schema, MachineProvisionerRenewResultV1Schema, MachineProvisionerNativeExecResultV1Schema,
@@ -72,7 +73,7 @@ export const PLUGIN = definePlugin({
         // The clean-build branch requests Linux/AMD64; this is no assertion that
         // the selected base is ready/supported. Build alone classifies that base.
         return { base: { launch: { snapshot }, guestPlatform: 'linux' as const, retention,
-          ...(missing ? { available: false, unavailableReason: { code: 'daytona_snapshot_not_found', fieldPath: 'snapshot',
+          ...(missing ? { available: false, unavailableReason: { code: MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1, fieldPath: 'snapshot',
             status: `Daytona has no snapshot named “${snapshot}”.` } } : {}) },
           dimensions: { size: [], image: [{ id: snapshot, title: snapshot, guestPlatform: 'linux' as const, assignments: [{ path: 'snapshot', value: snapshot }], nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: DAYTONA_PREPARATION_HOME },

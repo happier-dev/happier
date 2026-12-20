@@ -777,12 +777,12 @@ describe('the form value its options schema refuses (F20)', () => {
 describe('the options a form asks the provider with (F20)', () => {
     const schema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false,
         properties: { cpu: { type: 'integer', minimum: 1 }, version: { type: 'string', minLength: 1 } } };
-    const hints = (required: boolean) => ({ fields: [
+    const hints = (required: boolean, defaultValue?: string) => ({ fields: [
         { path: 'cpu', title: 'CPUs', widget: 'integer' as const },
-        { path: 'version', title: 'Version', widget: 'text' as const, ...(required ? { required: true as const } : {}) },
+        { path: 'version', title: 'Version', widget: 'text' as const, ...(required ? { required: true as const } : {}), defaultValue },
     ] });
-    const asked = (blank: unknown, required: boolean) => managedConfiguratorOptionsSelectors(
-        setManagedConfiguratorOptionsSelectors(fresh(), { cpu: 2, version: blank }), schema, hints(required));
+    const asked = (blank: unknown, required: boolean, defaultValue?: string) => managedConfiguratorOptionsSelectors(
+        setManagedConfiguratorOptionsSelectors(fresh(), { cpu: 2, version: blank }), schema, hints(required, defaultValue));
     it.each(['', null])('asks without an optional field the person emptied (%j), so the rest of the form still reads', blank => {
         expect(asked(blank, false)).toEqual({ cpu: 2 });
     });
@@ -791,5 +791,9 @@ describe('the options a form asks the provider with (F20)', () => {
     });
     it('still asks with an optional field that has a value', () => {
         expect(asked('1.2', false)).toEqual({ cpu: 2, version: '1.2' });
+    });
+    it('seeds a declared default only when the optional value has not been explicitly cleared', () => {
+        expect(asked(undefined, false, '1.0')).toEqual({ cpu: 2, version: '1.0' });
+        expect(asked('', false, '1.0')).toEqual({ cpu: 2 });
     });
 });

@@ -125,7 +125,7 @@ function isActionInputFormSubmitOutcome<
 }
 
 /** Removes one declared dot-path without retaining empty object branches. */
-function removeActionInputPath(
+export function removeActionInputPath(
     input: Readonly<Record<string, unknown>>,
     path: string,
 ): Readonly<Record<string, unknown>> {
