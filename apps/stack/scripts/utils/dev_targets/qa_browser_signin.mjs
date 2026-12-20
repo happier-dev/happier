@@ -2,6 +2,27 @@ import { runQaBrowserSigninPage } from './qa_browser_signin_page.mjs';
 import { formatDevAuthKeyBackup, normalizeDevAuthKeyInputToBytes } from '../auth/dev_key.mjs';
 import { requireSessionName } from './qa_browser_retirement.mjs';
 
+export async function writeQaBrowserSigninResult(result) {
+  const receipt = JSON.stringify(result);
+  const stdout = process.stdout;
+  try {
+    await new Promise((resolve, reject) => {
+      // A failed write emits an error even when it also calls the callback.
+      stdout.once('error', reject);
+      stdout.write(`${receipt}\n`, error => {
+        if (error) return reject(error);
+        stdout.off('error', reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    if (error.code !== 'EPIPE') throw error;
+    // The browser has already settled. Preserve its sanitized receipt when
+    // the downstream reader closes, without attempting sign-in again.
+    console.error(receipt);
+  }
+}
+
 /** Normalize stdin once; Stack-info owns endpoint discovery, the page driver owns CDP. */
 export async function runQaBrowserSignin({ sessionName, stackName, rootDir, uiUrl, homeUrl, cdpHttpUrl, targetId, confirmHomeAliasUrl, input = process.stdin }, boundaries = {}) {
   const controller = new AbortController();

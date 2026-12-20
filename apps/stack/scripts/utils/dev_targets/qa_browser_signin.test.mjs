@@ -1,10 +1,13 @@
 // @happier-test-preparation source
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { open } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { runQaBrowserSignin } from './qa_browser_signin.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { browserStep, runQaBrowserSigninPage } from './qa_browser_signin_page.mjs';
 
 const canonicalServerUrl = 'https://qa-home.invalid';
@@ -569,6 +572,49 @@ test('command interruption returns cancellation and releases its signal listener
   assert.deepEqual(await pending, { ok: false, reason: 'cancelled' });
   assert.equal(signals.listenerCount('SIGINT'), 0);
   assert.equal(signals.listenerCount('SIGTERM'), 0);
+});
+
+async function signinWithoutKey(output = 'pipe', closeReader = false) {
+  const child = spawn(process.execPath, [
+    '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
+    './apps/stack/scripts/dev_targets.mjs', 'browser', 'signin', 'signin-output-test',
+  ], {
+    cwd: fileURLToPath(new URL('../../../../..', import.meta.url)),
+    stdio: ['pipe', output, 'pipe'],
+  });
+  const closed = once(child, 'close');
+  let stdout = '';
+  let stderr = '';
+  if (closeReader) child.stdout.destroy();
+  else child.stdout?.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  // The command cannot settle until EOF. This makes the broken reader
+  // deterministic and needs no browser, Stack, or sign-in key.
+  child.stdin.end();
+  return { status: await closed, stdout, stderr };
+}
+
+test('a closed signin stdout reader still reports the settled refusal on stderr', async () => {
+  const control = await signinWithoutKey();
+  assert.deepEqual(control.status, [1, null]);
+  const refusal = { ok: false, reason: 'invalid_key' };
+  assert.deepEqual(JSON.parse(control.stdout), refusal);
+  assert.equal(control.stderr, '');
+
+  const result = await signinWithoutKey('pipe', true);
+  assert.deepEqual(result.status, control.status);
+  const receipt = result.stderr.split('\n').find(line => line.startsWith('{'));
+  assert.ok(receipt, result.stderr);
+  assert.deepEqual(JSON.parse(receipt), refusal);
+});
+
+test('a non-EPIPE signin stdout failure reports its own cause', { skip: process.platform !== 'linux' }, async t => {
+  const output = await open('/dev/full', 'w');
+  t.after(() => output.close());
+  const result = await signinWithoutKey(output.fd);
+  assert.deepEqual(result.status, [1, null]);
+  assert.match(result.stderr, /ENOSPC/);
+  assert.doesNotMatch(result.stderr, /invalid_key|Unhandled 'error' event/);
 });
 
 test('verifies the profile and final Home of an already-restored browser', async () => {

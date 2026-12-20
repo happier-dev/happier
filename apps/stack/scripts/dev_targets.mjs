@@ -407,10 +407,10 @@ async function main() {
   }
 
   if (command === 'browser' && positionals[1] === 'signin') {
-    const { runQaBrowserSignin } = await import('./utils/dev_targets/qa_browser.mjs');
+    const { runQaBrowserSignin, writeQaBrowserSigninResult } = await import('./utils/dev_targets/qa_browser_signin.mjs');
     const result = await runQaBrowserSignin({ sessionName: positionals[2], stackName,
       rootDir: executorRepoRoot, uiUrl: kv.get('--url'), homeUrl: kv.get('--home'), cdpHttpUrl: kv.get('--cdp'), targetId: kv.get('--target-id'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    await writeQaBrowserSigninResult(result);
     if (!result.ok) process.exitCode = 1;
     return;
   }
