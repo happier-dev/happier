@@ -85,14 +85,10 @@ export const ApprovalProfileRuleRow = React.memo(function ApprovalProfileRuleRow
             testID={testID}
             title={entry.title}
             subtitle={entry.description ?? undefined}
-            subtitleAccessory={note || props.narrowLayout && control ? (
-                <>
-                    {note ? <Text testID={`${testID}:status`} style={styles.note}>{note}</Text> : null}
-                    {props.narrowLayout && control ? <View style={styles.beneath}>{control}</View> : null}
-                </>
-            ) : null}
-            rightElement={props.narrowLayout ? null : control}
+            subtitleAccessory={note ? <Text testID={`${testID}:status`} style={styles.note}>{note}</Text> : null}
+            rightElement={control}
             rightElementOutsidePressable
+            accessoryLayout={props.narrowLayout ? 'stacked' : 'inline'}
             showChevron={false}
             onPress={() => context.onOpen(entry.actionId)}
         />
@@ -101,7 +97,6 @@ export const ApprovalProfileRuleRow = React.memo(function ApprovalProfileRuleRow
 
 const styles = StyleSheet.create((theme) => ({
     controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    beneath: { alignSelf: 'flex-start', marginTop: theme.space.s8 },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary, marginTop: theme.space.s4 },
     value: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));
