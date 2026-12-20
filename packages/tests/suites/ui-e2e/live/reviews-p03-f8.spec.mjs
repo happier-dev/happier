@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
 import { finishDetachedReview } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 
+const { ReviewModelFindingSchema } = await fromRepo('packages/protocol/src/reviews/ReviewFinding.ts');
 const { InternalTaskListOutputSchema } = await fromRepo('packages/protocol/src/actions/internalTaskActions.ts');
 const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await fromRepo('packages/protocol/src/tasks/entryRefV1.ts');
 const {
@@ -12,8 +13,8 @@ const findings = [
   { title: 'Validate the subtotal', filePath: 'README.md', startLine: 1 },
   { title: 'Report the unsupported quantity', filePath: 'src/file-00.txt', startLine: 2 },
   { title: 'Unselected private diagnostic', filePath: 'src/big.txt', startLine: 3 },
-].map((finding, i) => ({
-  ...finding, id: `task-origin-${i}`, severity: 'medium', category: 'bug',
+].map((finding, i) => ReviewModelFindingSchema.parse({
+  ...finding, id: `task-origin-${i}`, severity: 'medium', category: 'correctness',
   endLine: finding.startLine, summary: finding.title, suggestion: 'Correct the indicated behavior.',
 }));
 
