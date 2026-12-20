@@ -163,7 +163,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
         onCheck?.('reused local import closure', 0);
       } else {
         observe = replay && { files: sourcePaths, missingDirectories: new Set(),
-          reverseTerms: new Set(), workingSources: new Map() };
+          reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
         const started = performance.now();
         ({ findings } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables }));
         onCheck?.('local import closure', Math.round(performance.now() - started));

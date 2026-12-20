@@ -1592,16 +1592,18 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (selectBundledManifestChecks(moved).generatorChanged
     || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
-  // The Protocol workspace is captured for imports. Let the same dependency
-  // walk as initial selection decide edits, but keep resolution changes direct.
-  const protocolEdits = new Set(changes.filter(({ status, path }) =>
-    status === 'M' && path.startsWith('packages/protocol/src/')).map(({ path }) => path));
+  // Capturing the whole workspace tooling directory does not make every
+  // script a writer input. Follow imports and literal reads for existing
+  // sources, keeping additions and deletions as resolution changes.
+  const walkedEdits = new Set(changes.filter(({ status, path }) => status === 'M'
+    && (path.startsWith('packages/protocol/src/') || path.startsWith('scripts/workspaces/')))
+    .map(({ path }) => path));
   // SDK and Protocol captures include rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
   // Workspace devDependencies also capture test launchers, helpers and E2E suites.
   // Check their source through the same import walk and literal inputs below.
   const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path)
-    && !protocolEdits.has(path)
+    && !walkedEdits.has(path)
     && !/^packages\/tests\/(?:scripts|src\/testkit)\//u.test(path)
     && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
   if (recordedGeneratedInputsChanged(direct, other)

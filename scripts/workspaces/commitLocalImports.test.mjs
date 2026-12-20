@@ -157,6 +157,39 @@ test('three consumers share the dirty producer probe behind star and named re-ex
     'read the barrel and its leaves in batches before probing members');
 });
 
+test('a moving parent rechecks only affected dirty member probes and still catches checkout-only fields', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const ts = (await import('typescript')).default;
+  const replay = {};
+  const producer = 'export const value = { old: 1 };';
+  const overlay = 'export const value = { old: 1, other: 2 };';
+  const check = async changed => {
+    await write(presets, producer);
+    await write(failure, changed);
+    await write(hook, 'export {};');
+    await write(query, 'export {};');
+    const base = commit('apps/ui');
+    await write(hook, "import { value } from './machinePresetsResource'; export const used = value.old;");
+    await write(query, "import { value } from './usageReadFailure'; export const used = value.old;");
+    const tree = commit(hook, query);
+    await write(presets, overlay);
+    await write(failure, overlay);
+    return { repo, base, tree, syntaxBase: tree, replay };
+  };
+  const first = await check(producer);
+  assert.equal((await runCommitGate(first)).verdict, 'pass');
+  const next = await check('export const value = { other: 2 };');
+  ts.performance.enable();
+  try {
+    const result = await runCommitGate(next);
+    assert.deepEqual(result.findings, [`uncommitted producer member: ${query} uses old from ${failure}`]);
+    assert.equal(ts.performance.getCount('beforeProgram'), 2, 'only changed producer needs committed and checkout programs');
+  } finally { ts.performance.disable(); }
+  await write(presets, 'export const value = { old: 3 };');
+  await write(failure, 'export const value = { other: 2 };');
+  assert.equal((await runCommitGate(next)).verdict, 'pass');
+});
+
 test('verified loader tables check module existence without depending on dirty module bodies', async t => {
   const { repo, write, commit } = await fixture(t);
   await write(presets, 'export const value = {};');

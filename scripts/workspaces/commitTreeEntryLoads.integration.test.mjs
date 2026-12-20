@@ -1561,6 +1561,7 @@ for (const boardReplay of [false, true]) test(boardReplay
   : 'a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
   const shared = 'packages/protocol/src/shared.ts';
   const board = 'scripts/board/watchBoard.mjs';
+  const tool = 'scripts/workspaces/laneWorktree.mjs';
   const message = 'packages/protocol/src/messages/unrelated.ts';
   const cli = 'apps/cli/src/pluginTitle.ts';
   const design = 'packages/plugins/design/src/manifest.ts';
@@ -1586,6 +1587,7 @@ for (const boardReplay of [false, true]) test(boardReplay
     ...Object.fromEntries(['design', 'reader', 'peer'].map(id =>
       ['packages/plugins/' + id + '/package.json', JSON.stringify({ name: '@happier-dev/plugins-' + id })])),
     [board]: 'export const title = "initial";',
+    [tool]: 'export const title = "initial";',
     [message]: 'export const unrelated = 0;',
     'pnpm-lock.yaml': 'lockfileVersion: "9.0"',
     'scripts/board/banner.mjs': '',
@@ -1650,7 +1652,9 @@ for (const boardReplay of [false, true]) test(boardReplay
     const before = runs();
     const moved = await render(message, 'export const unrelated = 2;', afterRemoval);
     assert.equal(runs(), before, 'unread Protocol source must reuse the bundled writer result');
-    const imported = await render(shared, 'export const value = 2;', moved);
+    const workspace = await render(tool, 'export const title = "changed";', moved);
+    assert.equal(runs(), before, 'unread workspace tooling must not repeat the bundled writer');
+    const imported = await render(shared, 'export const value = 2;', workspace);
     assert.equal(runs(), before + 1, 'a generator import must invalidate the result');
     const manifest = await render(design, 'export const title = "updated";', imported);
     assert.deepEqual(new Map(manifest.files), expected('updated'));

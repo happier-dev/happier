@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SOURCE_CONDITION } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { isPublicRuntimeImportDiagnostic } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 
@@ -639,6 +640,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       const entry = roots.get(name);
       if (!entry) return undefined;
       const target = resolveImport(entry.file, specifier);
+      plans[0].resolvedEdges?.push([entry.file, specifier, target]);
       if (target.kind !== 'file') return undefined;
       const resolvedFileName = resolve(repo, target.path);
       if (!roots.has(resolvedFileName)) return undefined;
@@ -711,6 +713,24 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     return true;
   };
 
+  // A moved parent can invalidate one consumer without changing another's
+  // closed compiler program. Re-plan every probe, including checkout reads.
+  // Replay only a clean individual result, never a checker or a bound AST.
+  const checkIndividual = plan => {
+    const cache = observe?.memberProbes;
+    if (!cache) return findStrandedMembers([plan], false);
+    const inputs = {
+      options: plan.options,
+      roots: [...plan.files].map(file => [file, blobOf(file), plan.dirty.has(file) ? observe.workingSources.get(file) : null]),
+    };
+    const previous = cache.get(plan.file);
+    if (previous && isDeepStrictEqual(previous.inputs, inputs)
+      && previous.edges.every(([file, specifier, target]) => isDeepStrictEqual(resolveImport(file, specifier), target))) return;
+    plan.resolvedEdges = [];
+    if (findStrandedMembers([plan], false) && !plan.found.size)
+      cache.set(plan.file, { inputs, edges: plan.resolvedEdges });
+  };
+
   const runMemberProbes = (plans, onFailure) => {
     const byOptions = new Map();
     for (const plan of plans) {
@@ -730,7 +750,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       }
       for (const plan of batch) {
         try {
-          findStrandedMembers([plan], false);
+          checkIndividual(plan);
         } catch (error) {
           onFailure(plan, error);
         }
