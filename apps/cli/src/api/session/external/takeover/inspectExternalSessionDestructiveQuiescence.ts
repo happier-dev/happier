@@ -48,7 +48,8 @@ function readStoppedNativeWriter(
   const terminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
   const retirement = terminal.data?.controlServiceabilityV1;
   if (retirement?.retired !== true) return null;
-  const writer = retirement.nativeWriterSessionEndV1 ?? retirement.nativeWriterExitV1;
+  const managedWriter = retirement.nativeWriterSessionEndV1;
+  const writer = managedWriter ?? retirement.nativeWriterExitV1;
   if (!writer
     || writer.sessionId !== linkedSessionId
     || writer.address.machineId !== linked.machineId
@@ -57,7 +58,7 @@ function readStoppedNativeWriter(
     || !preservesExternalSessionSourceIdentity(writer.address.source, linked.source)
     || writer.pid !== metadata.hostPid
     || writer.startedAtMs !== metadata.hostProcessStartTimeMs) return null;
-  return writer;
+  return { pid: writer.pid, startedAtMs: writer.startedAtMs, managedKind: managedWriter?.kind };
 }
 
 export async function inspectExternalSessionDestructiveQuiescence(params: Readonly<{
@@ -128,8 +129,8 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   // exact private Stop record can establish that a shared host ended its
   // Session. The host can still be running other Sessions at this PID.
   const writer = ownerMarkers.length === 0 ? readStoppedNativeWriter(params.linked, params.linkedSessionId) : null;
-  if (writer && 'kind' in writer) {
-    return inspectionFromEvidence(null, writer.kind, 'verified_stopped', writer.pid, writer.startedAtMs);
+  if (writer?.managedKind) {
+    return inspectionFromEvidence(null, writer.managedKind, 'verified_stopped', writer.pid, writer.startedAtMs);
   }
   const retained = ExternalSessionDestructiveQuiescenceResultV1Schema.safeParse(
     params.retainedQuiescence,

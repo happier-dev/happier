@@ -93,8 +93,12 @@ describe('retireExactTerminalControlServiceability', () => {
                 sharedMetadata: JSON.parse(request.sharedMetadata.ciphertext),
                 ownerMetadata: request.ownerMetadata.v,
             });
-            const inspect = (linkedSource: ExternalSessionsSource = source, metadata = owner, linkedSessionId = sessionId, verifySessionMarkerProcessLivenessFn?:
-                Parameters<typeof inspectExternalSessionDestructiveQuiescence>[0]['verifySessionMarkerProcessLivenessFn']) => {
+            const inspect = (
+                linkedSource: ExternalSessionsSource = source,
+                metadata: Record<string, unknown> = owner,
+                linkedSessionId = sessionId,
+                verifySessionMarkerProcessLivenessFn?: Parameters<typeof inspectExternalSessionDestructiveQuiescence>[0]['verifySessionMarkerProcessLivenessFn'],
+            ) => {
                 const link = { v: 1, agentId: 'claude', machineId, remoteSessionId, source: linkedSource, linkedAtMs: 2_000,
                     qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.claude', localId: 'claude' },
                         source: { kind: 'claudeConfig', contractVersion: 1 } } } as const;
