@@ -234,6 +234,30 @@ describe('Authored choices in signed Session and Run ingress', () => {
     await startFromArgv(['--agent', 'claude', '--permission-mode', 'read-only'], 'authored-choice-argv-control');
   });
 
+  it('switches Roles through native Session MCP and preserves Builder when the policy change requires restart', async () => {
+    const sessionId = await startSession({ roleId: 'builder' });
+    const session = { sessionId, logPath: nativeLog };
+    const readRole = async () => readSessionRoleIdV1(await author.readSessionMetadata(sessionId));
+    const readSession = () => fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId);
+    expect(await readRole()).toBe('builder');
+
+    const setRole = async (targetRoleId: string) => {
+      const previousTurnId = (await readSession()).latestTurnId;
+      const outcome = await fixture.executeSessionMcpAction(author, session, 'session.role.set', { sessionId, roleId: targetRoleId });
+      await waitFor(async () => {
+        const current = await readSession();
+        return current.latestTurnId !== previousTurnId && current.latestTurnStatus === 'completed';
+      }, { context: 'the native Session MCP turn completes', intervalMs: 1_000 });
+      return outcome;
+    };
+
+    expect(await setRole('orchestrator')).toMatchObject({ ok: false, errorCode: 'role_policy_restart_required' });
+    expect(await readRole()).toBe('builder');
+    expect(await setRole(roleId)).toMatchObject({ ok: true, result: { updated: true } });
+    await waitFor(async () => await readRole() === roleId,
+      { context: 'Home persists the saved Role after the native MCP turn', intervalMs: 1_000 });
+  });
+
   it('starts a new Discussion participant with an explicitly authored setup (F17)', async () => {
     const sessionId = await inviteModel({ agentTarget: target, permissionMode: 'read-only' });
     expect(await author.readSessionMetadata(sessionId)).toMatchObject({ machineId: machine.target.machineId, permissionMode: 'read-only' });
