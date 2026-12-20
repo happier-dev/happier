@@ -17,7 +17,7 @@ function feed<K extends VoiceWatchSource['kind']>(kind: K) {
 it('reports a terminal Run once and releases its subscription', () => {
     const run = feed('run');
     const publish = vi.fn();
-    const watch = createVoiceWatch(new AbortController().signal, publish, vi.fn());
+    const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
     watch.start(run.source);
     run.emit({ status: 'observing' });
     run.emit({ status: 'finished', runStatus: 'succeeded' });
@@ -32,7 +32,7 @@ it('keeps a held-region watch subscribed without a viewer and reports the first 
     const baseline = new Uint8Array([0, 0, 0, 255]);
     const release = vi.fn();
     const publish = vi.fn();
-    const watch = createVoiceWatch(new AbortController().signal, publish, vi.fn());
+    const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
     let deliver!: (sample: { status: 'sample'; pixels: Uint8Array }) => void;
     const source = createRegionWatchSource(new AbortController().signal, baseline, receive => {
         deliver = receive;
@@ -61,7 +61,7 @@ it('aborts the old Browser wait on redirect and suppresses its late match', asyn
     });
     const run = feed('run');
     const publish = vi.fn();
-    const watch = createVoiceWatch(new AbortController().signal, publish, vi.fn());
+    const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
     watch.start(browser);
     const signal = wait.mock.calls[0]![1];
     watch.start(run.source);
@@ -77,7 +77,7 @@ it('settles when a source retires synchronously during subscription', () => {
     const publish = vi.fn();
     const release = vi.fn();
     const sourceLifetime = new AbortController();
-    const watch = createVoiceWatch(new AbortController().signal, publish, vi.fn());
+    const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
     watch.start({
         kind: 'browser', signal: sourceLifetime.signal,
         subscribe() {
@@ -93,7 +93,7 @@ it('ends on attempt teardown and cannot subscribe again', () => {
     const attempt = new AbortController();
     const region = feed('region');
     const publish = vi.fn();
-    const watch = createVoiceWatch(attempt.signal, publish, vi.fn());
+    const watch = createVoiceWatch(attempt.signal)(publish, vi.fn());
     watch.start(region.source);
     attempt.abort('voice_disconnected');
     watch.start(region.source);
@@ -105,7 +105,7 @@ it('ends on attempt teardown and cannot subscribe again', () => {
 it('manually stops an ongoing watch without waiting for another source event', () => {
     const browser = feed('browser');
     const publish = vi.fn();
-    const watch = createVoiceWatch(new AbortController().signal, publish, vi.fn());
+    const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
     watch.start(browser.source);
     watch.stop();
     browser.emit({ status: 'matched' });

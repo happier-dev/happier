@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as ids, type ComputerRecordingActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { computerSourceIdentityKeyV1, type ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
-import { ComputerRecordingSessionV1Schema, type ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
+import { ComputerRecordingSessionV1Schema, type ComputerRecordingCapturePreparedV1, type ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import { DEFAULT_BROWSER_RECORDING_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from 'zod/mini';
 import type { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { configuration } from '@/configuration';
+import type { DirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
+import { createFileTransferPayloadSource, resolveTransferPayloadManifestHash, resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createRecordingDaemonService, type RecordingStartInput } from '../recording/service';
 import { createBrowserRecordingStreamFrameCaptureAdapter, type BrowserRecordingStreamFrameEncoderFactory } from '../recording/stream';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
@@ -23,12 +27,14 @@ export type ComputerRecordingOptions = Readonly<{
   admitSave?: BrowserRecordingSessionMediaWriterOptions<ComputerRecordingSessionV1>['admitSave'];
   resolveWorkingDirectory?: BrowserRecordingSessionMediaWriterOptions<ComputerRecordingSessionV1>['resolveWorkingDirectory'];
   commitAttachment?: BrowserRecordingSessionMediaWriterOptions<ComputerRecordingSessionV1>['commitAttachment'];
+  readTransferLifecycle?: () => Pick<DirectTransferServerLifecycle, 'publishTransferWhenReady' | 'clearPublishedTransfer'> | null;
 }>;
 export type ComputerRecordingActionInput = z.infer<(typeof COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS)[ComputerRecordingActionIdV1]>;
 type SessionDestination = Pick<Extract<ComputerRecordingSessionV1, { mediaTarget: unknown }>, 'mediaTarget'>;
 type CaptureDestination = Pick<Extract<ComputerRecordingSessionV1, { destination: unknown }>, 'destination'>;
 type StartInput = RecordingStartInput & Pick<ComputerRecordingSessionV1, 'machineId' | 'sourceId' | 'sourceIdentity' | 'desktopKey' | 'target'>
   & (SessionDestination | CaptureDestination);
+type RecordingDispatchContext = RecordingStopContext & Pick<RpcActionExecutorContext, 'authority' | 'surface' | 'signal'>;
 
 /** Computer supplies only identity, admission and an existing frame source to the shared recorder. */
 export function createComputerRecording(input: Readonly<{
@@ -109,7 +115,7 @@ export function createComputerRecording(input: Readonly<{
         captureKind: 'streamFrameCapture', captureSource: { kind: 'machineLiveStream', streamFamily: 'screen', sourceId: source.sourceId },
         recordingCapabilities: { maxFps }, mimeType: outputMimeType ?? 'video/webm', retentionClass: request.retentionClass }, context);
     },
-    async dispatch(actionId: ComputerRecordingActionIdV1, request: ComputerRecordingActionInput, sourceIdentity: ComputerSourceIdentityV1, desktopKey?: string, context?: RecordingStopContext, requesterAccountId?: string) {
+    async dispatch(actionId: ComputerRecordingActionIdV1, request: ComputerRecordingActionInput, sourceIdentity: ComputerSourceIdentityV1, desktopKey?: string, context?: RecordingDispatchContext, requesterAccountId?: string) {
       const sourceId = request.sourceId;
       if (!sourceId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
       const owns = (recording: ComputerRecordingSessionV1) => belongsTo(recording, sourceIdentity, sourceId, desktopKey, requesterAccountId);
@@ -125,8 +131,48 @@ export function createComputerRecording(input: Readonly<{
       if (actionId === ids.status) return recording;
       if (actionId === ids.stop) return service.stopRecording({ recordingId: recording.recordingId,
         ...('expiresAtMs' in request && request.expiresAtMs !== undefined ? { expiresAtMs: request.expiresAtMs } : {}) }, context);
-      if (actionId === ids.attachToComposer) return attach({ recordingId: recording.recordingId,
-        ...('sessionId' in request && request.sessionId ? { sessionId: request.sessionId } : {}) });
+      if (actionId === ids.attachToComposer) {
+        if ('destination' in request && request.destination.kind === 'draft') {
+          // The prepared export contains a download capability for the admitted person's editor.
+          if (context?.authority !== 'present_user' || context.surface !== 'ui' || !requesterAccountId) {
+            return { ok: false, errorCode: 'access_denied', error: 'access_denied' } as const;
+          }
+          return attach({ recordingId: recording.recordingId }, async (recording) => {
+            const storage = 'destination' in recording ? service.getStorageRecording(recording.recordingId) : null;
+            if (!storage || (storage.expiresAtMs !== undefined && storage.expiresAtMs <= Date.now())) {
+              return { ok: false, errorCode: 'computer_recording_missing', error: 'computer_recording_missing' } as const;
+            }
+            const transfer = input.options?.readTransferLifecycle?.();
+            const unavailable = { ok: false, errorCode: 'computer_recording_transfer_unavailable', error: 'computer_recording_transfer_unavailable' } as const;
+            if (!transfer) return unavailable;
+            const transferId = `computer-recording:${randomUUID()}`;
+            const signal = context.signal;
+            const mimeType = recording.mimeType;
+            const name = mimeType === 'video/mp4' ? 'Computer recording.mp4' : 'Computer recording.webm';
+            const payloadSource = createFileTransferPayloadSource({ filePath: storage.path, name });
+            try {
+              const [manifestHash, sizeBytes] = await Promise.all([
+                resolveTransferPayloadManifestHash(payloadSource), resolveTransferPayloadSizeBytes(payloadSource),
+              ]);
+              signal?.throwIfAborted();
+              const published = await transfer.publishTransferWhenReady({
+                transferId, requesterAccountId, payloadSource: { ...payloadSource, sizeBytes, manifestHash },
+              });
+              signal?.throwIfAborted();
+              return { ok: true, status: 'capturePrepared', mimeType, prepared: {
+                transferId, name, sizeBytes, manifestHash, expiresAt: published.expiresAt,
+                endpointCandidates: [...published.endpointCandidates],
+              } } satisfies ComputerRecordingCapturePreparedV1;
+            } catch {
+              transfer.clearPublishedTransfer(transferId, undefined, requesterAccountId);
+              signal?.throwIfAborted();
+              return unavailable;
+            }
+          });
+        }
+        return attach({ recordingId: recording.recordingId,
+          ...('sessionId' in request && request.sessionId ? { sessionId: request.sessionId } : {}) });
+      }
       return service.cancelRecording({ recordingId: recording.recordingId,
         reason: actionId === ids.discard ? 'user_discarded' : 'user_canceled' });
     },

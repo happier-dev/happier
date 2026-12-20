@@ -1613,3 +1613,10 @@ export const COMPUTER_RECOVERY_ACTION_IDS_V1 = [
 export function isComputerRecoveryActionIdV1(actionId: string): actionId is typeof COMPUTER_RECOVERY_ACTION_IDS_V1[number] {
   return (COMPUTER_RECOVERY_ACTION_IDS_V1 as readonly string[]).includes(actionId);
 }
+
+/** Effects that can use the exact Machine-person source shared with a Global Voice attempt. */
+const COMPUTER_VOICE_SHARE_ACTION_IDS = ['computer.capture', 'computer.query', 'computer.input'] as const;
+export type ComputerVoiceShareActionId = typeof COMPUTER_VOICE_SHARE_ACTION_IDS[number];
+export function isComputerVoiceShareActionId(actionId: string): actionId is ComputerVoiceShareActionId {
+  return (COMPUTER_VOICE_SHARE_ACTION_IDS as readonly string[]).includes(actionId);
+}

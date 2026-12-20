@@ -238,6 +238,7 @@ function toDirectTransferExportPrepareFailure(error: unknown): Readonly<{
 export async function releasePreparedDirectTransferExport(params: Readonly<{
     machineId: string;
     serverId?: string | null;
+    accountId?: string;
     transferId: string;
     timeoutMs?: number | null;
     filesystemRootPath?: string;
@@ -251,6 +252,7 @@ export async function releasePreparedDirectTransferExport(params: Readonly<{
         }
         await callGuardedMachineRpcWithPolicy({
             machineId: params.machineId,
+            ...(params.accountId ? { accountId: params.accountId } : {}),
             ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
             ...(params.timeoutMs == null ? {} : { timeoutMs: resolveDirectTransferRequestTimeoutMs(params.timeoutMs) }),
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
@@ -542,6 +544,11 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
 }> & (
     Readonly<{ request: DirectTransferExportPrepareRequest; acceptedReceipt?: never }>
     | Readonly<{
+        preparedExport: Extract<FilesystemDownloadOutput, { success: true; status: 'accepted' }>['prepared'];
+        request?: never;
+        acceptedReceipt?: never;
+    }>
+    | Readonly<{
         /** Already admitted by the containing Action; never prepare or dispatch it again. */
         acceptedReceipt: Extract<FilesystemDownloadOutput, { success: true; status: 'accepted' }>;
         request?: never;
@@ -563,7 +570,8 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
 
     if (params.signal?.aborted && !params.acceptedReceipt) {
         if (params.preparedExport && params.releasePreparedExport) await releasePreparedDirectTransferExport({
-            machineId: params.machineId, serverId: params.serverId, transferId: params.preparedExport.transferId, timeoutMs: params.timeoutMs });
+            machineId: params.machineId, serverId: params.serverId, accountId: params.accountId,
+            transferId: params.preparedExport.transferId, timeoutMs: params.timeoutMs });
         return await returnCanceled();
     }
 
@@ -571,7 +579,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     const overlapCarrierWithPrepare = !params.acceptedReceipt
         && !params.preparedExport
         && !params.onInit
-        && params.request.t !== 'workspace_file_download_v1'
+        && params.request?.t !== 'workspace_file_download_v1'
         && Boolean(params.acquirePreparedCarrier);
     let prepared: DirectTransferPrepareResult;
     if (params.acceptedReceipt) {
@@ -581,7 +589,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         prepared = { ok: true, prepare: { success: true, ...params.preparedExport }, releaseExport: async () => {} };
     } else if (overlapCarrierWithPrepare && params.acquirePreparedCarrier) {
         const [prepareResult, carrierResult] = await Promise.allSettled([
-            prepareDirectTransferExport(params),
+            prepareDirectTransferExport({ ...params, request: params.request }),
             params.acquirePreparedCarrier({ operationId: randomUUID() }),
         ]);
         preacquiredCarrierOutcome = carrierResult;
@@ -589,7 +597,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             ? prepareResult.value
             : toDirectTransferExportPrepareFailure(prepareResult.reason);
     } else {
-        prepared = await prepareDirectTransferExport(params);
+        prepared = await prepareDirectTransferExport({ ...params, request: params.request });
     }
     const releasePreacquiredCarrier = async (): Promise<void> => {
         if (preacquiredCarrierOutcome?.status === 'fulfilled' && preacquiredCarrierOutcome.value) {
@@ -862,7 +870,8 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     return { ok: false, ...failure };
     } finally {
         if (params.preparedExport && params.releasePreparedExport) await releasePreparedDirectTransferExport({
-            machineId: params.machineId, serverId: params.serverId, transferId: params.preparedExport.transferId, timeoutMs: params.timeoutMs });
+            machineId: params.machineId, serverId: params.serverId, accountId: params.accountId,
+            transferId: params.preparedExport.transferId, timeoutMs: params.timeoutMs });
         if (prepared.filesystemDestinationId && !destinationClosed) {
             const outcome = {
                 destinationId: prepared.filesystemDestinationId, success: false,

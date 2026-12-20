@@ -116,15 +116,16 @@ export function createDefaultRuntimeActionExecutor(
         ...(input.browserControl ? { control: input.browserControl } : {}),
         ...(!input.browserControl
             ? {
-                resolveControl: (command) => {
+                resolveControl: (command, scope) => {
                     const browserSessionId = normalizeNonEmptyString(command.browserSessionId);
                     return browserSessionId ? readRegisteredBrowserRuntimeControlAdapter(browserSessionId,
-                        command.kind === 'openView' ? undefined : command.viewId) : null;
+                        command.kind === 'openView' ? undefined : command.viewId, scope) : null;
                 },
             }
             : {}),
         ...(input.browserAutomation ? { automation: input.browserAutomation } : {}),
-        ...(!input.browserAutomation ? { resolveAutomation: (request) => readRegisteredBrowserRuntimeAutomationAdapter(request.browserSessionId, request.viewId) } : {}),
+        ...(!input.browserAutomation ? { resolveAutomation: (request, scope) =>
+            readRegisteredBrowserRuntimeAutomationAdapter(request.browserSessionId, request.viewId, scope) } : {}),
         resolveDiagnostics: (request) => readRegisteredBrowserRuntimeDiagnosticsAdapter(request.browserSessionId, request.viewId),
         // Phase 4.2 annotation family: resolve the registered in-app annotation owner (the
         // BrowserShell host) so every `browser.context.annotation.*` action dispatches a real

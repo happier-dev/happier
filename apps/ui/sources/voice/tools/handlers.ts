@@ -3,7 +3,8 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -37,6 +38,7 @@ import {
   requireActionSuccess,
 } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { randomUUID } from '@/platform/randomUUID';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
@@ -79,6 +81,8 @@ export type VoiceToolInvocationContext = Readonly<{
   serverId?: string | null;
   /** Origin captured by the host turn runner; never accepted from tool arguments. */
   turnOrigin?: SpokenActionTurnOrigin;
+  /** Shared by the calls in one admitted turn, including calls after a prior effect. */
+  browserTurn?: object;
 }>;
 
 export type VoiceToolHandler = (parameters: unknown, context?: VoiceToolInvocationContext) => Promise<string>;
@@ -199,12 +203,20 @@ export function hasRequiredVoiceCurrentUiPort(actionId: ActionId, port: VoiceCur
   return actionId !== CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID || typeof port.invokeCurrentUiCommand === 'function';
 }
 
-export function resolveVoiceToolEffectClass(toolName: string, parameters?: unknown): VoiceToolEffectClass {
-  const sideEffectClass = resolveVoiceExecutionSpec(toolName, parameters)?.sideEffectClass;
+function classifyVoiceEffect(sideEffectClass: NonNullable<ReturnType<typeof resolveVoiceExecutionSpec>>['sideEffectClass'] | undefined): VoiceToolEffectClass {
   if (!sideEffectClass) return 'external';
   if (sideEffectClass === 'none' || sideEffectClass === 'read') return 'read_only';
   if (sideEffectClass === 'external') return 'external';
   return 'mutation';
+}
+
+export function resolveVoiceToolEffectClass(toolName: string, parameters?: unknown): VoiceToolEffectClass {
+  return classifyVoiceEffect(resolveVoiceExecutionSpec(toolName, parameters)?.sideEffectClass);
+}
+
+export function resolveVoiceToolExecution(toolName: string, parameters?: unknown) {
+  const spec = resolveVoiceExecutionSpec(toolName, parameters);
+  return { effectClass: classifyVoiceEffect(spec?.sideEffectClass), browser: typeof spec?.id === 'string' && isBrowserVoiceActionIdV1(spec.id) };
 }
 
 export function createVoiceToolHandlers(
@@ -396,6 +408,18 @@ export function createVoiceToolHandlers(
   } satisfies NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
   const actionExecute = createFrontDoorActionExecute(undefined, actionExecuteOptions);
 
+  const browserTurns = new WeakMap<object, ReturnType<typeof captureBrowserTools>>();
+  async function captureBrowserTools(ctx: VoiceToolInvocationContext | undefined, invocationExecute: typeof actionExecute) {
+    const scope = deps.readVoiceAgentHandle?.()?.accountLifetime.scope ?? storage.getState().profileScope;
+    const serverId = ctx?.serverId ?? deps.currentServerId;
+    if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) return null;
+    const { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+    const attempt = getGlobalVoiceVisualAttemptId(scope);
+    if (!attempt) return null;
+    const feature = await getRegisteredVoiceVisualFeature(attempt);
+    return feature?.available ? feature.bindMountedBrowserTools(feature.readVoiceVisualSelection(attempt), invocationExecute) : null;
+  }
+
   const execute = async (
     actionId: ActionId,
     parameters: unknown,
@@ -404,6 +428,46 @@ export function createVoiceToolHandlers(
     invocationExecute = actionExecute,
   ): Promise<string> => {
     const input = asPlainObject(parameters ?? {});
+    if (isBrowserVoiceActionIdV1(actionId)) {
+      if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
+      let held = ctx?.browserTurn ? browserTurns.get(ctx.browserTurn) : undefined;
+      if (!held) {
+        held = captureBrowserTools(ctx, invocationExecute);
+        if (ctx?.browserTurn) browserTurns.set(ctx.browserTurn, held);
+      }
+      const execute = await held;
+      const requestId = resolveVoiceActionRequestId(ctx);
+      const result = execute ? await execute(actionId, parameters,
+        requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
+          ? randomUUID() : ''), ctx?.signal)
+        : { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      return serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
+    }
+    const computer = isComputerVoiceShareActionId(actionId);
+    if (computer || (ACTION_ID_FAMILIES_V1.media_annotation as readonly ActionId[]).includes(actionId)) {
+      const { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+      const scope = deps.readVoiceAgentHandle?.()?.accountLifetime.scope ?? storage.getState().profileScope;
+      const attempt = getGlobalVoiceVisualAttemptId(scope ?? null);
+      const feature = attempt ? await getRegisteredVoiceVisualFeature(attempt) : null;
+      const format = (result: ActionExecuteResult) => serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
+      if (!attempt || !scope || !feature?.available || (ctx?.serverId && !areServerProfileIdentifiersEquivalent(ctx.serverId, scope.serverId))) {
+        return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+      }
+      if (!computer) {
+        return format(await executeSpokenAction(invocationExecute, actionId, { ...input, scope }, {
+          surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
+          defaultSessionId: null, serverId: scope.serverId, expectedAccountId: scope.accountId,
+          actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal: ctx?.signal,
+        }, ctx?.turnOrigin, deps.playHostText));
+      }
+      return format(await feature.executeComputerAction(actionId, input ?? {}, scope, (operands, { account, machineId, signal }) =>
+          executeSpokenAction(invocationExecute, actionId, operands, {
+            surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
+            defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
+            externalActionTarget: { kind: 'machine', machineId },
+            actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal,
+          }, ctx?.turnOrigin, deps.playHostText), ctx?.signal));
+    }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;
     const humanReturn = actionId === 'session.message.send' && input?.reply === 'return';

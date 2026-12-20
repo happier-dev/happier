@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod/mini';
 
 import { ComputerAccessibilityNodeV1Schema, ComputerCaptureGeometryV1Schema, computerTargetKeyV1 } from '@happier-dev/protocol/computer/v1';
-import type { ComputerClipboardOperationV1, ComputerClipboardResultV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import type { ComputerAccessibilityNodeV1, ComputerCaptureGeometryV1, ComputerTargetV1, ComputerInputOperationV1, ComputerTargetsListResponseV1, ComputerProviderIdV1, ComputerUseSettingsV1 } from '@happier-dev/protocol';
 import { createAgentDesktopComputerDriver } from './agentDesktopDriver';
 import { resolveComputerProvider, resolveComputerProviderId } from './provider';
@@ -15,13 +15,14 @@ export { ComputerDriverError } from './nativeTransport';
 export type ComputerDriverInputResult = Readonly<{ status: 'dispatched' }>
   | Readonly<{ status: 'verified'; property: string }> | Readonly<{ status: 'failed'; code: string }>
   | Readonly<{ status: 'interrupted'; completion: 'known' | 'unknown'; code?: string }>;
-export type ComputerDriverCapture = Readonly<{ png: Buffer; captureId: string; geometry: ComputerCaptureGeometryV1;
+type ComputerDriverFrame = Readonly<{ png: Buffer; geometry: ComputerCaptureGeometryV1; nativeGeometry?: ComputerNativeGeometryV1 }>;
+export type ComputerDriverCapture = ComputerDriverFrame & Readonly<{ captureId: string;
   accessibility: Readonly<{ nodes: readonly ComputerAccessibilityNodeV1[]; complete: boolean; degradedReason?: string }> }>;
 export type ManagedComputerDriver = Readonly<{
   listTargets(options?: Readonly<{ includeThumbnails?: boolean }>): Promise<readonly ComputerTargetsListResponseV1['targets'][number][]>;
   checkPermissions(): Promise<Readonly<{ capture: 'granted' | 'denied' | 'unknown'; input: 'granted' | 'denied' | 'unknown' }>>;
   capture(target: ComputerTargetV1, options?: Readonly<{ includeAccessibility?: boolean; signal?: AbortSignal }>): Promise<ComputerDriverCapture>;
-  captureFrame(target: ComputerTargetV1, options?: Readonly<{ maxImageDimension: number }>): Promise<Readonly<{ png: Buffer; geometry: ComputerCaptureGeometryV1 }>>;
+  captureFrame(target: ComputerTargetV1, options?: Readonly<{ maxImageDimension: number }>): Promise<ComputerDriverFrame>;
   /** Only host-admitted viewer keys/text omit capture grounding; pointer input always requires it. */
   input(target: ComputerTargetV1, captureId: string | null, operation: ComputerInputOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerDriverInputResult>;
   clipboard?(target: ComputerTargetV1, operation: ComputerClipboardOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerClipboardResultV1>;
@@ -33,6 +34,7 @@ const nativeStateSchema = z.object({ pid: z.number().check(z.int(), z.positive()
   capture_id: z.optional(z.string().check(z.minLength(1))), screenshot_width: z.optional(z.number().check(z.int(), z.positive())),
   screenshot_height: z.optional(z.number().check(z.int(), z.positive())), screenshot_frame_valid: z.optional(z.boolean()),
   window_bounds: z.object({ x: finite, y: finite, width: finite.check(z.positive()), height: finite.check(z.positive()) }),
+  screenshot_scale: z.catch(z.optional(finite.check(z.positive())), undefined),
   elements_complete: z.optional(z.boolean()), degraded_reason: z.optional(z.string()), truncated: z.optional(z.boolean()), truncation_reason: z.optional(z.string()),
   elements: z.optional(z.array(z.object({ element_index: z.number().check(z.int(), z.nonnegative()), role: z.string().check(z.minLength(1)),
     element_token: z.optional(z.string().check(z.regex(/^s[0-9a-f]{8}:[0-9]+$/))),
@@ -156,7 +158,10 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       ...(element.frame && element.frame.w > 0 && element.frame.h > 0 ? { bounds: { x: element.frame.x, y: element.frame.y, width: element.frame.w, height: element.frame.h } } : {}) }));
     const elementTokens = new Map((state.data.elements ?? []).flatMap(element => element.element_token
       ? [[String(element.element_index), element.element_token] as const] : []));
-    return { png, captureId, geometry, elementTokens, accessibility: { nodes, complete: state.data.elements_complete === true && state.data.truncated !== true,
+    const scaleFactor = state.data.screenshot_scale;
+    return { png, captureId, geometry, elementTokens,
+      ...(scaleFactor === undefined ? {} : { nativeGeometry: { kind: 'window', bounds, scaleFactor } as const }),
+      accessibility: { nodes, complete: state.data.elements_complete === true && state.data.truncated !== true,
       ...(state.data.degraded_reason || state.data.truncation_reason ? { degradedReason: state.data.degraded_reason ?? state.data.truncation_reason } : {}) } };
   };
   const decodeDesktopCapture = (result: NativeToolResult): NativeCapture => {
@@ -170,6 +175,8 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       crop: { x: 0, y: 0, width: state.screen_width, height: state.screen_height } });
     return { png: capturePng(result, state.screenshot_width, state.screenshot_height), captureId: state.capture_id, geometry,
       elementTokens: new Map(), nativeScale: state.scale_factor ?? 1,
+      ...(state.scale_factor === undefined ? {} : { nativeGeometry: { kind: 'display' as const,
+        bounds: { x: 0, y: 0, width: state.screen_width, height: state.screen_height }, scaleFactor: state.scale_factor } }),
       accessibility: { nodes: [], complete: false, degradedReason: 'desktop_vision_only' } };
   };
   const capture: ManagedComputerDriver['capture'] = async (target, options) => {
@@ -341,7 +348,8 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       : await frameTransport.call('get_window_state', { pid: target.pid, window_id: target.windowId,
         include_screenshot: true, include_accessibility_tree: false, max_image_dimension: options?.maxImageDimension ?? 0 });
     const frame = target.kind === 'display' ? decodeDesktopCapture(result) : decodeCapture(result, target);
-    return { png: frame.png, geometry: frame.geometry };
+    const { png, geometry, nativeGeometry } = frame;
+    return { png, geometry, ...(nativeGeometry ? { nativeGeometry } : {}) };
   };
   return {
     async listTargets(options) {

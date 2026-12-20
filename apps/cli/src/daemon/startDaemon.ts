@@ -2777,6 +2777,7 @@ export async function startDaemon(
       return !stamp || stamp.serverId === configuration.activeServerId && stamp.accountId === externalActionAccountId;
     }, externalActionAccountId ? { serverId: requesterRuntimeServerId, accountId: externalActionAccountId } : undefined);
 
+    let recordingTransferLifecycle: import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle | null = null;
     const { startDaemonSessionControlRuntime } = await import('./startup/startDaemonSessionControlRuntime');
     const {
       processOwnershipRuntime,
@@ -2846,6 +2847,7 @@ export async function startDaemon(
       processLeftBehindPass: sessionControlLeftBehindPass,
       materializeSessionProcessEnvironment,
     } = await startDaemonSessionControlRuntime({
+      readRecordingTransferLifecycle: () => recordingTransferLifecycle,
       onMemoryCommittedRows: async batch => await roleActivations?.get('memory')?.worker?.noteCommittedRows?.(batch) ?? false,
       acquireServiceExportForward,
       subscribeSessionHostHomeFeatures: (listener, retire) => {
@@ -4194,6 +4196,7 @@ export async function startDaemon(
       transferRuntimeStatePublisher,
       stopDirectPeerServer,
     } = runtimeBootstrap;
+    recordingTransferLifecycle = directPeerServerLifecycle;
     stopTailscaleTransferServeLifecycle = runtimeBootstrap.stopTailscaleTransferServeLifecycle;
     stopObservingDependencies = observeSourceRuntimeDependencies(
       process.env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT ?? '', status => {

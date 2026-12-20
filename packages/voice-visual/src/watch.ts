@@ -72,17 +72,20 @@ export function createBrowserWatchSource(
     return createConditionWatchSource('browser', selection.signal, operation => waitForCondition(selection, operation), 'browser_condition_unavailable');
 }
 
-/** Owns one event-driven watch on one Voice attempt. Terminal events release only this watch's demand. */
-export function createVoiceWatch(
-    attempt: AbortSignal,
-    publish: (state: WatchState) => void,
-    reportCleanupError: (error: unknown) => void,
-) {
-    let stopActive: ((publishStop: boolean) => void) | undefined;
+type WatchSurface = Readonly<{
+    publish(state: WatchState): void;
+    reportCleanupError(error: unknown): void;
+    signal?: AbortSignal;
+}>;
 
-    function start<K extends WatchKind>(source: WatchSource<K>): void {
-        if (attempt.aborted) return;
-        stopActive?.(false);
+/** Owns one event-driven watch across the mounted surfaces of a Voice attempt. */
+export function createVoiceWatch(attempt: AbortSignal) {
+    let active: Readonly<{ surface: WatchSurface; stop(publishStop: boolean): void }> | undefined;
+
+    function start<K extends WatchKind>(source: WatchSource<K>, owner: WatchSurface): void {
+        const { publish, reportCleanupError, signal: surface } = owner;
+        if (attempt.aborted || surface?.aborted) return;
+        active?.stop(active.surface !== owner);
 
         const { kind } = source;
         const operation = new AbortController();
@@ -98,9 +101,10 @@ export function createVoiceWatch(
 
         function settle(result?: WatchState): void {
             if (operation.signal.aborted) return;
-            stopActive = undefined;
+            active = undefined;
             attempt.removeEventListener('abort', retireAttempt);
             source.signal.removeEventListener('abort', retireSource);
+            surface?.removeEventListener('abort', unmount);
             operation.abort();
             if (release) unsubscribe(release);
             if (result) publish(result);
@@ -112,7 +116,8 @@ export function createVoiceWatch(
         }
         const retireAttempt = () => retire(attempt, 'tool_cancelled');
         const retireSource = () => retire(source.signal, 'target_unavailable');
-        stopActive = publishStop => settle(publishStop ? { kind, status: 'stopped' } : undefined);
+        const unmount = () => settle();
+        active = { surface: owner, stop: publishStop => settle(publishStop ? { kind, status: 'stopped' } : undefined) };
         if (source.signal.aborted) {
             retireSource();
             return;
@@ -120,6 +125,7 @@ export function createVoiceWatch(
 
         attempt.addEventListener('abort', retireAttempt, { once: true });
         source.signal.addEventListener('abort', retireSource, { once: true });
+        surface?.addEventListener('abort', unmount, { once: true });
         publish({ kind, status: 'watching' });
         if (operation.signal.aborted) return;
         try {
@@ -133,5 +139,11 @@ export function createVoiceWatch(
         if (release && operation.signal.aborted) unsubscribe(release);
     }
 
-    return { start, stop: () => stopActive?.(true) };
+    return (publish: WatchSurface['publish'], reportCleanupError: WatchSurface['reportCleanupError'], signal?: AbortSignal) => {
+        const surface = { publish, reportCleanupError, signal };
+        return {
+            start<K extends WatchKind>(source: WatchSource<K>) { start(source, surface); },
+            stop() { if (active?.surface === surface) active.stop(true); },
+        };
+    };
 }

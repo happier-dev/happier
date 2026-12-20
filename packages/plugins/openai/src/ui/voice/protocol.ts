@@ -141,6 +141,10 @@ const OpenAiInputTextContentSchema = zStrictObject({
   type: zLiteral('input_text'),
   text: zString().check(zMinLength(1)),
 });
+const OpenAiInputImageContentSchema = zStrictObject({
+  type: zLiteral('input_image'),
+  image_url: zString().check(zMinLength(1)),
+});
 const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
   zStrictObject({
     type: zLiteral('message'),
@@ -150,7 +154,7 @@ const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
   zStrictObject({
     type: zLiteral('message'),
     role: zLiteral('user'),
-    content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
+    content: zArray(zUnion([OpenAiInputTextContentSchema, OpenAiInputImageContentSchema])).check(zMinLength(1)),
   }),
 ]);
 const OpenAiConversationItemCreateEventSchema = zStrictObject({

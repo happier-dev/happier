@@ -8,6 +8,13 @@ import { COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY } from '../installables/definiti
 import { MachineLiveStreamKeyModifierV1Schema } from '../machines/peer/mediation/stream/inputModifiersV1.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../actions/recordingActionIds.js';
 
+export {
+  COMPUTER_PNG_NATIVE_GEOMETRY_PREFIX_BYTES,
+  readComputerPngNativeGeometry,
+  withComputerPngNativeGeometry,
+  type ComputerNativeGeometryV1,
+} from './pngFrame.js';
+
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const PositiveSafeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 const CoordinateSchema = lazyZodSchema(() => z.number());

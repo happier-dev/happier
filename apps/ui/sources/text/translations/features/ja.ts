@@ -20444,6 +20444,14 @@ const voicePresenceTranslations = { ja: {
         captions: { thinkingInputUnavailable: "返信を待ってから次のメッセージを送信してください。", connecting: "音声チャネルを開いています", listening: "どうぞ", listeningSend: "話したら「送信」を押してください", transcribing: "テキストに変換しています", thinking: "回答を考えています", speaking: "いつでも割り込めます", interrupted: "どうぞ", muted: "音声は引き続き話せます", reconnecting: "接続が切れました · 再試行中", blocked: "話すにはマイクへのアクセスを許可してください", failed: "もう一度試すか、音声の設定を確認してください", needsYou: "あなたの判断を待っています" },
         recovery: { allow: "許可", setUp: "設定" },
         readAloud: { preparing: "読み上げを準備中", speaking: "読み上げ中", stop: "読み上げを停止" },
+        runWatch: { start: "Voiceで実行を見守る", stop: "実行の見守りを停止", finished: "実行が終了しました。", unavailable: "この実行を見守れませんでした。" },
+        browser: {
+            chooseTab: "ブラウザーのタブを共有", noTabs: "共有するには管理対象ブラウザーのタブを開いてください。", shareUnavailable: "タブが変更されました。共有するには選び直してください。",
+            shareDetails: ({ processor }) => `音声機能はこのタブのページのテキストと構造を${processor}に送信できます。操作を許可すると項目を編集できます。フォームを送信する際は確認が必要です。`,
+            selector: "要素のCSSセレクター", waitSeconds: "待ち時間（秒）", watch: "要素を待つ",
+            stopWatch: "監視を停止", watchUnavailable: "このタブを監視できませんでした。", matched: "要素が表示されました。",
+        },
+        reviewedSubmit: { title: "ブラウザーのフォームを送信しますか？", message: "確認した項目にこの値が残っている場合に限り、Voiceがフォームを送信します。", submit: "フォームを送信", control: "送信コントロール", field: "確認した項目", value: "確認した値" },
         containerA11y: ({ status }) => `音声、${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ja">;
 

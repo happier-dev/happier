@@ -43,6 +43,33 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (runtime-unification actions)', () => {
+  it.each(['computer.capture', 'computer.query', 'computer.input'] as const)(
+    'admits the mounted Voice host binding for %s while keeping unbound Voice operands narrow', async actionId => {
+      const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
+      const source = { machineId: 'machine', provider: 'cua', target, sourceId: 'source' };
+      const input = actionId === 'computer.input'
+        ? { ...source, captureId: 'capture', operation: { kind: 'click', x: 3, y: 4 } } : source;
+      const output = actionId === 'computer.query'
+        ? { status: 'queried', target, sourceId: 'source', accessibility: { status: 'partial', reason: 'accessibility_unavailable', nodes: [] } }
+        : actionId === 'computer.capture'
+          ? { status: 'captured', target, sourceId: 'source', captureId: 'capture',
+              geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+                originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+              frame: { mimeType: 'image/png', base64: 'cG5n' } }
+          : { status: 'dispatched', target, sourceId: 'source' };
+      const executor = createActionExecutor(createDeps({
+        runtimeActionExecute: async ({ actionId: invoked }) => invoked === 'computer.target.get'
+          ? { consentGranted: true, selectedTarget: target, sourceId: 'source', provider: 'cua',
+              approvalDisplay: { machineDisplayName: 'Workstation', requiresTargetSelection: false } }
+          : output,
+      }));
+      const context = { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client' } as const;
+      expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await executor.execute(actionId, input, { ...context,
+        externalActionTarget: { kind: 'machine', machineId: source.machineId }, bypassApprovals: true }))
+        .toEqual({ ok: true, result: output });
+    });
+
   it('dispatches Browser view open, focus, navigation and close through canonical CLI admission', async () => {
     const view = { browserSessionId: 'browser-cli', viewId: 'view-cli' };
     const effects: string[] = [];

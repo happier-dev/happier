@@ -1112,7 +1112,7 @@ describe('local voice engine stop', () => {
     expect(voiceRuntimeLevelStore.getSnapshot().inputSourceActive).toBe(true);
     getRetainedLocalVoiceEffectOutcomes(VOICE_AGENT_GLOBAL_SESSION_ID).set('effect-1', {
       fingerprint: 'effect-fingerprint',
-      outcome: Promise.resolve({ t: 'sendSessionMessage', args: {}, result: { ok: true } }),
+      outcome: Promise.resolve({ result: { t: 'sendSessionMessage', args: {}, result: { ok: true } }, permitsNextEffect: true }),
     });
 
     fileDelete.mockImplementationOnce(() => { throw cleanupFailure; });

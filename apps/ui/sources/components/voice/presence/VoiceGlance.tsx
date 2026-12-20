@@ -55,6 +55,7 @@ import {
   useHappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceQuotaActions } from './VoiceQuotaActions';
+import { VoiceBrowserControls } from './VoiceBrowserControls';
 
 /** How many of the latest turns the glance reads back; the full history is the conversation itself. */
 const GLANCE_TURNS = 3;
@@ -280,6 +281,8 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       {model.delegatedWork ? (
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />
       ) : null}
+      {voice.live && !voice.targetSessionAddress && model.providerLabel
+        ? <VoiceBrowserControls processor={model.providerLabel} /> : null}
       <VoiceTransport
         voice={voice}
         size={sheet ? 'sheet' : 'glance'}

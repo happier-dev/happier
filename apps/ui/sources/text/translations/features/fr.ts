@@ -20584,6 +20584,14 @@ const voicePresenceTranslations = { fr: {
         captions: { thinkingInputUnavailable: "Attendez la réponse avant d’envoyer un autre message.", connecting: "Ouverture du canal audio", listening: "Vas-y", listeningSend: "Parle, puis appuie sur Envoyer", transcribing: "Transcription en cours", thinking: "Préparation d’une réponse", speaking: "Tu peux interrompre à tout moment", interrupted: "Vas-y", muted: "Voix peut encore parler", reconnecting: "Connexion perdue · nouvel essai", blocked: "Autorise l’accès au micro pour parler", failed: "Réessaie ou vérifie les réglages de Voix", needsYou: "En attente de ta décision" },
         recovery: { allow: "Autoriser", setUp: "Configurer" },
         readAloud: { preparing: "Préparation de la lecture", speaking: "Lecture à voix haute", stop: "Arrêter la lecture" },
+        runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", unavailable: "Impossible de suivre ce Run." },
+        browser: {
+            chooseTab: "Partager un onglet", noTabs: "Ouvre un onglet du navigateur géré pour le partager.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",
+            shareDetails: ({ processor }) => `Voice peut envoyer le texte et la structure de cette page à ${processor}. Le mode Utiliser permet de modifier les champs. L’envoi d’un formulaire requiert ta confirmation.`,
+            selector: "Sélecteur CSS de l’élément", waitSeconds: "Temps d’attente en secondes", watch: "Attendre l’élément",
+            stopWatch: "Arrêter la surveillance", watchUnavailable: "Impossible de surveiller cet onglet.", matched: "L’élément est apparu.",
+        },
+        reviewedSubmit: { title: "Envoyer ce formulaire du navigateur ?", message: "Voice enverra le formulaire uniquement si le champ vérifié contient toujours cette valeur.", submit: "Envoyer le formulaire", control: "Commande d’envoi", field: "Champ vérifié", value: "Valeur vérifiée" },
         containerA11y: ({ status }) => `Voix, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "fr">;
 

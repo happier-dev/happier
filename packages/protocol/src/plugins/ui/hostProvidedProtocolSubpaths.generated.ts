@@ -1039,6 +1039,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/common/records',
     '@happier-dev/protocol/common/sensitiveKeys',
     '@happier-dev/protocol/compat/operationUpdateRequiredV1',
+    '@happier-dev/protocol/computer/pngFrame',
     '@happier-dev/protocol/computer/recording',
     '@happier-dev/protocol/computer/v1',
     '@happier-dev/protocol/connect/account-usage-primitives',

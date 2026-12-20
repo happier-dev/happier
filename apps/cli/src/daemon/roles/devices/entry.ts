@@ -8,6 +8,7 @@ import { createBrowserRoutePublication } from '@/daemon/browser/control/routePub
 import type { BrowserSidecarControlAdapterFactoryResult } from '@/daemon/browser/sidecar/controlAdapter';
 import type { ComputerRequesterHost } from '@/daemon/computer/requester';
 import { createComputerRoutes, type ComputerRoutes } from '@/daemon/computer/routes';
+import type { ComputerRecordingOptions } from '@/daemon/computer/recording';
 import { createComposedSimulatorPreviewAdapter, type SimulatorPlatformPreviewAdapter } from '@/daemon/devices/simulator/adapter';
 import { createDefaultAndroidSimulatorResourcesDiscovery } from '@/daemon/devices/simulator/android/discovery';
 import { createAndroidScrcpyTunnelOwner } from '@/daemon/devices/simulator/android/tunnelOwner';
@@ -40,6 +41,7 @@ export type DevicesRoleContext = Readonly<{
   params: BrowserRoutePublicationInput['params'] & Readonly<{
     simulatorInputLeaseManager?: SimulatorInputLeaseManager;
     onComputerRoutesReady?: (resolveComputer: () => ComputerRoutes | null) => void;
+    readRecordingTransferLifecycle?: ComputerRecordingOptions['readTransferLifecycle'];
     onSimulatorPreviewRoutesReady?: (routes: SimulatorPreviewRoutes) => void;
     /** The role stopped: every route it published through these callbacks is withdrawn. */
     onDevicesRoleStopped?: () => void;
@@ -159,6 +161,7 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
         defaultDisplayId: process.env.DISPLAY,
         recording: {
           workingDirectory: configuration.happyHomeDir,
+          readTransferLifecycle: params.readRecordingTransferLifecycle,
           ...createRecordingSessionMediaHost({
             credentials: params.credentials, serverHttpBaseUrl: params.serverBaseUrl,
             machineId: params.machineId, currentMachineHost: params.currentMachineHost ?? '',

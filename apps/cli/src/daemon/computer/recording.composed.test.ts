@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createActionExecutor, type ActionId } from '@happier-dev/protocol';
+import { createActionExecutor, getActionSpec, type ActionId } from '@happier-dev/protocol';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
+import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createComputerRoutes } from './routes';
 import { createComputerCaptureSource } from './source';
@@ -15,6 +17,7 @@ import { createMachineLiveStreamCaptureRegistry } from '../peer/mediation/stream
 import { createDaemonRuntimeActionExecutor } from '../runtimeActionExecutor';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
 import { combineRecordingStorageOwners } from '../recording/service';
+import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 
 import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
 
@@ -27,6 +30,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available') {
   const directory = await mkdtemp(join(tmpdir(), 'happier-computer-recording-'));
+  const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
   const binary = encoder === 'unavailable' ? null : await writeH264EncoderProbeFixture(directory);
   const registry = createMachineLiveStreamCaptureRegistry();
   const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
@@ -55,6 +59,7 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
     } });
   const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: target.displayId,
     recording: { workingDirectory: directory, encoderFactory,
+      readTransferLifecycle: () => transfers,
       commitAttachment: async ({ meta }) => { commits.push(JSON.parse(JSON.stringify(meta))); } } });
   const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
     resolveRouteOwners: () => ({ computer: routes }), resolveServerFeaturesSnapshot: () => undefined });
@@ -64,11 +69,80 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
   const invoke = (id: string, input: Record<string, unknown>, agent = false) => executor.execute(id as ActionId,
     { machineId: 'machine', sourceId: source.sourceId, ...input }, agent
       ? { ...context, authority: 'account_automation', surface: 'agent', bypassApprovals: true } : context);
-  return { routes, source, registry, encoderFactory, commits, directory, invoke, executor, runtimeActionExecute, frames: () => encodedFrames,
-    async close() { await routes.dispose(); await rm(directory, { recursive: true, force: true }); } };
+  return { routes, source, registry, encoderFactory, commits, directory, invoke, executor, runtimeActionExecute, transfers, frames: () => encodedFrames,
+    async close() { await transfers.stop(); await routes.dispose(); await rm(directory, { recursive: true, force: true }); } };
 }
 
 describe('Computer recording through the real Action entry', () => {
+  it('prepares private standalone capture bytes for the same requester through the existing transfer', async () => {
+    const fixture = await setup();
+    const person = (actorAccountId: string) => buildActionExecutorContextForRpc({
+      callerAuthority: 'present_user', localActionContext: { surface: 'ui' },
+      machineAdmission: { actorAccountId, custodianAccountId: 'owner', role: 'manage', machineId: 'machine',
+        installationId: 'installation', encryptionMode: 'plain' },
+    });
+    const requester = person('requester');
+    try {
+      await fixture.routes.closeSession('session');
+      const selected = await fixture.routes.dispatch('computer.target.select', { machineId: 'machine', target }, requester);
+      if (!selected || typeof selected !== 'object' || !('sourceId' in selected)) throw new Error('Selection failed');
+      const selection = { machineId: 'machine', sourceId: selected.sourceId };
+      const started = await fixture.routes.dispatch(recordingIds.start, { ...selection, destination: { kind: 'capture' } }, requester);
+      if (!started || typeof started !== 'object' || !('recording' in started)) throw new Error('Start failed');
+      const { recording: { recordingId } } = started as { recording: { recordingId: string } };
+      const clip = { ...selection, recordingId };
+      const request = { ...clip, destination: { kind: 'draft' } };
+      expect(await fixture.routes.dispatch(recordingIds.attachToComposer, request, requester)).toMatchObject({
+        ok: false, error: 'runtime_action_disabled:browser:browser_recording_not_finalized',
+      });
+      expect(await fixture.routes.dispatch(recordingIds.stop, clip, requester)).toMatchObject({ status: 'finalized' });
+      expect(await fixture.routes.dispatch(recordingIds.attachToComposer, request, person('owner'))).toMatchObject({
+        ok: false, errorCode: 'computer_recording_missing',
+      });
+      const published = await fixture.executor.execute(recordingIds.attachToComposer, request, requester);
+      expect(published).toMatchObject({ ok: true, result: { ok: true, status: 'capturePrepared', mimeType: 'video/mp4',
+        prepared: { name: 'Computer recording.mp4', sizeBytes: mp4HeaderFixture.byteLength } } });
+      if (!published.ok) throw new Error(published.error);
+      const observed = getActionSpec(recordingIds.attachToComposer).projectObservationOutput?.(published.result) ?? published.result;
+      expect(Object.keys(Object(observed))).not.toContain('prepared');
+      expect(observed).toEqual({ ok: true, status: 'capturePrepared', mimeType: 'video/mp4' });
+      const { prepared } = ComputerRecordingCapturePreparedV1Schema.parse(published.result);
+      expect(fixture.transfers.clearPublishedTransfer(prepared.transferId, undefined, 'owner')).toBe(false);
+      const destinationPath = join(fixture.directory, 'receiver.mp4');
+      const receive = (accountId: string) => {
+        const admission = { homeId: 'home', grantId: prepared.transferId, accountId };
+        // The authenticated carrier is the boundary here. Its RPC ingress, manifest and chunk readers stay real.
+        const fetchFn: typeof fetch = async (input, init) => {
+          const request = new Request(input, init);
+          const response = await fixture.transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse({
+            t: 'prepared_machine_transfer_v1', path: new URL(request.url).pathname, httpMethod: request.method,
+            authorizationToken: request.headers.get('authorization')?.replace(/^Bearer /, ''),
+            recipientPublicKeyBase64: request.headers.get('x-happier-transfer-recipient-public-key') ?? undefined,
+            ...(request.body ? { body: await request.json() } : {}),
+          }), admission);
+          return new Response(response.body, { status: response.status,
+            ...(response.contentType ? { headers: { 'content-type': response.contentType } } : {}) });
+        };
+        return fixture.transfers.requestPayloadFile({
+          transferId: prepared.transferId, endpointCandidates: prepared.endpointCandidates, destinationPath,
+          expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash,
+          envelope: { format: 'finite_manifest_v1', admission }, fetchFn,
+        });
+      };
+      await expect(receive('owner')).rejects.toThrow();
+      await receive('requester');
+      await expect(readFile(destinationPath)).resolves.toEqual(mp4HeaderFixture);
+      expect(fixture.transfers.clearPublishedTransfer(prepared.transferId, undefined, 'requester')).toBe(true);
+      await expect(receive('requester')).rejects.toThrow();
+      expect(JSON.stringify(published)).not.toContain(fixture.directory);
+      expect(fixture.commits).toEqual([]);
+      expect(await fixture.routes.dispatch(recordingIds.discard, clip, requester)).toMatchObject({ status: 'discarded' });
+      expect(await fixture.routes.dispatch(recordingIds.attachToComposer, request, requester)).toMatchObject({
+        ok: false, error: 'runtime_action_disabled:browser:browser_recording_not_finalized',
+      });
+    } finally { await fixture.close(); }
+  });
+
   it('lets the admitted Machine requester retain and discard a standalone clip without Session media', async () => {
     const fixture = await setup();
     const machineContext = (actorAccountId: string) => buildActionExecutorContextForRpc({

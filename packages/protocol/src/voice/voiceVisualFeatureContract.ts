@@ -1,6 +1,8 @@
-import type { ACTION_ID_FAMILIES_V1 } from '../actions/actionIds.js';
+import type { ACTION_ID_FAMILIES_V1, ComputerVoiceShareActionId } from '../actions/actionIds.js';
+import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
+import type { MediaAnnotationActionRequestV1, MediaAnnotationReadResultV1, MediaAnnotationApplyResultV1 } from '../actions/mediaAnnotationAction.js';
 import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
-import type { ComputerProviderIdV1, ComputerTargetV1 } from '../computer/v1.js';
+import type { ComputerCaptureGeometryV1, ComputerProviderIdV1, ComputerTargetV1 } from '../computer/v1.js';
 import type { ExecutionRunTerminalStatus } from '../execution/runs/waitForTerminal.js';
 import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '../sessions/media/imageMarksV1.js';
 
@@ -19,7 +21,8 @@ export type VoiceVisualFeatureHost = Readonly<{
     signal: AbortSignal;
     readAccountScope(): AccountScope | null;
     accountScopesEqual(a: AccountScope | null, b: AccountScope): boolean;
-    readBrowserAction(actionId: string): Readonly<{
+    /** @deprecated Browser tool bindings are read from the Action catalog. */
+    readBrowserAction?(actionId: string): Readonly<{
         id: VoiceVisualBrowserActionId;
         kind: BrowserAutomationActionKindV1;
     }> | null;
@@ -41,6 +44,7 @@ export type VoiceVisualSelection = Readonly<{
     machineId: string;
     access: VoiceVisualAccess;
     target: BrowserTarget;
+    source?: BrowserRow;
     signal: AbortSignal;
 }>;
 
@@ -89,7 +93,7 @@ export type VoiceVisualBrowserActionDispatch<Result> = (
         requesterRef: Readonly<{ kind: 'account'; id: string }>;
         payload: Readonly<Record<string, unknown>>;
         timeoutMs: unknown;
-    }>,
+    }> | Readonly<Pick<BrowserTarget, 'browserSessionId' | 'viewId'> & { actionKind?: never }>,
     context: Readonly<{
         surface: 'voice';
         authority: 'account_automation';
@@ -142,7 +146,12 @@ export type VoiceVisualComputerShare = Readonly<{
     processingDestination: string;
 }>;
 
-export type VoiceVisualHeldPicture = Readonly<{ id: string; image: ImageMarksImageV1 }>;
+export type VoiceVisualHeldPicture = Readonly<{
+    id: string;
+    image: ImageMarksImageV1;
+    uri?: string;
+    geometry?: ComputerCaptureGeometryV1;
+}>;
 type PictureMarks = Readonly<{
     picture: VoiceVisualHeldPicture;
     person: ImageMarksDocumentV1;
@@ -151,8 +160,24 @@ type PictureMarks = Readonly<{
 export type VoiceVisualPictureMarksController = Readonly<{
     present(picture: VoiceVisualHeldPicture | null): void;
     read(): PictureMarks | null;
+    subscribe(listener: () => void): () => void;
     update(picture: VoiceVisualHeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean;
 }>;
+
+export type VoiceVisualComputerBinding = VoiceVisualComputerShare & Readonly<{
+    accountScope: AccountScope;
+    sourceId: string;
+    signal: AbortSignal;
+    marks: VoiceVisualPictureMarksController;
+    release(): void;
+}>;
+type ComputerShareReview = Readonly<{
+    disclosure: VoiceVisualComputerShare & Readonly<{ mayIncludeNotifications: boolean }>;
+    share(): Promise<VoiceVisualComputerBinding | VoiceVisualRefusal>;
+}>;
+type ComputerVoiceActionDispatch = (input: Readonly<Record<string, unknown>>, scope: Readonly<{
+    account: AccountScope; machineId: string; signal: AbortSignal;
+}>) => Promise<ActionExecuteResult>;
 
 export type VoiceVisualCapture = Readonly<{ kind: 'image' | 'recording' }>;
 export type VoiceVisualHandoffDestination = Readonly<{ serverId: string; sessionId: string }>;
@@ -175,7 +200,14 @@ export type VoiceVisualHandoff<Media, AttachRefusal, DeliverRefusal> = Readonly<
     readRecipientLink(): VoiceVisualRecipientLink | null;
 }>;
 
-type ImagePart = Readonly<{ kind: 'image'; mimeType: `image/${string}`; bytes: Uint8Array }>;
+export type VoiceMediaImagePart = Readonly<{
+    kind: 'image';
+    mimeType: `image/${string}`;
+    /** Pixels prepared for disclosure by the source, including any redaction. */
+    bytes: Uint8Array;
+    marks?: ImageMarksDocumentV1;
+}>;
+type ImagePart = VoiceMediaImagePart;
 type AudioPart = Readonly<{ kind: 'audio'; mimeType: `audio/${string}`; bytes: Uint8Array }>;
 type DescriptionPart = Readonly<{ kind: 'image_description'; text: string }>;
 export type VoiceMediaInput = Readonly<{
@@ -215,6 +247,24 @@ export type VoiceVisualMediaHost<Result> = Readonly<{
     send(input: VoiceMediaInput, signal: AbortSignal): Promise<Result>;
 }>;
 
+type HelperRoute = Extract<VoiceVisualMediaRoute, { kind: 'helper' }>;
+type Disclosure = Readonly<{ source: string; destination: string }>;
+
+export type MountedVoiceVisualTurn = Pick<VoiceVisualMediaTurn, 'turnId' | 'text' | 'audio'> & Readonly<{
+    accountScope: AccountScope;
+    source: VoiceVisualMediaSource;
+    /** Resolved from the person's explicit selection for this Home. */
+    helper?: Pick<HelperRoute, 'destination' | 'describeImage'> & Readonly<{ accountScope: AccountScope }>;
+    confirm(disclosure: Disclosure, signal: AbortSignal): Promise<boolean>;
+}>;
+
+export type MountedVoiceVisualTurnPorts<Result> = Readonly<{
+    native: string | null;
+    audio?: boolean;
+    prepare(media?: VoiceMediaInput, signal?: AbortSignal): Result;
+}>;
+
+
 export type VoiceVisualToolSettlement<Result> = Readonly<{ result: Result; permitsNextEffect: boolean }>;
 export type VoiceVisualToolStep<Result> = Readonly<{
     readOnly: boolean;
@@ -224,8 +274,7 @@ type PreparedStep<Result> = VoiceVisualToolStep<Result> | Readonly<{ refusal: Re
 type ReviewedField = Readonly<{ locator: string; value: string }>;
 export type VoiceVisualReviewedSubmit = Readonly<{ locator: string; field: ReviewedField }>;
 export type VoiceVisualReviewedSubmitOperands = Readonly<{
-    payload: Readonly<{ locator: string }>;
-    reviewedClick: Readonly<{ field: ReviewedField }>;
+    payload: Readonly<{ reviewedClick: VoiceVisualReviewedSubmit }>;
 }>;
 export type VoiceVisualFormStep<Call> = Readonly<{ kind: 'action'; call: Call }> | Readonly<{ kind: 'submit'; proposal: VoiceVisualReviewedSubmit }>;
 export type VoiceVisualWorkflowHost<Call, Result> = Readonly<{
@@ -236,6 +285,7 @@ export type VoiceVisualWorkflowHost<Call, Result> = Readonly<{
         cancelUnstarted: (call: VoiceVisualFormStep<Call>) => Result,
     ): Promise<Result[]>;
     prepareAction(call: Call): PreparedStep<Result>;
+    confirmReviewedSubmit(proposal: VoiceVisualReviewedSubmit, signal: AbortSignal): Promise<boolean>;
     executeReviewedClick(input: VoiceVisualReviewedSubmitOperands, signal: AbortSignal): Promise<VoiceVisualToolSettlement<Result>>;
     cancelUnstarted(call: VoiceVisualFormStep<Call>): Result;
 }>;
@@ -285,6 +335,35 @@ export type VoiceVisualGuidanceSource = Readonly<{
     /** A translation preserves pictureKey. Lost focus or a retired transform delivers null. */
     subscribe(receive: (placement: DesktopGuidancePlacement | null) => Promise<void>): () => void;
 }>;
+export type VoiceVisualGuidancePicture = DesktopGuidancePlacement & Readonly<{
+    assistantDocument: ImageMarksDocumentV1;
+    personDocument: ImageMarksDocumentV1;
+}>;
+export type VoiceVisualGuidancePresentationSource = Omit<VoiceVisualGuidanceSource, 'initial' | 'subscribe'> & Readonly<{
+    initial: VoiceVisualGuidancePicture;
+    recordDocument(pictureKey: string, document: ImageMarksDocumentV1): void;
+    subscribe(receive: (picture: VoiceVisualGuidancePicture | null) => Promise<void>): () => void;
+}>;
+export type VoiceVisualGuidanceMode = 'point' | 'draw' | null;
+export type VoiceVisualGuidanceRenderer = Readonly<{
+    pictureKey: string;
+    mode: VoiceVisualGuidanceMode;
+    assistantDocument: ImageMarksDocumentV1;
+    personDocument: ImageMarksDocumentV1;
+    painted(): void;
+    finish(): void;
+    point(client: ImagePointV1, rect: DesktopOverlayClientRect): void;
+    edit(document: ImageMarksDocumentV1): void;
+}>;
+export type DesktopOverlayClientRect = Readonly<{ left: number; top: number; width: number; height: number }>;
+export type DesktopOverlayPort = Readonly<{
+    listen(receive: (payload: unknown) => void): Promise<() => void>;
+    send(payload: unknown): Promise<void>;
+}>;
+export type DesktopOverlayOwnerPort = DesktopOverlayPort & Readonly<{
+    route: string;
+    onFocusReleased(receive: () => void): Promise<() => void>;
+}>;
 export type VoiceVisualGuidanceTerminal = Readonly<{ code: string; error?: unknown; cleanupError?: unknown }>;
 export type VoiceVisualGuidanceResult =
     | Readonly<{ ok: false; error: unknown; cleanupError?: unknown }>
@@ -295,6 +374,12 @@ export type VoiceVisualGuidanceResult =
         point(mark: VoiceVisualHeldPoint): boolean;
         setInput(input: VoiceVisualOverlayInput): Promise<void>;
     }>;
+
+export type VoiceVisualGuidancePresentationResult =
+    | Extract<VoiceVisualGuidanceResult, { ok: false }>
+    | (Pick<Extract<VoiceVisualGuidanceResult, { ok: true }>, 'ok' | 'done' | 'close'> & Readonly<{
+        annotate(mode: VoiceVisualGuidanceMode): Promise<void>;
+    }>);
 
 export type VoiceVisualFeatureModule = Readonly<{
     available: true;
@@ -319,19 +404,28 @@ export type VoiceVisualFeatureModule = Readonly<{
         share(): Promise<Result | VoiceVisualRefusal>;
     }>;
     createVoicePictureMarks(selectionSignal: AbortSignal): VoiceVisualPictureMarksController;
+    reviewComputerShare(proposal: VoiceVisualComputerShare, input: Readonly<{
+        sourceId: string; accountLifetime: AccountLifetime; signal: AbortSignal;
+    }>): ComputerShareReview;
+    readComputerShare(): VoiceVisualComputerBinding | null;
+    executeComputerAction(actionId: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>> | null,
+        scope: AccountScope, dispatch: ComputerVoiceActionDispatch, signal?: AbortSignal): Promise<ActionExecuteResult>;
+    executeComputerAnnotation(request: MediaAnnotationActionRequestV1):
+        MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1;
+    presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult;
     createVisualHandoff<Media extends VoiceVisualCapture, AttachRefusal extends HandoffRefusal, DeliverRefusal extends HandoffRefusal>(
         host: VoiceVisualHandoffHost<Media, AttachRefusal, DeliverRefusal>,
     ): VoiceVisualHandoff<Media, AttachRefusal, DeliverRefusal>;
     createMultimodalClient<Result>(host: VoiceVisualMediaHost<Result>): VoiceVisualMultimodalClient<Result> | null;
+    prepareMountedTurn<Result>(input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>): Promise<VoiceVisualMediaResult<Result>>;
     executeOrderedWorkflow<Call, Result>(
         steps: readonly VoiceVisualFormStep<Call>[], signal: AbortSignal, host: VoiceVisualWorkflowHost<Call, Result>,
     ): Promise<Result[]>;
-    prepareReviewedSubmit<Result>(
-        proposal: VoiceVisualReviewedSubmit, executeReviewedClick: (input: VoiceVisualReviewedSubmitOperands) => Promise<VoiceVisualToolSettlement<Result>>,
-    ): VoiceVisualToolStep<Result>;
     executeVoiceCodeModeOperation<Result>(request: unknown, execute: VoiceVisualCodeModeExecute<Result>, signal: AbortSignal):
         Promise<Result | Readonly<{ ok: false; errorCode: 'invalid_parameters'; error: string }>>;
-    createVoiceWatch(publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void): Readonly<{
+    createVoiceWatch(
+        publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, surfaceSignal?: AbortSignal,
+    ): Readonly<{
         start<K extends VoiceVisualWatchKind>(source: VoiceVisualWatchSource<K>): void;
         stop(): void;
     }>;
@@ -344,7 +438,6 @@ export type VoiceVisualFeatureModule = Readonly<{
         selection: VoiceVisualSelection,
         waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<VoiceVisualBrowserCondition>,
     ): VoiceVisualWatchSource<'browser'>;
-    acknowledgeDesktopGuidancePaint(invoke: DesktopOverlayInvoke): Promise<void>;
     showDesktopGuidance(invoke: DesktopOverlayInvoke, source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation):
         Promise<VoiceVisualGuidanceResult>;
 }>;

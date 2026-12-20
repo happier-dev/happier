@@ -1,0 +1,186 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
+import { listRegisteredManagedBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useStorage } from '@/sync/domains/state/storage';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import {
+    getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot,
+} from '@/voice/session/voiceSessionStore';
+import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
+import type { VoiceVisualWatchState } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+
+type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
+type Choice = Readonly<{ item: DropdownMenuItem; share(): Promise<void> }>;
+const EMPTY_CHOICES: ReadonlyMap<string, Choice> = new Map();
+const execute = createFrontDoorActionExecute();
+const styles = StyleSheet.create(theme => ({
+    column: { gap: theme.space.s8 },
+    row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+}));
+
+export function VoiceBrowserControls({ processor }: Readonly<{ processor: string }>) {
+    const scope = useStorage(state => state.profileScope);
+    const readAttempt = () => getGlobalVoiceVisualAttemptId(scope ?? null);
+    const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
+    return attemptId ? <AttemptBrowserControls key={attemptId} attemptId={attemptId} processor={processor} /> : null;
+}
+
+function AttemptBrowserControls({ attemptId, processor }: Readonly<{ attemptId: string; processor: string }>) {
+    const [mounted, setMounted] = React.useState<{ feature: Feature; signal: AbortSignal } | null>(null);
+    React.useEffect(() => {
+        const registration = getRegisteredVoiceVisualFeature(attemptId);
+        if (!registration) return;
+        const mount = new AbortController();
+        fireAndForget(registration.then(feature => {
+            if (feature?.available && !mount.signal.aborted) setMounted({ feature, signal: mount.signal });
+        }), { tag: 'VoiceBrowser.register' });
+        return () => mount.abort();
+    }, [attemptId]);
+    return mounted ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} /> : null;
+}
+
+function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
+    feature: Feature; signal: AbortSignal; attemptId: string; processor: string;
+}>) {
+    const [selection, setSelection] = React.useState(() => feature.readVoiceVisualSelection(attemptId));
+    const [choices, setChoices] = React.useState<ReadonlyMap<string, Choice>>(EMPTY_CHOICES);
+    const [open, setOpen] = React.useState(false);
+    const [sharing, setSharing] = React.useState(false);
+    const [shareUnavailable, setShareUnavailable] = React.useState(false);
+    React.useEffect(() => {
+        if (!selection) return;
+        const clear = () => setSelection(current => current === selection ? null : current);
+        if (selection.signal.aborted) clear();
+        else selection.signal.addEventListener('abort', clear, { once: true });
+        return () => selection.signal.removeEventListener('abort', clear);
+    }, [selection]);
+
+    function openPicker(next: boolean) {
+        setOpen(next);
+        if (!next) return;
+        setShareUnavailable(false);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) {
+            setChoices(EMPTY_CHOICES);
+            return;
+        }
+        const nextChoices = new Map<string, Choice>();
+        for (const { row, read, machineId } of listRegisteredManagedBrowserViews(accountLifetime.scope)) {
+            const picker = feature.mountVoiceBrowserPicker({
+                accountLifetime, machineId, processingDestination: processor,
+                listViews: () => [row], readView: read,
+            }, signal);
+            if (!picker) continue;
+            const title = row.title || row.url || t('computerUse.presentation.sourceBrowser');
+            for (const access of ['see', 'use'] as const) {
+                const id = JSON.stringify([row.key, access]);
+                const accessLabel = browserAccessLabel(access);
+                nextChoices.set(id, {
+                    item: { id, title, subtitle: [accessLabel, row.url].filter(Boolean).join(' · ') },
+                    async share() {
+                        const review = picker.disclose({ key: row.key, access });
+                        if (!review) {
+                            setShareUnavailable(true);
+                            return;
+                        }
+                        setSharing(true);
+                        try {
+                            const confirmed = await Modal.confirm(title, t('voicePresence.browser.shareDetails', {
+                                processor: review.disclosure.processingDestination,
+                            }), { signal, confirmText: accessLabel });
+                            if (signal.aborted) return;
+                            if (confirmed && review.share()) setSelection(feature.readVoiceVisualSelection(attemptId));
+                            else if (confirmed) setShareUnavailable(true);
+                        } finally {
+                            picker.cancelDisclosure();
+                            if (!signal.aborted) setSharing(false);
+                        }
+                    },
+                });
+            }
+        }
+        setChoices(nextChoices);
+    }
+
+    return <View style={styles.column}>
+        <View style={styles.row}>
+            <DropdownMenu
+                testID="voice-browser-picker"
+                open={open}
+                onOpenChange={openPicker}
+                items={Array.from(choices.values(), choice => choice.item)}
+                emptyLabel={t('voicePresence.browser.noTabs')}
+                onSelect={id => {
+                    const choice = choices.get(id);
+                    setChoices(EMPTY_CHOICES);
+                    if (choice) fireAndForget(choice.share(), { tag: 'VoiceBrowser.share' });
+                }}
+                trigger={({ toggle }) => <RoundButton size="small" display="secondary" disabled={sharing}
+                    title={t('voicePresence.browser.chooseTab')} onPress={toggle} />}
+            />
+            {selection && <RoundButton size="small" display="secondary"
+                title={t('computerUse.picker.stopSharing')} onPress={() => feature.clearVoiceVisualTarget(selection)} />}
+        </View>
+        {selection && <Text variant="caption">
+            {[selection.source?.title || selection.source?.url || t('computerUse.presentation.sourceBrowser'),
+                browserAccessLabel(selection.access)].join(' · ')}
+        </Text>}
+        {shareUnavailable && <Text variant="caption">{t('voicePresence.browser.shareUnavailable')}</Text>}
+        {selection && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}
+            feature={feature} selection={selection} signal={signal} />}
+    </View>;
+}
+
+function browserAccessLabel(access: VoiceVisualAccess): string {
+    return t(access === 'see' ? 'computerUse.picker.accessSee' : 'computerUse.picker.accessValue');
+}
+
+function BrowserConditionWatch({ feature, selection, signal }: Readonly<{
+    feature: Feature; selection: VoiceVisualSelection; signal: AbortSignal;
+}>) {
+    const [editing, setEditing] = React.useState(false);
+    const [locator, setLocator] = React.useState('');
+    const [seconds, setSeconds] = React.useState('');
+    const [state, setState] = React.useState<VoiceVisualWatchState | null>(null);
+    const watch = React.useMemo(() => feature.mountBrowserConditionWatch(setState,
+        error => fireAndForget(Promise.reject(error), { tag: 'VoiceBrowser.watch.cleanup' }), signal), [feature, signal]);
+    const timeoutMs = Number(seconds) * 1000;
+    const locatorValue = locator.trim();
+    const message = state?.status === 'matched' ? t('voicePresence.browser.matched')
+        : state?.status === 'unavailable' ? resolveActionExecutionFailureMessage(
+            state.cause ?? { ok: false, errorCode: state.code }, t('voicePresence.browser.watchUnavailable'),
+        ) ?? t('voicePresence.browser.watchUnavailable') : '';
+    return <View style={styles.column}>
+        {state?.status === 'watching' ? <RoundButton size="small" display="secondary"
+            title={t('voicePresence.browser.stopWatch')} onPress={watch.stop} />
+            : editing ? <>
+                <FieldTextInput value={locator} onChangeText={setLocator} autoCapitalize="none" monospace
+                    accessibilityLabel={t('voicePresence.browser.selector')} placeholder={t('voicePresence.browser.selector')} />
+                <FieldTextInput value={seconds} onChangeText={setSeconds} inputMode="decimal"
+                    accessibilityLabel={t('voicePresence.browser.waitSeconds')} placeholder={t('voicePresence.browser.waitSeconds')} />
+                <RoundButton size="small" display="secondary" title={t('voicePresence.browser.watch')}
+                    disabled={!locatorValue || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0}
+                    onPress={() => {
+                        setEditing(false);
+                        watch.start(selection, { payload: { locator: locatorValue }, timeoutMs }, randomUUID(), execute);
+                    }} />
+            </> : <RoundButton size="small" display="secondary"
+                title={t('voicePresence.browser.watch')} onPress={() => setEditing(true)} />}
+        {message ? <Text variant="caption">{message}</Text> : null}
+        <PoliteAccessibilityStatus statusTestID="voice-browser-watch-announcement"
+            transitionKey={state?.status ?? 'idle'} announcement={message} />
+    </View>;
+}

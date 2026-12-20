@@ -20,6 +20,11 @@ cd apps/ui
 
 ## Controller and cancellation (development source)
 
+Mounted Voice can invoke selected Browser discovery, inspection and supervised automation
+Actions by ID through the canonical Action executor. Browser policy still decides target
+access. Edits and submit-capable inputs keep their Action approval rules. Secret entry,
+arbitrary scripts and ambient clipboard or file access have separate admission paths.
+
 Managed Browser profile custody is decided by the product-side profile owner.
 Requesters without Manage access cannot command an existing persistent-profile
 browser, including navigation, close, target changes, Take control and Hand back;

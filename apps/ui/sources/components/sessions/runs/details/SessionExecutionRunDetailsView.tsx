@@ -1,6 +1,7 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunWaitResultSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -30,6 +31,7 @@ import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresenta
 import { SessionRunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
 import { SessionExecutionRunInfoCard } from '@/components/sessions/runs/details/SessionExecutionRunInfoCard';
+import { VoiceRunWatchControl } from '@/components/sessions/runs/details/VoiceRunWatchControl';
 import {
     readDaemonExecutionRunProcessLine,
     resolveDaemonExecutionRunFallback,
@@ -95,6 +97,11 @@ import { requestRegisteredSessionComposerFocus } from '@/components/sessions/pre
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { randomUUID } from '@/platform/randomUUID';
 import { useSetting } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { sendExecutionRunResultToSession } from './sendExecutionRunResultToSession';
@@ -184,6 +191,8 @@ type SessionExecutionRunDetailsViewProps = Readonly<{
      */
     onTitleResolved?: (title: string) => void;
 }>;
+
+const executeVoiceRunWait = createFrontDoorActionExecute();
 
 export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     // Explicit absence also masks a surrounding Session pane's transcript authority.
@@ -492,6 +501,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // "To:" names the Run by what it is for (the canonical Run title owner), never by its id.
     const recipientTitle = state.status === 'loaded' ? resolveExecutionRunTitle(state.run, 'recipient') : null;
     const recipientRunIntent = state.status === 'loaded' ? state.run.intent : undefined;
+    const targetRunTurnInFlight = state.status === 'loaded' ? state.run.turnInFlight ?? undefined : undefined;
+    const promotedSideQuestion = state.status === 'loaded'
+        && state.run.intent === 'side_question' && state.run.promoted === true;
     const executionRunParticipantTargets = React.useMemo<readonly SessionParticipantTarget[]>(() => {
         const displayLabel = recipientTitle ?? t('session.participants.executionRun', { runId: executionRunRecipient.runId });
         return [{
@@ -499,8 +511,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             displayLabel,
             recipient: { ...executionRunRecipient, label: displayLabel },
             ...(recipientRunIntent ? { runIntent: recipientRunIntent } : {}),
+            runTurnInFlight: targetRunTurnInFlight,
         }];
-    }, [executionRunRecipient, recipientRunIntent, recipientTitle]);
+    }, [executionRunRecipient, recipientRunIntent, recipientTitle, targetRunTurnInFlight]);
     const executionRunRecipientState = useSessionRecipientState({
         targets: executionRunParticipantTargets,
         autoRecipient: executionRunParticipantTargets[0]!.recipient,
@@ -510,6 +523,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         isReadOnly: !interaction.canSendMessages,
         participantTargets: executionRunParticipantTargets,
         recipientState: executionRunRecipientState,
+        showExecutionRunRequestedAction: props.sessionId !== null && !promotedSideQuestion && !walkthroughConversation,
     });
     const browserContextRuntime = useSessionBrowserContextRuntimeContext();
     const transcriptSidechainIds = React.useMemo(
@@ -886,10 +900,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
     }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction, props.runId, props.sessionId]);
-    const promotedSideQuestion = state.status === 'loaded'
-        && state.run.intent === 'side_question' && state.run.promoted === true;
     const detachedBoundedRun = props.sessionId === null && state.status === 'loaded' && state.run.runClass === 'bounded';
-    const steerDetachedRun = detachedBoundedRun && state.run.turnInFlight === true;
+    const steerDetachedRun = detachedBoundedRun && targetRunTurnInFlight === true;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !promotedSideQuestion) throw new Error(t('common.unavailable'));
         if (props.sessionId === null) retainedDraftAddressRef.current = runAddressKey;
@@ -898,7 +910,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             message: submission.text,
             ...(steerDetachedRun ? {} : { localInputId: submission.localId }),
             ...(structuredInput ? { structuredInput } : {}),
-            ...(steerDetachedRun || promotedSideQuestion ? { delivery: 'steer_if_supported' } : {}),
+            delivery: steerDetachedRun ? 'steer' : 'prompt',
             ...(promotedSideQuestion ? { resume: true } : {}) }, runOperation);
         if (!actionScopeIsCurrent() || (props.sessionId === null && loadedRunAddressRef.current !== runAddressKey)) {
             throw new Error(t('common.unavailable'));
@@ -1028,6 +1040,45 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 {props.sessionId !== null && canMutateRunViaSessionRpc && state.run.status === 'running' && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary ? (
                     <SessionRunWorkNotifications sessionId={props.sessionId} runId={props.runId} serverId={explicitServerId} sheet />
                 ) : null}
+                {presented && pendingOutboxScope && state.source === 'session_rpc' ? <VoiceRunWatchControl
+                    key={runAddressKey}
+                    runKey={runAddressKey}
+                    scope={pendingOutboxScope}
+                    running={state.run.status === 'running'}
+                    wait={async signal => {
+                        const actionId = EXECUTION_RUN_WAIT_ACTION_ID_V1;
+                        const requestId = randomUUID();
+                        let result = await executeVoiceRunWait(actionId,
+                            { sessionId: props.sessionId, runId: props.runId }, {
+                                ...runOperation, signal, actionRequestId: requestId, surface: 'ui', authority: 'present_user',
+                                actionCaller: { kind: 'host' },
+                                serverId: pendingOutboxScope.serverId, expectedAccountId: pendingOutboxScope.accountId,
+                            });
+                        const outcome = classifyHomeActionOutcome(result);
+                        if (outcome.kind === 'approval_pending' && !signal.aborted) {
+                            const account = await captureLazyActionAccountContext(pendingOutboxScope.serverId, signal, undefined, pendingOutboxScope);
+                            let modalId: string | undefined;
+                            try {
+                                modalId = showApprovalReview({ artifactId: outcome.artifactId,
+                                    serverId: pendingOutboxScope.serverId, onDismissed: () => {} });
+                                result = await waitForDeferredActionResult({ result, actionId, requestId, signal,
+                                    lifetime: account.accountLifetime,
+                                    fetchArtifact: (artifactId, signal) => account.fetchArtifact(artifactId, { signal, prepareRecipientKeys: false }),
+                                });
+                            } finally {
+                                if (modalId) Modal.hide(modalId);
+                                account.dispose();
+                            }
+                        }
+                        if (!result.ok) return { status: 'unavailable', code: result.errorCode, cause: result };
+                        const observed = ExecutionRunWaitResultSchema.safeParse(result.result);
+                        if (!observed.success) return { status: 'unavailable', code: 'execution_run_wait_result_invalid' };
+                        if (!observed.data.ok) return { status: 'unavailable', code: observed.data.code, cause: observed.data };
+                        return isExecutionRunTerminalStatus(observed.data.status)
+                            ? { status: 'finished', runStatus: observed.data.status }
+                            : { status: 'unavailable', code: 'disposition' in observed.data ? observed.data.disposition : 'execution_run_wait_result_invalid', cause: observed.data };
+                    }}
+                /> : null}
                 {discussionOrigin ? (
                     <ExecutionRunContextChip
                         testID="session-run-details-context"
@@ -1209,6 +1260,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     message={transcriptMessage}
                     showComposer={canShowSendComposer}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
+                    targetRunTurnInFlight={targetRunTurnInFlight}
                     composerInitialLocalId={props.retryInputLocalId}
                     browserContextState={browserContextRuntime?.composerContext.state ?? null}
                     composerPlaceholder={replyPlaceholder}
@@ -1237,6 +1289,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                                 pendingMessages={targetPending.messages}
                                 discardedMessages={targetPending.discarded}
                                 pendingRecipient={executionRunRecipient}
+                                targetRunTurnInFlight={targetRunTurnInFlight}
                                 messageWrapperTestIdPrefix="session-run-details-transcript-message"
                             />
                         </View>
@@ -1247,6 +1300,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             sessionId={props.sessionId}
                             serverId={pendingScopeServerId ?? null}
                             recipient={executionRunRecipient}
+                            targetRunTurnInFlight={targetRunTurnInFlight}
                             pendingMessages={targetPending.messages}
                             discardedMessages={targetPending.discarded}
                             canOpenFiles={interaction.canOpenFiles === true}
@@ -1268,13 +1322,16 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             canSendMessages={props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages}
                             isSendDisabled={!interactionAffordances.canSend || keptDraftRunFinished}
                             lockSendWhilePending={detachedBoundedRun}
-                            submitAccessibilityLabel={props.sessionId === null ? t('common.send') : undefined}
+                            submitAccessibilityLabel={props.sessionId === null
+                                ? steerDetachedRun ? t('runs.delivery.steerLabel') : t('common.send')
+                                : undefined}
                             recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
                             submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
                                 && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
                             expressionAttachmentDelivery={expressionAttachmentDelivery}
                             initialText={props.initialText}
                             executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
+                            targetRunTurnInFlight={executionRunRecipientState.executionRunTurnInFlight}
                             extraActionChips={props.sessionId === null ? [] : executionRunRoutingControls.extraActionChips}
                             initialLocalId={props.retryInputLocalId}
                             browserContextState={browserContextRuntime?.composerContext.state ?? null}

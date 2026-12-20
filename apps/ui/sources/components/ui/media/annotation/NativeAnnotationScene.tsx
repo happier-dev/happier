@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Group, Picture, Skia, createPicture, type SkImage } from '@shopify/react-native-skia';
 import type { ImageMarkV1, ImageRectV1 } from '@happier-dev/protocol';
+import { stepNumbers, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
 import { drawMarkGeometry } from './drawMarkSkia.native';
 import * as flattenImageNative from './flattenImage.native';
@@ -117,9 +118,11 @@ export const NativeAnnotationScene = React.memo(function NativeAnnotationScene(p
   image: SkImage; source: ImageAnnotationSource; marks: readonly ImageMarkV1[];
   fit: number; fontReady: boolean; numbers: Readonly<Record<string, number>>;
   movingId: string | null; movingTransform: MovingTransform; textEditId?: string;
-  crop: ImageRectV1 | null; backgroundColor: string;
+  crop: ImageRectV1 | null; guidance?: ImageMarksDocumentV1; backgroundColor: string;
 }>) {
   const transform = React.useMemo(() => [{ scale: props.fit }], [props.fit]);
+  const { guidance } = props;
+  const guidanceNumbers = React.useMemo(() => guidance ? stepNumbers(guidance) : null, [guidance]);
   return <Group transform={transform}>
     <SourcePicture image={props.image} source={props.source} />
     {props.marks.map(mark => mark.kind === 'blur' ? <BlurPicture key={mark.id} sourceImage={props.image} mark={mark} source={props.source}
@@ -127,6 +130,11 @@ export const NativeAnnotationScene = React.memo(function NativeAnnotationScene(p
     {props.fontReady ? props.marks.map(mark => mark.kind !== 'blur' && mark.id !== props.textEditId
       ? <VectorPicture key={mark.id} mark={mark} source={props.source} stepNumber={props.numbers[mark.id]}
         movingTransform={mark.id === props.movingId ? props.movingTransform : undefined} /> : null) : null}
+    {guidance ? <Group>
+      {guidance.marks.map(mark => mark.kind === 'blur'
+        ? <BlurPicture key={mark.id} sourceImage={props.image} mark={mark} source={props.source} />
+        : props.fontReady ? <VectorPicture key={mark.id} mark={mark} source={props.source} stepNumber={guidanceNumbers?.[mark.id]} /> : null)}
+    </Group> : null}
     {props.crop ? <CropCover crop={props.crop} source={props.source} color={props.backgroundColor} /> : null}
   </Group>;
 });

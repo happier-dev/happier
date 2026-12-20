@@ -15,6 +15,10 @@ export function callerInputSchema(spec: ActionSpec, ctx: ActionExecutorContext) 
     return spec.cli?.wholeInputSchema ?? spec.inputSchema;
   }
   if (ctx.surface === 'agent' || ctx.surface === 'mcp' || ctx.surface === 'voice') {
+    // Mounted Voice tool decoding validates unbound operands before the sharing host binds the Machine target.
+    if (ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
+      && ctx.externalActionTarget?.kind === 'machine' && spec.executionPlacement === 'machine'
+      && spec.bindings?.voiceActionById === 'mounted_client') return spec.inputSchema;
     return spec.surfaceBindings?.[ctx.surface]?.inputSchema ?? spec.inputSchema;
   }
   if (ctx.surface === 'api') {
@@ -46,11 +50,7 @@ export async function bindCallerInput(
     readMissingActionSecretInputPaths(spec, input))
     ? { success: true as const, data: input } : result;
   if (!parsed.success) {
-    const timingIssue = spec.id === 'session.permission_mode.set'
-      ? parsed.error.issues.find((issue) => issue.path[0] === 'applyTiming')
-      : undefined;
-    const failure = actionInputValidationFailure(parsed.error);
-    return timingIssue ? { ...failure, error: timingIssue.message } : failure;
+    return actionInputValidationFailure(parsed.error);
   }
   if (spec.id === 'projects.script.run') {
     const placementFailure = readProjectScriptCallerPlacementFailureV1(parsed.data);

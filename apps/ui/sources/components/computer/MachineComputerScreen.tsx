@@ -3,16 +3,22 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SESSION_VIEWER_DEFAULT_ASPECT, SESSION_VIEWER_PERMISSION_MIN_BODY } from '@/components/sessions/viewer/sessionViewerGeometry';
 import type { ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
-import { ComputerScreenViewer } from './ComputerScreenViewer';
+import { ComputerScreenViewer, computerCaptureNeedsPermission } from './ComputerScreenViewer';
+import { MachineComputerRecordingReview } from './MachineComputerRecordingReview';
 import { useMachineComputerScreen } from './useComputerScreen';
+import { useMachineComputerVoiceShare } from './useMachineComputerVoiceShare';
+import { useSessionComputerRecording } from './useSessionComputerRecording';
 
 const styles = StyleSheet.create(() => ({
     picture: { width: '100%', aspectRatio: SESSION_VIEWER_DEFAULT_ASPECT, minHeight: SESSION_VIEWER_PERMISSION_MIN_BODY },
@@ -27,18 +33,61 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
     } : null, [binding, props.machineId, props.serverId]);
     return (
         <ItemGroup surface="none">
-            <View style={styles.picture}>
-                {scope && binding ? <MachineComputerScreenBody scope={scope} accountLifetime={binding} /> : (
+            {scope && binding ? <MachineComputerScreenBody key={serverAccountScopedResourceKey(binding.scope, scope.machineId)}
+                scope={scope} accountLifetime={binding} /> : (
+                <View style={styles.picture}>
                     <SurfaceStateCard testID="machine-computer-screen-binding" kind={resolution.kind === 'resolving' ? 'loading' : 'unavailable'}
                         title={t(resolution.kind === 'resolving' ? 'common.loading' : 'computerUse.presentation.tabFallback')} />
-                )}
-            </View>
+                </View>
+            )}
         </ItemGroup>
     );
 }
 
-function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePersonScope; accountLifetime: ServerAccountScopeLifetime }>) {
-    const { resolveChooseWindow: _anchoredPicker, ...model } = useMachineComputerScreen(props);
+function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePersonScope; accountLifetime: ServerCredentialAccountScopeBinding }>) {
+    const { resolveChooseWindow: _anchoredPicker, selection, ...model } = useMachineComputerScreen(props);
     const compact = useDeviceType() === 'phone';
-    return <ComputerScreenViewer {...model} compact={compact} testID="machine-computer-screen" />;
+    const mounted = useMountedActionExecution(props.accountLifetime.scope, { accountLifetime: props.accountLifetime, retainInvocation: true });
+    const readAttempt = React.useCallback(() => getGlobalVoiceVisualAttemptId(props.accountLifetime.scope), [props.accountLifetime]);
+    const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
+    const [registration, setRegistration] = React.useState<{
+        attemptId: string; feature: Extract<VoiceVisualFeatureRegistration, { available: true }>;
+    } | null>(null);
+    React.useEffect(() => {
+        if (!attemptId) return;
+        let current = true;
+        void getRegisteredVoiceVisualFeature(attemptId)?.then(feature => {
+            if (current && feature?.available) setRegistration({ attemptId, feature });
+        });
+        return () => { current = false; };
+    }, [attemptId]);
+    const visualReady = attemptId !== null && attemptId === registration?.attemptId;
+    const canShare = model.shared && !computerCaptureNeedsPermission(model) && mounted.ready;
+    const voice = useMachineComputerVoiceShare({
+        ...props, feature: visualReady && canShare ? registration?.feature ?? null : null,
+        selection, targetTitle: model.targetTitle, execute: mounted.execute,
+    });
+    const recording = useSessionComputerRecording({
+        capture: true, machineId: props.scope.machineId, serverId: props.accountLifetime.scope.serverId,
+        sourceId: model.shared && !computerCaptureNeedsPermission(model) ? model.sourceId : null,
+        // Keep a started clip stoppable when Voice ends, without reading recordings before its first admission.
+        enabled: mounted.ready && registration !== null, execute: mounted.execute,
+    });
+    return (
+        <>
+            <View style={styles.picture}>
+                <ComputerScreenViewer {...model} compact={compact} testID="machine-computer-screen"
+                    heldAnnotation={voice.heldAnnotation}
+                    onPictureChange={voice.onPictureChange}
+                    onStopSharing={() => { voice.stopVoiceSharing(); return model.onStopSharing(); }}
+                    recording={visualReady || recording?.recording ? recording : null} />
+            </View>
+            {voice.controls}
+            {visualReady && recording?.finishedCapture && recording.onDiscardCapture ? (
+                <MachineComputerRecordingReview key={`${attemptId}:${recording.finishedCapture.recordingId}`}
+                    attemptId={attemptId} accountLifetime={props.accountLifetime} recording={recording.finishedCapture}
+                    execute={mounted.execute} onDiscard={recording.onDiscardCapture} />
+            ) : null}
+        </>
+    );
 }

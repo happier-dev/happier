@@ -20536,6 +20536,14 @@ const voicePresenceTranslations = { pl: {
         captions: { thinkingInputUnavailable: "Poczekaj na odpowiedź, zanim wyślesz kolejną wiadomość.", connecting: "Otwieranie kanału audio", listening: "Śmiało", listeningSend: "Mów, potem naciśnij Wyślij", transcribing: "Zamiana na tekst", thinking: "Przygotowuję odpowiedź", speaking: "Możesz przerwać w każdej chwili", interrupted: "Śmiało", muted: "Głos nadal może mówić", reconnecting: "Utracono połączenie · ponawianie", blocked: "Zezwól na dostęp do mikrofonu, aby mówić", failed: "Spróbuj ponownie lub sprawdź ustawienia Głosu", needsYou: "Czeka na twoją decyzję" },
         recovery: { allow: "Zezwól", setUp: "Skonfiguruj" },
         readAloud: { preparing: "Przygotowywanie czytania", speaking: "Czytanie na głos", stop: "Zatrzymaj czytanie" },
+        runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", unavailable: "Nie udało się obserwować tego uruchomienia." },
+        browser: {
+            chooseTab: "Udostępnij kartę przeglądarki", noTabs: "Otwórz kartę zarządzanej przeglądarki, aby ją udostępnić.", shareUnavailable: "Karta się zmieniła. Wybierz ją ponownie, aby ją udostępnić.",
+            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst i strukturę tej strony do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,
+            selector: "Selektor CSS elementu", waitSeconds: "Czas oczekiwania w sekundach", watch: "Czekaj na element",
+            stopWatch: "Zakończ obserwację", watchUnavailable: "Nie udało się obserwować tej karty.", matched: "Element się pojawił.",
+        },
+        reviewedSubmit: { title: "Wysłać ten formularz w przeglądarce?", message: "Voice wyśle formularz tylko wtedy, gdy sprawdzone pole nadal ma tę wartość.", submit: "Wyślij formularz", control: "Element sterujący wysyłaniem", field: "Sprawdzone pole", value: "Sprawdzona wartość" },
         containerA11y: ({ status }) => `Głos, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "pl">;
 

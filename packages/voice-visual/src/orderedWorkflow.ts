@@ -17,26 +17,35 @@ export function executeOrderedWorkflow<Call, Result>(
 ): Promise<Result[]> {
     return host.executeSequence(
         steps,
-        step => step.kind === 'action'
-            ? host.prepareAction(step.call)
-            : prepareReviewedSubmit(step.proposal, input => host.executeReviewedClick(input, signal)),
+        step => {
+            if (step.kind === 'action') return host.prepareAction(step.call);
+            return prepareReviewedSubmit(step.proposal, async input => {
+                const { locator, field } = input.payload.reviewedClick;
+                const proposal = { locator, field: { ...field } };
+                const confirmed = await host.confirmReviewedSubmit(proposal, signal);
+                if (!confirmed || signal.aborted) {
+                    return { result: host.cancelUnstarted(step), permitsNextEffect: false };
+                }
+                return host.executeReviewedClick(input, signal);
+            });
+        },
         signal,
         step => host.cancelUnstarted(step),
     );
 }
 
-/** Prepare a Browser click payload and the host's guard for that click. */
+/** Prepare a click that only the Browser adapter's reviewed-submit path can execute. */
 export function prepareReviewedSubmit<Result>(
     proposal: ReviewedSubmit,
     executeReviewedClick: (input: ReviewedSubmitOperands) => Promise<VoiceToolSettlement<Result>>,
 ): VoiceToolStep<Result> {
-    const payload = { locator: proposal.locator } satisfies BrowserAutomationActionRequestV1['payload'];
-    const reviewedClick = { field: { locator: proposal.field.locator, value: proposal.field.value } };
+    const payload = {
+        reviewedClick: { locator: proposal.locator, field: { ...proposal.field } },
+    } satisfies BrowserAutomationActionRequestV1['payload'];
     return {
         readOnly: false,
         run() {
-            // The host consumes reviewedClick as a guard and sends payload in the Browser request.
-            return executeReviewedClick({ payload, reviewedClick });
+            return executeReviewedClick({ payload });
         },
     };
 }

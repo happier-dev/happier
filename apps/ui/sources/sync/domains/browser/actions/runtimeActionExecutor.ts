@@ -107,12 +107,14 @@ export type BrowserRuntimeWorkspaceOpeningAdapter = Readonly<{
 
 export type CreateBrowserRuntimeActionExecutorInput = Readonly<{
     control?: BrowserRuntimeControlAdapter;
-    resolveControl?: (input: Readonly<{ browserSessionId: string; viewId: string; kind?: BrowserCommandV1['kind'] }>) => BrowserRuntimeControlAdapter | null | undefined;
+    resolveControl?: (input: Readonly<{ browserSessionId: string; viewId: string; kind?: BrowserCommandV1['kind'] }>,
+        scope?: ServerAccountScope) => BrowserRuntimeControlAdapter | null | undefined;
     automation?: BrowserRuntimeAutomationAdapter;
     diagnostics?: BrowserRuntimeDiagnosticsAdapter;
     resolveDiagnostics?: (input: Readonly<{ browserSessionId: string; viewId: string }>) => BrowserRuntimeDiagnosticsAdapter | null | undefined;
     resolveAutomation?: (
         input: Readonly<{ browserSessionId: string; viewId?: string }>,
+        scope?: ServerAccountScope,
     ) => BrowserRuntimeAutomationAdapter | null | undefined;
     recordingAttach?: BrowserRecordingAttachAdapter;
     resolveRecordingAttach?: (
@@ -506,7 +508,8 @@ async function executeBrowserAutomationAction(
     if (!parsed.ok) return parsed.result;
 
     const target = readBrowserViewInput(parsed.input);
-    const control = target ? input.control ?? input.resolveControl?.(target) : null;
+    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const control = target ? input.control ?? input.resolveControl?.(target, scope ?? undefined) : null;
     const state = control?.readState();
     const view = target ? state?.viewsById[target.viewId] : null;
     if (!view && args.context.externalActionTarget?.kind === 'machine') {
@@ -522,7 +525,7 @@ async function executeBrowserAutomationAction(
     if (args.actionId === 'browser.automation.timeline.get') {
         const viewInput = readBrowserViewInput(parsed.input);
         if (!viewInput) return invalidParametersResult;
-        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput))?.controlService;
+        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput, scope ?? undefined))?.controlService;
         if (!controlService) {
             return browserRuntimeActionDisabledResult('browser_automation_unavailable');
         }
@@ -541,7 +544,7 @@ async function executeBrowserAutomationAction(
         if (!args.context?.authority) {
             return BrowserAutomationCancelActiveResultV1Schema.parse({ v: 1, outcome: 'owner_mismatch', canceledCount: 0 });
         }
-        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput))?.controlService;
+        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput, scope ?? undefined))?.controlService;
         if (!controlService) {
             return browserRuntimeActionDisabledResult('browser_automation_unavailable');
         }
@@ -552,7 +555,7 @@ async function executeBrowserAutomationAction(
     if (!request.success) {
         return invalidParametersResult;
     }
-    const controlService = (input.automation ?? input.resolveAutomation?.(request.data))?.controlService;
+    const controlService = (input.automation ?? input.resolveAutomation?.(request.data, scope ?? undefined))?.controlService;
     if (!controlService) {
         return browserRuntimeActionDisabledResult('browser_automation_unavailable');
     }

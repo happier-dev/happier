@@ -1041,6 +1041,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/common/records': () => import('../../common/records.js'),
     '@happier-dev/protocol/common/sensitiveKeys': () => import('../../common/sensitiveKeys.js'),
     '@happier-dev/protocol/compat/operationUpdateRequiredV1': () => import('../../compat/operationUpdateRequiredV1.js'),
+    '@happier-dev/protocol/computer/pngFrame': () => import('../../computer/pngFrame.js'),
     '@happier-dev/protocol/computer/recording': () => import('../../computer/recording.js'),
     '@happier-dev/protocol/computer/v1': () => import('../../computer/v1.js'),
     '@happier-dev/protocol/connect/account-usage-primitives': () => import('../../connect/providerAccountUsagePrimitives.js'),

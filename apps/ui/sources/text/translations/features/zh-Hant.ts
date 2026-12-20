@@ -20404,6 +20404,14 @@ const voicePresenceTranslations = { 'zh-Hant': {
         captions: { thinkingInputUnavailable: "請等待回覆後再傳送訊息。", connecting: "正在開啟音訊通道", listening: "請說", listeningSend: "說完後按「傳送」", transcribing: "正在轉成文字", thinking: "正在思考回答", speaking: "你可以隨時打斷", interrupted: "請說", muted: "語音仍可說話", reconnecting: "連線中斷 · 正在重試", blocked: "允許存取麥克風即可說話", failed: "請重試，或檢查語音設定", needsYou: "等待你的決定" },
         recovery: { allow: "允許", setUp: "設定" },
         readAloud: { preparing: "正在準備朗讀", speaking: "正在朗讀", stop: "停止朗讀" },
+        runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", unavailable: "無法關注此執行。" },
+        browser: {
+            chooseTab: "分享瀏覽器分頁", noTabs: "開啟受管瀏覽器分頁即可分享。", shareUnavailable: "分頁已變更。請重新選取要分享的分頁。",
+            shareDetails: ({ processor }) => `語音功能可以將此分頁的頁面文字和結構傳給 ${processor}。允許操作後即可編輯欄位。提交表單前須經你確認。`,
+            selector: "要等待的元素的 CSS 選擇器", waitSeconds: "等待時間（秒）", watch: "等待元素",
+            stopWatch: "停止監看", watchUnavailable: "無法監看此分頁。", matched: "元素已出現。",
+        },
+        reviewedSubmit: { title: "送出此瀏覽器表單？", message: "只有在已核對的欄位仍為此值時，語音才會送出表單。", submit: "送出表單", control: "送出控制項", field: "已核對的欄位", value: "已核對的值" },
         containerA11y: ({ status }) => `語音，${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "zh-Hant">;
 

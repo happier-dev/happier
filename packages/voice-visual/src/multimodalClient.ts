@@ -1,4 +1,6 @@
 import type {
+    MountedVoiceVisualTurn,
+    MountedVoiceVisualTurnPorts,
     VoiceMediaInput,
     VoiceVisualFeatureHost,
     VoiceVisualMediaResult as MediaResult,
@@ -71,4 +73,41 @@ export function createMultimodalClient<Result>(
     }
 
     return { reviewObservation, send };
+}
+
+export async function prepareMountedVoiceVisualTurn<Result>(
+    host: VoiceVisualFeatureHost, input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>,
+): Promise<MediaResult<Result>> {
+    const lifetime = host.mergeSignals([host.signal, input.source.signal]);
+    try {
+        if (lifetime.signal.aborted) return { status: 'refused', code: 'tool_cancelled' };
+        const scope = host.readAccountScope();
+        if (!scope || !host.accountScopesEqual(scope, input.accountScope)) {
+            return { status: 'refused', code: 'observation_unavailable' };
+        }
+        const audio = ports.audio === true;
+        const helper = input.helper;
+        const route: VisualRoute = ports.native
+            ? { kind: 'native', destination: ports.native, audio }
+            : helper?.destination.trim() && host.accountScopesEqual(scope, helper.accountScope)
+                ? { kind: 'helper', destination: helper.destination, describeImage: helper.describeImage, audio }
+                : { kind: 'text', audio };
+        const client = createMultimodalClient({
+            signal: host.signal, mergeSignals: host.mergeSignals,
+            send: async (media, signal) => ports.prepare(media, signal),
+        }, scope, () => route);
+        const review = client.reviewObservation(input.turnId, input.source);
+        if (!review) return { status: 'refused', code: 'observation_unavailable' };
+        const confirmed = await input.confirm(review.disclosure, lifetime.signal);
+        if (lifetime.signal.aborted) return { status: 'refused', code: 'tool_cancelled' };
+        if (!confirmed) return { status: 'refused', code: 'observation_not_approved' };
+        return await client.send({
+            turnId: input.turnId, text: input.text, ...(input.audio ? { audio: input.audio } : {}), observation: review.attach(),
+        });
+    } catch (error) {
+        if (lifetime.signal.aborted) return { status: 'refused', code: 'tool_cancelled' };
+        throw error;
+    } finally {
+        lifetime.dispose();
+    }
 }

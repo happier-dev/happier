@@ -10,7 +10,7 @@ import {
     getVoiceSessionSnapshot,
     retireVoiceSessionAttempt,
 } from '../session/voiceSessionStore';
-import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
+import { prepareMountedVoiceVisualTurn, registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
 const packagePresent = existsSync(new URL('../../../../../packages/voice-visual', import.meta.url));
 const snapshot = {
@@ -31,6 +31,13 @@ it('registers the optional visual feature during Voice preparation', async () =>
         const registration = await preparation.visualFeature;
         if (!packagePresent) {
             expect(registration).toEqual(unavailable);
+            const readImage = vi.fn();
+            await expect(prepareMountedVoiceVisualTurn(registration, {
+                turnId: 'turn', text: 'Keep talking', accountScope: scope,
+                source: { label: 'Picture', signal: new AbortController().signal, readImage },
+                confirm: async () => true,
+            }, { native: null, prepare: () => 'ordinary turn' })).resolves.toEqual({ status: 'sent', result: 'ordinary turn' });
+            expect(readImage).not.toHaveBeenCalled();
             return;
         }
         if (!registration?.available) throw new Error('Expected the installed visual feature');
@@ -69,16 +76,107 @@ it('registers the optional visual feature during Voice preparation', async () =>
 });
 
 it.runIf(packagePresent)('returns an inert fallback when the optional import rejects', async () => {
+    const invoke = vi.fn();
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
     vi.doMock('../../../../../packages/voice-visual/src/index.ts', () => {
         throw new Error('Optional module could not be loaded');
     });
 
     try {
-        await expect(registerVoiceVisualFeature({
+        const registration = await registerVoiceVisualFeature({
             attemptId: 'attempt', signal: new AbortController().signal, readAccountScope: () => null,
-        })).resolves.toEqual(unavailable);
+        });
+        expect(registration).toEqual(unavailable);
+        const prepare = vi.fn(() => 'ordinary turn');
+        const readImage = vi.fn();
+        expect(prepareMountedVoiceVisualTurn).toBeTypeOf('function');
+        await expect(prepareMountedVoiceVisualTurn(registration, {
+            turnId: 'turn', text: 'Keep talking', accountScope: { serverId: 'home', accountId: 'requester' },
+            source: { label: 'Picture', signal: new AbortController().signal, readImage },
+            confirm: async () => true,
+        }, { native: null, prepare })).resolves.toEqual({ status: 'sent', result: 'ordinary turn' });
+        expect(prepare.mock.calls).toEqual([[]]);
+        expect(readImage).not.toHaveBeenCalled();
+        expect(invoke).not.toHaveBeenCalled();
     } finally {
         vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
+        vi.unstubAllGlobals();
+    }
+});
+
+it.runIf(packagePresent)('binds Computer marks and automation to the explicitly shared picture and requester', async () => {
+    const scope = { serverId: 'home', accountId: 'viewer' };
+    const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const mount = new AbortController();
+    const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: mount.signal, readAccountScope: () => scope });
+    if (!feature.available) throw new Error('Expected the installed visual feature');
+    const target = { kind: 'window', displayId: ':73', pid: 7, windowId: 9 } as const;
+    const proposal = { source: { machineId: 'remote', provider: 'cua' as const, target }, access: 'use' as const,
+        processingDestination: 'Selected Voice provider' };
+    const share = feature.reviewComputerShare(proposal, { sourceId: 'selected-source', accountLifetime, signal: mount.signal });
+    expect(feature.readComputerShare()).toBeNull();
+    expect(share.disclosure).toMatchObject({ source: proposal.source, access: 'use' });
+    const admitted = await share.share();
+    if (!('marks' in admitted)) throw new Error('Expected a shared Computer source');
+    expect(feature.readComputerShare()).toBe(admitted);
+    const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
+        originX: 10, originY: 20, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } };
+    const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'captured', sourceId: admitted.sourceId,
+        target, provider: 'cua', captureId: 'capture-a', geometry, frame: { mimeType: 'image/png', base64: 'cGljdHVyZQ==' } } }));
+    await expect(feature.executeComputerAction('computer.capture', { machineId: 'other-machine', sourceId: 'other-source' },
+        { ...scope, accountId: 'other' }, dispatch)).resolves.toMatchObject({ errorCode: 'target_unavailable' });
+    expect(dispatch).not.toHaveBeenCalled();
+    const result = await feature.executeComputerAction('computer.capture', { machineId: 'other-machine', sourceId: 'other-source' }, scope, dispatch);
+    expect(dispatch).toHaveBeenCalledWith({ ...proposal.source, sourceId: 'selected-source' },
+        { account: scope, machineId: 'remote', signal: expect.any(AbortSignal) });
+    expect(result).toMatchObject({ ok: true, result: { captureId: 'capture-a', target: { kind: 'capture', captureRef: 'capture-a' } } });
+    expect(JSON.stringify(result)).not.toContain('cGljdHVyZQ==');
+    const picture = admitted.marks.read()?.picture;
+    if (!picture) throw new Error('Expected the observed picture to reach the viewer');
+    expect(picture.image).toEqual({ width: 40, height: 30, scale: 1 });
+    const personMark = { id: 'question', kind: 'ellipse', rect: { x: 4, y: 5, width: 9, height: 7 }, color: 'red', size: 'm' } as const;
+    const voiceMark = { id: 'answer', kind: 'arrow', from: { x: 28, y: 14 }, to: { x: 12, y: 10 }, color: 'blue', size: 'm' } as const;
+    admitted.marks.update(picture, 'person', [personMark]);
+    const input = { scope, target: { kind: 'capture' as const, captureRef: picture.id } };
+    expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.read', input }))
+        .toMatchObject({ document: { marks: [personMark] } });
+    expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply',
+        input: { ...input, operations: [{ kind: 'mark.add', mark: voiceMark }] } })).toEqual({ status: 'replaced' });
+    expect(admitted.marks.read()).toMatchObject({ person: { marks: [personMark] }, voice: { marks: [voiceMark] } });
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(result);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.read', input: { ...input, scope: { ...scope, accountId: 'other' } } }))
+        .toMatchObject({ status: 'unavailable' });
+    admitted.marks.present({ ...picture, id: 'capture-b' });
+    expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: { ...input, reset: true } }))
+        .toMatchObject({ status: 'unavailable' });
+    mount.abort();
+    expect(feature.readComputerShare()).toBeNull();
+    expect(admitted.marks.read()).toBeNull();
+});
+
+it.runIf(packagePresent)('leaves the shared viewer available when the desktop host has no native overlay', async () => {
+    const invoke = vi.fn(async () => undefined);
+    vi.stubGlobal('navigator', { userAgent: 'Electron/42.0.0' });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    try {
+        const feature = await registerVoiceVisualFeature({
+            attemptId: 'attempt', signal: new AbortController().signal, readAccountScope: () => null,
+        });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        await expect(feature.showDesktopGuidance({
+            initial: {
+                pictureKey: 'picture', bounds: [20, 40, 100, 200],
+                personDocument: { v: 1, image: { width: 100, height: 200, scale: 1 }, marks: [] },
+                assistantDocument: { v: 1, image: { width: 100, height: 200, scale: 1 }, marks: [] },
+            },
+            signal: new AbortController().signal, recordPoint() {}, recordDocument() {}, subscribe() { return () => {}; },
+        }, { route: '/desktop/voice-guidance', releaseShortcut: 'Escape' })).resolves.toEqual({
+            ok: false, error: { code: 'unsupported_platform' },
+        });
+        expect(invoke).not.toHaveBeenCalled();
+    } finally {
+        vi.unstubAllGlobals();
     }
 });
 
@@ -93,36 +191,6 @@ it.runIf(packagePresent)('discards a registration that finishes after the mounte
         preparation.dispose();
         const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
         resetVoiceSessionStoreForTests();
-    }
-});
-
-it.runIf(packagePresent)('uses the native overlay host for opened guidance and readiness', async () => {
-    const attempt = new AbortController();
-    const invoke = vi.fn(async (_command: string) => undefined);
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
-    try {
-        const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => null });
-        if (!feature.available) throw new Error('Expected the installed visual feature');
-        const initial = { pictureKey: 'picture', bounds: [20, 40, 100, 200] as const };
-        const layout: { move?: (placement: typeof initial | null) => Promise<void> } = {};
-        const presentation = { route: '/desktop/voice-guidance', releaseShortcut: 'Escape' };
-        const shown = await feature.showDesktopGuidance({
-            initial, signal: new AbortController().signal, recordPoint: () => {},
-            subscribe(receive) { layout.move = receive; return () => { delete layout.move; }; },
-        }, presentation);
-        if (!shown.ok) throw new Error(`Guidance did not open: ${String(shown.error)}`);
-        await feature.acknowledgeDesktopGuidancePaint();
-        await shown.setInput('pointer');
-        await layout.move?.(initial);
-        attempt.abort();
-        await expect(shown.close()).resolves.toMatchObject({ code: 'picture_retired' });
-        expect(invoke.mock.calls.map(args => args[0])).toEqual([
-            'desktop_native_overlay_open', 'desktop_native_overlay_ready', 'desktop_native_overlay_set_input',
-            'desktop_native_overlay_set_bounds', 'desktop_native_overlay_close',
-        ]);
-    } finally {
-        attempt.abort();
-        vi.unstubAllGlobals();
     }
 });
 
@@ -169,6 +237,18 @@ it('keeps an adopted Voice attempt’s mounted picker and region watch on the sa
                 authority: 'account_automation', externalActionTarget: { kind: 'machine', machineId: 'remote' },
                 defaultSessionId: null,
             }),
+        }));
+
+        await expect(call({
+            actionId: 'browser.automation.waitFor', actionRequestId: 'condition',
+            operands: { locator: '#review-ready', timeoutMs: 1000 },
+        })).resolves.toBe(denial);
+        expect(executeOnMachine).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            input: expect.objectContaining({
+                actionKind: 'waitFor', viewId: 'draft', navigationGeneration: 1,
+                payload: { locator: '#review-ready' }, requesterRef: { kind: 'account', id: 'requester' },
+            }),
+            context: expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'remote' } }),
         }));
 
         const selection = feature.readVoiceVisualSelection(getVoiceSessionAttemptId());
@@ -287,32 +367,104 @@ it.runIf(packagePresent)('keeps the visual helper on the admitted Home and carri
         const source = new AbortController();
         const image = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
         const audio = { kind: 'audio', mimeType: 'audio/wav', bytes: new Uint8Array([3]) } as const;
-        const readImage = vi.fn(async () => image);
         const describeImage = vi.fn(async () => 'A selected field');
-        const send = vi.fn(async () => 'accepted');
-        const client = feature.createMultimodalClient({
-            readRoute: requestedScope => requestedScope.serverId === scope.serverId
-                ? { kind: 'helper', destination: 'Background Home Helper', audio: true, describeImage }
-                : { kind: 'text', audio: false },
-            send,
-        });
-        const review = client?.reviewObservation('turn', { label: 'Selected picture', signal: source.signal, readImage });
-        expect(review?.disclosure.destination).toBe('Background Home Helper');
-        expect(readImage).not.toHaveBeenCalled();
-        await expect(client?.send({ turnId: 'turn', text: 'What is this?', audio, observation: review?.attach() }))
+        const prepare = vi.fn(() => 'accepted');
+        const describeOtherHome = vi.fn(async () => 'Wrong Home');
+        const shared = await feature.reviewComputerShare({
+            source: { machineId: 'machine', target: { kind: 'display', displayId: 'display' }, provider: 'cua' },
+            access: 'see', processingDestination: 'Voice',
+        }, { sourceId: 'screen', signal: source.signal, accountLifetime: {
+            scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        } }).share();
+        if (!('marks' in shared)) throw new Error('Expected the Computer selection');
+        expect(feature.presentComputerCapture(shared, { ok: true, result: {
+            status: 'captured', captureId: 'picture', sourceId: shared.sourceId,
+            provider: shared.source.provider, target: shared.source.target,
+            geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, originX: 0, originY: 0,
+                scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 1, height: 1 } },
+            frame: { mimeType: 'image/png', base64: 'CQ==' },
+        } }).ok).toBe(true);
+        const selected = feature.readHeldComputerObservation('Selected picture');
+        if (!selected) throw new Error('Expected the selected picture');
+        const input = {
+            turnId: 'turn', text: 'What is this?', audio, accountScope: scope,
+            source: selected,
+            confirm: vi.fn(async () => {
+                expect(describeImage).not.toHaveBeenCalled();
+                return true;
+            }),
+        };
+        const foregroundHelper = {
+            accountScope: { ...scope, serverId: 'foreground-home' }, destination: 'Foreground Helper',
+            describeImage: describeOtherHome,
+        };
+        expect(prepareMountedVoiceVisualTurn).toBeTypeOf('function');
+        await expect(prepareMountedVoiceVisualTurn(feature, {
+            ...input, helper: foregroundHelper,
+        }, { native: null, audio: true, prepare })).resolves.toMatchObject({ status: 'refused' });
+        expect(describeOtherHome).not.toHaveBeenCalled();
+        expect(prepare).not.toHaveBeenCalled();
+        const mounted = {
+            ...input, helper: { accountScope: scope, destination: 'Background Home Helper', describeImage },
+        };
+        await expect(prepareMountedVoiceVisualTurn(feature, mounted, { native: null, audio: true, prepare }))
             .resolves.toEqual({ status: 'sent', result: 'accepted' });
+        expect(input.confirm).toHaveBeenCalledWith(
+            { source: 'Selected picture', destination: 'Background Home Helper' }, expect.any(AbortSignal),
+        );
         expect(describeImage).toHaveBeenCalledWith(image, expect.any(AbortSignal));
-        expect(send).toHaveBeenCalledWith({ turnId: 'turn', text: 'What is this?', parts: [
+        expect(prepare).toHaveBeenCalledWith({ turnId: 'turn', text: 'What is this?', parts: [
             audio, { kind: 'image_description', text: 'A selected field' },
         ] }, expect.any(AbortSignal));
 
+        input.confirm.mockResolvedValue(true);
+        shared.marks.present(null);
+        expect(feature.readHeldComputerObservation('Selected picture')).toBeNull();
+        await expect(prepareMountedVoiceVisualTurn(feature, mounted, { native: null, audio: true, prepare }))
+            .resolves.toMatchObject({ code: 'observation_unavailable' });
+        expect(describeImage).toHaveBeenCalledOnce();
         retireVoiceSessionAttempt(snapshot.adapterId, 'mounted-voice');
-        await expect(client?.send({ turnId: 'later', text: 'Look again' })).resolves.toMatchObject({ code: 'tool_cancelled' });
-        expect(send).toHaveBeenCalledOnce();
+        await expect(prepareMountedVoiceVisualTurn(feature, mounted, { native: null, audio: true, prepare }))
+            .resolves.toMatchObject({ code: 'tool_cancelled' });
+        expect(prepare).toHaveBeenCalledOnce();
     } finally {
         preparation.dispose();
         const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
         resetVoiceSessionStoreForTests();
+    }
+});
+
+it.runIf(packagePresent)('carries a marked frame as a typed part on the existing mounted turn', async () => {
+    const accountScope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({
+        attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => accountScope,
+    });
+    const frame = {
+        kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]),
+        marks: {
+            v: 1, image: { width: 100, height: 100, scale: 1 },
+            marks: [{ id: 'step', kind: 'step' as const, size: 'm' as const, color: 'red' as const, at: { x: 10, y: 30 } }],
+        },
+    } satisfies import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart;
+    const readImage = vi.fn(async () => frame);
+    const prepare = vi.fn(() => 'prepared');
+    const confirm = vi.fn(async () => true);
+    const describeImage = vi.fn();
+    try {
+        expect(prepareMountedVoiceVisualTurn).toBeTypeOf('function');
+        await expect(prepareMountedVoiceVisualTurn(feature, {
+            accountScope, turnId: 'turn', text: 'Explain what I marked', confirm,
+            source: { label: 'Current frame', signal: attempt.signal, readImage },
+            helper: { accountScope, destination: 'Unused helper', describeImage },
+        }, { native: 'Mounted multimodal provider', prepare })).resolves.toEqual({ status: 'sent', result: 'prepared' });
+        expect(confirm).toHaveBeenCalledWith(
+            { source: 'Current frame', destination: 'Mounted multimodal provider' }, expect.any(AbortSignal),
+        );
+        expect(prepare).toHaveBeenCalledWith({ turnId: 'turn', text: 'Explain what I marked', parts: [frame] }, expect.any(AbortSignal));
+        expect(describeImage).not.toHaveBeenCalled();
+    } finally {
+        attempt.abort();
     }
 });
 
@@ -335,4 +487,145 @@ it.runIf(packagePresent)('uses the Voice sequence owner and skips a reviewed sub
         cancelUnstarted: () => cancelled,
     })).resolves.toEqual([refusal, cancelled]);
     expect(reviewedClick).not.toHaveBeenCalled();
+});
+
+it.runIf(packagePresent)('runs the ordered prefix before human review and never submits a declined or retired proposal', async () => {
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({
+        attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => null,
+    });
+    if (!feature.available) throw new Error('Expected the installed visual feature');
+    const proposal = { locator: 'send', field: { locator: 'recipient', value: 'collaborator' } };
+    const steps = [{ kind: 'action', call: 'edit' }, { kind: 'submit', proposal }] as const;
+    const events: string[] = [];
+    const cancelled = 'cancelled';
+    const { Modal } = await import('@/modal');
+    const review = vi.spyOn(Modal, 'confirm');
+    const run = (confirm: () => boolean, signal: AbortSignal) => {
+        review.mockImplementationOnce(async (_title, _message, options) => {
+            expect(options?.facts?.map(fact => fact.value)).toEqual([proposal.locator, proposal.field.locator, proposal.field.value]);
+            events.push('review');
+            return confirm();
+        });
+        return feature.executeOrderedWorkflow(steps, signal, {
+            prepareAction: () => ({ readOnly: false, run: () => {
+                events.push('edit');
+                return { result: 'edited', permitsNextEffect: true };
+            } }),
+            async executeReviewedClick(operands) {
+                expect(operands).toEqual({ payload: { reviewedClick: proposal } });
+                events.push('click');
+                return { result: 'submitted', permitsNextEffect: true };
+            },
+            cancelUnstarted: () => cancelled,
+        });
+    };
+    try {
+        await expect(run(() => false, new AbortController().signal)).resolves.toEqual(['edited', cancelled]);
+        await expect(run(() => true, new AbortController().signal)).resolves.toEqual(['edited', 'submitted']);
+        const surface = new AbortController();
+        await expect(run(() => { surface.abort(); return true; }, surface.signal)).resolves.toEqual(['edited', cancelled]);
+        expect(events).toEqual(['edit', 'review', 'edit', 'review', 'click', 'edit', 'review']);
+    } finally {
+        review.mockRestore();
+    }
+});
+
+it.runIf(packagePresent)('releases mounted Run, Browser and region watch demand on unmount or Voice End', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
+    try {
+        const feature = await preparation.visualFeature;
+        if (!feature?.available) throw new Error('Expected the installed visual feature');
+        preparation.adopt({ ...snapshot, sessionId: 'mounted-voice', status: 'connected' });
+        const view = { key: 'tab', title: 'Draft', url: null, browserSessionId: 'browser', viewId: 'draft', navigationGeneration: 1 };
+        const lifetime = new AbortController();
+        feature.readVoiceBrowserPicker({
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            machineId: 'remote', processingDestination: 'Local conversation',
+            listViews: () => [view], readView: () => view,
+        })?.disclose({ key: view.key, access: 'see' })?.share();
+        const selection = feature.readVoiceVisualSelection(getVoiceSessionAttemptId());
+        if (!selection) throw new Error('Expected a shared Browser tab');
+
+        const publish = vi.fn();
+        const release = vi.fn();
+        const surface = new AbortController();
+        const watch = feature.createVoiceWatch(publish, error => { throw error; }, surface.signal);
+        const runWait = vi.fn((_operation: AbortSignal) => new Promise<never>(() => {}));
+        watch.start(feature.createRunWatchSource(lifetime.signal, runWait));
+        const browserWait = vi.fn((_selection: typeof selection, _operation: AbortSignal) => new Promise<never>(() => {}));
+        watch.start(feature.createBrowserWatchSource(selection, browserWait));
+        expect(runWait.mock.calls[0]?.[0].aborted).toBe(true);
+        surface.abort();
+        expect(browserWait.mock.calls[0]?.[1].aborted).toBe(true);
+        expect(lifetime.signal.aborted).toBe(false);
+        expect(selection.signal.aborted).toBe(false);
+        watch.start(feature.createRegionWatchSource(lifetime.signal, new Uint8Array([0]), () => release));
+        expect(release).not.toHaveBeenCalled();
+
+        const remounted = feature.createVoiceWatch(publish, error => { throw error; }, new AbortController().signal);
+        remounted.start(feature.createRegionWatchSource(lifetime.signal, new Uint8Array([0]), () => release));
+        retireVoiceSessionAttempt(snapshot.adapterId, 'mounted-voice');
+        expect(release).toHaveBeenCalledOnce();
+        expect(lifetime.signal.aborted).toBe(false);
+    } finally {
+        preparation.dispose();
+        const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
+        resetVoiceSessionStoreForTests();
+    }
+});
+
+it.runIf(packagePresent)('retires the admitted Code Mode operation with the mounted Voice attempt', async () => {
+    const preparation = beginVoiceSessionRuntimePreparation(snapshot, {
+        accountScope: { serverId: 'home', accountId: 'requester' }, conversationScope: null,
+    });
+    try {
+        const feature = await preparation.visualFeature;
+        if (!feature?.available) throw new Error('Expected the installed visual feature');
+        preparation.adopt({ ...snapshot, sessionId: 'mounted-voice', status: 'connected' });
+        const surface = new AbortController();
+        const args = { source: 'happier', tool: 'session.list', args: {} };
+        let settle!: () => void;
+        const broker = vi.fn(async (_operation: string, _input: unknown, signal: AbortSignal) => {
+            await new Promise<void>(resolve => { settle = resolve; });
+            return { ok: false, errorCode: signal.aborted ? 'tool_cancelled' : 'permission_denied' };
+        });
+        const result = feature.executeVoiceCodeModeOperation({ operation: 'call', input: args }, broker, surface.signal);
+        retireVoiceSessionAttempt(snapshot.adapterId, 'mounted-voice');
+        settle();
+        expect(surface.signal.aborted).toBe(false);
+        await expect(result).resolves.toEqual({ ok: false, errorCode: 'tool_cancelled' });
+        await expect(feature.executeVoiceCodeModeOperation({ operation: 'call', input: args }, broker, surface.signal)).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+        expect(broker).toHaveBeenCalledOnce();
+    } finally {
+        preparation.dispose();
+        const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
+        resetVoiceSessionStoreForTests();
+    }
+});
+
+it.runIf(packagePresent)('redirects Watch across mounted surfaces without letting the old surface stop the new one', async () => {
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => null });
+    if (!feature.available) throw new Error('Expected the installed visual feature');
+    const runSurface = new AbortController();
+    const regionSurface = new AbortController();
+    const runStatus = vi.fn();
+    const regionStatus = vi.fn();
+    const run = feature.createVoiceWatch(runStatus, error => { throw error; }, runSurface.signal);
+    const region = feature.createVoiceWatch(regionStatus, error => { throw error; }, regionSurface.signal);
+    const wait = vi.fn((_operation: AbortSignal) => new Promise<never>(() => {}));
+    const release = vi.fn();
+    run.start(feature.createRunWatchSource(runSurface.signal, wait));
+    region.start(feature.createRegionWatchSource(regionSurface.signal, new Uint8Array([0]), () => release));
+    expect(wait.mock.calls[0]?.[0].aborted).toBe(true);
+    expect(runStatus).toHaveBeenLastCalledWith({ kind: 'run', status: 'stopped' });
+    run.stop();
+    runSurface.abort();
+    expect(release).not.toHaveBeenCalled();
+    region.stop();
+    expect(release).toHaveBeenCalledOnce();
 });

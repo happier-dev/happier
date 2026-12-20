@@ -26,6 +26,7 @@ function setup() {
         readBrowserAction(id) {
             if (id === 'browser.automation.snapshot') return { id, kind: 'snapshot' };
             if (id === 'browser.automation.setValue') return { id, kind: 'setValue' };
+            if (id === 'browser.automation.navigate') return { id, kind: 'navigate' };
             return null;
         },
     });
@@ -52,6 +53,48 @@ it('discloses the selected tab, data and processing destination before allowing 
     expect(readSelection()).toBeNull();
     expect(decision?.share()).toBe(true);
     expect(readSelection()).toMatchObject({ access: 'see', target: { viewId: 'second', navigationGeneration: 1 } });
+});
+
+it('allows a catalog Browser navigation only under Use on the disclosed view', async () => {
+    const { feature, disclose, readSelection } = setup();
+    const execute = vi.fn(async () => ({ ok: true as const }));
+    const call = { actionId: 'browser.automation.navigate', actionRequestId: 'navigate',
+        operands: { timeoutMs: 1000, url: 'https://example.test/next' } };
+    expect(disclose('second', 'see')?.share()).toBe(true);
+    await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute))
+        .resolves.toMatchObject({ errorCode: 'access_denied' });
+    expect(execute).not.toHaveBeenCalled();
+    expect(disclose('second', 'use')?.share()).toBe(true);
+    await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
+    expect(execute).toHaveBeenLastCalledWith(call.actionId, expect.objectContaining({
+        viewId: 'second', actionKind: 'navigate', payload: { url: call.operands.url },
+    }), expect.objectContaining({ authority: 'account_automation' }));
+});
+
+it('reads annotations through the held-picture owner before returning an existing Computer capture', async () => {
+    const { feature, scope, attempt, pickerInput } = setup();
+    const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
+    const share = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Provider' },
+        { sourceId: 'selected-source', accountLifetime: pickerInput.accountLifetime, signal: attempt.signal }).share();
+    if (!('marks' in share)) throw new Error('Expected the Computer share');
+    const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
+        originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } };
+    const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'captured', sourceId: share.sourceId,
+        target: source.target, provider: source.provider, captureId: 'held', geometry, frame: { mimeType: 'image/png', base64: 'cG5n' } } }));
+    const original = await feature.executeComputerAction('computer.capture', {}, scope, dispatch);
+    const picture = share.marks.read()?.picture;
+    if (!picture) throw new Error('Expected the frame in the live viewer');
+    expect(picture.uri).toBe('data:image/png;base64,cG5n');
+    share.marks.update(picture, 'person', [{ id: 'question', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
+        color: 'red', size: 'm' }]);
+    const annotation = vi.spyOn(feature, 'executeComputerAnnotation');
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(original);
+    expect(annotation).toHaveBeenCalledWith({ actionId: 'media.annotation.read', input: { scope,
+        target: { kind: 'capture', captureRef: picture.id } } });
+    expect(annotation).toHaveReturnedWith(expect.objectContaining({
+        document: expect.objectContaining({ marks: [expect.objectContaining({ id: 'question' })] }),
+    }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
 it('closes native guidance when the Voice attempt ends while the source stays live', async () => {

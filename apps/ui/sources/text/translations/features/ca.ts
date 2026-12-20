@@ -20522,6 +20522,14 @@ const voicePresenceTranslations = { ca: {
         captions: { thinkingInputUnavailable: "Espera la resposta abans d’enviar més missatges.", connecting: "Obrint el canal d'àudio", listening: "Endavant", listeningSend: "Parla i prem Envia", transcribing: "Passant-ho a text", thinking: "Pensant una resposta", speaking: "Pots interrompre quan vulguis", interrupted: "Endavant", muted: "La Veu encara pot parlar", reconnecting: "Connexió perduda · reintentant", blocked: "Permet l'accés al micròfon per parlar", failed: "Torna-ho a provar o revisa la configuració de la Veu", needsYou: "Esperant la teva decisió" },
         recovery: { allow: "Permet", setUp: "Configura" },
         readAloud: { preparing: "Preparant la lectura", speaking: "Llegint en veu alta", stop: "Atura la lectura" },
+        runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", unavailable: "No s’ha pogut seguir l’execució." },
+        browser: {
+            chooseTab: "Comparteix una pestanya", noTabs: "Obre una pestanya del navegador gestionat per compartir-la.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",
+            shareDetails: ({ processor }) => `Veu pot enviar el text i l’estructura de la pàgina a ${processor}. Amb l’accés d’ús pot editar camps. Enviar un formulari requereix la teva confirmació.`,
+            selector: "Selector CSS de l’element", waitSeconds: "Temps d’espera en segons", watch: "Espera l’element",
+            stopWatch: "Deixa de vigilar", watchUnavailable: "No s’ha pogut vigilar la pestanya.", matched: "L’element ha aparegut.",
+        },
+        reviewedSubmit: { title: "Vols enviar aquest formulari del navegador?", message: "Voice només enviarà el formulari si el camp revisat encara té aquest valor.", submit: "Envia el formulari", control: "Control d’enviament", field: "Camp revisat", value: "Valor revisat" },
         containerA11y: ({ status }) => `Veu, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ca">;
 

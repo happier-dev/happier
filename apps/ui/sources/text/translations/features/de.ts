@@ -20178,6 +20178,14 @@ const voicePresenceTranslations = { de: {
         captions: { thinkingInputUnavailable: "Warte auf die Antwort, bevor du weitere Nachrichten sendest.", connecting: "Audiokanal wird geöffnet", listening: "Leg los", listeningSend: "Sprich, dann tippe auf Senden", transcribing: "Wird in Text umgewandelt", thinking: "Antwort wird erarbeitet", speaking: "Du kannst jederzeit unterbrechen", interrupted: "Leg los", muted: "Voice kann weiter sprechen", reconnecting: "Keine Verbindung · neuer Versuch", blocked: "Erlaube den Mikrofonzugriff, um zu sprechen", failed: "Versuch es erneut oder prüfe die Voice-Einstellungen", needsYou: "Wartet auf deine Entscheidung" },
         recovery: { allow: "Erlauben", setUp: "Einrichten" },
         readAloud: { preparing: "Vorlesen wird vorbereitet", speaking: "Liest vor", stop: "Vorlesen beenden" },
+        runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", unavailable: "Dieser Run konnte nicht beobachtet werden." },
+        browser: {
+            chooseTab: "Browser-Tab teilen", noTabs: "Öffne zum Teilen einen verwalteten Browser-Tab.", shareUnavailable: "Der Tab hat sich geändert. Wähle ihn zum Teilen erneut aus.",
+            shareDetails: ({ processor }) => `Voice kann Seitentext und Seitenstruktur an ${processor} senden. Mit der Berechtigung „Nutzen“ kann Voice Felder bearbeiten. Das Absenden eines Formulars erfordert deine Bestätigung.`,
+            selector: "CSS-Selektor des Elements", waitSeconds: "Wartezeit in Sekunden", watch: "Auf Element warten",
+            stopWatch: "Beobachtung beenden", watchUnavailable: "Dieser Tab konnte nicht beobachtet werden.", matched: "Das Element ist erschienen.",
+        },
+        reviewedSubmit: { title: "Dieses Browserformular absenden?", message: "Voice sendet das Formular nur ab, wenn das geprüfte Feld noch diesen Wert hat.", submit: "Formular absenden", control: "Steuerelement zum Absenden", field: "Geprüftes Feld", value: "Geprüfter Wert" },
         containerA11y: ({ status }) => `Voice, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "de">;
 

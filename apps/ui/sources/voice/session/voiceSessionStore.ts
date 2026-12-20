@@ -425,6 +425,13 @@ export function getVoiceSessionAttemptId(): string | null {
   return activeAttemptId;
 }
 
+export function getGlobalVoiceVisualAttemptId(scope: ServerAccountScope | null): string | null {
+  if (!scope || lastAttemptSnapshot.status !== 'connected' || activeAttemptLifetime?.signal.aborted
+    || !areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, scope)) return null;
+  const target = activeAttemptBinding ? activeAttemptBinding.targetSessionAddress : activeAttemptConversationContext?.targetSessionAddress;
+  return target ? null : activeAttemptId;
+}
+
 /** Surfaces preparing work for this attempt share its optional registration. */
 export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemptId): typeof registeredVisualFeature {
   const attemptId = activeAttemptId;

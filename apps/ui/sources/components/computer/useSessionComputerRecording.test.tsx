@@ -101,6 +101,28 @@ describe('useSessionComputerRecording', () => {
         expect(hook.getCurrent()?.recording).toBeNull();
     });
 
+    it('keeps a finalized Machine-only clip available to review without choosing a Session', async () => {
+        const { mediaTarget: _mediaTarget, ...fields } = base;
+        const standalone = ComputerRecordingSessionV1Schema.parse({ ...fields,
+            status: 'recording', sourceIdentity: { kind: 'machine-person', personId: 'requester' },
+            destination: { kind: 'capture' },
+        });
+        const completed = ComputerRecordingSessionV1Schema.parse({ ...standalone, status: 'finalized',
+            outcomeReason: 'user_stopped', stoppedAtMs: 2_000 });
+        const machine = createMachine({ [ids.list]: [], [ids.start]: { status: 'started', recording: standalone },
+            [ids.stop]: { status: 'finalized', recording: completed } });
+        const hook = await renderHook(() => useSessionComputerRecording({
+            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true, execute: machine.execute,
+        }));
+        await act(async () => { hook.getCurrent()?.onStart(); await flushHookEffects(); });
+        expect(machine.calls.find(call => call.actionId === ids.start)?.input).toEqual({
+            machineId: 'machine-1', sourceId: 'computer:1', destination: { kind: 'capture' },
+        });
+        await act(async () => { hook.getCurrent()?.onStop(standalone); await flushHookEffects(); });
+        expect(hook.getCurrent()?.recording).toBeNull();
+        expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
+    });
+
     it('applies a start that was in flight when the executor identity changed (approval lifecycle)', async () => {
         const started = createDeferred<unknown>();
         const list = createMachine({ [ids.list]: [] });

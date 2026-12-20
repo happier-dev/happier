@@ -5,6 +5,7 @@ import { readConnectedServiceUxDiagnosticFromError, type ConnectedServiceUxDiagn
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import type { MountedVoiceVisualTurn, VoiceMediaInput } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import type {
   VoiceOutputFocusApplication,
   VoiceOutputFocusState,
@@ -153,10 +154,17 @@ export type VoiceAdapterController = Readonly<{
   setMuted(input: Readonly<{ sessionId: string; muted: boolean }>): Promise<void>;
   sendContextUpdate(input: Readonly<{ sessionId: string; update: string }>): void;
   sendContextText?(input: Readonly<{ sessionId: string; text: string }>): void;
+  /** Omission means this adapter cannot carry even a helper description on a turn. */
+  resolveVisualTurn?(controlSessionId: string): Readonly<{
+    nativeDestination: string | null;
+    helper?: MountedVoiceVisualTurn['helper'];
+  }> | null;
   prepareTextTurn?(input: Readonly<{
     controlSessionId: string;
     conversationSessionId: string;
     text: string;
+    /** Ephemeral, approved parts. Only the original text goes into Pending. */
+    media?: Readonly<{ input: VoiceMediaInput; isCurrent(): boolean }>;
   }>): (dispatch: Readonly<{
     localId: string;
     deliveryCommand: 'interrupt_and_send';

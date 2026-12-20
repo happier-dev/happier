@@ -22,7 +22,6 @@ export function mountVoiceBrowserPicker(
 
     let pending: ReturnType<Picker['disclose']> = null;
     const cancelDisclosure = () => { pending = null; };
-    mountSignal.addEventListener('abort', cancelDisclosure, { once: true });
 
     return {
         rows: picker.rows,
@@ -35,7 +34,7 @@ export function mountVoiceBrowserPicker(
             return {
                 disclosure: decision.disclosure,
                 share() {
-                    if (pending !== decision) return false;
+                    if (mountSignal.aborted || pending !== decision) return false;
                     cancelDisclosure();
                     return decision.share();
                 },

@@ -3,7 +3,7 @@ import type { VoiceVisualReviewedSubmitOperands } from '@happier-dev/protocol/vo
 import { expect, it, vi } from 'vitest';
 import { executeVoiceCodeModeOperation, prepareReviewedSubmit } from './orderedWorkflow.js';
 
-it('preserves the reviewed field for the host and provides a schema-valid Browser click payload', async () => {
+it('sends an immutable reviewed click through the Browser request without ordinary click operands', async () => {
     const locator = 'role=button[name="Send"]';
     const proposal = { locator, field: { locator: '#recipient', value: 'reviewed@example.test' } };
     const refusal = { permitsNextEffect: false, result: { ok: false, errorCode: 'browser_reviewed_value_changed' } };
@@ -14,7 +14,7 @@ it('preserves the reviewed field for the host and provides a schema-valid Browse
     } as const;
     const execute = vi.fn(async ({ payload }: VoiceVisualReviewedSubmitOperands) => {
         expect(BrowserAutomationActionRequestV1Schema.parse({ ...requestContext, payload }))
-            .toEqual({ ...requestContext, payload: { locator } });
+            .toEqual({ ...requestContext, payload: { reviewedClick: { locator, field: { locator: '#recipient', value: 'reviewed@example.test' } } } });
         return refusal;
     });
     const prepared = prepareReviewedSubmit(proposal, execute);
@@ -22,9 +22,6 @@ it('preserves the reviewed field for the host and provides a schema-valid Browse
     proposal.field.value = 'changed@example.test';
     proposal.locator = 'different-form';
     await expect(prepared.run()).resolves.toBe(refusal);
-    expect(execute.mock.calls).toEqual([[
-        { payload: { locator }, reviewedClick: { field: { locator: '#recipient', value: 'reviewed@example.test' } } },
-    ]]);
     expect(prepared.readOnly).toBe(false);
 });
 

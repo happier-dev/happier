@@ -1,21 +1,25 @@
 import type {
     VoiceVisualBrowserPickerInput,
+    VoiceVisualComputerBinding,
     VoiceVisualFeatureHost,
     VoiceVisualFeatureModule,
     VoiceVisualRefusal,
     VoiceVisualSelection,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
+import { readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+
 import { bindVoiceBrowserActions, mountVoiceBrowserPicker } from './browserPicker.js';
-import { createComputerShareDisclosure, createVoicePictureMarks } from './computerSharing.js';
-import { acknowledgeDesktopGuidancePaint, showDesktopGuidance } from './desktopGuidance.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture } from './computerSharing.js';
+import { showDesktopGuidance } from './desktopGuidance.js';
 import { createGlanceController } from './glanceController.js';
 import { createVisualHandoff } from './handoff.js';
-import { createMultimodalClient } from './multimodalClient.js';
-import { executeOrderedWorkflow, executeVoiceCodeModeOperation, prepareReviewedSubmit } from './orderedWorkflow.js';
+import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
+import { executeOrderedWorkflow, executeVoiceCodeModeOperation } from './orderedWorkflow.js';
 import { createBrowserWatchSource, createRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
 
 const PAGE_DATA = ['page_text', 'page_structure'] as const;
 
@@ -24,7 +28,10 @@ function refuse(code: VoiceVisualRefusal['errorCode']): VoiceVisualRefusal {
 }
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
-    let selected: Readonly<{ binding: VoiceVisualSelection; release(): void }> | null = null;
+    let selected: Readonly<
+        | { kind: 'browser'; binding: VoiceVisualSelection; release(): void }
+        | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
+    > | null = null;
 
     function clearVoiceVisualTarget(selection: VoiceVisualSelection): void {
         if (selected?.binding === selection) selected.release();
@@ -32,24 +39,25 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
 
     host.signal.addEventListener('abort', () => selected?.release(), { once: true });
 
-    function canShare(input: VoiceVisualBrowserPickerInput): boolean {
+    function canShare(input: Pick<VoiceVisualBrowserPickerInput, 'accountLifetime'>): boolean {
         return !host.signal.aborted && input.accountLifetime.isCurrent()
             && host.accountScopesEqual(host.readAccountScope(), input.accountLifetime.scope);
     }
 
     function selectVoiceVisualTarget(
         input: VoiceVisualBrowserPickerInput,
-        target: VoiceVisualSelection['target'],
+        view: Readonly<{ target: VoiceVisualSelection['target']; row: NonNullable<VoiceVisualSelection['source']> }>,
         access: VoiceVisualSelection['access'],
     ): boolean {
         const previous = selected;
         const controller = new AbortController();
         const binding: VoiceVisualSelection = {
             attemptId: host.attemptId, accountScope: input.accountLifetime.scope,
-            target, machineId: input.machineId, access, signal: controller.signal,
+            target: view.target, source: view.row, machineId: input.machineId, access, signal: controller.signal,
         };
         let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
         selected = {
+            kind: 'browser',
             binding,
             release: () => {
                 if (selected?.binding === binding) selected = null;
@@ -84,20 +92,85 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         createVoicePictureMarks(selectionSignal) {
             return createVoicePictureMarks(host.mergeSignals([host.signal, selectionSignal]).signal);
         },
+        reviewComputerShare(proposal, input) {
+            return createComputerShareDisclosure(proposal, input.signal, async share => {
+                if (!canShare(input) || !input.sourceId.trim()) return refuse('target_unavailable');
+                const controller = new AbortController();
+                const previous = selected;
+                let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
+                const binding: VoiceVisualComputerBinding = {
+                    ...share, sourceId: input.sourceId, accountScope: input.accountLifetime.scope, signal: controller.signal,
+                    marks: createVoicePictureMarks(controller.signal),
+                    release() {
+                        if (selected?.binding === binding) selected = null;
+                        input.signal.removeEventListener('abort', binding.release);
+                        retirement?.dispose();
+                        controller.abort();
+                    },
+                };
+                selected = { kind: 'computer', binding, release: binding.release };
+                input.signal.addEventListener('abort', binding.release, { once: true });
+                retirement = input.accountLifetime.onRetire(binding.release);
+                if (controller.signal.aborted) retirement.dispose();
+                previous?.release();
+                return controller.signal.aborted ? refuse('tool_cancelled') : binding;
+            });
+        },
+        readComputerShare: () => selected?.kind === 'computer' ? selected.binding : null,
+        async executeComputerAction(actionId, operands, scope, dispatch, signal) {
+            const share = selected?.kind === 'computer' ? selected.binding : null;
+            if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
+            const lifetime = host.mergeSignals([share.signal, signal]);
+            try {
+                if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                const held = share.marks.read();
+                if (actionId === 'computer.capture' && held?.picture.geometry && (held.person.marks.length || held.voice.marks.length)) {
+                    const receipt = computerCaptureReceipt(held.picture.id, held.picture.geometry);
+                    const annotation = feature.executeComputerAnnotation({ actionId: 'media.annotation.read', input: {
+                        scope, target: receipt.target,
+                    } });
+                    if ('image' in annotation) return { ok: true, result: receipt };
+                    return refuse('target_unavailable');
+                }
+                const result = await dispatch({ ...operands, ...share.source, sourceId: share.sourceId }, {
+                    account: share.accountScope, machineId: share.source.machineId, signal: lifetime.signal,
+                });
+                if (actionId === 'computer.input') return result;
+                if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                return actionId === 'computer.capture' ? presentComputerCapture(share, result) : result;
+            } catch (error) {
+                if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                throw error;
+            } finally {
+                lifetime.dispose();
+            }
+        },
+        executeComputerAnnotation(request) {
+            const binding = selected?.kind === 'computer' ? selected.binding : null;
+            return executeComputerAnnotation(binding && host.accountScopesEqual(binding.accountScope, request.input.scope)
+                ? binding.marks : undefined, request);
+        },
+        presentComputerCapture,
         createVisualHandoff: ports => createVisualHandoff(host.signal, ports),
         createMultimodalClient(ports) {
             const scope = host.readAccountScope();
             if (!scope || host.signal.aborted) return null;
             return createMultimodalClient({ signal: host.signal, mergeSignals: host.mergeSignals, send: ports.send }, scope, ports.readRoute);
         },
+        prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
         executeOrderedWorkflow,
-        prepareReviewedSubmit,
-        executeVoiceCodeModeOperation,
-        createVoiceWatch: (publish, reportCleanupError) => createVoiceWatch(host.signal, publish, reportCleanupError),
+        async executeVoiceCodeModeOperation(request, execute, surfaceSignal) {
+            const lifetime = host.mergeSignals([host.signal, surfaceSignal]);
+            try {
+                return await executeVoiceCodeModeOperation(request, execute, lifetime.signal);
+            } finally {
+                lifetime.dispose();
+            }
+        },
+        createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,
         createRegionWatchSource,
         createBrowserWatchSource,
-        acknowledgeDesktopGuidancePaint,
         async showDesktopGuidance(invoke, source, presentation) {
             const lifetime = host.mergeSignals([host.signal, source.signal]);
             const result = await showDesktopGuidance(invoke, { ...source, signal: lifetime.signal }, presentation)
@@ -138,14 +211,14 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                                 || current.viewId !== target.viewId || current.navigationGeneration !== target.navigationGeneration) return false;
 
                             shared = true;
-                            return selectVoiceVisualTarget(input, target, access);
+                            return selectVoiceVisualTarget(input, view, access);
                         },
                     };
                 },
             };
         },
         readVoiceVisualSelection(attemptId) {
-            return attemptId === host.attemptId ? selected?.binding ?? null : null;
+            return attemptId === host.attemptId && selected?.kind === 'browser' ? selected.binding : null;
         },
         clearVoiceVisualTarget,
         async executeBrowserAction(call, execute) {
@@ -153,15 +226,11 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             if (!selection) return refuse('target_unavailable');
             if (selection !== selected?.binding || call.signal?.aborted) return refuse('tool_cancelled');
 
-            // U1 shares structured page state and permits editing a field under Use.
-            const action = host.readBrowserAction(actionId);
+            const action = readBrowserVoiceActionBindingV1(actionId);
             if (!action) return refuse('target_unavailable');
-            const { kind } = action;
-            const writes = kind === 'setValue';
-            if (!writes && kind !== 'snapshot' && kind !== 'semanticSnapshot' && kind !== 'queryElements') {
-                return refuse('target_unavailable');
-            }
-            if (writes && selection.access !== 'use') return refuse('access_denied');
+            const { kind, access } = action;
+            if (access === 'use' && selection.access !== 'use') return refuse('access_denied');
+            if (kind === 'click' && !('reviewedClick' in operands)) return refuse('invalid_tool_call');
 
             if (!actionRequestId.trim() || 'browserSessionId' in operands || 'viewId' in operands || 'navigationGeneration' in operands) {
                 return refuse('invalid_tool_call');
@@ -170,17 +239,20 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             const { timeoutMs, ...payload } = operands;
             const merged = host.mergeSignals([selection.signal, call.signal]);
             try {
-                const result = await execute(action.id, {
-                    v: 1, ...selection.target, actionKind: kind, payload, timeoutMs,
-                    automationRequestId: actionRequestId, requestedBy: 'agent',
-                    requesterRef: { kind: 'account', id: selection.accountScope.accountId },
-                }, {
+                const request = kind === 'cancelActive'
+                    ? { browserSessionId: selection.target.browserSessionId, viewId: selection.target.viewId }
+                    : {
+                        v: 1 as const, ...selection.target, actionKind: kind, payload, timeoutMs,
+                        automationRequestId: actionRequestId, requestedBy: 'agent' as const,
+                        requesterRef: { kind: 'account' as const, id: selection.accountScope.accountId },
+                    };
+                const result = await execute(action.id, request, {
                     surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
                     serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,
                     externalActionTarget: { kind: 'machine', machineId: selection.machineId },
                     defaultSessionId: null, actionRequestId, signal: merged.signal,
                 });
-                return merged.signal.aborted && !writes && result.ok ? refuse('tool_cancelled') : result;
+                return merged.signal.aborted && access === 'see' && result.ok ? refuse('tool_cancelled') : result;
             } finally {
                 merged.dispose();
             }

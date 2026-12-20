@@ -117,6 +117,8 @@ export type PublishDirectPeerTransferInput = Readonly<{
   payloadSource?: TransferPayloadSource;
   onDemandScope?: DirectPeerOnDemandTransferScope;
   filesystemScope?: PreparedFilesystemTransferScope;
+  /** Private export belongs to the Account already admitted by its producing operation. */
+  requesterAccountId?: string;
   finiteCarrierGrantId?: string;
 }>;
 
@@ -134,6 +136,7 @@ type StoredPublishedTransfer = Readonly<{
   expiresAt: number;
   payloadSource: TransferPayloadSource;
   filesystemScope?: PreparedFilesystemTransferScope;
+  requesterAccountId?: string;
   finiteCarrierGrantId?: string;
   filesystemSettlement?: Readonly<{
     result: Promise<PreparedFilesystemExportSettlement>;
@@ -385,7 +388,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     assertRegistryHasCapacityForTransferId(input.transferId);
 
     // Re-publishing should clean up any prior payload sources/scope to avoid leaks and drift.
-    clearPublishedTransfer(input.transferId);
+    clearPublishedTransfer(input.transferId, undefined, input.requesterAccountId);
 
     const payloadSource = input.payloadSource ?? (input.payload ? createBufferTransferPayloadSource(input.payload) : null);
     if (!payloadSource) {
@@ -422,6 +425,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       expiresAt,
       payloadSource: retainFilesystemSourceAuthority(payloadSource, input.filesystemScope),
       ...(input.filesystemScope ? { filesystemScope: input.filesystemScope } : {}),
+      ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
       ...(input.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: input.finiteCarrierGrantId } : {}),
       ...(filesystemSettlement ? { filesystemSettlement: { result: filesystemSettlement, settle: settleFilesystemExport } } : {}),
     });
@@ -458,6 +462,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   }>): StoredPublishedTransfer | null {
     const stored = publishedTransfers.get(input.transferId);
     if (!stored || stored.finiteCarrierGrantId !== undefined && stored.finiteCarrierGrantId !== input.finiteCarrierGrantId) return null;
+    if (stored.requesterAccountId !== undefined && input.requesterAccountId !== stored.requesterAccountId) return null;
     if (input.requesterAccountId && stored.filesystemScope && stored.filesystemScope.requesterAccountId !== input.requesterAccountId) return null;
     // `expiresAt` is generated locally; do not apply requester clock-skew tolerance to auth TTL.
     if (stored.expiresAt <= now()) {
@@ -574,11 +579,12 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     }
   }
 
-  function clearPublishedTransfer(transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null): boolean {
+  function clearPublishedTransfer(transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null, requesterAccountId?: string): boolean {
     const stored = publishedTransfers.get(transferId);
     if (!stored) {
       return false;
     }
+    if (stored.requesterAccountId !== undefined && stored.requesterAccountId !== requesterAccountId) return false;
     assertPreparedFilesystemTransferScope(stored.filesystemScope, filesystemScope);
     if (filesystemScope) stored.filesystemSettlement?.settle({ success: false, error: 'Download cancelled', errorCode: 'cancelled' });
 
@@ -648,7 +654,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       transferId: string;
       transferToken: string;
       outcome: PreparedFilesystemExportOutcome;
-    }>): Promise<Readonly<{ success: true } | { success: false; error: string }>> {
+    }>): Promise<Readonly<{ success: true } | { success: false; error: string; errorCode?: string }>> {
       const stored = publishedTransfers.get(input.transferId);
       if (!stored?.filesystemScope?.destinationId || !stored.filesystemSettlement
         || stored.filesystemScope.destinationId !== input.outcome.destinationId
@@ -783,7 +789,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
   }>) => Promise<TransferPayloadSource | null>;
   importSessionManager?: DirectTransferImportSessionManager;
   completeFilesystemExport?: (input: Readonly<{ transferId: string; transferToken: string;
-    outcome: PreparedFilesystemExportOutcome }>) => Promise<Readonly<{ success: true } | { success: false; error: string }>>;
+    outcome: PreparedFilesystemExportOutcome }>) => Promise<Readonly<{ success: true } | { success: false; error: string; errorCode?: string }>>;
   onPublishedTransferCacheReady?: (releaseHandles: (transferToken: string) => Promise<void>) => void;
 }>): FastifyInstance {
   const OPEN_METADATA_CACHE_MAX_ENTRIES = 256;

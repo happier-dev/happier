@@ -17,15 +17,19 @@ export function readSessionSelectionSnapshot(): readonly SessionSelectionCandida
 }
 
 /** A request-time snapshot, deliberately without a live subscription. */
-export function readSessionChooserPage(request: SessionChooserPageRequest): SessionChooserPage {
+export function readSessionChooserPage(request: SessionChooserPageRequest, options: Readonly<{
+    serverId?: string;
+    requireImageInput?: boolean;
+}> = {}): SessionChooserPage {
     const query = request.query.trim().toLocaleLowerCase();
     const focusedSession = getFocusedSessionAddress();
+    const { serverId, requireImageInput = true } = options;
     const candidates = sortSessionSelectionCandidates(readSessionSelectionSnapshot().filter(isWritableSessionSelectionCandidate).filter(session =>
-        !query || getSessionName(session).toLocaleLowerCase().includes(query),
+        (serverId === undefined || session.serverId === serverId) && (!query || getSessionName(session).toLocaleLowerCase().includes(query)),
     ), { focusedSession, mruOrder: readSessionMruOrder() });
     const page = candidates.slice(request.offset, request.offset + request.limit);
     return { rows: projectSessionSelectionRows(page, {
-        includeServerName: new Set(candidates.map(session => session.serverId)).size > 1, requireImageInput: true,
+        includeServerName: new Set(candidates.map(session => session.serverId)).size > 1, requireImageInput,
     }).map(row => ({ ...row, group: areSessionAddressesEqual(row.address, focusedSession) ? 'focused' : 'recent' })),
         total: candidates.length };
 }

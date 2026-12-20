@@ -1969,7 +1969,11 @@ export function createBundledRealtimeProviderRuntime(
         sendContextEvents(config.encodeTextTurn(text), true);
       }
     },
-    prepareTextTurn({ controlSessionId, conversationSessionId, text }) {
+    resolveVisualTurn(controlSessionId) {
+      if (config.execution.kind !== 'direct_media' || runtime?.getActiveControlSessionId() !== controlSessionId) return null;
+      return { nativeDestination: config.readImageTurnDestination?.() ?? null };
+    },
+    prepareTextTurn({ controlSessionId, conversationSessionId, text, media }) {
       return async ({ localId, onAccepted }) => {
       const queue = typedTurnQueue;
       const previousTurn = queue.tail;
@@ -1985,7 +1989,27 @@ export function createBundledRealtimeProviderRuntime(
             'runtime_disposed_before_delivery',
           );
         }
-        const events = config.encodeTextTurn(text);
+        if (media && !media.isCurrent()) {
+          throw createVoiceTextTurnRejectedBeforeEffectError(
+            Object.assign(new Error('tool_cancelled'), { code: 'tool_cancelled' }),
+            'runtime_disposed_before_delivery',
+          );
+        }
+        let providerText = text;
+        const images = media?.input.parts.filter(part => part.kind === 'image');
+        if (media) {
+          for (const part of media.input.parts) {
+            if (part.kind === 'image_description') providerText += `\n\n[Visual observation]\n${part.text}`;
+          }
+          if (media.input.parts.some(part => part.kind === 'audio')
+            || (images?.length && !config.readImageTurnDestination)) {
+            throw createVoiceTextTurnRejectedBeforeEffectError(
+              Object.assign(new Error('observation_unavailable'), { code: 'observation_unavailable' }),
+              'unsupported_action',
+            );
+          }
+        }
+        const events = images?.length ? config.encodeTextTurn(providerText, images) : config.encodeTextTurn(providerText);
         if (events.length === 0) {
           throw createVoiceTextTurnRejectedBeforeEffectError(
             new Error('voice_text_turn_unsupported'),

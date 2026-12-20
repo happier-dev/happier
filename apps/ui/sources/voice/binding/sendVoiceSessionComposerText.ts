@@ -6,6 +6,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { sync } from '@/sync/sync';
 import type { PendingMessageEnqueueResultV2 } from '@/sync/engine/pending/pendingQueueV2';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import type { VoiceVisualMediaResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import {
     buildRealtimeConversationTurnMeta,
     type RealtimeConversationTurnSource,
@@ -14,7 +15,13 @@ import {
 import { voiceSessionBindingStore } from './voiceConversationBindingStore';
 import { resolveVoiceSessionComposerRouting } from './voiceSessionComposerRouting';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getVoiceSessionPresentedAttemptId, recordVoiceSessionFirstSuccessInput } from '@/voice/session/voiceSessionStore';
+import {
+    getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId,
+    getVoiceSessionPresentedBinding, recordVoiceSessionFirstSuccessInput,
+} from '@/voice/session/voiceSessionStore';
+import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { prepareMountedVoiceVisualTurn, type MountedVoiceVisualTurn, type VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { log } from '@/log';
@@ -282,9 +289,12 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
     getAdapter: (adapterId: string) => VoiceAdapterController | null;
     localId?: string;
     pendingPort?: VoiceTextTurnPendingPort;
+    visual?: Omit<MountedVoiceVisualTurn, 'turnId' | 'text' | 'audio'> & Readonly<{ attemptId: string }>;
+    visualObservation?: Pick<MountedVoiceVisualTurn, 'accountScope' | 'confirm'> & Readonly<{ label: string }>;
 }>): Promise<
     | DurableVoiceTextTurnResult
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
+    | { ok: false; reason: 'visual_turn_refused'; errorCode: Extract<VoiceVisualMediaResult<never>, { status: 'refused' }>['code'] }
 > {
     const routing = resolveVoiceSessionComposerRouting({
         conversationSessionId: params.conversationSessionId,
@@ -295,16 +305,67 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
 
     const adapter = params.getAdapter(routing.binding.adapterId);
     if (!adapter?.prepareTextTurn) return { ok: false, reason: 'adapter_unavailable' };
-    const dispatch = adapter.prepareTextTurn({
+    const prepare = adapter.prepareTextTurn.bind(adapter);
+    const turn = {
         controlSessionId: routing.binding.controlSessionId,
         conversationSessionId: routing.binding.conversationSessionId,
         text: params.text,
-    });
+    };
+    let localId = params.localId;
+    let dispatch: ReturnType<typeof prepare>;
+    let visual = params.visual;
+    let feature: VoiceVisualFeatureRegistration | null = null;
+    const observation = params.visualObservation;
+    const transport = visual || observation ? adapter.resolveVisualTurn?.(turn.controlSessionId) : null;
+    const cancelled = { ok: false, reason: 'visual_turn_refused', errorCode: 'tool_cancelled' } as const;
+    const ownsMountedTurn = (accountScope: MountedVoiceVisualTurn['accountScope'], attemptId: string) => {
+        const binding = getVoiceSessionPresentedBinding();
+        return getGlobalVoiceVisualAttemptId(accountScope) === attemptId
+            && binding?.adapterId === adapter.id
+            && binding.controlSessionId === turn.controlSessionId
+            && areSessionAddressesEqual(binding.conversationSessionAddress, routing.binding.conversationSessionAddress);
+    };
+    if (!visual && observation && transport && (transport.nativeDestination || transport.helper)) {
+        const { accountScope, confirm, label } = observation;
+        const attemptId = getGlobalVoiceVisualAttemptId(accountScope);
+        if (attemptId && ownsMountedTurn(accountScope, attemptId)) {
+            feature = await getRegisteredVoiceVisualFeature(attemptId);
+            if (!ownsMountedTurn(accountScope, attemptId)) return cancelled;
+            const source = feature?.available ? feature.readHeldComputerObservation(label) : null;
+            if (source) visual = { attemptId, accountScope, source, confirm,
+                ...(transport.helper ? { helper: transport.helper } : {}) };
+        }
+    }
+    if (visual) {
+        const { accountScope, attemptId, source } = visual;
+        const ownsVisualTurn = () => ownsMountedTurn(accountScope, attemptId);
+        const ownsPendingHome = () => params.pendingPort !== undefined
+            || areServerAccountScopesEqual(captureActiveServerAccountScopeLifetime()?.scope, accountScope);
+        if (!ownsVisualTurn() || !ownsPendingHome()) return cancelled;
+        feature ??= await getRegisteredVoiceVisualFeature(attemptId);
+        if (!ownsVisualTurn()) return cancelled;
+        if (feature?.available && !transport) {
+            return { ok: false, reason: 'visual_turn_refused', errorCode: 'observation_unavailable' };
+        }
+        localId = typeof localId === 'string' && localId.trim() ? localId : randomUUID();
+        const isCurrent = () => ownsVisualTurn() && !source.signal.aborted;
+        const prepared = await prepareMountedVoiceVisualTurn(feature, {
+            ...visual, turnId: localId, text: params.text,
+        }, {
+            native: transport?.nativeDestination ?? null,
+            prepare: media => prepare(media ? { ...turn, media: { input: media, isCurrent } } : turn),
+        });
+        if (prepared.status === 'refused') return { ok: false, reason: 'visual_turn_refused', errorCode: prepared.code };
+        if (!ownsVisualTurn() || !ownsPendingHome()) return cancelled;
+        dispatch = prepared.result;
+    } else {
+        dispatch = prepare(turn);
+    }
 
     return await submitDurableVoiceTextTurn({
         conversationSessionId: routing.binding.conversationSessionId,
         text: params.text,
-        localId: params.localId,
+        localId,
         ...(adapter.transcriptSource ? { source: adapter.transcriptSource } : {}),
         pendingPort: params.pendingPort,
         dispatch: async ({ localId, deliveryCommand, onAccepted }) => {

@@ -795,10 +795,12 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         }
         const unregister = [...new Set([props.browserSessionId, focusedView?.browserSessionId].filter((id): id is string => Boolean(id)))].map(browserSessionId =>
             registerBrowserRuntimeControlAdapter({ browserSessionId, control: runtimeControlAdapter,
+                ...(browserMachineId && policy.automationEnabled ? { managedAutomationMachineId: browserMachineId } : {}),
                 ...(liveBrowserDiagnostics?.runtimeAdapter ? { diagnostics: liveBrowserDiagnostics.runtimeAdapter } : {}),
                 ...(runtimeAutomationAdapter ? { automation: runtimeAutomationAdapter } : {}) }));
         return () => unregister.forEach(dispose => dispose());
-    }, [runtimeControlAdapter, props.browserSessionId, focusedView?.browserSessionId, runtimeAutomationAdapter, liveBrowserDiagnostics?.runtimeAdapter, unavailableReason]);
+    }, [runtimeControlAdapter, props.browserSessionId, focusedView?.browserSessionId, runtimeAutomationAdapter, liveBrowserDiagnostics?.runtimeAdapter,
+        unavailableReason, browserMachineId, policy.automationEnabled]);
 
     React.useEffect(() => {
         const machineId = props.pluginBrowserActionContext?.machineId?.trim();

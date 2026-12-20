@@ -951,7 +951,10 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       : {}),
     ...microphoneConfig,
     encodeContextUpdate: (text) => runtime.encodeContextUpdate(text),
-    encodeTextTurn: (text) => runtime.encodeTextTurn(text),
+    encodeTextTurn: runtime.encodeTextTurn.bind(runtime),
+    ...(typeof runtime.readImageTurnDestination === 'function'
+      ? { readImageTurnDestination: runtime.readImageTurnDestination.bind(runtime) }
+      : {}),
     ...(execution
       ? {
           async resolveConversationBinding(bindingInput: Readonly<{

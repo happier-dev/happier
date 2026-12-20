@@ -96,6 +96,13 @@ export async function executeMediaAnnotationAction(request: MediaAnnotationActio
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     }
     if (!areServerAccountScopesEqual(scope, input.scope) || request.signal?.aborted) return unavailable;
+    if (request.context.surface === 'voice') {
+        const { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+        const attempt = getGlobalVoiceVisualAttemptId(scope);
+        const feature = attempt ? await getRegisteredVoiceVisualFeature(attempt) : null;
+        if (request.signal?.aborted || !feature?.available) return unavailable;
+        return feature.executeComputerAnnotation(request);
+    }
     if (input.target.kind === 'capture') {
         return requestCaptureAnnotationAction(input.target.captureRef, request);
     }

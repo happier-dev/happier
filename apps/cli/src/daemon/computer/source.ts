@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { clearTimeout, setTimeout } from 'node:timers';
-import { computerTargetKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
+import { computerTargetKeyV1, resolveComputerAccess, withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { ComputerTargetV1, ComputerInputOperationV1, ComputerActionResultV1, ComputerAccessV1, BrowserActiveTargetV1, ComputerControlStatusResponseV1, ComputerCaptureGeometryV1, ComputerAccessibilityNodeV1, MachineLiveStreamControlSidebandV1, SessionImageMediaReferenceV1 } from '@happier-dev/protocol';
 import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerProviderIdV1, ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
@@ -75,7 +75,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let framePending: Promise<void> | null = null;
   type Viewer = { fps: number | undefined; paused: boolean; ready: boolean; nextFrameAt: number;
-    nowMs(): number; emit(png: Buffer): void; emitStatus(status: string): void; fail(reason: string): void };
+    nowMs(): number; emit(png: Uint8Array, original: Buffer): void; emitStatus(status: string): void; fail(reason: string): void };
   const viewers = new Set<Viewer>();
   let lastPublishedStatus: string | undefined;
 
@@ -91,9 +91,14 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     for (const viewer of viewers) viewer.emitStatus(serialized);
   }
 
-  function publish(capture: Pick<Capture, 'png' | 'geometry'>): void {
+  function publish(capture: Pick<Capture, 'png' | 'geometry' | 'nativeGeometry'>): void {
     latest = capture;
-    for (const viewer of viewers) if (!viewer.paused && viewer.ready && viewer.nowMs() >= viewer.nextFrameAt) viewer.emit(capture.png);
+    let frame: Uint8Array | undefined;
+    for (const viewer of viewers) {
+      if (viewer.paused || !viewer.ready || viewer.nowMs() < viewer.nextFrameAt) continue;
+      frame ??= capture.nativeGeometry ? withComputerPngNativeGeometry(capture.png, capture.nativeGeometry) : capture.png;
+      viewer.emit(frame, capture.png);
+    }
   }
   async function observe(requestedBy: 'agent' | 'human' = 'agent', signal?: AbortSignal): Promise<Capture> {
     signal?.throwIfAborted();
@@ -185,14 +190,16 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       let stopped = false;
       let viewer: Viewer | undefined;
       const captureAdapter = createSimulatorFrameProducerCaptureAdapter({ sourceId, sourceCodecs: ['image.frame.v1'], producer: {
-        async start({ emitFrame, fail, reportInputFailure }) {
+        async start({ emitFrame, fail, getPayloadByteLimit, reportInputFailure }) {
           failInput = reportInputFailure;
           const activeViewer: Viewer = { fps: startInput.caps.maxFramesPerSecond, paused: false, ready: true, nextFrameAt: 0,
             nowMs: startInput.nowMs,
-            emit(png: Buffer) {
+            emit(png, original) {
               if (this.fps === undefined) this.ready = false;
               else this.nextFrameAt = this.nowMs() + 1000 / this.fps;
-              emitFrame({ codecId: 'image.frame.v1', payload: png, keyframe: true });
+              const frame = { codecId: 'image.frame.v1', keyframe: true } as const;
+              const limit = png === original ? undefined : getPayloadByteLimit(frame);
+              emitFrame({ ...frame, payload: limit !== undefined && png.byteLength > limit ? original : png });
             }, emitStatus(serialized) {
               emitFrame({ codecId: 'image.frame.v1', payloadKind: 'metadata', payload: Buffer.from(serialized) });
             }, fail };

@@ -109,8 +109,6 @@ import {
   registerMachineNpmRegistryProfileRpcHandlers,
   type NpmRegistryProfileRpcService,
 } from './rpcHandlers.npmRegistryProfiles';
-import { registerMachineServerWorkRpcHandlers } from './rpcHandlers.serverWork';
-import type { DaemonServerWorkScheduler } from '@/daemon/serverWork';
 import type {
   ExternalSessionStatusDemandChannel,
 } from '@/daemon/machine/externalSessionStatusDemandBinding';
@@ -254,7 +252,6 @@ export type MachineRpcHandlers = {
   requestShutdown: () => void;
   /** The `memory` role's worker while that role runs; external Session observation feeds it. Its RPC family is the role's. */
   memory?: Pick<MemoryWorkerHandle, 'attachExternalObservation'>;
-  daemonServerWorkScheduler?: Pick<DaemonServerWorkScheduler, 'getSnapshot'>;
   machineTransferChannel?: Readonly<{
     onEnvelope: (listener: (payload: MachineTransferReceiveEnvelope) => void) => () => void;
     sendEnvelope: (payload: MachineTransferSendEnvelope) => void;
@@ -282,7 +279,7 @@ export type MachineRpcHandlers = {
       endpointCandidates: readonly TransferEndpointCandidate[];
       expiresAt: number;
     }>>;
-    releaseExportSession?: (transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null) => Promise<void> | void;
+    releaseExportSession?: (transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null, context?: RpcHandlerContext) => Promise<void> | void;
   }>;
 };
 
@@ -416,6 +413,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
   withSessionAccountContext?: import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody').RequesterSessionAccountContextCustody['withSessionAccountContext'];
   readSessionConnectedServiceAuthOptions?: ReadSessionConnectedServiceAuthOptions;
+  readMachineMetadataSnapshot?: Parameters<typeof registerExecutionRunHandlers>[1]['readMachineMetadataSnapshot'];
   /** Authenticated Home at this Machine RPC receiver, never a request-body selector. */
   currentServerId?: string;
   executionRunRuntimeAccountId?: string;
@@ -663,6 +661,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     });
   }
   const executionRunRegistration = registerExecutionRunHandlers(rpcHandlerManager, {
+    readMachineMetadataSnapshot: params.deps?.readMachineMetadataSnapshot,
     sessionId: null,
     ...(sessionDelete ? { sessionDelete } : {}),
     ...(params.deps?.actionOperations?.attachOwner ? { attachActionOperationOwner: params.deps.actionOperations.attachOwner } : {}),
@@ -747,13 +746,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   });
   registerSessionPermissionRpcHandlers({ rpcHandlerManager });
   registerSubagentRpcHandlers({ rpcHandlerManager });
-
-  if (handlers.daemonServerWorkScheduler) {
-    registerMachineServerWorkRpcHandlers({
-      rpcHandlerManager,
-      daemonServerWorkScheduler: handlers.daemonServerWorkScheduler,
-    });
-  }
 
   const voiceSpeechRegistration = registerMachineVoiceSpeechRpcHandlers({
     rpcHandlerManager,
@@ -1069,9 +1061,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         }
         return await handlers.directTransferExport!.prepareExportSession(request, scope, context);
       },
-      ...(handlers.directTransferExport.releaseExportSession ? { releaseExportSession: async (transferId: string) => {
-        await handlers.directTransferExport!.releaseExportSession!(transferId);
-      } } : {}),
+      releaseExportSession: handlers.directTransferExport.releaseExportSession?.bind(handlers.directTransferExport),
     });
   }
   const sessionHandoffPreflight = params.deps?.sessionHandoffPreflight;

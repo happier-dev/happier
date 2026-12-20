@@ -1,14 +1,39 @@
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { VoiceBrowserAutomationOperandsV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { randomUUID } from '@/platform/randomUUID';
+import type { ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
+import {
+    connectDesktopNativeOverlayPort,
+    createDesktopNativeOverlayPort,
+    invokeDesktopNativeOverlay,
+} from '@/utils/platform/desktopNativeOverlay';
 
 import type {
     DesktopOverlayInvoke,
+    DesktopOverlayOwnerPort,
+    DesktopOverlayPort,
     VoiceVisualFeatureHost,
     VoiceVisualFeatureModule,
+    VoiceVisualComputerBinding,
+    VoiceVisualBrowserActionDispatch,
     VoiceVisualFormStep,
+    VoiceVisualGuidancePresentationResult,
+    VoiceVisualGuidancePresentationSource,
+    VoiceVisualGuidanceRenderer,
     VoiceVisualGuidanceResult,
     VoiceVisualGuidanceSource,
     VoiceVisualOverlayPresentation,
+    VoiceVisualMediaResult,
+    VoiceVisualMediaSource,
+    MountedVoiceVisualTurn,
+    MountedVoiceVisualTurnPorts,
+    VoiceVisualSelection,
+    VoiceVisualRunWatchResult,
+    VoiceVisualWatchState,
     VoiceVisualWorkflowHost,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -18,20 +43,57 @@ export type {
     VoiceVisualAccess,
     VoiceVisualBrowserCall,
     VoiceVisualBrowserPickerInput,
+    VoiceVisualComputerBinding,
     VoiceVisualFeatureModule,
     VoiceVisualSelection,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
-    'executeOrderedWorkflow' | 'showDesktopGuidance' | 'acknowledgeDesktopGuidancePaint'
+    'executeOrderedWorkflow' | 'showDesktopGuidance'
 > & Readonly<{
     executeOrderedWorkflow<Call, Result>(
         steps: readonly VoiceVisualFormStep<Call>[], signal: AbortSignal,
-        ports: Omit<VoiceVisualWorkflowHost<Call, Result>, 'executeSequence'>,
+        ports: Omit<VoiceVisualWorkflowHost<Call, Result>, 'executeSequence' | 'confirmReviewedSubmit'>,
     ): Promise<Result[]>;
-    showDesktopGuidance(source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation): Promise<VoiceVisualGuidanceResult>;
-    acknowledgeDesktopGuidancePaint(): Promise<void>;
+    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>):
+        (id: string, input: unknown, requestId: string, signal?: AbortSignal) => Promise<ActionExecuteResult>;
+    mountBrowserConditionWatch(
+        publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, signal: AbortSignal,
+    ): Readonly<{
+        start(selection: VoiceVisualSelection, input: VoiceBrowserAutomationOperandsV1, requestId: string,
+            execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>): void;
+        stop(): void;
+    }>;
+    runWatch: Readonly<{
+        read(runKey: string): VoiceVisualWatchState | null;
+        subscribe(listener: () => void): () => void;
+        start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
+        stop(runKey: string): void;
+    }>;
+    readHeldComputerObservation(label: string): VoiceVisualMediaSource | null;
+    showDesktopGuidance(source: VoiceVisualGuidancePresentationSource, presentation: VoiceVisualOverlayPresentation):
+        Promise<VoiceVisualGuidancePresentationResult>;
+    showComputerDesktopGuidance(binding: VoiceVisualComputerBinding, picture: ComputerGuidancePicturePort, signal: AbortSignal):
+        Promise<VoiceVisualGuidancePresentationResult>;
 }>;
+
+type ComputerGuidancePicturePort = Readonly<{
+    primaryDisplayHeight: number;
+    read(): Readonly<{ up: boolean; nativeGeometry?: ComputerNativeGeometryV1 }> | null;
+    subscribe(listener: () => void): () => void;
+}>;
+
+export type { MountedVoiceVisualTurn };
+
+export async function prepareMountedVoiceVisualTurn<Result>(
+    feature: VoiceVisualFeatureRegistration | null,
+    input: MountedVoiceVisualTurn,
+    ports: MountedVoiceVisualTurnPorts<Result>,
+): Promise<VoiceVisualMediaResult<Result>> {
+    if (!feature) return { status: 'refused', code: 'tool_cancelled' };
+    if (!feature.available) return { status: 'sent', result: ports.prepare() };
+    return await feature.prepareMountedTurn(input, ports);
+}
 
 export type VoiceVisualFeatureRegistration =
     | RegisteredVoiceVisualFeature
@@ -43,18 +105,45 @@ export type VoiceVisualFeatureRegistration =
 
 type VoiceVisualAttemptHost = Pick<VoiceVisualFeatureHost, 'attemptId' | 'signal' | 'readAccountScope'>;
 
-const invokeOverlay: DesktopOverlayInvoke = async (command, input) => {
-    const { invokeDesktopHost } = await import('@/utils/platform/desktopHost');
-    await invokeDesktopHost<void>(command, input);
-};
+type OptionalVoiceVisualModule = Readonly<{
+    createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule;
+    presentDesktopGuidance(
+        open: (source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation) => Promise<VoiceVisualGuidanceResult>,
+        source: VoiceVisualGuidancePresentationSource,
+        options: VoiceVisualOverlayPresentation,
+        port: DesktopOverlayOwnerPort,
+    ): Promise<VoiceVisualGuidancePresentationResult>;
+    connectDesktopGuidancePresenter(
+        port: DesktopOverlayPort,
+        invoke: DesktopOverlayInvoke,
+        receive: (snapshot: VoiceVisualGuidanceRenderer | null) => void,
+    ): Promise<() => void>;
+}>;
 
-export async function registerVoiceVisualFeature(attempt: VoiceVisualAttemptHost): Promise<VoiceVisualFeatureRegistration> {
-    let feature: { createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule };
+async function loadVoiceVisualFeature(): Promise<OptionalVoiceVisualModule | null> {
     try {
         // TypeScript allows the source to be absent. Metro sees the literal after stripping types
         // and can omit the unresolved dependency because the import is inside a try block.
-        feature = await import('../../../../../packages/voice-visual/src/index.ts' as string);
+        return await import('../../../../../packages/voice-visual/src/index.ts' as string);
     } catch {
+        return null;
+    }
+}
+
+export async function connectRegisteredDesktopGuidancePresenter(
+    receive: (snapshot: VoiceVisualGuidanceRenderer | null) => void,
+): Promise<(() => void) | null> {
+    const port = await connectDesktopNativeOverlayPort();
+    if (!port) return null;
+    const feature = await loadVoiceVisualFeature();
+    return feature?.connectDesktopGuidancePresenter(port, invokeDesktopNativeOverlay, receive) ?? null;
+}
+
+export async function registerVoiceVisualFeature(
+    attempt: VoiceVisualAttemptHost,
+): Promise<VoiceVisualFeatureRegistration> {
+    const feature = await loadVoiceVisualFeature();
+    if (!feature) {
         return {
             available: false,
             reason: 'voice_visual_not_available',
@@ -62,7 +151,10 @@ export async function registerVoiceVisualFeature(attempt: VoiceVisualAttemptHost
         };
     }
 
-    const [{ ACTION_ID_FAMILIES_V1 }, { BrowserAutomationActionKindV1Schema }] = await Promise.all([
+    const [{ ACTION_ID_FAMILIES_V1 }, {
+        BrowserAutomationActionKindV1Schema, BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
+        BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema,
+    }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIds'),
         import('@happier-dev/protocol/browser/automation/v1'),
     ]);
@@ -77,20 +169,160 @@ export async function registerVoiceVisualFeature(attempt: VoiceVisualAttemptHost
             return kind.success ? { id, kind: kind.data } : null;
         },
     });
-    return {
-        ...registered,
-        async executeOrderedWorkflow(steps, signal, ports) {
+    const executeOrderedWorkflow: RegisteredVoiceVisualFeature['executeOrderedWorkflow'] =
+        async (steps, signal, ports) => {
             const lifetime = mergeAbortSignals([attempt.signal, signal]);
             try {
                 return await registered.executeOrderedWorkflow(steps, lifetime.signal, {
                     ...ports,
                     executeSequence: executeVoiceToolSequence,
+                    async confirmReviewedSubmit(proposal, signal) {
+                        const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+                        return Modal.confirm(t('voicePresence.reviewedSubmit.title'), t('voicePresence.reviewedSubmit.message'), {
+                            confirmText: t('voicePresence.reviewedSubmit.submit'), signal,
+                            facts: [
+                                { label: t('voicePresence.reviewedSubmit.control'), value: proposal.locator },
+                                { label: t('voicePresence.reviewedSubmit.field'), value: proposal.field.locator },
+                                { label: t('voicePresence.reviewedSubmit.value'), value: proposal.field.value },
+                            ],
+                        });
+                    },
                 });
             } finally {
                 lifetime.dispose();
             }
+        };
+    const cancelled = { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' } as const;
+    function settleBrowserResult(result: ActionExecuteResult): ActionExecuteResult {
+        if (!result.ok) return result;
+        const engine = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+        if (engine.success) {
+            if (engine.data.status === 'succeeded') return result;
+            const errorCode = engine.data.errorCode ?? engine.data.status;
+            return { ok: false, errorCode, error: errorCode, details: engine.data };
+        }
+        if (BrowserAutomationInterruptedResultV1Schema.safeParse(result.result).success) {
+            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: result.result };
+        }
+        return result;
+    }
+    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] =
+        (selection, execute) => async (actionId, input, actionRequestId, signal) => {
+            const parsed = VoiceBrowserAutomationOperandsV1Schema.safeParse(input);
+            if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+            const { payload, timeoutMs } = parsed.data;
+            return registered.executeBrowserAction({ actionId, actionRequestId, operands: { ...payload, timeoutMs }, selection, signal },
+                async (id, request, context) => {
+                    if (request.actionKind !== 'click') return settleBrowserResult(await execute(id, request, context));
+                    const checked = BrowserReviewedClickPayloadV1Schema.safeParse(request.payload);
+                    if (!checked.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                    const [result] = await executeOrderedWorkflow<never, ActionExecuteResult>(
+                        [{ kind: 'submit', proposal: checked.data.reviewedClick }], context.signal, {
+                            prepareAction: () => ({ refusal: cancelled }),
+                            cancelUnstarted: () => cancelled,
+                            async executeReviewedClick({ payload }, signal) {
+                                const result = settleBrowserResult(await execute(id, { ...request, payload }, { ...context, signal }));
+                                return { result, permitsNextEffect: result.ok };
+                            },
+                        });
+                    return result ?? cancelled;
+                });
+        };
+    const runWatchListeners = new Set<() => void>();
+    let watchedRun: string | null = null;
+    let runWatchState: VoiceVisualWatchState | null = null;
+    const runWatch = registered.createVoiceWatch(state => {
+        runWatchState = state;
+        for (const listener of runWatchListeners) listener();
+    }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
+    const showDesktopGuidance: RegisteredVoiceVisualFeature['showDesktopGuidance'] = async (source, presentation) => {
+        try {
+            const port = await createDesktopNativeOverlayPort(presentation.route);
+            return await feature.presentDesktopGuidance(
+                (source, options) => registered.showDesktopGuidance(invokeDesktopNativeOverlay, source, options),
+                source, presentation, port,
+            );
+        } catch (error) {
+            return { ok: false, error };
+        }
+    };
+    return {
+        ...registered,
+        executeOrderedWorkflow,
+        bindMountedBrowserTools,
+        readHeldComputerObservation(label) {
+            const selection = registered.readComputerShare();
+            const held = selection?.marks.read();
+            const uri = held?.picture.uri;
+            if (!selection || !held || !uri || selection.signal.aborted) return null;
+            return {
+                label,
+                signal: selection.signal,
+                async readImage(signal) {
+                    const isCurrent = () => !signal.aborted && selection.marks.read()?.person === held.person;
+                    if (!isCurrent()) return null;
+                    if (held.person.marks.length || held.person.crop) {
+                        const { flattenAnnotatedImage } = await import('@/components/ui/media/annotation/flattenImage');
+                        if (!isCurrent()) return null;
+                        const image = await flattenAnnotatedImage({ uri, ...held.picture.image }, held.person);
+                        return image.ok && isCurrent() ? { kind: 'image', mimeType: 'image/png', bytes: image.png } : null;
+                    }
+                    const data = /^data:image\/(png|jpeg|webp);base64,/.exec(uri);
+                    if (!data) return null;
+                    const bytes = decodeBase64(uri.slice(data[0].length));
+                    return bytes.length ? { kind: 'image', mimeType: `image/${data[1]}`, bytes } : null;
+                },
+            };
         },
-        showDesktopGuidance: (source, presentation) => registered.showDesktopGuidance(invokeOverlay, source, presentation),
-        acknowledgeDesktopGuidancePaint: () => registered.acknowledgeDesktopGuidancePaint(invokeOverlay),
+        runWatch: {
+            read: key => key === watchedRun ? runWatchState : null,
+            subscribe(listener) {
+                runWatchListeners.add(listener);
+                return () => { runWatchListeners.delete(listener); };
+            },
+            start(key, wait) {
+                if (attempt.signal.aborted) return;
+                watchedRun = key;
+                runWatch.start(registered.createRunWatchSource(attempt.signal, wait));
+            },
+            stop(key) { if (key === watchedRun) runWatch.stop(); },
+        },
+        mountBrowserConditionWatch(publish, reportCleanupError, signal) {
+            const watch = registered.createVoiceWatch(publish, reportCleanupError, signal);
+            return {
+                start(selection, input, requestId, execute) {
+                    watch.start(registered.createBrowserWatchSource(selection, async (held, signal) => {
+                        const result = await bindMountedBrowserTools(held, execute)('browser.automation.waitFor', input, requestId, signal);
+                        if (!result.ok) return { status: 'unavailable', code: result.errorCode, cause: result };
+                        const wait = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+                        if (wait.success && wait.data.status === 'succeeded') return { status: 'matched' };
+                        return { status: 'unavailable', code: 'browser_condition_unavailable', cause: result };
+                    }));
+                },
+                stop: watch.stop,
+            };
+        },
+        showDesktopGuidance,
+        async showComputerDesktopGuidance(binding, picture, signal) {
+            const lifetime = mergeAbortSignals([binding.signal, signal]);
+            let shown: VoiceVisualGuidancePresentationResult | undefined;
+            try {
+                const { createComputerDesktopGuidanceSource }: {
+                    createComputerDesktopGuidanceSource(
+                        binding: VoiceVisualComputerBinding, picture: ComputerGuidancePicturePort,
+                        signal: AbortSignal, makeMarkId: () => string,
+                    ): VoiceVisualGuidancePresentationSource | null;
+                } = await import('../../../../../packages/voice-visual/src/desktopGuidancePresentation.ts' as string);
+                const source = createComputerDesktopGuidanceSource(binding, picture, lifetime.signal, randomUUID);
+                if (!source) return { ok: false, error: { code: 'picture_retired' } };
+                shown = await showDesktopGuidance(source, { route: '/desktop/voice-guidance', releaseShortcut: 'Super+Shift+Escape' });
+                if (shown.ok) void shown.done.then(lifetime.dispose);
+                return shown;
+            } catch (error) {
+                return { ok: false, error };
+            } finally {
+                if (!shown?.ok) lifetime.dispose();
+            }
+        },
     };
 }

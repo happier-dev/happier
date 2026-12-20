@@ -1,4 +1,5 @@
 import type { ComputerRecordingControl } from './useSessionComputerRecording';
+import { HeldComputerAnnotation, type HeldComputerAnnotationProps } from './HeldComputerAnnotation';
 import { BrowserRecordingCapsule } from '@/components/browser/recording/BrowserRecordingCapsule';
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -43,6 +44,7 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 import { ComputerPermissionCard, type ComputerOpenSettingsState } from './ComputerPermissionCard';
+import { ComputerPictureReporter, type ComputerScreenPicture } from './computerPicture';
 import {
     ComputerScreenStreamOwner,
     ComputerScreenStreamScope,
@@ -187,16 +189,14 @@ export type ComputerScreenViewerProps = Readonly<{
     onRefresh?: () => void;
     /**
      * The viewer presentation draws the presence capsule below the picture itself; the picture then
-     * reports whether it is up and its own size, so the viewer can shape and arbitrate around it.
+     * reports its lifecycle, pixel size and optional authoritative native geometry for the held frame.
      */
     onPictureChange?: (picture: ComputerScreenPicture) => void;
+    heldAnnotation?: HeldComputerAnnotationProps;
     testID?: string;
 }>;
 
-export type ComputerScreenPicture = Readonly<{
-    up: boolean;
-    size: Readonly<{ width: number; height: number }> | null;
-}>;
+export type { ComputerScreenPicture } from './computerPicture';
 
 /** What the agent is doing on the shared window, in this surface's words. */
 export function resolveComputerAgentTitle(props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle'>): string | undefined {
@@ -326,6 +326,13 @@ function ComputerStreamPicture(props: Readonly<{ testID: string }>): React.React
         : null;
 }
 
+function ComputerPictureChanges({ live, ...props }: Omit<React.ComponentProps<typeof ComputerPictureReporter>, 'frameUrl'> & {
+    live: boolean;
+}): React.ReactElement {
+    const runtime = useComputerScreenPicture();
+    return <ComputerPictureReporter {...props} frameUrl={live ? runtime?.playerState?.lastFrameUrl : null} />;
+}
+
 function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.ReactElement {
     const { theme } = useUnistyles();
     // The Details pane sits under the phone cockpit's floating tab bar, so its stage (and the presence
@@ -430,20 +437,17 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const shownRect = restView && pageRect ? { x: pageRect.x * restView.scale + restView.x, y: pageRect.y * restView.scale + restView.y,
         width: pageRect.width * restView.scale, height: pageRect.height * restView.scale } : pageRect;
     const [menuOpen, setMenuOpen] = React.useState(false);
-    const onPictureChange = props.onPictureChange;
-    const frameWidth = frameSize?.width;
-    const frameHeight = frameSize?.height;
-    React.useEffect(() => {
-        onPictureChange?.({ up: pictureUp, size: frameWidth && frameHeight ? { width: frameWidth, height: frameHeight } : null });
-    }, [frameHeight, frameWidth, onPictureChange, pictureUp]);
-
     const recordingFailure = props.recording?.failure;
     const recordingFailurePresentation = recordingFailure ? presentActionExecutionFailure(recordingFailure,
         t('common.error'), { closedCodesOnly: true }) : null;
     const pausedAtMs = stream.pausedAtMs;
     const onRetryStream = stream.onRetry;
     const needsPermission = computerCaptureNeedsPermission(props);
-    const stage = needsPermission && props.grants && props.onOpenSettings ? (
+    const annotation = props.shared && !props.stopping && !hasRecovery && !needsPermission
+        && streamSurfaceState !== 'ended' ? props.heldAnnotation : undefined;
+    const stage = annotation ? (
+        <HeldComputerAnnotation key={annotation.id} annotation={annotation} compact={props.compact} />
+    ) : needsPermission && props.grants && props.onOpenSettings ? (
         <ComputerStateStage testID={`${testID}-permission`}>
             <ComputerPermissionCard
                 machineName={machineWords}
@@ -663,8 +667,11 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                 />
             ) : null}
             <View style={stylesheet.stage} onLayout={onLayout}>
+                {props.onPictureChange ? <ComputerPictureChanges up={pictureUp} width={frameSize?.width}
+                    live={surfaceState === 'live' && !hasRecovery && !props.stopping && !needsPermission}
+                    height={frameSize?.height} onChange={props.onPictureChange} /> : null}
                 {stage}
-                {pictureUp && props.presence.kind === 'agent' ? (
+                {!annotation && pictureUp && props.presence.kind === 'agent' ? (
                     <BrowserAgentCursor
                         target={props.presence.target}
                         pageRect={shownRect}

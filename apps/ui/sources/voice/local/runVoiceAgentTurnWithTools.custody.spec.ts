@@ -331,6 +331,29 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(targetPendingRequests()).toEqual([]);
   });
 
+  it('cancels a later Session send when the same response is refused by the Browser owner', async () => {
+    await prepareSession();
+    localVoicePendingEnqueue.mockImplementation(async request => acknowledgeLocalVoicePendingEnqueue(request));
+    turns.push(streamId => [
+      { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
+        effectId: 'unshared-browser', action: { t: 'action_execute',
+          args: { actionId: 'browser.automation.click', input: {
+            payload: { reviewedClick: { locator: 'submit', field: { locator: 'field', value: 'ready' } } }, timeoutMs: 1000,
+          } } } } },
+      { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 1,
+        effectId: 'following-send', action: { t: 'sendSessionMessage', args: { message: 'Must not send' } } } },
+      finalEvent(streamId, 2),
+    ]);
+    queueFinal();
+    const outcome = await run();
+    expect(outcome.toolResultBatches[0]).toMatchObject([
+      { result: { ok: false, errorCode: 'target_unavailable' } },
+      { result: { ok: false, errorCode: 'tool_cancelled' } },
+    ]);
+    expect(targetPendingRequests()).toEqual([]);
+    expect(getRetainedLocalVoiceEffectOutcomes(VOICE_AGENT_GLOBAL_SESSION_ID).has('following-send')).toBe(false);
+  });
+
 
   it('refuses a malformed canonical wire effect without a stable id before outward mutation', async () => {
     await prepareSession();
@@ -385,8 +408,10 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     await prepareSession();
     const retainedOutcomes = getRetainedLocalVoiceEffectOutcomes(VOICE_AGENT_GLOBAL_SESSION_ID);
     for (let index = 0; index < 8_192; index++) retainedOutcomes.set('effect-' + index, {
-      fingerprint: 'settled-effect-' + index, outcome: Promise.resolve({ t: 'sendSessionMessage',
-        args: { message: 'Message ' + index }, result: { ok: true } }),
+      fingerprint: 'settled-effect-' + index, outcome: Promise.resolve({
+        result: { t: 'sendSessionMessage', args: { message: 'Message ' + index }, result: { ok: true } },
+        permitsNextEffect: true,
+      }),
     });
     queueSend('effect-8192', 'Message 8192'); queueFinal();
     const result = await run('send all');

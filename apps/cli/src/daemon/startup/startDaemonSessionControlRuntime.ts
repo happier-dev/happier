@@ -1345,6 +1345,7 @@ export async function startDaemonSessionControlRuntime(
     cleanupRequesterServiceForwards?: (accountId: string) => Promise<void>;
     readRequesterServiceForwardAccountIds?: () => readonly string[];
     onComputerRoutesReady?: (resolveComputer: () => ComputerRoutes | null) => void;
+    readRecordingTransferLifecycle?: ComputerRecordingOptions['readTransferLifecycle'];
     onLocalServicesPreviewRoutesReady?: (
       routes: LocalServicePreviewRoutes,
     ) => void;

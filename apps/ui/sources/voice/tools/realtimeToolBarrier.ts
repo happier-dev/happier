@@ -1,6 +1,7 @@
 import { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import { decodeVoiceToolInput } from './voiceActionExecution';
 import { executeVoiceToolSequence } from './executeVoiceToolSequence';
+import { isVoiceActionApprovalPending } from './voiceActionResult';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 
@@ -42,6 +43,7 @@ export type RealtimeToolBarrierResult = Readonly<{
 // derive the same human outcome without reconstructing or retaining raw data.
 type RetainedToolResult = Readonly<{
   result: VoiceRealtimeToolResultV1;
+  awaitingApproval?: true;
   redactedFailure?: unknown;
   redactionContext?: unknown;
   fresh?: boolean;
@@ -59,7 +61,7 @@ function publicBarrierResult(value: RetainedBarrierResult): RealtimeToolBarrierR
 type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
-  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<unknown>;
+  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -286,14 +288,16 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     try {
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
-          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin);
+          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal);
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
               return redactFailure(admittedCall, 'error', { ...rawResult,
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
             }
-            return projectSuccess(admittedCall, rawResult);
+            const result = projectSuccess(admittedCall, rawResult);
+            return effectClass !== 'read_only' && isVoiceActionApprovalPending(rawResult)
+              ? { ...result, awaitingApproval: true } : result;
           } catch {
             return terminalResult(call, 'error', 'redaction_failed');
           }
@@ -383,7 +387,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         readOnly: prepared.effectClass === 'read_only',
         run: async () => {
           const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin);
-          return { result, permitsNextEffect: result.result.status === 'success' };
+          return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true };
         },
       };
     }, controller.signal, cancelUnstarted);

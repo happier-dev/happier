@@ -6,6 +6,8 @@ import type {
 } from './runtimeActionExecutor';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { isManagedBrowserView } from '../control/commands';
+import type { BrowserControlViewState } from '../control/state';
 
 type BrowserRuntimeControlRegistrationToken = Readonly<{
     id: symbol;
@@ -16,6 +18,7 @@ type BrowserRuntimeControlRegistration = Readonly<{
     control: BrowserRuntimeControlAdapter;
     automation?: BrowserRuntimeAutomationAdapter;
     diagnostics?: BrowserRuntimeDiagnosticsAdapter;
+    managedAutomationMachineId?: string;
 }>;
 
 export type BrowserRuntimeControlAdapterRegistration = Readonly<{
@@ -23,6 +26,7 @@ export type BrowserRuntimeControlAdapterRegistration = Readonly<{
     control: BrowserRuntimeControlAdapter;
     automation?: BrowserRuntimeAutomationAdapter | null | undefined;
     diagnostics?: BrowserRuntimeDiagnosticsAdapter | null | undefined;
+    managedAutomationMachineId?: string;
 }>;
 
 const registrationsBySessionId = new Map<string, BrowserRuntimeControlRegistration[]>();
@@ -117,6 +121,7 @@ export function registerBrowserRuntimeControlAdapter(
         control: input.control,
         ...(input.automation ? { automation: input.automation } : {}),
         ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
+        managedAutomationMachineId: input.managedAutomationMachineId,
     });
     registrationsBySessionId.set(browserSessionId, registrations);
 
@@ -127,6 +132,41 @@ export function registerBrowserRuntimeControlAdapter(
         if (remaining.length) registrationsBySessionId.set(browserSessionId, remaining);
         else registrationsBySessionId.delete(browserSessionId);
     };
+}
+
+/** Enumerate the current mounted views on picker intent. Retained copies use the same registry order as dispatch. */
+export function listRegisteredManagedBrowserViews(scope: ServerAccountScope) {
+    function pickerRow(key: string, view: BrowserControlViewState) {
+        return { key, browserSessionId: view.browserSessionId, viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration, title: view.title, url: view.currentUrl };
+    }
+    const views = new Map<string, {
+        machineId: string;
+        row: ReturnType<typeof pickerRow>;
+        read(): ReturnType<typeof pickerRow> | null;
+    }>();
+    function readView(browserSessionId: string, viewId: string, machineId: string, key: string) {
+        const owner = readRegistration(browserSessionId, viewId, scope);
+        const view = owner?.control.readState()?.viewsById[viewId];
+        if (owner?.managedAutomationMachineId !== machineId || !view || !isManagedBrowserView(view)) return null;
+        return pickerRow(key, view);
+    }
+    for (const [browserSessionId, registrations] of registrationsBySessionId) {
+        for (const registration of registrations) {
+            const machineId = registration.managedAutomationMachineId;
+            const lifetime = registration.control.accountLifetime;
+            if (!machineId || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) continue;
+            const state = registration.control.readState();
+            if (!state) continue;
+            for (const view of Object.values(state.viewsById)) {
+                if (view.browserSessionId !== browserSessionId || !isManagedBrowserView(view)) continue;
+                const { viewId } = view;
+                const key = JSON.stringify([browserSessionId, viewId]);
+                views.set(key, { machineId, row: pickerRow(key, view), read: () => readView(browserSessionId, viewId, machineId, key) });
+            }
+        }
+    }
+    return Array.from(views.values());
 }
 
 function readRegistration(browserSessionId: string, viewId?: string, scope?: ServerAccountScope,

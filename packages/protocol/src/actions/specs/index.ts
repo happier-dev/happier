@@ -2,10 +2,12 @@ import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValu
 import { readBrowserActionInputHintFields, readComputerActionInputHintFields } from './remoteControlInputHints.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { RuntimeActionIdV1Schema, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1, type RuntimeActionIdV1 } from '../actionIds.js';
+import { RuntimeActionIdV1Schema, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1, isComputerVoiceShareActionId, type RuntimeActionIdV1 } from '../actionIds.js';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
 import type { PreNormalizedActionSpec, PreNormalizedActionSurfaces } from '../actionSpecs.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '../../browser/automation/reverseDispatchV1.js';
+import { BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema } from '../../browser/automation/v1.js';
 import { RUNTIME_DANGER_ACTION_IDS } from '../danger.js';
 import { runtimeActionSideEffectClass } from '../safety.js';
 import { isRuntimeActionExecutorReal, resolveRuntimeActionSurfaces } from '../surfaces.js';
@@ -17,12 +19,14 @@ import {
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
 import type { RuntimeActionSpecFamily, RuntimeActionSpecTextMap } from './common.js';
-import type { BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
+import { isBrowserVoiceActionIdV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_SPEC_FAMILY,
+  projectComputerCaptureObservation,
   projectComputerObservationInput,
+  projectComputerRecordingAttachObservation,
   computerTargetSelectionNarrowing,
   COMPUTER_TARGET_APPROVAL_REVIEWS,
 } from './computer.js';
@@ -188,10 +192,26 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
-    ...(agentMachineReach ? { agentMachineReach } : {}),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
+    ...(agentMachineReach ? { agentMachineReach } : {}),
     outputSchema: params.outputSchema,
     inputSchema: params.inputSchema,
+    ...(isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId)
+      ? { bindings: { voiceActionById: 'mounted_client' as const } } : {}),
+    ...(isBrowserVoiceActionIdV1(actionId) ? { surfaceBindings: { voice: {
+      inputSchema: actionId === 'browser.automation.click'
+        ? z.extend(VoiceBrowserAutomationOperandsV1Schema, { payload: BrowserReviewedClickPayloadV1Schema })
+        : VoiceBrowserAutomationOperandsV1Schema,
+      inputHints: { fields: [] },
+    } } } : {}),
+    ...(isComputerVoiceShareActionId(actionId) ? { surfaceBindings: { voice: {
+      inputSchema: actionId === 'computer.input'
+        ? z.pick(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS['computer.input'], { captureId: true, operation: true })
+        : z.strictObject({}),
+      inputHints: { fields: actionId === 'computer.input'
+        ? readComputerActionInputHintFields(params.inputSchema).filter(({ path }) => path === 'captureId' || path.startsWith('operation'))
+        : [] },
+    } } } : {}),
     ...(actionId === 'browser.profile.logins.import' ? {
       bindings: { mcpToolName: 'browser_profile_logins_import' } } : {}),
     ...(isBrowserExtensionActionIdV1(actionId) ? { bindings: { mcpToolName: actionId.replaceAll('.', '_') } } : {}),
@@ -286,6 +306,13 @@ function createRuntimeActionSpecFor<
     } : {}),
     ...(actionId !== 'computer.secret.fill' && Object.hasOwn(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)
       ? { projectObservationInput: projectComputerObservationInput } : {}),
+    ...(actionId === 'computer.capture' ? {
+      approvalResultCustody: 'projected' as const,
+      projectObservationOutput: projectComputerCaptureObservation,
+    } : {}),
+    ...(actionId === COMPUTER_RECORDING_ACTION_IDS_V1.attachToComposer ? {
+      projectObservationOutput: projectComputerRecordingAttachObservation,
+    } : {}),
     ...(actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write' ? {
       outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const,
       approvalInputCustody: 'live_only' as const,

@@ -20384,6 +20384,14 @@ const voicePresenceTranslations = { 'zh-Hans': {
         captions: { thinkingInputUnavailable: "请等待回复后再发送消息。", connecting: "正在打开音频通道", listening: "请说", listeningSend: "说完后按“发送”", transcribing: "正在转成文字", thinking: "正在思考回答", speaking: "你可以随时打断", interrupted: "请说", muted: "语音仍可说话", reconnecting: "连接中断 · 正在重试", blocked: "允许访问麦克风即可说话", failed: "请重试，或检查语音设置", needsYou: "等待你的决定" },
         recovery: { allow: "允许", setUp: "设置" },
         readAloud: { preparing: "正在准备朗读", speaking: "正在朗读", stop: "停止朗读" },
+        runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", unavailable: "无法关注此运行。" },
+        browser: {
+            chooseTab: "共享浏览器标签页", noTabs: "打开受管浏览器标签页即可共享。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",
+            shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字和结构发送给 ${processor}。使用权限允许编辑字段。提交表单需要你确认。`,
+            selector: "要等待的元素的 CSS 选择器", waitSeconds: "等待时间（秒）", watch: "等待元素",
+            stopWatch: "停止监视", watchUnavailable: "无法监视此标签页。", matched: "元素已出现。",
+        },
+        reviewedSubmit: { title: "提交此浏览器表单？", message: "只有在已核对的字段仍为此值时，语音才会提交表单。", submit: "提交表单", control: "提交控件", field: "已核对的字段", value: "已核对的值" },
         containerA11y: ({ status }) => `语音，${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "zh-Hans">;
 

@@ -8690,9 +8690,29 @@ export function useSessionComposerController({
                                         text: outbound.text,
                                         sessionMetadata: ownerMetadata,
                                         getAdapter: (adapterId) => getVoiceAdapterRegistry().get(adapterId),
+                                        visualObservation: {
+                                            accountScope: outboundAccountLifetime.scope,
+                                            label: t('computerUse.approval.cropA11y', { target: t('computerUse.presentation.tabFallback') }),
+                                            confirm: ({ source, destination }, signal) => Modal.confirm(
+                                                t('common.share'),
+                                                t('computerUse.picker.description', { agent: destination }),
+                                                {
+                                                    signal,
+                                                    confirmText: t('common.share'),
+                                                    facts: [{ label: t('computerUse.presentation.sourceA11y'), value: source }],
+                                                },
+                                            ),
+                                        },
                                     });
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     if (!voiceSend.ok) {
+                                        if (voiceSend.reason === 'visual_turn_refused') {
+                                            submissionResult = { ok: false, errorCode: voiceSend.errorCode, error: voiceSend.errorCode };
+                                            if (voiceSend.errorCode !== 'observation_not_approved' && voiceSend.errorCode !== 'tool_cancelled') {
+                                                Modal.alert(t('voicePresence.title'), t('common.unavailable'));
+                                            }
+                                            return { status: 'rejected' };
+                                        }
                                         Modal.alert(
                                             t('common.error'),
                                             voiceSend.reason === 'send_failed' && voiceSend.message

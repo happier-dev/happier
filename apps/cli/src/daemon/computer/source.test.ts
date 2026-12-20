@@ -18,6 +18,46 @@ function deferred<T>() {
 }
 
 describe.skipIf(process.platform !== 'linux')('computer source status projection', () => {
+  it.each(['window', 'display', 'legacy', 'at frame limit'] as const)('publishes the %s frame with only its authoritative native geometry', async kind => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const frameLimit = kind === 'at frame limit' ? Buffer.from(png, 'base64').length : undefined;
+    const selected = kind === 'display' ? { kind: 'display', displayId: target.displayId } as const : target;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      return { content: [{ type: 'image', mimeType: 'image/png', data: png }], structuredContent: {
+        screenshot_width: 1, screenshot_height: 1, capture_id: 'picture',
+        ...(kind === 'display' ? { display: 'primary', screen_width: 800, screen_height: 600, scale_factor: 1.5 }
+          : { pid: target.pid, window_id: target.windowId, window_bounds: { x: -40, y: 120, width: 400, height: 300 },
+            ...(kind === 'legacy' ? {} : { screenshot_scale: 2 }) }),
+      } };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'native-geometry', target: selected, executablePath: '/managed/cua-driver' });
+    const frames: MachineLiveStreamFrameV1[] = [];
+    const stream = await source.adapter.start({ streamId: 'native-geometry', streamFamily: 'screen',
+      sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId: 'native-geometry', streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+      getFramePayloadByteLimit: frame => frame.payloadKind === 'image_keyframe' ? frameLimit : undefined,
+      offerFrame(frame) { frames.push(frame); return { ok: true }; }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+    try {
+      expect(stream.ok).toBe(true);
+      const images = frames.filter(frame => frame.payloadKind === 'image_keyframe');
+      expect(images).toHaveLength(1);
+      expect(native.tools.filter(tool => tool.name === 'get_window_state' || tool.name === 'get_desktop_state')).toHaveLength(1);
+      if (kind === 'legacy' || kind === 'at frame limit') {
+        expect(images[0]?.payloadBase64).toBe(png);
+      } else {
+        const bytes = Buffer.from(images[0]!.payloadBase64, 'base64');
+        expect(bytes.toString('ascii', 37, 41)).toBe('hgEO');
+        const computer = await import('@happier-dev/protocol/computer/v1');
+        expect(computer.readComputerPngNativeGeometry(bytes)).toEqual(kind === 'window'
+          ? { kind, bounds: { x: -40, y: 120, width: 400, height: 300 }, scaleFactor: 2 }
+          : { kind, bounds: { x: 0, y: 0, width: 800, height: 600 }, scaleFactor: 1.5 });
+      }
+    } finally { if (stream.ok) await stream.session.stop(); await source.close(); }
+  });
+
   it('grounds viewer clicks without collecting a discarded accessibility tree', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation()
       : { structuredContent: { effect: 'unverifiable' } });

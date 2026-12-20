@@ -577,7 +577,12 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
      * control; later elements may continue/start the provider response. The
      * host persists the accepted user row between those two phases.
      */
-    encodeTextTurn(text: string): readonly VoiceRealtimeJsonValue[];
+    encodeTextTurn(
+        text: string,
+        images?: readonly import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart[],
+    ): readonly VoiceRealtimeJsonValue[];
+    /** Positive capability and disclosure destination of the open provider connection. */
+    readImageTurnDestination?(): string | null;
     outputLevelMeter?: 'measured' | 'unavailable';
 }> & (
     | Readonly<{

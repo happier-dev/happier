@@ -20508,6 +20508,14 @@ const voicePresenceTranslations = { it: {
         captions: { thinkingInputUnavailable: "Attendi la risposta prima di inviare altri messaggi.", connecting: "Apertura del canale audio", listening: "Vai pure", listeningSend: "Parla, poi premi Invia", transcribing: "Conversione in testo", thinking: "Sto preparando una risposta", speaking: "Puoi interrompere in qualsiasi momento", interrupted: "Vai pure", muted: "Voce può ancora parlare", reconnecting: "Connessione persa · riprovo", blocked: "Consenti l'accesso al microfono per parlare", failed: "Riprova o controlla le impostazioni di Voce", needsYou: "In attesa della tua decisione" },
         recovery: { allow: "Consenti", setUp: "Configura" },
         readAloud: { preparing: "Preparazione della lettura", speaking: "Lettura ad alta voce", stop: "Interrompi la lettura" },
+        runWatch: { start: "Segui l’esecuzione con Voice", stop: "Smetti di seguire l’esecuzione", finished: "L’esecuzione è terminata.", unavailable: "Impossibile seguire questa esecuzione." },
+        browser: {
+            chooseTab: "Condividi scheda del browser", noTabs: "Apri una scheda del browser gestito per condividerla.", shareUnavailable: "La scheda è cambiata. Selezionala di nuovo per condividerla.",
+            shareDetails: ({ processor }) => `Voce può inviare il testo e la struttura della pagina a ${processor}. L’accesso in modalità Usa consente di modificare i campi. L’invio di un modulo richiede la tua conferma.`,
+            selector: "Selettore CSS dell’elemento", waitSeconds: "Tempo di attesa in secondi", watch: "Attendi l’elemento",
+            stopWatch: "Interrompi monitoraggio", watchUnavailable: "Impossibile monitorare questa scheda.", matched: "L’elemento è apparso.",
+        },
+        reviewedSubmit: { title: "Inviare questo modulo del browser?", message: "Voice invierà il modulo solo se il campo verificato contiene ancora questo valore.", submit: "Invia il modulo", control: "Comando di invio", field: "Campo verificato", value: "Valore verificato" },
         containerA11y: ({ status }) => `Voce, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "it">;
 

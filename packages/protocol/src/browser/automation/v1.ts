@@ -229,6 +229,17 @@ export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.stri
   })));
 export type BrowserAutomationActionRequestV1 = z.infer<typeof BrowserAutomationActionRequestV1Schema>;
 
+/** Voice supplies operands and a deadline. The mounted share supplies the address and requester. */
+export const VoiceBrowserAutomationOperandsV1Schema = lazyZodSchema(() => z.strictObject({
+  payload: BrowserAutomationActionRequestV1Schema.shape.payload,
+  timeoutMs: PositiveTimeoutMsSchema,
+}));
+export type VoiceBrowserAutomationOperandsV1 = z.input<typeof VoiceBrowserAutomationOperandsV1Schema>;
+
+export const BrowserReviewedClickPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+  reviewedClick: z.strictObject({ locator: IdSchema, field: z.strictObject({ locator: IdSchema, value: z.string() }) }),
+}));
+
 export const BrowserAutomationActionStatusV1Schema = lazyZodSchema(() => z.enum([
   'succeeded',
   'failed',

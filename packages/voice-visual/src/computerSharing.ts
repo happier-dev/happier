@@ -1,5 +1,9 @@
-import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { applyImageMarksOperations, hasBlur, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { ComputerCaptureResponseV1Schema, computerTargetKeyV1, type ComputerCaptureGeometryV1 } from '@happier-dev/protocol/computer/v1';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { MediaAnnotationActionRequestV1, MediaAnnotationReadResultV1, MediaAnnotationApplyResultV1 } from '@happier-dev/protocol/actions/mediaAnnotationAction';
 import type {
+    VoiceVisualComputerBinding,
     VoiceVisualComputerShare as ComputerShareProposal,
     VoiceVisualHeldPicture as HeldPicture,
     VoiceVisualRefusal,
@@ -37,22 +41,71 @@ type PictureMarks = Readonly<{
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
 export function createVoicePictureMarks(selectionSignal: AbortSignal) {
     let current: PictureMarks | null = null;
-    selectionSignal.addEventListener('abort', () => { current = null; }, { once: true });
+    const listeners = new Set<() => void>();
+    const publish = (next: PictureMarks | null) => {
+        if (next === current) return;
+        current = next;
+        for (const listener of listeners) listener();
+    };
+    selectionSignal.addEventListener('abort', () => publish(null), { once: true });
 
     return {
         present(picture: HeldPicture | null) {
             if (selectionSignal.aborted || (picture && current?.picture.id === picture.id)) return;
-            current = picture && {
+            publish(picture && {
                 picture,
                 person: { v: 1, image: picture.image, marks: [] },
                 voice: { v: 1, image: picture.image, marks: [] },
-            };
+            });
         },
         read: () => current,
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
         update(picture: HeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean {
             if (current?.picture.id !== picture.id) return false;
-            current = { ...current, [author]: { ...current[author], marks } };
+            if (current[author].marks !== marks) publish({ ...current, [author]: { ...current[author], marks } });
             return true;
         },
     };
+}
+
+export function executeComputerAnnotation(
+    marks: ReturnType<typeof createVoicePictureMarks> | undefined, request: MediaAnnotationActionRequestV1,
+): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
+    const current = marks?.read();
+    if (!current || request.input.target.kind !== 'capture' || request.input.target.captureRef !== current.picture.id) {
+        return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
+    }
+    if (request.actionId === 'media.annotation.read') {
+        return { document: current.person, image: current.picture.image, hasBlur: hasBlur(current.person) };
+    }
+    const next = applyImageMarksOperations(current.voice, request.input.reset ? [{ kind: 'reset' }] : request.input.operations!);
+    if (next.crop) return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
+    marks?.update(current.picture, 'voice', next.marks);
+    return { status: request.input.reset ? 'reverted' : 'replaced' };
+}
+
+export function computerCaptureReceipt(captureId: string, geometry: ComputerCaptureGeometryV1) {
+    return { status: 'captured', captureId, geometry,
+        target: { kind: 'capture' as const, captureRef: captureId } };
+}
+
+/** Install ephemeral pixels in the mounted viewer and return only the picture address and geometry. */
+export function presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult {
+    if (!answer.ok) return answer;
+    if (selection.signal.aborted) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
+    if (ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success) return answer;
+    const capture = ComputerCaptureResponseV1Schema.safeParse(answer.result);
+    if (capture.success && capture.data.status !== 'captured') return answer;
+    if (!capture.success || !('frame' in capture.data) || capture.data.sourceId !== selection.sourceId
+        || capture.data.provider !== selection.source.provider
+        || computerTargetKeyV1(capture.data.target) !== computerTargetKeyV1(selection.source.target)) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    }
+    const { frame, captureId, geometry } = capture.data;
+    selection.marks.present({ id: captureId, geometry, image: { width: geometry.captureWidth, height: geometry.captureHeight, scale: 1 },
+        uri: `data:${frame.mimeType};base64,${frame.base64}` });
+    return { ...answer, result: computerCaptureReceipt(captureId, geometry) };
 }

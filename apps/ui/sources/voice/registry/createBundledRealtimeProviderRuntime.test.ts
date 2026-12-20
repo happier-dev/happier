@@ -1067,6 +1067,26 @@ describe('createBundledRealtimeProviderRuntime', () => {
         { kind: 'response' },
       ]);
       sentControls.length = 0;
+      const visualTurn = adapter.prepareTextTurn!({
+        controlSessionId,
+        conversationSessionId: environment.historySessionId,
+        text: 'What did I circle?',
+        media: {
+          input: { turnId: 'visual-helper-turn', text: 'What did I circle?',
+            parts: [{ kind: 'image_description', text: 'A circled checkbox' }] },
+          isCurrent: () => true,
+        },
+      });
+      await visualTurn({
+        localId: 'visual-helper-turn', deliveryCommand: 'interrupt_and_send',
+        onAccepted: async () => { sentControls.push({ kind: 'pending_settled' }); },
+      });
+      expect(sentControls).toEqual([
+        { kind: 'input_text', text: 'What did I circle?\n\n[Visual observation]\nA circled checkbox' },
+        { kind: 'pending_settled' },
+        { kind: 'response' },
+      ]);
+      sentControls.length = 0;
       const acknowledgeTranscript = environment.transcriptRequest.getMockImplementation();
       if (!acknowledgeTranscript) throw new Error('Expected the canonical transcript HTTP boundary');
       environment.transcriptRequest.mockImplementation(async (input, init) => {

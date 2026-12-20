@@ -75,7 +75,7 @@ export type DirectTransferServerLifecycle = Readonly<{
     timeoutMs?: number;
     signal?: AbortSignal;
   }>) => Promise<TransferPayloadFileResult>;
-  clearPublishedTransfer: (transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null) => boolean;
+  clearPublishedTransfer: (transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null, requesterAccountId?: string) => boolean;
   waitForFilesystemExportSettlement: (transferId: string, filesystemScope: PreparedFilesystemTransferScope) => Promise<PreparedFilesystemExportSettlement>;
   stop: () => Promise<void>;
   getState: () => DirectTransferServerLifecycleState;
@@ -601,8 +601,8 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       if (!started) return { success: false, error: 'Prepared import transfer owner is unavailable', errorCode: 'indeterminate' };
       return await started.waitForImportTransferSettlement(uploadId, filesystemScope);
     },
-    clearPublishedTransfer: (transferId, filesystemScope) => {
-      const changed = registry.clearPublishedTransfer(transferId, filesystemScope);
+    clearPublishedTransfer: (transferId, filesystemScope, requesterAccountId) => {
+      const changed = registry.clearPublishedTransfer(transferId, filesystemScope, requesterAccountId);
       scheduleLifecycleTimer();
       void emitState(server ? 'running' : 'stopped');
       return changed;

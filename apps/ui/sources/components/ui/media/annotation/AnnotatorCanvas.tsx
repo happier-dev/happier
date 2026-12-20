@@ -59,7 +59,7 @@ function markBlend(kind: 'freehand' | 'highlighter') {
  * highlighter multiplies and a blur shows its burned pixels exactly as Done will send them. A stroke
  * grows on the UI thread: the gesture worklet appends to one Skia path, with no React state per point.
  */
-export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) {
+export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
   const { annotator } = props;
   const { theme } = useUnistyles();
   const { width, height, scale } = annotator.source;
@@ -503,7 +503,7 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
         <Canvas style={CANVAS_FILL} pointerEvents="none">
           {image && box.width > 0 ? <NativeAnnotationScene image={image} source={annotator.source} marks={marks}
             fit={fit} fontReady={fontReady} numbers={numbers} movingId={movingId} movingTransform={movingTransform}
-            textEditId={textEdit?.id} crop={crop} backgroundColor={theme.colors.surface.base} /> : null}
+            textEditId={textEdit?.id} crop={crop} guidance={props.guidance} backgroundColor={theme.colors.surface.base} /> : null}
           {selectionPicture ? <Picture picture={selectionPicture} /> : null}
           {elementHoverPicture ? <Picture picture={elementHoverPicture} /> : null}
           {cropPicture ? <Picture picture={cropPicture} /> : null}

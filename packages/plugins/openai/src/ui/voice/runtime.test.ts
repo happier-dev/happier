@@ -117,7 +117,7 @@ describe('OpenAI Realtime runtime contribution', () => {
       signal: new AbortController().signal,
     })).resolves.toMatchObject({ kind: 'declined', code: 'voice_provider_settings_invalid' });
     const pcm = {
-      enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: {},
+      enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: { state: () => 'open' },
       captureOutputPlayback: () => ({ waitForDrain: async () => 'cancelled' as const }),
     };
     const media = {
@@ -172,7 +172,9 @@ describe('OpenAI Realtime runtime contribution', () => {
           expect(JSON.parse(String((await wire)[0]))).toEqual(expected);
         }
         for (const event of [
-          { type: 'session.created', event_id: reason, session: { id: 'sess' } },
+          { type: 'session.created', event_id: reason, session: {
+            id: 'sess', ...(reason === 'initial' ? { happier_image_tool_results: true } : {}),
+          } },
           { type: 'response.audio.delta', event_id: `audio-${reason}`, item_id: 'item', delta: 'AQI=' },
           { type: 'response.done', event_id: `done-${reason}`, response: { id: 'reply', status: 'completed', output: [
             { type: 'function_call', call_id: 'first', name: 'firstTool', arguments: '{}' },
@@ -187,6 +189,21 @@ describe('OpenAI Realtime runtime contribution', () => {
           ] }));
           expect(decoded).toContainEqual({ type: 'assistant_output_stopped' });
         });
+        const picture = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
+        if (reason === 'initial') {
+          expect(leaf.readImageTurnDestination?.()).toBeTruthy();
+          const events = leaf.encodeTextTurn('What is here?', [picture]);
+          const wire = once(socket, 'message');
+          await driver.sendControl(events[0]);
+          expect(JSON.parse(String((await wire)[0]))).toEqual({ type: 'conversation.item.create', item: {
+            type: 'message', role: 'user',
+            content: [{ type: 'input_text', text: 'What is here?' }, { type: 'input_image', image_url: 'data:image/png;base64,CQ==' }],
+          } });
+          expect(events[1]).toEqual({ type: 'response.create' });
+        } else {
+          expect(leaf.readImageTurnDestination?.()).toBeNull();
+          expect(leaf.encodeTextTurn('What is here?', [picture])).toEqual([]);
+        }
         if (reason === 'reconnect') {
           const limit = 'voice_provider_token_limit';
           socket.send(JSON.stringify({

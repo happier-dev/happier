@@ -94,6 +94,33 @@ function pictureStage(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('ComputerScreenViewer', () => {
+  it('uses the existing annotation palette over a held picture and leaves no live input surface beneath it', async () => {
+    const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
+    const send = vi.fn();
+    const onDocumentChange = vi.fn();
+    const source = { uri: 'data:image/png;base64,AQID', width: 800, height: 600, scale: 1 };
+    const document = { v: 1 as const, image: { width: 800, height: 600, scale: 1 }, marks: [] };
+    const live = props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
+    const screen = await renderScreen(<ComputerScreenViewer {...live} />);
+    try {
+      await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+      expect(screen.root.findAllByType(LiveStreamInputLayer)).toHaveLength(1);
+      await screen.update(<ComputerScreenViewer {...live} heldAnnotation={{ id: 'held', source, document, onDocumentChange }} />);
+      expect(screen.root.findAllByType(LiveStreamInputLayer)).toHaveLength(0);
+      const { annotator } = screen.root.findByType(AnnotatorPalette).props;
+      await screen.pressByTestIdAsync('annotator-tool-ellipse');
+      await act(async () => annotator.apply([{ kind: 'mark.add', mark: { id: 'mark', kind: 'ellipse',
+        rect: { x: 4, y: 5, width: 20, height: 11 }, color: 'red', size: 'm' } }]));
+      expect(onDocumentChange).toHaveBeenLastCalledWith(expect.objectContaining({ marks: [expect.objectContaining({ id: 'mark' })] }), 'edit');
+      expect(send).not.toHaveBeenCalled();
+      await screen.update(<ComputerScreenViewer {...live} />);
+      expect(screen.root.findAllByType(LiveStreamInputLayer)).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['computer_element_stale', 'point_outside_capture'] as const)('routes native %s through the Action client to fresh capture', async code => {
     // The remote daemon is the boundary; Action parsing, the client and viewer recovery stay real.
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: async () =>

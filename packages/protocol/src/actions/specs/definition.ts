@@ -288,8 +288,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   bindings: z.optional(z.looseObject({
     // Tool name the voice client is allowed to expose (surface.voice).
     voiceClientToolName: z.optional(z.string().check(z.minLength(1))),
-    // Explicit invocation route for an unnamed Voice Action. Mounted state follows current UI disclosure.
-    voiceActionById: z.optional(z.literal('current_ui')),
+    // Explicit mounted-client invocation for an unnamed Voice Action.
+    voiceActionById: z.optional(z.enum(['current_ui', 'mounted_client'])),
     // Optional direct MCP tool name; generic action_execute invokes by Action id.
     mcpToolName: z.optional(z.string().check(z.minLength(1))),
     // Optional generated SDK method-name override. Most public Actions derive

@@ -586,7 +586,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
     const outcomes = getRetainedLocalVoiceEffectOutcomes('s1');
     outcomes.set('effect-stop', {
       fingerprint: 'fingerprint-stop',
-      outcome: Promise.resolve({ t: 'sendSessionMessage', args: {}, result: { ok: true } }),
+      outcome: Promise.resolve({ result: { t: 'sendSessionMessage', args: {}, result: { ok: true } }, permitsNextEffect: true }),
     });
 
     const controller = createVoiceExecutionTransport();

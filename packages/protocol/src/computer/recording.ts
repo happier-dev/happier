@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ComputerTargetRequestV1Schema, ComputerTargetV1Schema, ComputerSourceIdentityV1Schema } from './v1.js';
 import { RecordingSessionFieldsV1Schema, validateRecordingSessionV1, BrowserRecordingSessionMediaTargetV1Schema,
   BrowserRecordingRetentionClassV1Schema } from '../browser/recording/v1.js';
+import { FilesystemPreparedExportSchema } from '../actions/filesystemActionFamily.js';
 
 const ComputerRecordingDestinationV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('capture') }));
 
@@ -39,6 +40,17 @@ export const ComputerRecordingIdInputV1Schema = lazyZodSchema(() => z.extend(Com
 export const ComputerRecordingStopInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
   expiresAtMs: RecordingSessionFieldsV1Schema.shape.expiresAtMs,
 }));
-export const ComputerRecordingAttachInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
+export const ComputerRecordingSessionAttachInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
   sessionId: z.optional(BrowserRecordingSessionMediaTargetV1Schema.shape.sessionId),
 }));
+export const ComputerRecordingDraftAttachInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
+  destination: z.strictObject({ kind: z.literal('draft') }),
+}));
+export const ComputerRecordingAttachInputV1Schema = lazyZodSchema(() => z.union([
+  ComputerRecordingSessionAttachInputV1Schema, ComputerRecordingDraftAttachInputV1Schema,
+]));
+export const ComputerRecordingCapturePreparedV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true), status: z.literal('capturePrepared'), mimeType: RecordingSessionFieldsV1Schema.shape.mimeType,
+  prepared: FilesystemPreparedExportSchema,
+}));
+export type ComputerRecordingCapturePreparedV1 = z.infer<typeof ComputerRecordingCapturePreparedV1Schema>;
