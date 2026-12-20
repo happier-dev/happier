@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
-import { COMMIT_GATE_EXIT } from '../workspaces/commitGateStatus.mjs';
+import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from '../workspaces/commitGateStatus.mjs';
 
 function gitAt(cwd, env) {
   return (...args) => runGit(cwd, env, args);
@@ -59,10 +59,12 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
     let missing;
     let dirty = '';
     let additions = [];
+    let affectedPaths = paths;
     const warn = (reason, detail, hunks = missingHunks, { genuineMissingAddition = false } = {}) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
-      for (const affected of genuineMissingAddition ? additions : [name]) {
-        unresolved.push({ name: affected, reason, count: hunks.length, genuineMissingAddition, before });
+      for (const affected of affectedPaths) {
+        unresolved.push({ name: affected, reason, count: hunks.length,
+          genuineMissingAddition: genuineMissingAddition && additions.includes(affected), before });
         console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
       }
     };
@@ -86,8 +88,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
         const blob = git('rev-parse', `${before}:${item}`).trim();
         return git('hash-object', '--no-filters', '--', item).trim() === blob;
       };
-      // An explicit frozen tree can update a whole file when the live checkout
-      // still has its exact pre-image and the shared index has the landed entry.
+      // Recheck the checkout preimage and the published path before installing any proven delta.
       const applyProvenUpdate = (update, target, pending = paths) => {
         if (listPaths(git('diff', ...diffOptions, '--name-only', '-z', commit, 'HEAD', '--', ...scope)).length || before !== snapshot()) {
           warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: additions.length > 0 });
@@ -121,7 +122,9 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       if (sdkProjection) {
         const differing = (tree, files) => listPaths(git('diff', ...diffOptions, '--name-only', '-z', tree, before, '--', ...files));
         const pending = differing(commit, scope);
-        if (!pending.length) continue;
+        const committedShards = new Set(paths);
+        affectedPaths = pending.filter(item => committedShards.has(item));
+        if (!affectedPaths.length) continue;
         const conflict = staged() || differing(parent, pending)[0];
         if (conflict) {
           warn('unproven-preimage', `Held SDK Action DTO projection with draft or staged changes in ${conflict}`);
@@ -161,9 +164,9 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
       if (/^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0)) additions.push(name);
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit => coversDeletion(edit, hunk)));
-      // Only a gate-rendered replacement can remove rows from an untouched
-      // projection. Never infer ownership from a generated-looking filename.
-      if (remainingDeletions.length && renderedPaths?.has(name) && !nonTextChange.test(landed)
+      // An exact parent can advance a mixed edit with a missing positive hunk.
+      // A packet's deletion-only reversal still requires its owner's judgment.
+      if (remainingDeletions.length && (additions.length > 0 || renderedPaths?.has(name)) && !nonTextChange.test(landed)
         && !diff(parent, before, name) && !staged()) {
         applyProvenUpdate(patch(parent, commit, name), commit);
         continue;
@@ -236,6 +239,9 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
 async function reconcilePublishedCheckout(cwd, env, commit, options) {
   const { unresolved, review } = await reconcileCheckout(cwd, env, commit, options);
   if (!unresolved.length) return;
+  reportCommitPublicationSegment('checkout-reconciliation', {
+    commit, verdict: 'landed-with-checkout-holds', paths: unresolved.map(({ name, reason }) => ({ path: name, reason })),
+  });
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
   const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
   try {

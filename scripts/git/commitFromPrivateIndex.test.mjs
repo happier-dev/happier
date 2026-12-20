@@ -618,6 +618,14 @@ function checkoutDrift(stderr) {
   return checkoutDrifts(stderr)[0];
 }
 
+function checkoutDisposition(output) {
+  const prefix = 'HAPPIER_COMMIT_PUBLICATION_SEGMENT\t';
+  const records = output.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+  const dispositions = records.filter(record => record.segment === 'checkout-reconciliation');
+  assert.equal(dispositions.length, 1, output.join('\n'));
+  return dispositions[0];
+}
+
 test('published Action help reaches a checkout with a different command draft and holds a competing edit', async t => {
   const f = fixture(t);
   // The actual generator uses the CLI package's source aliases, unlike this Git test.
@@ -1174,11 +1182,17 @@ test('an SDK projection blocked at apply reports the missing new shard, not its 
   fs.mkdirSync(path.join(f.cwd, added));
   f.write(added + '/occupant', 'keep\n');
 
-  await reconcileExactTreeCheckout({ repo: f.cwd, commit: f.git('rev-parse', 'HEAD').trim() });
+  const log = t.mock.method(console, 'error');
+  const commit = f.git('rev-parse', 'HEAD').trim();
+  await reconcileExactTreeCheckout({ repo: f.cwd, commit });
 
   const board = fs.readFileSync(path.join(f.cwd, BOARD_PATH), 'utf8');
   assert.ok(board.includes(added), board);
   assert.ok(!board.includes(map), board);
+  const disposition = checkoutDisposition(log.mock.calls.map(call => String(call.arguments[0])));
+  assert.equal(disposition.commit, commit);
+  assert.equal(disposition.verdict, 'landed-with-checkout-holds');
+  assert.deepEqual(disposition.paths.map(item => item.path).sort(), [added, map].sort());
   assert.equal(fs.readFileSync(path.join(f.cwd, map), 'utf8'), 'export {};\n');
   assert.equal(fs.readFileSync(path.join(f.cwd, added, 'occupant'), 'utf8'), 'keep\n');
 });
@@ -1414,7 +1428,7 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
 });
 
 for (const lane of ['FIXTURE-REPLAY', undefined]) {
-  test(`mixed patch holds preserve disk and staging and ${lane ? 'report once to the publisher' : 'stay local without a lane'}`, async t => {
+  test(`mixed patches advance exact preimages and report held paths ${lane ? 'with a lane' : 'without a lane'}`, async t => {
     const f = fixture(t);
     const boardPath = path.join(f.cwd, BOARD_PATH);
     fs.mkdirSync(path.dirname(boardPath), { recursive: true });
@@ -1434,12 +1448,21 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     const disk = { competing: 'draft\nkeep\nforeign\nend\n', dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
     for (const name of names) f.write(name, disk[name] ?? parent);
     const log = t.mock.method(console, 'error');
-    await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
+    const commit = await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
     const output = log.mock.calls.map(call => String(call.arguments[0]));
-    for (const name of names) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent);
+    assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
+    const advanced = ['first', 'second'];
+    for (const name of advanced) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), 'updated\nkeep\nend\n', name);
+    const held = names.filter(name => !advanced.includes(name));
+    for (const name of held) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent, name);
     assert.equal(f.git('show', ':staged'), 'foreign staging\n');
     const records = checkoutDrifts(output.join('\n'));
-    assert.deepEqual(records.filter(row => row.reason === 'unproven-deletion').map(row => row.path).sort(), names.filter(name => name !== 'competing').sort());
+    assert.deepEqual(records.map(row => row.path).sort(), held.sort());
+    const disposition = checkoutDisposition(output);
+    assert.equal(disposition.commit, commit);
+    assert.equal(disposition.verdict, 'landed-with-checkout-holds');
+    assert.deepEqual(disposition.paths.map(item => item.path).sort(), held);
+    assert.equal(disposition.paths.find(item => item.path === 'removal').reason, 'unproven-deletion');
     const board = fs.readFileSync(boardPath, 'utf8');
     assert.equal(board, '# Board\n');
     const notices = output.filter(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW '));
@@ -1447,8 +1470,8 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     if (lane) {
       const notice = notices[0];
       assert.ok(notice.includes(lane));
-      for (const name of ['first', 'second', 'dirty', 'competing']) assert.ok(notice.includes(JSON.stringify(name)), notice);
-      assert.doesNotMatch(notice, /"(?:staged|converted|removal)"/);
+      for (const name of ['dirty', 'competing']) assert.ok(notice.includes(JSON.stringify(name)), notice);
+      assert.doesNotMatch(notice, /"(?:first|second|staged|converted|removal)"/);
     }
   });
 }
@@ -1472,7 +1495,7 @@ test('still emits BOARD.md URGENT for genuine missing additions while excluding 
   git('read-tree', 'HEAD');
   git('add', '-A', '--', 'brand-new-addition.txt', 'deleted', 'changed');
   f.write('mixed.patch', git('diff', '--cached', '--binary', '--full-index'));
-  f.write('changed', 'previous\nkeep\nforeign\nend\n');
+  f.write('changed', 'previous\nkeep\nforeign\nend\nforeign follow-up\n');
   f.write('deleted', 'base\n');
   fs.unlinkSync(path.join(f.cwd, 'brand-new-addition.txt'));
   fs.mkdirSync(path.join(f.cwd, 'brand-new-addition.txt'));

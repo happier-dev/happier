@@ -508,15 +508,18 @@ async function publishFrozenCommit({
   const replay = {};
   let previous;
   let previousBundle;
+  const regenerable = changedRows.filter(({ status, path }) => status === 'M'
+    && (path === WEBSITE_PLUGIN_SCHEMA || BUNDLED_MANIFEST_ASSET.test(path))
+    && suppliedProducts.includes(path)).map(({ path }) => path);
   const replayCandidate = (head, retainedOutputs, env) => {
     let tree = originalTree;
     const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
-    // The minified schema cannot merge line by line. Keep the parent copy until
-    // its registered writer renders both authors' source changes together.
-    const regenerateSchema = head !== base && suppliedProducts.includes(WEBSITE_PLUGIN_SCHEMA)
-      && changedRows.some(row => row.path === WEBSITE_PLUGIN_SCHEMA && row.status === 'M')
-      && git(['diff', '--name-only', '--no-renames', '--diff-filter=M', base, head, '--', WEBSITE_PLUGIN_SCHEMA]).length > 0;
-    if (regenerateSchema) exclude.push(WEBSITE_PLUGIN_SCHEMA);
+    // Merge the authors' sources, then let the registered writer regenerate
+    // overlapping JSON. Adds and deletes still require ordinary reconciliation.
+    const regenerate = head !== base && regenerable.length
+      ? git(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=M', base, head, '--', ...regenerable])
+        .split('\0').filter(Boolean) : [];
+    exclude.push(...regenerate);
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -542,7 +545,7 @@ async function publishFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
     }
-    return { head, tree, regenerateSchema };
+    return { head, tree, regenerate };
   };
   let preflight;
   const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
@@ -570,7 +573,7 @@ async function publishFrozenCommit({
     const applied = preflight?.head === head && !retainedOutputs.length
       ? preflight : replayCandidate(head, retainedOutputs, env);
     if (applied.gate) return applied;
-    const { regenerateSchema } = applied;
+    const { regenerate } = applied;
     let { tree } = applied;
     // Reject invalid merged source before the first expensive render. Only the
     // renderer's delta still needs parsing on this pass. Replays use the normal gate.
@@ -645,8 +648,7 @@ async function publishFrozenCommit({
             unverifiable.map(path => `${path}: no owning renderer verified this change`)) };
           const repaired = replaceOutputs(inlineTree, projectedEntries, env);
           const changed = new Set(commitChangedPaths({ repo, base: tree, tree: repaired }).map(({ path }) => path));
-          const staleProducts = suppliedProducts.filter(path => changed.has(path)
-            && !(regenerateSchema && path === WEBSITE_PLUGIN_SCHEMA));
+          const staleProducts = suppliedProducts.filter(path => changed.has(path) && !regenerate.includes(path));
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);

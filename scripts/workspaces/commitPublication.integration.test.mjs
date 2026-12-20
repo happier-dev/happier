@@ -1061,7 +1061,7 @@ test('only a single bundled plugin source change can share quick preparation cap
 });
 
 for (const scenario of ['source only', 'shared dependency', 'new workspace importer', 'new workspace importer after deletion', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
-  'same viewer input', 'changed viewer input', 'expanded viewer input', 'refused viewer input', 'verified manifest', 'changed decoder',
+  'same viewer input', 'changed viewer input', 'expanded viewer input', 'refused viewer input', 'verified manifest', 'conflicting manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
@@ -1072,7 +1072,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const changedViewer = scenario === 'changed viewer input';
     const expandedViewer = scenario === 'expanded viewer input';
     const refusedViewer = scenario === 'refused viewer input';
-    const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder';
+    const conflictingManifest = scenario === 'conflicting manifest';
+    const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder' || conflictingManifest;
     const appSourceReplay = scenario.endsWith(' source');
     const pluginReplay = scenario.endsWith(' plugin source');
     const sdkReplay = scenario.endsWith(' SDK declaration source');
@@ -1238,6 +1239,11 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       git('read-tree', base);
       if (newImporter) parent = commit('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - packages/plugins/*\n');
       else if (scenario === 'verified manifest') parent = commit('shared.txt', 'unrelated parent change');
+      else if (conflictingManifest) {
+        commit(importedCli, 'export const suffix = " latest";');
+        parent = commit(asset, encoded('before latest'));
+        git('update-ref', ref, parent, base);
+      }
       else if (scenario === 'changed decoder') {
         const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
@@ -1268,7 +1274,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     }
     const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
       releases.splice(0).forEach(release => release());
-      if (turns++ === 0 && parent) git('update-ref', ref, parent, base);
+      if (turns++ === 0 && parent && !conflictingManifest) git('update-ref', ref, parent, base);
       else if (turns === 2 && anotherParent) git('update-ref', ref, anotherParent, parent);
       return withCommitLock(options, run);
     });
@@ -1294,14 +1300,14 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         assert.equal(turns, 1, 'a verified manifest should publish at the first ref lock');
         assert.equal(git('show', result.commit + ':shared.txt'), 'unrelated parent change');
       }
-      const manifestTitle = changedViewer || importedCliSource ? 'after latest' : 'after';
+      const manifestTitle = changedViewer || importedCliSource || conflictingManifest ? 'after latest' : 'after';
       assert.equal(git('show', result.commit + ':' + asset), encoded(manifestTitle).trim());
       if (viewerReplay) {
         for (const output of viewerOutputs) assert.equal(git('show', result.commit + ':' + output), entrySource(manifestTitle));
         assert.equal(readFileSync(renderLog + '.viewer', 'utf8').trim().split('\n').length, changedViewer ? 2 : 1);
       }
       assert.equal(git('show', result.commit + ':' + entry), entrySource(
-        viewerReplay || importedCliSource || scenario === 'rerender bundle' ? 'after latest' : 'after'));
+        viewerReplay || importedCliSource || conflictingManifest || scenario === 'rerender bundle' ? 'after latest' : 'after'));
       if (shared) {
         const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
         assert.equal(await rollingGenerated(repo), 0);
