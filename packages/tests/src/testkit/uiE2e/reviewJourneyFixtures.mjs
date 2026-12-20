@@ -22,14 +22,15 @@ export async function finishDetachedReview({ action, cwd }) {
 export async function saveReviewHunt({ action, cwd }) {
   const { REPOSITORY_REVIEW_WORKFLOW_V1 } = await fromRepo('packages/protocol/src/workflows/builtins/repositoryReview.ts');
   const definitionId = randomUUID();
+  const title = `Review Hunt ${definitionId}`;
   await action('workflow.definition.create', { definitionId, definition: REPOSITORY_REVIEW_WORKFLOW_V1,
-    metadata: { title: `Review Hunt ${definitionId}` } });
+    metadata: { title } });
   const saved = await action('workflow.definition.get', { definitionId });
   assert.equal(saved.definitionId, definitionId);
   assert.ok(saved.revision);
   const source = { kind: 'saved', definitionId, revision: saved.revision };
   const inputs = { cwd, reviewers, instructions: 'Review the disposable repository.' };
-  return { definitionId, start: async () => {
+  return { definitionId, title, start: async () => {
     const runId = randomUUID();
     const started = await action('workflow.run.start', { runId, source, inputs }, { machine: true, directory: cwd });
     assert.equal(started.run?.id, runId);
