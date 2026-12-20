@@ -3367,6 +3367,7 @@
 | `./providers` | `formatProviderReasoningEffortLevelLabel` | value | any |
 | `./providers` | `formatProviderRequestRoutingV1` | value | any |
 | `./providers` | `formatReasoningEffortTierLabel` | value | any |
+| `./providers` | `isLiteralInlineConfigCredential` | value | any |
 | `./providers` | `isOpenAIResponsesBearerDestinationV1` | value | any |
 | `./providers` | `isProviderThinkingSwitchValue` | value | any |
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
