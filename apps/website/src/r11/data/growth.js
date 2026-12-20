@@ -830,6 +830,7 @@ export default {
           'Inspect Chrome UX Report field history, first-party browser RUM from Happier Telemetry, and lab runs (a three-run local Lighthouse median on your Machine or PageSpeed Insights) on one route view, with each source clearly labelled.',
           'Compare speed readings next to your deploy markers so you can spot an LCP regression on a landing page and open a coding Session with the URL and release context attached.',
           'Run local Lighthouse and first-party RUM on your own Machine and collector, or use hosted Analytics allowances on Happier Cloud when you do not want to run a collector yourself.',
+          'In 0.3 development builds, move a site to Happier Cloud to reopen saved Speed history and request fresh PageSpeed Insights and CrUX measurements with the original Machine offline. Fresh measurements use the configured provider and your Account allowance.',
         ],
         links: [['/features/insights', 'See Product Analytics']],
         fig: CWV_HTML,

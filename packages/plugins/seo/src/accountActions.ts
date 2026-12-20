@@ -5,7 +5,7 @@ import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.j
 import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
 import { readCloudAuditSnapshot } from './crawlRepository.js';
-import { cwvInput, readPlacedCwv } from './cwvHistory.js';
+import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
 import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
@@ -21,6 +21,28 @@ export const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
 export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const invokingUiExecution = { ...execution, invokingUi: true } as const;
+
+const cwvSyncAction = { ...global, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
+    dangerLevel: 'writesLocal' as const, execution: invokingUiExecution,
+    confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
+    confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it with this Site’s Speed history.' },
+    async run(value: ReturnType<typeof cwvInput.parse>, context: PluginAccountActionContext) {
+        const source = await readSpeedPlacement(value.siteId, context);
+        if (source.kind === 'machine') return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvSyncLocal },
+            value, { signal: context.signal, machineId: source.machineId });
+        const { url, factor, scope } = cwvTarget(value, source.site);
+        if (!source.service.measureSpeed) return { status: 'unavailable' as const, cause: 'hosted_crux_key_required' };
+        return source.service.measureSpeed(value.siteId, { vendor: 'crux', url: url.href, formFactor: factor, scope },
+            { signal: context.signal });
+    },
+};
+async function readSpeedPlacement(siteId: string, context: PluginAccountActionContext) {
+    const { site, service, placement } = await readSiteAndPlacement(siteId, context);
+    const location = placement?.placement;
+    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    if (location?.kind === 'cloud') return { kind: 'cloud' as const, service, site };
+    return { kind: 'machine' as const, machineId: location?.machineId ?? site.homeMachineId };
+}
 
 type AuditExtension = Finding & { source: string };
 export type AuditResult = ((Omit<ReturnType<typeof auditCrawl>, 'findings'> & { findings: Finding[]; extensions: AuditExtension[] })
@@ -111,6 +133,28 @@ const actions = {
     [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
         execution, resultSchema: searchReportResult, run: reportPlacedSearchPerformance },
     [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, execution, run: readPlacedCwv },
+    [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
+    [ids.cwvCruxSync]: cwvSyncAction,
+    [ids.cwvLabRun]: { ...global, title: 'Measure lab performance', inputSchema: labInput, execution: invokingUiExecution,
+        dangerLevel: 'externalSideEffect',
+        confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
+        async run(value: ReturnType<typeof labInput.parse>, context: PluginAccountActionContext) {
+            const source = await readSpeedPlacement(value.siteId, context);
+            if (source.kind === 'machine') return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvLabRunLocal },
+                value, { signal: context.signal, machineId: source.machineId });
+            if (value.runner === 'local') throw new PluginError({ code: 'seo_history_machine_unavailable' });
+            const { url, factor } = cwvTarget(value, source.site);
+            if (!source.service.measureSpeed) return { status: 'unavailable' as const, cause: 'hosted_psi_setup_required' };
+            const result = await source.service.measureSpeed(value.siteId, { vendor: 'psi', url: url.href,
+                formFactor: factor, environmentId: source.site.environmentId,
+                ...(value.deployId !== undefined ? { deployId: value.deployId } : {}),
+                ...(value.commitSha !== undefined ? { commitSha: value.commitSha } : {}) },
+            { signal: context.signal });
+            if (result.status !== 'measured') return result;
+            const { diff, ...run } = readCloudLabSample(result.sample, value.siteId);
+            return { status: 'measured' as const, run, diff };
+        },
+    },
 };
 
 export const accountStorageAccess = {

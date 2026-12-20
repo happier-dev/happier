@@ -29,7 +29,7 @@ import {
 } from './accountLimits';
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
 import { readPendingAlwaysOnAddOnChangesInTx } from './alwaysOnAddOnChange';
-import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
+import { formatUtcUsagePeriod, formatUtcUsageWindow, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
     reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
 import { SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
@@ -1074,7 +1074,8 @@ export async function admitHostedHomeCreationInTx(
     return checkFiniteAllowance(hosted.allowances.hostedHomesMax, currentHostedHomesCount, 1, 'hosted_homes_limit');
 }
 
-export type HostedGrowthMetric = Extract<HostedUsageBucketMetric, `growth_${string}`>;
+type HostedGrowthSpeedMetric = Extract<HostedUsageBucketMetric, `growth_speed_${string}`>;
+export type HostedGrowthMetric = Exclude<Extract<HostedUsageBucketMetric, `growth_${string}`>, HostedGrowthSpeedMetric>;
 
 const GROWTH_LIMIT_KEY_BY_METRIC = {
     growth_crawl_pages: 'growthCrawlPagesPerMonth',
@@ -1090,8 +1091,8 @@ export class HostedGrowthPlacementPlanError extends Error {
 }
 
 /** Placement uploads retained history without spending a scheduled-job allowance. */
-export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv): Promise<void> {
-    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, new Date(), { includeVoiceBilling: false });
+export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<void> {
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) throw new HostedGrowthPlacementPlanError(hosted.error);
     if (hosted.allowances.growthGscSyncsPerMonth.kind === 'disabled'
         && hosted.allowances.growthSocialJobsPerMonth.kind === 'disabled') {
@@ -1129,10 +1130,15 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
     env: NodeJS.ProcessEnv;
     now: Date;
-    metric: HostedGrowthMetric;
     units: number;
-    teamId?: string | null;
-}>) {
+}> & (Readonly<{ metric: HostedGrowthMetric; teamId?: string | null }>
+    | Readonly<{ metric: HostedGrowthSpeedMetric; requestWindow: Readonly<{ seconds: number; allowance: number }> }>)) {
+    if ('requestWindow' in input) {
+        await requireHostedGrowthPlacementPlanInTx(tx, input.accountId, input.env, input.now);
+        return reserveHostedUsageBucketInTx(tx, { ownerKind: 'account', ownerId: input.accountId,
+            metric: input.metric, delta: input.units, limit: input.requestWindow.allowance, settleImmediately: true,
+            period: formatUtcUsageWindow(input.now, input.requestWindow.seconds), now: input.now });
+    }
     const hosted = await readGrowthUsageOwnerInTx(tx, input.accountId, input.teamId,
         input.metric, input.env, input.now);
     if (!hosted.ok) return hosted;

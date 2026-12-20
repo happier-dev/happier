@@ -9,6 +9,8 @@ export type HostedUsageBucketMetric =
     | 'growth_crawl_pages'
     | 'growth_gsc_syncs'
     | 'growth_social_jobs'
+    | 'growth_speed_crux_requests'
+    | 'growth_speed_psi_requests'
     | 'analytics_events';
 
 export const RESETTABLE_HOSTED_USAGE_BUCKET_METRICS = [
@@ -21,7 +23,8 @@ export function utcUsagePeriodExpiresAt(now: Date): Date {
 
 /** Current-period grant amount for the bucket and entitlement preflight. */
 export async function readHostedUsageGrantAmountInTx(tx: Tx, key: HostedUsageBucketKey, now: Date): Promise<number> {
-    if (key.metric === 'server_monitor_probes') return 0;
+    if (key.metric === 'server_monitor_probes'
+        || key.metric === 'growth_speed_crux_requests' || key.metric === 'growth_speed_psi_requests') return 0;
     const grant = await tx.usageGrant.aggregate({
         where: { ownerKind: key.ownerKind, ownerId: key.ownerId, meter: key.metric, period: key.period,
             status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
@@ -39,7 +42,7 @@ export async function readHostedUsageEffectiveLimitInTx(tx: Tx, key: HostedUsage
 export type HostedUsageBucketKey = Readonly<{
     ownerKind: 'account' | 'team';
     ownerId: string;
-    /** UTC billing period `YYYY-MM`. */
+    /** UTC billing month or the start of a fixed UTC provider-request window. */
     period: string;
     metric: HostedUsageBucketMetric;
 }>;
@@ -53,6 +56,11 @@ export function formatUtcUsagePeriod(now: Date): string {
     const year = now.getUTCFullYear();
     const month = String(now.getUTCMonth() + 1).padStart(2, '0');
     return `${year}-${month}`;
+}
+
+export function formatUtcUsageWindow(now: Date, windowSeconds: number): string {
+    const windowMs = windowSeconds * 1_000;
+    return new Date(Math.floor(now.getTime() / windowMs) * windowMs).toISOString();
 }
 
 export type HostedUsageBucketReserveResult =

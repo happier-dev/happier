@@ -12,6 +12,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 
 import { registerApiRoutes } from '@/app/api/api';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
+import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -61,6 +62,128 @@ afterAll(async () => {
     await app.close();
     registerAuthEmailApplicationLinkTarget(null);
     await harness?.close();
+});
+
+it('meters hosted CrUX by the admitted requester across two executors and leaves the teammate capacity', async () => {
+    const makeAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const [owner, teammate] = await Promise.all([makeAccount(), makeAccount()]);
+    const team = await db.team.create({ data: { name: 'Speed Team', paidSeats: 2 } });
+    await db.teamMembership.createMany({ data: [owner, teammate].map(({ id: accountId }) => ({
+        accountId, teamId: team.id, role: 'member', status: 'active',
+    })) });
+    const placeSite = async (accountId: string) => {
+        const siteId = randomUUID();
+        await createHostedGrowthStore(accountId).createPlacement(siteId, { kind: 'cloud' });
+        return siteId;
+    };
+    const [ownerSite, teammateSite] = await Promise.all([placeSite(owner.id), placeSite(teammate.id)]);
+    const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const teammateToken = await createAccountTokenForTests(teammate.id, { kind: 'account', authority: 'present_user' });
+    const otherExecutor = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    enableSchemaValidation(otherExecutor);
+    enableAuthentication(otherExecutor);
+    growthPlacementRoutes(otherExecutor);
+    await otherExecutor.ready();
+    const freeze = new Date(Math.ceil(Date.now() / 60_000) * 60_000);
+    // CrUX's current release is Monday 04:00 UTC, with history through the preceding Saturday.
+    const release = new Date(freeze);
+    release.setUTCHours(release.getUTCHours() - 4);
+    const end = new Date(Date.UTC(release.getUTCFullYear(), release.getUTCMonth(),
+        release.getUTCDate() - (release.getUTCDay() + 6) % 7 - 2));
+    const start = new Date(end);
+    start.setUTCDate(start.getUTCDate() - 27);
+    const cruxDate = (date: Date) => ({ year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() });
+    let refuseProvider = false;
+    const vendor = vi.fn<typeof fetch>(async (url, init) => {
+        expect(String(url)).toBe('https://chromeuxreport.googleapis.com/v1/records:queryHistoryRecord');
+        expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('fixture-speed-key');
+        if (refuseProvider) return new Response(null, { status: 429 });
+        return Response.json({ record: {
+            collectionPeriods: [{ firstDate: cruxDate(start), lastDate: cruxDate(end) }],
+            metrics: { interaction_to_next_paint: { percentilesTimeseries: { p75s: [140] } } },
+        } });
+    });
+    vi.stubGlobal('fetch', vendor);
+    vi.stubEnv('HAPPIER_SEO_CRUX_API_KEY', 'fixture-speed-key');
+    vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 30, supporter: null,
+        plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null, subagentRetentionDays: null,
+            toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, growthGscSyncsPerMonth: 31,
+        }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
+    }));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(freeze);
+    const measure = (executor: typeof app, siteId: string, token: string, page: number, ref = '') => executor.inject({
+        method: 'POST', url: `/v1/growth/sites/${siteId}/speed`, headers: { authorization: `Bearer ${token}` },
+        payload: { vendor: 'crux', url: `https://8.8.8.8/page-${page}${ref}`, scope: 'url', formFactor: 'PHONE' },
+    });
+    try {
+        const first = await measure(app, ownerSite, ownerToken, 0);
+        expect(first.statusCode).toBe(200);
+        expect(first.json()).toMatchObject({ status: 'synced', periods: 1 });
+        expect((await measure(otherExecutor, ownerSite, ownerToken, 0, '?campaign=launch#heading')).json())
+            .toEqual({ status: 'up_to_date' });
+        expect(vendor).toHaveBeenCalledTimes(1);
+        for (let index = 1; index < 37; index++) {
+            const admitted = await measure(index % 2 === 0 ? app : otherExecutor, ownerSite, ownerToken, index);
+            expect(admitted.json()).toMatchObject({ status: 'synced', periods: 1 });
+        }
+        expect(vendor).toHaveBeenCalledTimes(37);
+        expect((await measure(otherExecutor, ownerSite, ownerToken, 37)).json()).toEqual({ status: 'rate_limited' });
+        expect((await measure(app, ownerSite, teammateToken, 0)).statusCode).toBe(409);
+        expect(vendor).toHaveBeenCalledTimes(37);
+        const peer = await measure(otherExecutor, teammateSite, teammateToken, 0);
+        expect(peer.json()).toMatchObject({ status: 'synced', periods: 1 });
+        refuseProvider = true;
+        expect((await measure(app, teammateSite, teammateToken, 1)).json()).toEqual({ status: 'rate_limited' });
+        expect(vendor).toHaveBeenCalledTimes(39);
+        const charges = await db.hostedUsageBucket.findMany({ where: { ownerId: { in: [owner.id, teammate.id, team.id] } },
+            select: { ownerId: true, ownerKind: true, settled: true },
+        });
+        expect(charges).toHaveLength(2);
+        expect(charges).toEqual(expect.arrayContaining([
+            { ownerId: owner.id, ownerKind: 'account', settled: 37 },
+            { ownerId: teammate.id, ownerKind: 'account', settled: 2 },
+        ]));
+        const installed = await createHostedGrowthStore(owner.id).listPlacedSiteRows(ownerSite, 'seoHistory', { take: 38 });
+        expect(installed).toHaveLength(37);
+        expect(installed).toEqual(expect.arrayContaining([expect.objectContaining({
+            value: { table: 'cwv_crux_weekly', row: expect.objectContaining({ inp: 140, location: 'https://8.8.8.8/page-0' }) },
+        })]));
+        vi.setSystemTime(new Date(freeze.getTime() + 60_000));
+        refuseProvider = false;
+        expect((await measure(otherExecutor, ownerSite, ownerToken, 37)).json()).toMatchObject({ status: 'synced' });
+        expect(vendor).toHaveBeenCalledTimes(40);
+
+        vi.stubEnv('HAPPIER_SEO_PSI_API_KEY', 'fixture-psi-key');
+        vi.stubEnv('HAPPIER_SEO_PSI_PROJECT_REQUESTS_PER_100_SECONDS', '4');
+        vendor.mockImplementation(async url => {
+            const request = new URL(String(url));
+            expect(request.origin).toBe('https://www.googleapis.com');
+            expect(request.searchParams.get('url')).toBe('https://8.8.8.8/lab');
+            return Response.json({ lighthouseResult: {
+                lighthouseVersion: '13.0.0', audits: { 'total-blocking-time': { numericValue: 130 } },
+            } });
+        });
+        const measureLab = () => otherExecutor.inject({
+            method: 'POST', url: `/v1/growth/sites/${ownerSite}/speed`,
+            headers: { authorization: `Bearer ${ownerToken}` },
+            payload: { vendor: 'psi', url: 'https://8.8.8.8/lab', formFactor: 'PHONE', environmentId: null },
+        });
+        const freshLab = await measureLab();
+        expect(freshLab.statusCode).toBe(200);
+        expect(freshLab.json()).toMatchObject({ status: 'measured', sample: { kind: 'seoHistory' } });
+        const { sample } = freshLab.json();
+        await expect(createHostedGrowthStore(owner.id).readSiteRow(ownerSite, 'seoHistory', sample.id))
+            .resolves.toEqual(sample);
+        expect((await measureLab()).json()).toEqual({ status: 'rate_limited' });
+        expect(vendor).toHaveBeenCalledTimes(41);
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        await otherExecutor.close();
+    }
 });
 
 it('does not expose inline Cloud Search Console execution', async () => {

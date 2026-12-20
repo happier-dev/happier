@@ -12,6 +12,9 @@ const formFactor = defineProtocolUnion([defineProtocolLiteral('ALL'), defineProt
 const scope = defineProtocolUnion([defineProtocolLiteral('origin'), defineProtocolLiteral('url')]);
 export const cwvTargetFields = { siteId: text, url: text.optional(), formFactor: formFactor.optional() };
 export const cwvInput = defineProtocolObject({ ...cwvTargetFields, scope: scope.optional() }, closed);
+export const labInput = defineProtocolObject({ ...cwvTargetFields, deployId: text.optional(), commitSha: text.optional(),
+    runner: defineProtocolUnion([defineProtocolLiteral('local'), defineProtocolLiteral('psi')]).optional(),
+}, closed);
 
 export function cwvTarget(input: ReturnType<typeof cwvInput.parse>, site: Site) {
     const url = httpUrl(input.url ?? site.baseUrl, site.baseUrl);
@@ -62,6 +65,11 @@ function transferredRow<T extends { site_id: string }>(item: GrowthRow, table: S
     const row = schema.parse(item.value.row);
     if (row.site_id !== siteId) throw new PluginError({ code: 'seo_history_row_invalid' });
     return row;
+}
+
+export function readCloudLabSample(item: GrowthRow, siteId: string): LabHistory {
+    const row = transferredRow(item, 'cwv_lab_runs', siteId, labRow);
+    return labHistorySchema.parse(JSON.parse(row.value));
 }
 
 function descending(left: string, right: string) {

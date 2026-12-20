@@ -52,11 +52,13 @@ type SeoSpeedNote = Readonly<{
 
 const LAB_REFUSALS: Readonly<Record<string, string>> = {
   unsupported_lab_form_factor: 'Lab runs measure phone or desktop only.',
+  hosted_psi_setup_required: 'PageSpeed Insights is unavailable on this Home. Ask the Home administrator to configure it.',
 };
 
 /** What `cwv/sync` answered when it brought no new periods, in words. */
 const FIELD_NOTES: Readonly<Record<string, string>> = {
   crux_key_required: 'Chrome field data needs a CrUX API key on this Machine.',
+  hosted_crux_key_required: 'Chrome field data is unavailable on this Home. Ask the Home administrator to configure it.',
   rate_limited: 'CrUX is busy right now. Try again in a minute.',
   no_field_data: 'Chrome has no 28-day data for this page yet. It appears once enough Chrome users visit.',
 };
@@ -214,10 +216,14 @@ export function SeoSiteSpeed(
     if (outcome.status !== 'success') return;
     const result = outcome.result as
       | { status: 'synced'; periods: number }
-      | { status: 'rate_limited' | 'no_field_data' }
+      | { status: 'rate_limited' | 'no_field_data' | 'up_to_date' }
       | { status: 'unavailable'; cause: string };
     if (result.status === 'synced') {
       retryCwv();
+      return;
+    }
+    if (result.status === 'up_to_date') {
+      setFieldNote({ line: 'Chrome field data is up to date.' });
       return;
     }
     const cause = result.status === 'unavailable' ? result.cause : result.status;

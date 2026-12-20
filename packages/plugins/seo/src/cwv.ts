@@ -1,21 +1,17 @@
-const CWV_UTF8_DECODER = new TextDecoder();
 import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { publicCrawlConnection } from './crawlTransport.js';
-import { cwvInput, cwvTarget, cwvTargetFields, type CwvPeriod, type LabDiff, type LabHistory, type LabMetrics, type LabRun } from './cwvHistory.js';
+import { cwvInput, cwvTarget, labInput, type CwvPeriod, type LabDiff, type LabHistory, type LabMetrics, type LabRun } from './cwvHistory.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
 import { evidence } from './pageEvidence.js';
 import { readLabDeploy } from './history.js';
-import { collectLocalLighthouse } from './localLighthouse.js';
-import { readSite, text, writeSiteHistory } from './sites.js';
+import { collectLocalLighthouse, type LabStrategy } from './localLighthouse.js';
+import { readSite, writeSiteHistory } from './sites.js';
 
 export const CRUX_ORIGIN = 'https://chromeuxreport.googleapis.com';
 export const PSI_ORIGIN = 'https://www.googleapis.com';
-const closed = { policy: 'closed' } as const;
-export const labInput = defineProtocolObject({ ...cwvTargetFields, deployId: text.optional(), commitSha: text.optional(),
-    runner: defineProtocolUnion([defineProtocolLiteral('local'), defineProtocolLiteral('psi')]).optional(),
-}, closed);
+const CWV_UTF8_DECODER = new TextDecoder();
 
 const fieldMetrics = {
     lcp: 'largest_contentful_paint', inp: 'interaction_to_next_paint', cls: 'cumulative_layout_shift', ttfb: 'experimental_time_to_first_byte',
@@ -64,30 +60,57 @@ function cruxPeriods(body: Uint8Array): CwvPeriod[] {
     });
 }
 
+// The weekly CrUX history release is Monday 04:00 UTC, covering through Saturday.
+export function currentCruxPeriodEnd(now: number) {
+    const release = new Date(now - 4 * 60 * 60 * 1000);
+    const daysSinceMonday = (release.getUTCDay() + 6) % 7;
+    release.setUTCDate(release.getUTCDate() - daysSinceMonday - 2);
+    return release.toISOString().slice(0, 10);
+}
+
 type CruxSyncResult = { status: 'unavailable'; cause: 'crux_key_required' }
-    | { status: 'rate_limited' | 'no_field_data' }
+    | { status: 'rate_limited' | 'no_field_data' | 'up_to_date' }
     | { status: 'synced'; periods: number };
+
+type CruxMeasurement = { status: 'rate_limited' | 'no_field_data' }
+    | { status: 'synced'; periods: CwvPeriod[] };
+
+export async function fetchCruxHistory(input: Readonly<{
+    url: URL; scope: 'origin' | 'url'; formFactor: string; key: string;
+    request: HttpService['request']; signal: AbortSignal;
+}>): Promise<CruxMeasurement> {
+    const { url, scope, formFactor, key, request, signal } = input;
+    await requirePublic(url, signal);
+    const response = await request({
+        url: CRUX_ORIGIN + '/v1/records:queryHistoryRecord',
+        method: 'POST', redirect: 'error', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ [scope]: scope === 'origin' ? url.origin : url.href, metrics: Object.values(fieldMetrics),
+            ...(formFactor === 'ALL' ? {} : { formFactor }) })),
+    }, { signal });
+    if (response.status === 429) return { status: 'rate_limited' };
+    if (response.status === 404) return { status: 'no_field_data' };
+    if (response.status !== 200) throw new PluginError({ code: 'crux_unavailable' });
+    const periods = cruxPeriods(response.body);
+    if (!periods.some(period => [period.lcp, period.inp, period.cls, period.ttfb].some(value => value !== null))) {
+        return { status: 'no_field_data' };
+    }
+    return { status: 'synced', periods };
+}
 
 export async function syncCrux(input: ReturnType<typeof cwvInput.parse>, context: PluginInvocationContext, publish: (id: string) => void): Promise<CruxSyncResult> {
     const { url, site, factor, scope, location } = await target(input, context);
     const key = process.env.HAPPIER_SEO_CRUX_API_KEY?.trim();
-    if (!key) return { status: 'unavailable' as const, cause: 'crux_key_required' };
-    const { signal, services } = context;
-    await requirePublic(url, signal);
-    const response = await services.http.request({
-        url: CRUX_ORIGIN + '/v1/records:queryHistoryRecord',
-        method: 'POST', redirect: 'error', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
-        body: Buffer.from(JSON.stringify({ [scope]: location, metrics: Object.values(fieldMetrics),
-            ...(factor === 'ALL' ? {} : { formFactor: factor }) })),
-    }, { signal });
-    if (response.status === 429) return { status: 'rate_limited' as const };
-    if (response.status === 404) return { status: 'no_field_data' as const };
-    if (response.status !== 200) throw new PluginError({ code: 'crux_unavailable' });
-    const periods = cruxPeriods(response.body);
-    if (!periods.some(period => [period.lcp, period.inp, period.cls, period.ttfb].some(value => value !== null))) {
-        return { status: 'no_field_data' as const };
-    }
+    if (!key) return { status: 'unavailable', cause: 'crux_key_required' };
+    const { signal, services, invokedAtMs } = context;
     const db = await openSeoDatabase(context);
+    const [current] = await db.query<{ period_end: string }>(
+        `SELECT period_end FROM cwv_crux_weekly WHERE site_id=? AND scope=? AND location=? AND form_factor=? AND period_end=?`,
+        [site.id, scope, location, factor, currentCruxPeriodEnd(invokedAtMs)], { signal });
+    if (current) return { status: 'up_to_date' };
+    const result = await fetchCruxHistory({ url, scope, formFactor: factor, key,
+        request: services.http.request.bind(services.http), signal });
+    if (result.status !== 'synced') return result;
+    const { periods } = result;
     await writeSiteHistory(site.id, context, () => db.transaction(tx => insertSeoRows(tx, 'cwv_crux_weekly',
         periods.map(period => [site.id, scope, location, factor, period.start, period.end, period.lcp, period.inp, period.cls, period.ttfb]), signal,
         'ON CONFLICT(site_id,scope,location,form_factor,period_end) DO UPDATE SET period_start=excluded.period_start,lcp=excluded.lcp,inp=excluded.inp,cls=excluded.cls,ttfb=excluded.ttfb'),
@@ -137,7 +160,7 @@ function medianLabReport(values: unknown[]) {
     }
     return { ...representative, metrics };
 }
-function compareLabRuns(run: LabRun, baseline: LabRun): LabDiff {
+export function compareLabRuns(run: LabRun, baseline: LabRun): LabDiff {
     const metrics = { ...run.metrics };
     for (const key of Object.keys(metrics) as (keyof LabMetrics)[]) {
         const before = baseline.metrics[key];
@@ -145,6 +168,20 @@ function compareLabRuns(run: LabRun, baseline: LabRun): LabDiff {
         metrics[key] = typeof before === 'number' && after !== null ? after - before : null;
     }
     return { previousDeployId: baseline.deployId, previousRunId: baseline.id, metrics };
+}
+
+export async function fetchPsiReport(input: Readonly<{
+    url: URL; strategy: LabStrategy; key?: string; request: HttpService['request']; signal: AbortSignal;
+}>) {
+    const { url, strategy, key, request, signal } = input;
+    await requirePublic(url, signal);
+    const endpoint = new URL('/pagespeedonline/v5/runPagespeed', PSI_ORIGIN);
+    endpoint.search = new URLSearchParams({ url: url.href, strategy, category: 'performance' }).toString();
+    const response = await request({ url: endpoint.href, method: 'GET', redirect: 'error',
+        ...(key ? { headers: { 'x-goog-api-key': key } } : {}) }, { signal });
+    if (response.status === 429) return { status: 'rate_limited' } as const;
+    if (response.status !== 200) throw new PluginError({ code: 'psi_unavailable' });
+    return { status: 'measured', report: labReport(object(JSON.parse(CWV_UTF8_DECODER.decode(response.body))).lighthouseResult) } as const;
 }
 
 type LabResult = { status: 'unavailable'; cause: 'managed_lab_runner_unavailable' | 'unsupported_lab_form_factor' }
@@ -165,15 +202,10 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
         if (!reports) return { status: 'unavailable', cause: 'managed_lab_runner_unavailable' };
         report = medianLabReport(reports);
     } else {
-        await requirePublic(url, signal);
-        const endpoint = new URL('/pagespeedonline/v5/runPagespeed', PSI_ORIGIN);
-        endpoint.search = new URLSearchParams({ url: url.href, strategy, category: 'performance' }).toString();
-        const key = process.env.HAPPIER_SEO_PSI_API_KEY?.trim();
-        const response = await services.http.request({ url: endpoint.href, method: 'GET', redirect: 'error',
-            ...(key ? { headers: { 'x-goog-api-key': key } } : {}) }, { signal });
-        if (response.status === 429) return { status: 'rate_limited' };
-        if (response.status !== 200) throw new PluginError({ code: 'psi_unavailable' });
-        report = labReport(object(JSON.parse(CWV_UTF8_DECODER.decode(response.body))).lighthouseResult);
+        const result = await fetchPsiReport({ url, strategy, key: process.env.HAPPIER_SEO_PSI_API_KEY?.trim(),
+            request: services.http.request.bind(services.http), signal });
+        if (result.status === 'rate_limited') return result;
+        report = result.report;
     }
     const run: LabRun = { ...report, id: randomUUID(), url: url.href, source, strategy,
         deployId, commitSha: input.commitSha ?? commitSha, observedAt: Date.now() };

@@ -24,3 +24,4 @@ export { projectHostedCriticalRegressionNotice, readHostedDeployComparison, type
 
 export { readCloudDeployLearningDocument } from './deployLearning.js';
 export { deployImpactLearning, SEO_DEPLOY_IMPACT_LEARNING } from './workflow.js';
+export { measureHostedSpeed } from './hostedSpeed.js';

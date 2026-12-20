@@ -26,7 +26,7 @@ import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHos
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 const declarationRowsByKeyCache = new WeakMap<
     readonly TargetedContributionManifestDeclaration[],
@@ -285,18 +285,18 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     });
     const waitForNativeObservation = createManagedNativeObservationWait(invocation.signal);
-    async function postGrowthPlacement(siteId: string, suffix: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+    async function postGrowthSite(siteId: string, path: string, body: unknown, signal: AbortSignal): Promise<unknown> {
         assertCurrent();
         const transport = await captureActionAccountTransport(input.accountLifetime.scope, signal);
         try {
-            const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/placement${suffix}`,
+            const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}${path}`,
                 { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, signal }, { includeAuth: true });
-            if (response.status === 403 && suffix === '') {
+            if (response.status === 403 && path === '/placement') {
                 const refusal = growthPlacementAdmissionRefusalSchema.safeParse(await response.json());
                 assertCurrent();
                 if (refusal.success) throw new PluginError({ code: refusal.data.error });
             }
-            if (response.status === 404) throw new PluginError({ code: 'machine_not_found' });
+            if (response.status === 404 && path.startsWith('/placement')) throw new PluginError({ code: 'machine_not_found' });
             if (response.status !== 200 && response.status !== 409) throw new PluginError({ code: 'growth_placement_unavailable' });
             const result: unknown = await response.json();
             assertCurrent();
@@ -346,27 +346,35 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             } finally { transport.dispose(); }
         },
         async create(siteId, destination, options) {
-            const parsed = growthPlacementResultSchema.safeParse(await postGrowthPlacement(siteId, '/create',
+            const parsed = growthPlacementResultSchema.safeParse(await postGrowthSite(siteId, '/placement/create',
                 { destination }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
         async move(siteId, revision, destination, transfer, options) {
-            const parsed = growthPlacementResultSchema.safeParse(await postGrowthPlacement(siteId, '',
+            const parsed = growthPlacementResultSchema.safeParse(await postGrowthSite(siteId, '/placement',
                 { revision, destination, transfer, termsAcceptance: options?.termsAcceptance }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
         async importCloudPage(siteId, revision, rows, options) {
-            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthPlacement(siteId, '/cloud-import-page',
+            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthSite(siteId, '/placement/cloud-import-page',
                 { revision, rows }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
         async finishCloudImport(siteId, revision, options) {
-            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthPlacement(siteId, '/cloud-import-finish',
+            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthSite(siteId, '/placement/cloud-import-finish',
                 { revision }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+            return parsed.data;
+        },
+        async measureSpeed(siteId, input, options) {
+            const body = await postGrowthSite(siteId, '/speed', input, options?.signal ?? invocation.signal);
+            const refused = growthSpeedRefusalSchema.safeParse(body);
+            if (refused.success) throw new PluginError({ code: refused.data.error });
+            const parsed = growthSpeedResultSchema.safeParse(body);
+            if (!parsed.success) throw new PluginError({ code: 'growth_placement_unavailable' });
             return parsed.data;
         },
         async listSiteRows(siteId, kind, page, options) {

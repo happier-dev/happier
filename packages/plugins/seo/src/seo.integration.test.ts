@@ -1,3 +1,4 @@
+import { measureHostedSpeed } from './hostedSpeed.js';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
 import http, { createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http';
@@ -302,6 +303,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 && 'localId' in ref && typeof ref.localId === 'string'
                 && (ref.localId === 'gsc/local-report' || ref.localId === SEO_ACTION_IDS.searchReportLocal
                     || ref.localId === SEO_ACTION_IDS.auditLocal || ref.localId === SEO_ACTION_IDS.cwvReadLocal
+                    || ref.localId === SEO_ACTION_IDS.cwvSyncLocal || ref.localId === SEO_ACTION_IDS.cwvLabRunLocal
                     || ref.localId === 'sites/save' || ref.localId === SEO_ACTION_IDS.siteRemoveLocal
                     || ref.localId.startsWith('sites/history-'))) {
                 if (ref.localId === 'gsc/local-report' && options.ambientMachineId
@@ -714,6 +716,82 @@ it('reopens retained Speed history from Cloud with the source Machine unavailabl
         await expect(host.invokeAction(SEO_ACTION_IDS.cwvRead, input, offline)).resolves.toEqual(retained);
         expect(execute).not.toHaveBeenCalled();
         expect(vendorRequest).toHaveBeenCalledTimes(4);
+    } finally { vi.unstubAllEnvs(); }
+});
+
+it('reopens retained Speed and records a fresh Cloud sample with the source Machine unavailable', async () => {
+    vi.stubEnv('HAPPIER_SEO_CRUX_API_KEY', 'fixture-key');
+    const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    let fresh = false;
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => {
+        if (url.includes(':queryHistoryRecord')) return webResponse(url, JSON.stringify({ record: {
+            collectionPeriods: [fresh
+                ? { firstDate: { year: 2026, month: 11, day: 1 }, lastDate: { year: 2026, month: 11, day: 28 } }
+                : { firstDate: { year: 2026, month: 10, day: 4 }, lastDate: { year: 2026, month: 10, day: 31 } }],
+            metrics: { interaction_to_next_paint: { percentilesTimeseries: { p75s: [fresh ? 210 : 140] } } },
+        } }));
+        return webResponse(url, JSON.stringify({ lighthouseResult: {
+            lighthouseVersion: '13.0.0', audits: { 'total-blocking-time': { numericValue: fresh ? 100 : 70 } },
+        } }));
+    });
+    try {
+        const { site, host, action, placementState } = await hostFixture(fixtureOrigin, { vendorRequest });
+        const input = { siteId: site.id, url: '/article', formFactor: 'PHONE' } as const;
+        await action(SEO_ACTION_IDS.cwvSync, input);
+        await action(SEO_ACTION_IDS.cwvLabRun, { ...input, runner: 'psi', deployId: 'post-move-history' });
+        await action(SEO_ACTION_IDS.cwvLabRun, { ...input, url: '/different-page', runner: 'psi' });
+        await action(SEO_ACTION_IDS.cwvLabRun, { ...input, formFactor: 'DESKTOP', runner: 'psi' });
+        const retained = await action(SEO_ACTION_IDS.cwvRead, input);
+        expect(retained).toMatchObject({ scope: 'origin', formFactor: 'PHONE', field: [{ inp: 140 }],
+            lab: [{ source: 'psi', strategy: 'mobile', deployId: 'post-move-history', metrics: { tbt: 70 } }] });
+
+        const rows: GrowthRow[] = [];
+        for (const table of ['cwv_crux_weekly', 'cwv_lab_runs']) {
+            const result = await action(SEO_ACTION_IDS.historyExport,
+                { siteId: site.id, expectedMachineId: 'history', table, after: null }) as { rows: GrowthRow[] };
+            rows.push(...result.rows);
+        }
+        placementState.cloud = true;
+        const listSiteRows = vi.fn<GrowthPlacementService['listSiteRows']>(async (siteId, kind, page) => {
+            expect(siteId).toBe(site.id);
+            if ('ids' in page) return rows.filter(row => row.kind === kind && page.ids.includes(row.id));
+            return rows.filter(row => row.kind === kind && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix))
+                && (page.afterId === undefined || row.id > page.afterId)).slice(0, page.take);
+        });
+        const measureSpeed = vi.fn<NonNullable<GrowthPlacementService['measureSpeed']>>(async (id, input, options) => {
+            expect(id).toBe(site.id);
+            return measureHostedSpeed({ siteId: id, input, request: vendorRequest, key: 'fixture-key',
+                history: { listSiteRows }, signal: options?.signal ?? new AbortController().signal,
+                async persist(samples) {
+                    for (const sample of samples) {
+                        const index = rows.findIndex(row => row.kind === sample.kind && row.id === sample.id);
+                        if (index >= 0) rows[index] = sample;
+                        else rows.push(sample);
+                    }
+                },
+            });
+        });
+        const execute = vi.fn(async () => { throw new PluginError({ code: 'machine_target_unavailable' }); });
+        const offline = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' }, services: {
+            actions: { execute }, growthPlacement: { async read() { return { revision: 3, placement: { kind: 'cloud' as const } }; },
+                listSiteRows, measureSpeed },
+        } as unknown as PluginTestServicesFixture };
+        await expect(host.invokeAction(SEO_ACTION_IDS.cwvRead, input, offline)).resolves.toEqual(retained);
+        expect(vendorRequest).toHaveBeenCalledTimes(4);
+        fresh = true;
+        await expect(host.invokeAction(SEO_ACTION_IDS.cwvLabRun,
+            { ...input, runner: 'psi', deployId: 'fresh-cloud-measurement' }, offline)).resolves.toMatchObject({ status: 'measured',
+            run: { source: 'psi', deployId: 'fresh-cloud-measurement', metrics: { tbt: 100 } } });
+        await expect(host.invokeAction(SEO_ACTION_IDS.cwvSync, input, offline)).resolves.toMatchObject({ status: 'synced', periods: 1 });
+        await expect(host.invokeAction(SEO_ACTION_IDS.cwvRead, input, offline)).resolves.toMatchObject({
+            field: expect.arrayContaining([expect.objectContaining({ inp: 140 }), expect.objectContaining({ inp: 210 })]),
+            lab: expect.arrayContaining([expect.objectContaining({ deployId: 'post-move-history' }),
+                expect.objectContaining({ deployId: 'fresh-cloud-measurement' })]),
+        });
+        expect(execute).not.toHaveBeenCalled();
+        expect(vendorRequest).toHaveBeenCalledTimes(6);
+        expect(measureSpeed).toHaveBeenCalledTimes(2);
+        expect(lookup).toHaveBeenCalledTimes(6);
     } finally { vi.unstubAllEnvs(); }
 });
 

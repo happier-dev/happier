@@ -21,6 +21,8 @@ export const growthSnapshotRefSchema = z.object({
     byteLength: z.number().int().positive(),
 });
 
+const growthSeoHistoryRowSchema = z.object({ kind: z.literal('seoHistory'), id: z.string().min(1), value: z.object({ table: z.string().min(1), row: z.json() }) });
+
 export const growthRowSchema = z.discriminatedUnion('kind', [
     z.object({
         kind: z.literal('crawl'),
@@ -33,7 +35,7 @@ export const growthRowSchema = z.discriminatedUnion('kind', [
     }),
     z.object({ kind: z.literal('crawlPage'), id: z.string().min(1), value: z.object({ crawlId: z.string().min(1), page: z.json() }) }),
     z.object({ kind: z.literal('crawlLink'), id: z.string().min(1), value: z.object({ crawlId: z.string().min(1), sourceUrl: z.string(), targetUrl: z.string() }) }),
-    z.object({ kind: z.literal('seoHistory'), id: z.string().min(1), value: z.object({ table: z.string().min(1), row: z.json() }) }),
+    growthSeoHistoryRowSchema,
     z.object({ kind: z.enum(['site', 'finding', 'diff', 'cruxWeek', 'gscDay', 'gscDimension']), id: z.string().min(1), value: z.json() }),
 ]);
 
@@ -81,6 +83,29 @@ export const growthSeoCrawlResponseSchema = z.discriminatedUnion('ok', [
     }),
 ]);
 export type GrowthSeoCrawlResponse = z.infer<typeof growthSeoCrawlResponseSchema>;
+
+const speedFormFactorSchema = z.enum(['ALL', 'PHONE', 'DESKTOP', 'TABLET']);
+const speedUrl = z.string().url();
+export const growthSpeedInputSchema = z.discriminatedUnion('vendor', [
+    z.strictObject({ vendor: z.literal('crux'), url: speedUrl,
+        scope: z.enum(['origin', 'url']), formFactor: speedFormFactorSchema }),
+    z.strictObject({ vendor: z.literal('psi'), url: speedUrl,
+        formFactor: speedFormFactorSchema, environmentId: z.string().min(1).nullable(),
+        deployId: z.string().min(1).optional(), commitSha: z.string().min(1).optional() }),
+]);
+export const growthSpeedRefusalSchema = z.strictObject({ ok: z.literal(false), error: z.string().min(1) });
+export const growthSpeedResultSchema = z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('synced'), periods: z.number().int().positive() }),
+    z.strictObject({ status: z.literal('measured'), sample: growthSeoHistoryRowSchema }),
+    z.strictObject({ status: z.literal('no_field_data') }),
+    z.strictObject({ status: z.literal('up_to_date') }),
+    z.strictObject({ status: z.literal('rate_limited') }),
+    z.strictObject({ status: z.literal('unavailable'), cause: z.enum([
+        'hosted_crux_key_required', 'hosted_psi_setup_required', 'unsupported_lab_form_factor',
+    ]) }),
+]);
+export type GrowthSpeedInput = z.infer<typeof growthSpeedInputSchema>;
+export type GrowthSpeedResult = z.infer<typeof growthSpeedResultSchema>;
 
 export const GROWTH_INDEXNOW_KEY_PATTERN = /^[a-zA-Z0-9-]{8,128}$/u;
 

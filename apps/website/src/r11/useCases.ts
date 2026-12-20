@@ -1473,7 +1473,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Check the crawl after the release',
-                detail: 'Growth crawls the linked site after the release and compares it with the last healthy one: status codes, noindex tags, canonicals, titles and social cards. Submit the changed URLs, or open a session on a finding to draft the fix.',
+                detail: 'Growth crawls the linked site after the release and compares it with the last healthy one: status codes, noindex tags, canonicals, titles and social cards. Submit the changed URLs, or open a session on a finding to draft the fix. In 0.3 development builds, a site on Happier Cloud can also run PageSpeed Insights while its history Machine is offline.',
                 featureSlug: '/features/growth',
                 featureLabel: 'Growth',
                 shot: {

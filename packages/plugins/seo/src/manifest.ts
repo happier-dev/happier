@@ -15,8 +15,8 @@ import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';
 import { gscAccount } from './gscAccount.js';
 import { BING_ORIGIN, BING_PURPOSE, BING_SERVICE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
-import { CRUX_ORIGIN, PSI_ORIGIN, labInput, readCwv, runLab, syncCrux } from './cwv.js';
-import { cwvInput } from './cwvHistory.js';
+import { CRUX_ORIGIN, PSI_ORIGIN, readCwv, runLab, syncCrux } from './cwv.js';
+import { cwvInput, labInput } from './cwvHistory.js';
 import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
 import { auditKeywordTargets, removeKeywords, removeKeywordsInput } from './keywords.js';
 import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
@@ -47,10 +47,6 @@ const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, con
     (input: I, context: PluginInvocationContext) => trackAdmittedHistoryWork(input.siteId, context, () => run(input, context));
 const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
     (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
-const cwvSyncAction = { ...writesLocal, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
-    confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it on this machine.' },
-    hostAccess: ['crux-api'], run: trackMachineHistoryAction((input: ReturnType<typeof cwvInput.parse>, context: PluginInvocationContext) => syncCrux(input, context, publish)) };
-
 const actions = {
     [ids.searchSync]: { ...writesLocal, title: 'Sync search performance', inputSchema: searchSyncInput,
         confirmation: { title: 'Sync Bing Webmaster', body: 'Read site performance and update local search history.' },
@@ -65,11 +61,15 @@ const actions = {
     [ids.cwvRead]: accountDefinition.actions[ids.cwvRead],
     [ids.cwvReadLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Core Web Vitals',
         inputSchema: cwvInput, run: trackMachineHistoryAction(readCwv) },
-    [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
-    [ids.cwvCruxSync]: cwvSyncAction,
-    [ids.cwvLabRun]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Measure lab performance', inputSchema: labInput,
-        confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
-        hostAccess: ['psi-api'], run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext) => runLab(input, context, publish)) },
+    [ids.cwvSync]: accountDefinition.actions[ids.cwvSync],
+    [ids.cwvCruxSync]: accountDefinition.actions[ids.cwvCruxSync],
+    [ids.cwvLabRun]: accountDefinition.actions[ids.cwvLabRun],
+    [ids.cwvSyncLocal]: { ...writesLocal, surfaces: ['plugin'] as const,
+        title: 'Sync local Core Web Vitals field history', inputSchema: cwvInput, hostAccess: ['crux-api'],
+        run: trackMachineHistoryAction((input: ReturnType<typeof cwvInput.parse>, context) => syncCrux(input, context, publish)) },
+    [ids.cwvLabRunLocal]: { ...global, surfaces: ['plugin'] as const, dangerLevel: 'externalSideEffect' as const,
+        title: 'Measure lab performance on the history Machine', inputSchema: labInput, hostAccess: ['psi-api'],
+        run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context) => runLab(input, context, publish)) },
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
     [ids.indexNowSubmit]: { ...global, surfaces: ['ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'externalSideEffect' as const,

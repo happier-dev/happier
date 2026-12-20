@@ -3,7 +3,7 @@ import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
-    growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedInputSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 import type { Fastify } from '@/app/api/types';
 import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
@@ -82,6 +82,21 @@ export function growthPlacementRoutes(app: Fastify): void {
             }
             throw error;
         }
+    });
+
+    app.post('/v1/growth/sites/:siteId/speed', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: growthSpeedInputSchema,
+            response: { 200: growthSpeedResultSchema, 409: growthSpeedRefusalSchema },
+        },
+    }, async (request, reply) => {
+        const { runHostedSpeed } = await import('@/app/growth/hostedSpeed');
+        const result = await runHostedSpeed({ accountId: request.userId, siteId: request.params.siteId,
+            input: request.body, signal: request.signal });
+        if ('ok' in result) return reply.code(409).send(result);
+        return reply.code(200).send(result);
     });
 
     app.post('/v1/growth/sites/:siteId/indexnow/retry', {

@@ -15,6 +15,8 @@ export const SEO_ACTION_IDS = {
     crawlRun: 'crawls/run', crawlsList: 'crawls/list', crawlDiff: 'crawls/diff',
     audit: 'audit/run', auditLocal: 'audit/local-run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report', gscReportLocal: 'gsc/local-report',
     cwvSync: 'cwv/sync', cwvCruxSync: 'cwv/crux-sync', cwvRead: 'cwv/read', cwvReadLocal: 'cwv/read-local', cwvLabRun: 'cwv/lab-run',
+    cwvSyncLocal: 'cwv/local-sync',
+    cwvLabRunLocal: 'cwv/local-lab-run',
     indexNowSubmit: 'indexnow/submit', indexNowReceipts: 'indexnow/receipts', redirectSuggestions: seoRedirectSuggestionsRef.localId, gscInspect: 'gsc/inspect-url',
     searchSync: 'search/sync', searchReport: 'search/report', searchReportLocal: 'search/local-report',
     keywordsList: 'keywords/list', keywordsSave: 'keywords/save', keywordsRemove: 'keywords/remove',

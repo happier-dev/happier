@@ -500,6 +500,20 @@ ordinary name-and-terms save remains available. The Account collection schema
 and revision checks are unchanged. Load matching 0.3 SEO Action and UI
 declarations for operation inputs.
 
+### Cloud Speed measurements (unreleased 0.3)
+
+The existing SEO lab and field-sync Actions use the Site's current history
+placement. Cloud Sites send PageSpeed Insights and CrUX requests through a
+signed Home route using the requester's Account allowance. The saved
+observations use the existing Cloud history representation and reopen
+through the same Speed read. Local Lighthouse and Machine-owned provider
+requests still use the Site's history Machine.
+
+Match the Home, daemon and App when requesting fresh Cloud measurements.
+Earlier Homes can still serve retained Speed history. The Cloud request
+returns a setup or retry-later result when the configured provider or
+request allowance is unavailable. No history migration is required.
+
 ## Scheduled Cloud Growth quota reservations (unreleased 0.3)
 
 Apply `20261209123000_cloud_growth_usage_reservation` before loading the
