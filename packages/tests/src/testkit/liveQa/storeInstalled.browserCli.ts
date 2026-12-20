@@ -60,6 +60,7 @@ function configuration() {
 type InventoryPage = Readonly<{
     items: ReadonlyArray<{ id: string; projectSourceId: string }>;
     nextCursor?: string | null;
+    coverage?: 'complete' | 'partial';
 }>;
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -111,9 +112,6 @@ async function replay(config: ReturnType<typeof configuration>) {
         const login = await cli(['auth', 'login', '--secrets-json-stdin', '--json'],
             JSON.stringify({ v: 1, secrets: { recoveryKey: recovery } }));
         assert(login.ok);
-        step = 'start the disposable source daemon';
-        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env });
-
         step = 'recover that same Account in the Browser';
         browser = await chromium.launch();
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
@@ -136,6 +134,7 @@ async function replay(config: ReturnType<typeof configuration>) {
             return reply;
         };
         await open(`/?${new URLSearchParams({ server: config.home })}`);
+        step = 'mount the recovery door for the signed disposable Home';
         await visible('welcome-scan-existing-home').click({ timeout: 120_000 });
         const manual = visible('restore-open-manual');
         const recoveryInput = visible('restore-manual-secret-input');
@@ -144,11 +143,92 @@ async function replay(config: ReturnType<typeof configuration>) {
         await recoveryInput.fill(recovery);
         const signedProfile = page.waitForResponse(response => reads(response, '/v1/account/profile', 200));
         void signedProfile.catch(() => {});
+        step = 'submit recovery and receive the signed Profile in the Browser';
         await visible('restore-manual-submit').click();
         await signedProfile;
         step = 'read the exact signed identity in Account Settings';
         await open('/settings/account');
         await visible('settings-account-id').getByText(accountId, { exact: true }).waitFor();
+
+        step = 'distinguish a loading App inventory from native confirmed empty';
+        await page.setViewportSize({ width: 390, height: 844 });
+        const inventory = (url: URL) => url.origin === config.home && url.pathname === inventoryPath;
+        const installed = '/plugins?view=installed';
+        const pending = Promise.withResolvers<void>();
+        const holdInventory = async (route: Route) => {
+            if (route.request().method() !== 'GET') return route.fallback();
+            await pending.promise;
+            await route.continue();
+        };
+        await page.route(inventory, holdInventory);
+        const requested = page.waitForRequest(request => inventory(new URL(request.url())) && request.method() === 'GET');
+        void requested.catch(() => {});
+        let emptyRead = inventoryRead(200);
+        try {
+            await open(installed);
+            await requested;
+            step = 'mount the loading presentation while the native App response is held';
+            await visible('store.installed.loading').waitFor();
+        } finally {
+            pending.resolve();
+        }
+        step = 'receive the real empty App inventory';
+        const empty: InventoryPage = await (await emptyRead).json();
+        assert.deepEqual(empty.items, []);
+        assert.equal(empty.nextCursor, null);
+        assert.notEqual(empty.coverage, 'partial');
+        const complete = visible('store.installed.header');
+        const browse = visible('store.installed.empty').getByText('Browse the Store', { exact: true });
+        step = 'continue in Installed after the empty App response';
+        await complete.waitFor();
+        await page.unroute(inventory, holdInventory);
+
+        // At the HTTP boundary keep the producer's admitted rows and vary its coverage fact.
+        const incompleteInventory = async (route: Route) => {
+            if (route.request().method() !== 'GET') return route.fallback();
+            const response = await route.fetch();
+            if (!response.ok()) return route.fulfill({ response });
+            await route.fulfill({ json: { ...await response.json(), coverage: 'partial' },
+                headers: { 'Access-Control-Allow-Origin': config.app } });
+        };
+        const incompleteApps = visible('store.installed.coverage.incomplete').getByText(/\bApps\b/i).first();
+        step = 'mount native incomplete coverage with the same empty App inventory';
+        await page.route(inventory, incompleteInventory);
+        emptyRead = inventoryRead(200);
+        await open(installed);
+        const partial: InventoryPage = await (await emptyRead).json();
+        assert.deepEqual(partial.items, empty.items);
+        assert.equal(partial.nextCursor, empty.nextCursor);
+        assert.equal(partial.coverage, 'partial');
+        await incompleteApps.waitFor();
+        await page.unroute(inventory, incompleteInventory);
+
+        const unavailable = async (route: Route) => {
+            if (route.request().method() !== 'GET') return route.fallback();
+            await route.fulfill({ status: 503, json: { ok: false, error: 'deployment_unavailable' },
+                headers: { 'Access-Control-Allow-Origin': config.app } });
+        };
+        step = 'mount an unavailable App inventory and retry to the same native empty rows';
+        await page.route(inventory, unavailable);
+        const refusal = inventoryRead(503);
+        await open(installed);
+        await refusal;
+        const unavailableApps = visible('store.installed.coverage.unavailable').getByText(/\bApps\b/i).first();
+        await unavailableApps.waitFor();
+        const retry = visible('store.installed.coverage.unavailable.retry');
+        await retry.waitFor();
+        await page.unroute(inventory, unavailable);
+        emptyRead = inventoryRead(200);
+        await retry.click();
+        const recovered: InventoryPage = await (await emptyRead).json();
+        assert.deepEqual(recovered.items, empty.items);
+        assert.notEqual(recovered.coverage, 'partial');
+        await unavailableApps.waitFor({ state: 'hidden' });
+        await browse.or(visible('store.installed.search')).first().waitFor();
+
+        step = 'start the disposable source daemon';
+        await page.setViewportSize({ width: 1440, height: 900 });
+        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env });
 
         step = 'choose the exact enrolled Machine and create its inert native Environment rows';
         await open('/plugins?view=kind&kind=software');
@@ -190,17 +270,11 @@ async function replay(config: ReturnType<typeof configuration>) {
         await visible('skill.detail.header').getByRole('heading', { name: skillName, exact: true }).waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
 
-        const inventory = (url: URL) => url.origin === config.home && url.pathname === inventoryPath;
         const paged = async (route: Route) => {
             if (route.request().method() !== 'GET') return route.fallback();
             const url = new URL(route.request().url());
             url.searchParams.set('limit', String(pageSize));
             await route.continue({ url: url.href });
-        };
-        const unavailable = async (route: Route) => {
-            if (route.request().method() !== 'GET') return route.fallback();
-            await route.fulfill({ status: 503, json: { ok: false, error: 'deployment_unavailable' },
-                headers: { 'Access-Control-Allow-Origin': config.app } });
         };
         const skill = page.getByText(skillName, { exact: true }).filter({ visible: true }).first();
         const appRow = (id: string) => page.getByTestId(/^store\.installed\.section\.app\.row\./)
@@ -213,6 +287,18 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert(first.nextCursor);
         await appRow(first.items[0].id).waitFor();
         await skill.waitFor();
+
+        step = 'keep populated App rows visible under native incomplete coverage';
+        await page.route(inventory, incompleteInventory);
+        const populatedRead = inventoryRead(200);
+        await open(installed);
+        const populated: InventoryPage = await (await populatedRead).json();
+        assert.deepEqual(new Set(populated.items.map(row => row.id)), new Set(environmentNames.keys()));
+        assert.equal(populated.coverage, 'partial');
+        await incompleteApps.waitFor();
+        await appRow(populated.items[0].id).waitFor();
+        await skill.waitFor();
+        await page.unroute(inventory, incompleteInventory);
 
         step = 'recover native availability while the independently saved Skill stays visible';
         await page.route(inventory, unavailable);
@@ -266,7 +352,8 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(exact.controllerMachineId, machineId);
         assert.equal(exact.createdByAccountId, accountId);
         console.log(JSON.stringify({ journey: 'store-installed', result: 'passed', appSha: config.appSha,
-            homeId: config.homeId, machineId, projectSourceId, environmentId: exact.id, availability: [200, 503, 200] }));
+            homeId: config.homeId, machineId, projectSourceId, environmentId: exact.id, availability: [200, 503, 200],
+            emptyCoverage: ['loading', 'available', 'partial', 'unavailable', 'available'], populatedPartial: true }));
     } catch (error) {
         console.error(JSON.stringify({ journey: 'store-installed', result: 'failed', appSha: config.appSha,
             step, errorType: error instanceof Error ? error.name : 'unknown error',
