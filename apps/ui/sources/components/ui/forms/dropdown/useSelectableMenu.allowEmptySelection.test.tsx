@@ -281,6 +281,7 @@ describe('useSelectableMenu (allowEmptySelection)', () => {
     const { useScrollRectIntoViewRegistry } = await import('@/components/ui/scroll/useScrollRectIntoView');
     const row = (id: string): SelectableMenuItem => ({ id, title: id, left: null, right: null });
     const layout = (y: number) => ({ nativeEvent: { layout: { y, height: 40 } } });
+    const box = (top: number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top, width: 200, height }) });
     const hook = await renderHook(
       ({ items }: { items: SelectableMenuItem[] }) => {
         const menu = useSelectableMenu({ items, initialSelectedId: 'alpha', onRequestClose: () => {}, open: true });
@@ -289,7 +290,10 @@ describe('useSelectableMenu (allowEmptySelection)', () => {
         useLayoutEffect(() => {
           scroll.onViewportLayout({ nativeEvent: { layout: { height: 100 } } });
           scroll.onContentSizeChange(200, 1000);
-          items.forEach((item, index) => scroll.registerItemLayout(item.id)(layout(item.id === 'find-more' ? 500 : index * 100)));
+          items.forEach((item, index) => {
+            const y = item.id === 'find-more' ? 500 : index * 100;
+            scroll.registerItemLayout(item.id, { current: box(y, 40) })(layout(y));
+          });
         }, [items]);
         return { menu, scroll };
       },
@@ -297,7 +301,7 @@ describe('useSelectableMenu (allowEmptySelection)', () => {
     );
     const scrollTo = vi.fn();
     // The ScrollView and its geometry are the native/browser boundary; both interaction and scroll policy run real.
-    hook.getCurrent().scroll.scrollRef.current = { scrollTo } as unknown as import('react-native').ScrollView;
+    hook.getCurrent().scroll.scrollRef.current = { scrollTo, getInnerViewNode: () => box(0, 1000) } as unknown as import('react-native').ScrollView;
     await act(async () => {
       hook.getCurrent().menu.setSelectedIndex(1);
     });

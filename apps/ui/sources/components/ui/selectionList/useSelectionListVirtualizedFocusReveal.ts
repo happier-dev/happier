@@ -5,7 +5,15 @@ import type {
     VirtualizedListProps,
     VirtualizedListRef,
 } from '@/components/ui/lists/virtualized/virtualizedListTypes';
-import type { SelectionListRegisterScrollItemLayout } from './SelectionListScrollIntoViewContext';
+import { measureRowsInContent, type ScrollItemLayoutHandler } from '@/components/ui/scroll/useScrollRectIntoView';
+
+/** A cell reports its node and the block (one virtual row) it stands in; the returned `onLayout` follows its geometry. */
+export type SelectionListRegisterBlockCellLayout = (
+    optionId: string,
+    cell: React.RefObject<unknown>,
+    block: React.RefObject<unknown>,
+) => ScrollItemLayoutHandler;
+type BlockCell = Readonly<{ cell: React.RefObject<unknown>; block: React.RefObject<unknown> }>;
 
 type ViewportSize = Readonly<{ width: number; height: number }>;
 
@@ -27,12 +35,10 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
     focusedCellDomId?: string | null;
     /** A data projection change alone must not start another focus reveal. */
     cellLayoutItems?: readonly unknown[];
-    /** Existing positions let the layout owner discard offsets for options removed from the body. */
-    optionPositions?: ReadonlyMap<string, number>;
     reducedMotion: boolean;
 }>): Readonly<{
     onViewportLayout: NonNullable<VirtualizedListProps<unknown>['onLayout']>;
-    registerCellLayout: SelectionListRegisterScrollItemLayout | null;
+    registerCellLayout: SelectionListRegisterBlockCellLayout | null;
 }> {
     const focusedItemIndexRef = React.useRef(args.focusedItemIndex);
     focusedItemIndexRef.current = args.focusedItemIndex;
@@ -40,17 +46,18 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
     focusedCellDomIdRef.current = args.focusedCellDomId ?? null;
     const focusedKeyRef = React.useRef(args.focusedKey);
     focusedKeyRef.current = args.focusedKey;
-    const cellLayoutsRef = React.useRef({ items: args.cellLayoutItems, offsets: new Map<string, number>() });
+    const cellLayoutsRef = React.useRef({ items: args.cellLayoutItems, cells: new Map<string, BlockCell>() });
     if (cellLayoutsRef.current.items !== args.cellLayoutItems) {
-        const offsets = cellLayoutsRef.current.offsets;
-        for (const optionId of offsets.keys()) {
-            if (!args.optionPositions?.has(optionId)) offsets.delete(optionId);
+        const cells = cellLayoutsRef.current.cells;
+        for (const [optionId, { cell }] of cells) {
+            if (cell.current === null) cells.delete(optionId);
         }
-        cellLayoutsRef.current = { items: args.cellLayoutItems, offsets };
+        cellLayoutsRef.current = { items: args.cellLayoutItems, cells };
     }
     const cellLayouts = cellLayoutsRef.current;
     const revealedCellLayoutsRef = React.useRef(cellLayouts);
-    const revealFocusedItem = React.useCallback(() => {
+    const revealedCellRef = React.useRef<Readonly<{ key: string | null; y: number }> | null>(null);
+    const revealFocusedItem = React.useCallback((onlyIfMoved = false) => {
         const index = focusedItemIndexRef.current;
         if (index < 0) return;
         const cell = Platform.OS === 'web' && focusedCellDomIdRef.current !== null
@@ -65,8 +72,22 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
         if (Platform.OS !== 'web' && focusedCellDomIdRef.current !== null) {
             // Legend subtracts viewOffset from the row's position. A negative offset reaches
             // the actual cell within a tall block; before layout, the block top mounts its cells.
-            const cellY = cellLayoutsRef.current.offsets.get(focusedKeyRef.current ?? '') ?? 0;
-            ref.scrollToIndex({ index, viewPosition: 0, viewOffset: 0 - cellY, animated: !args.reducedMotion });
+            const key = focusedKeyRef.current;
+            const revealCellAt = (y: number) => {
+                revealedCellRef.current = { key, y };
+                ref.scrollToIndex({ index, viewPosition: 0, viewOffset: 0 - y, animated: !args.reducedMotion });
+            };
+            const focused = cellLayoutsRef.current.cells.get(key ?? '');
+            if (!focused?.cell.current || !focused.block.current) {
+                revealCellAt(0);
+                return;
+            }
+            measureRowsInContent([focused.cell.current], focused.block.current, ([rect]) => {
+                if (focusedKeyRef.current !== key || focusedItemIndexRef.current !== index) return;
+                const y = rect?.y ?? 0;
+                if (onlyIfMoved && revealedCellRef.current?.key === key && revealedCellRef.current.y === y) return;
+                revealCellAt(y);
+            });
             return;
         }
         ref.scrollToIndex({
@@ -76,15 +97,13 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
         });
     }, [args.listRef, args.reducedMotion]);
 
-    const registerCellLayout = React.useCallback<SelectionListRegisterScrollItemLayout>((optionId) => (event) => {
-        const y = event.nativeEvent?.layout?.y;
-        if (typeof y !== 'number' || cellLayouts.offsets.get(optionId) === y) return;
-        cellLayouts.offsets.set(optionId, y);
-        // Parent frames can report after their children. Finish that focus reveal using their
-        // rebased geometry, while data-only reorders retain the reader's current scroll position.
-        if (optionId === focusedKeyRef.current
+    const registerCellLayout = React.useCallback<SelectionListRegisterBlockCellLayout>((optionId, cell, block) => () => {
+        cellLayouts.cells.set(optionId, { cell, block });
+        // The focused cell, or one that can push it within their block, laid out after the focus reveal: finish that
+        // reveal at the measured place, while data-only reorders retain the reader's current scroll position.
+        if (cellLayouts.cells.get(focusedKeyRef.current ?? '')?.block === block
             && cellLayouts === cellLayoutsRef.current && cellLayouts === revealedCellLayoutsRef.current) {
-            revealFocusedItem();
+            revealFocusedItem(true);
         }
     }, [cellLayouts, revealFocusedItem]);
 

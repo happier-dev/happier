@@ -1,8 +1,7 @@
 import * as React from 'react';
 
-import type { ScrollItemLayoutHandler } from '@/components/ui/scroll/useScrollRectIntoView';
+import type { ScrollItemLayoutRegistrar } from '@/components/ui/scroll/useScrollRectIntoView';
 
-export type SelectionListRegisterScrollItemLayout = (optionId: string) => ScrollItemLayoutHandler;
-
+/** How an option row reports itself (by id and node) to the scroller that keeps the active option in view. */
 export const SelectionListScrollIntoViewContext =
-    React.createContext<SelectionListRegisterScrollItemLayout | null>(null);
+    React.createContext<ScrollItemLayoutRegistrar | null>(null);

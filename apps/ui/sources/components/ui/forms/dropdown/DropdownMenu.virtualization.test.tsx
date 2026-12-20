@@ -285,7 +285,7 @@ describe('DropdownMenu with a very long list', () => {
   }, 120_000);
 
   it('lets the person scroll away from the current choice without pulling them back to it', async () => {
-    const { screen, scrollTo, scroll } = await openMenu({ count: LARGE, selectedId: 'file-0' });
+    const { screen, scrollTo, scroll } = await openMenu({ count: LARGE, selectedId: 'file-0', measureWebRows: true });
     // The current choice is the first row, already in view at the top.
     await act(async () => {
       screen.findByTestId('dropdown-option-file-0:scroll-frame')!.props.onLayout({ nativeEvent: { layout: { y: 4, height: SUBTITLED_ROW } } });

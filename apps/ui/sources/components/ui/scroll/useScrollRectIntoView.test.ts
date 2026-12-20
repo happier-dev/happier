@@ -84,8 +84,10 @@ describe('resolveScrollOffsetForVisibleRect', () => {
 it('reveals an empty-string row key instead of treating it as no active row', async () => {
     const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: '', animated: false }));
     const offsets: number[] = [];
+    const boxAt = (top: number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top, width: 120, height }) });
     // Physical scrolling and measured geometry are the ScrollView boundary.
     hook.getCurrent().scrollRef.current = {
+        getInnerViewNode: () => boxAt(-450, 1000),
         scrollTo: ({ y }: { y: number }) => offsets.push(y),
     } as unknown as import('react-native').ScrollView;
     await act(async () => {
@@ -95,7 +97,7 @@ it('reveals an empty-string row key instead of treating it as no active row', as
             layoutMeasurement: { height: 100 },
             contentSize: { height: 1000 },
         } });
-        scroll.registerItemLayout('')({ nativeEvent: { layout: { y: 0, height: 40 } } });
+        scroll.registerItemLayout('', { current: boxAt(-450, 40) })({ nativeEvent: { layout: { y: 0, height: 40 } } });
     });
     expect(offsets).toContain(0);
     await hook.unmount();

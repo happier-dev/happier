@@ -32,8 +32,9 @@ export function VoicePrivacySettingsScreen() {
     animated: false,
     once: true,
   });
+  const privacySectionRef = React.useRef<View>(null);
   const onPrivacySectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('privacy'),
+    () => focusRegistry.registerItemLayout('privacy', privacySectionRef),
     [focusRegistry.registerItemLayout],
   );
   const [voice, setVoice] = useVoiceSettingsMutable();
@@ -50,7 +51,7 @@ export function VoicePrivacySettingsScreen() {
       >
         <SettingsPageHeader description={t('settingsVoice.pages.privacy.description')} />
         <VoiceProviderProcessingDisclosureSection voice={voice} />
-        <View testID="settings.voice.section.privacy" onLayout={onPrivacySectionLayout}>
+        <View testID="settings.voice.section.privacy" ref={privacySectionRef} onLayout={onPrivacySectionLayout}>
           <VoicePrivacySection voice={voice} setVoice={setVoice} />
         </View>
         <VoiceLiveUpdatesSection voice={voice} setVoice={setVoice} />

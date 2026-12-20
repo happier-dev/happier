@@ -97,16 +97,25 @@ describe('WorkspaceScmBranchPopover', () => {
     it('keeps the user’s scroll when a branch is hovered and brings the keyboard choice into view', async () => {
         const { WorkspaceScmBranchPopover } = await import('./WorkspaceScmBranchPopover');
         const scrollTo = vi.fn();
+        const box = (top: number, height: number) => ({
+            offsetTop: top, offsetHeight: height, parentElement: null, hasAttribute: () => false, getAttribute: () => null,
+            querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top, width: 320, height }),
+        });
         const branchItems = Array.from({ length: 300 }, (_, index) => ({ id: `branch:feature-${index}`, title: `feature-${index}` }));
         const screen = await renderScreen(
             <WorkspaceScmBranchPopover open onOpenChange={vi.fn()} currentBranch="feature-0" branchItems={branchItems} worktreeItems={[]} onSelectItem={vi.fn()} />,
-            { createNodeMock: (node) => node.props?.testID === 'workspace-scm-branch-popover-scroll' ? { scrollTo } : null },
+            { createNodeMock: (node) => {
+                if (node.props?.testID === 'workspace-scm-branch-popover-scroll') return { scrollTo, getInnerViewNode: () => box(0, 300 * 36) };
+                const row = /^dropdown-option-branch_feature-(\d+):scroll-frame$/.exec(String(node.props?.testID ?? ''));
+                return row ? box(Number(row[1]) * 36, 36) : null;
+            } },
         );
         const scroller = screen.tree.findByProps({ testID: 'workspace-scm-branch-popover-scroll' } as never);
         await act(async () => {
             scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 360 } } });
             scroller.props.onContentSizeChange(320, 300 * 36);
         });
+        scrollTo.mockClear(); // Opening reveals the current branch; what follows is the person's own scroll.
         const hovered = screen.findByTestId('dropdown-option-branch_feature-1:scroll-frame')!;
         await act(async () => {
             hovered.props.onLayout({ nativeEvent: { layout: { y: 36, height: 36 } } });

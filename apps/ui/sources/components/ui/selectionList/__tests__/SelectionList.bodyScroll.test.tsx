@@ -13,13 +13,23 @@ import type {
 
 const scrollToSpy = vi.fn<(args: { y: number; animated?: boolean }) => void>();
 
+// Where each row stands in the scroll content, as the browser measures it. `onLayout` reports a row's place in its
+// nearest parent only.
+const CONTENT_TOP = 100;
+const rowRects = new Map<string, Readonly<{ y: number; height: number }>>();
+const box = (top: number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top, width: 300, height }) });
+const createNodeMock = (node: Readonly<{ props: Record<string, unknown> }>) => {
+    const rect = rowRects.get(String(node.props?.testID).replace(/^sl:root:option-wrapper:/, ''));
+    return rect ? box(CONTENT_TOP + rect.y, rect.height) : null;
+};
+
 vi.mock('react-native', async () => {
     const React = await import('react');
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
         ScrollView: React.forwardRef((props: Record<string, unknown> & { children?: React.ReactNode }, ref) => {
             const [offset, setOffset] = React.useState(0);
-            React.useImperativeHandle(ref, () => ({ scrollTo: (args: { y: number; animated?: boolean }) => {
+            React.useImperativeHandle(ref, () => ({ getInnerViewNode: () => box(CONTENT_TOP, 1200), scrollTo: (args: { y: number; animated?: boolean }) => {
                 setOffset(args.y); scrollToSpy(args);
             } }));
             return React.createElement('ScrollView', { ...props, ref, testScrollOffset: offset,
@@ -73,6 +83,7 @@ const { SelectionList } = await import('../SelectionList');
 describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () => {
     beforeEach(() => {
         scrollToSpy.mockClear();
+        rowRects.clear();
         // A caller enabling hints does not invent a keyboard on a touch device. Supply
         // the browser capability boundary so the real detector admits the footer.
         vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
@@ -252,6 +263,7 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
     });
 
     it('scrolls the selected non-virtualized row into the body viewport', async () => {
+        rowRects.set('short-20', { y: 480, height: 40 });
         const root: SelectionListStep = {
             id: 'root',
             inputPlaceholder: 'Search',
@@ -270,6 +282,7 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 selectedOptionId: 'short-20',
                 activeScrollOptionId: 'short-20',
             })} />,
+            { createNodeMock },
         );
         const bodyScroll = screen.findByTestId('sl:bodyScroll');
         const selectedRow = screen.findByTestId('sl:root:option-wrapper:short-20');
@@ -295,6 +308,8 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         const options: SelectionListOption[] = makeOptions(30, 'short').map((option, index) => (
             index < 29 ? { ...option, disabled: true } : option
         ));
+        rowRects.set('short-5', { y: 200, height: 40 });
+        rowRects.set('short-29', { y: 1160, height: 40 });
         const root: SelectionListStep = {
             id: 'root',
             inputPlaceholder: 'Search',
@@ -302,6 +317,7 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         };
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 200, selectedOptionId: 'short-5' })} />,
+            { createNodeMock },
         );
         const bodyScroll = screen.findByTestId('sl:bodyScroll');
         const selectedRow = screen.findByTestId('sl:root:option-wrapper:short-5');
@@ -325,12 +341,15 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         const options: SelectionListOption[] = makeOptions(30, 'short').map((option, index) => (
             index < 29 ? { ...option, disabled: true } : option
         ));
+        rowRects.set('short-5', { y: 200, height: 40 });
+        rowRects.set('short-29', { y: 1160, height: 40 });
         const root: SelectionListStep = {
             id: 'root',
             sections: [{ kind: 'static', id: 'shorty', title: 'SHORTY', options }],
         };
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 200, ...(selectedOptionId ? { selectedOptionId } : {}) })} />,
+            { createNodeMock },
         );
         const bodyScroll = screen.findByTestId('sl:bodyScroll');
         const layoutRow = (id: string, y: number) => (
@@ -350,7 +369,8 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         expect(lastScroll!.y + 120).toBeGreaterThanOrEqual(1200);
     });
 
-    it('uses section offsets when scrolling selected rows from later sections', async () => {
+    it('scrolls selected rows from later sections to their place in the whole list', async () => {
+        rowRects.set('worktree-12', { y: 560, height: 40 });
         const root: SelectionListStep = {
             id: 'root',
             inputPlaceholder: 'Search',
@@ -375,19 +395,17 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 selectedOptionId: 'worktree-12',
                 activeScrollOptionId: 'worktree-12',
             })} />,
+            { createNodeMock },
         );
         const bodyScroll = screen.findByTestId('sl:bodyScroll');
-        const existingSection = screen.findByTestId('sl:section:existing-worktrees');
         const selectedRow = screen.findByTestId('sl:root:option-wrapper:worktree-12');
 
         expect(bodyScroll).not.toBeNull();
-        expect(existingSection).not.toBeNull();
         expect(selectedRow).not.toBeNull();
 
         await act(async () => {
             bodyScroll?.props?.onLayout?.({ nativeEvent: { layout: { height: 120 } } });
             bodyScroll?.props?.onContentSizeChange?.(320, 1200);
-            existingSection?.props?.onLayout?.({ nativeEvent: { layout: { y: 260, height: 840 } } });
             selectedRow?.props?.onLayout?.({ nativeEvent: { layout: { y: 300, height: 40 } } });
         });
         await act(async () => {});
@@ -395,31 +413,37 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         expect(scrollToSpy).toHaveBeenCalledWith({ y: 512, animated: false });
     });
 
-    it('reveals a selected row that reports its layout before its section does', async () => {
-        // Web gives no parent-before-child order for layout callbacks: a card in a later row of the
-        // engine popover's grid reported y=0 first and was never revealed once its frame moved.
+    it('reveals a selected tile from a later row of its section, resting on a whole row of tiles', async () => {
+        // Eight rows of two 80 px tiles, 8 px apart, under 290 px of earlier content. A tile stands inside its cell
+        // and its row of tiles, so it reports y 0 whichever row it is in.
+        const tiles = makeOptions(16, 'agent');
+        tiles.forEach((tile, index) => rowRects.set(tile.id, { y: 290 + Math.floor(index / 2) * 88, height: 80 }));
         const root: SelectionListStep = {
             id: 'root',
             sections: [
-                { kind: 'static', id: 'quick-actions', title: 'ACTIONS', options: makeOptions(2, 'action') },
-                { kind: 'static', id: 'existing-worktrees', title: 'EXISTING', options: makeOptions(20, 'worktree') },
+                { kind: 'static', id: 'people', title: 'PEOPLE', options: makeOptions(5, 'person') },
+                { kind: 'static', id: 'agents', title: 'AGENTS', optionPresentation: 'tile', options: tiles },
             ],
         };
         const screen = await renderScreen(
-            <SelectionList {...defaultProps(root, { maxHeight: 200, selectedOptionId: 'worktree-12' })} />,
+            <SelectionList {...defaultProps(root, { selectedOptionId: 'agent-8' })} />,
+            { createNodeMock },
         );
-        const bodyScroll = screen.findByTestId('sl:bodyScroll');
-        const existingSection = screen.findByTestId('sl:section:existing-worktrees');
-        const selectedRow = screen.findByTestId('sl:root:option-wrapper:worktree-12');
-
         await act(async () => {
-            bodyScroll?.props?.onLayout?.({ nativeEvent: { layout: { height: 120 } } });
-            bodyScroll?.props?.onContentSizeChange?.(320, 1200);
-            selectedRow?.props?.onLayout?.({ nativeEvent: { layout: { y: 300, height: 40 } } });
-            existingSection?.props?.onLayout?.({ nativeEvent: { layout: { y: 260, height: 840 } } });
+            screen.findByTestId('sl')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 500 } } });
         });
-        await act(async () => {});
+        scrollToSpy.mockClear();
+        const bodyScroll = screen.findByTestId('sl:bodyScroll');
+        await act(async () => {
+            for (const tile of tiles) {
+                screen.findByTestId(`sl:root:option-wrapper:${tile.id}`)?.props.onLayout({ nativeEvent: { layout: { y: 0, height: 80 } } });
+            }
+            screen.findByTestId('sl:section:agents')?.props.onLayout?.({ nativeEvent: { layout: { y: 260, height: 740 } } });
+            bodyScroll?.props?.onLayout?.({ nativeEvent: { layout: { height: 400 } } });
+            bodyScroll?.props?.onContentSizeChange?.(640, 1200);
+        });
 
-        expect(scrollToSpy).toHaveBeenLastCalledWith({ y: 512, animated: false });
+        // The chosen tile ends at 722: the nearest scroll (354) moves on to the second row of tiles.
+        expect(scrollToSpy).toHaveBeenLastCalledWith({ y: 378, animated: false });
     });
 });

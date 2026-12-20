@@ -43,7 +43,6 @@ import { SelectionListSectionHeader } from './SelectionListSectionHeader';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SelectionListVirtualizedSection } from './SelectionListVirtualizedSection';
-import { SelectionListScrollOffsetFrame } from './SelectionListScrollOffsetFrame';
 import { selectionListTestId } from './_shared';
 import { SelectionListOptionPresentationContext } from './SelectionListOptionPresentationContext';
 import type { SelectionListSectionGrid } from './selectionListGridGeometry';
@@ -317,8 +316,8 @@ function renderSelectionListSectionElement(
     const sectionGroupFrameProps = sectionGroupA11y === null
         ? {}
         : {
+            ...sectionGroupA11y,
             role: 'group' as const,
-            ariaProps: sectionGroupA11y,
         };
     // The measure mirror stays identity-free: no testIDs, no roles, no row
     // indices — only the layout, which one extra role-carrying wrapper around
@@ -347,7 +346,7 @@ function renderSelectionListSectionElement(
     if (sectionPlan.dynamicState === 'loading') {
         const skeletonCount = sectionPlan.skeletonRowCount ?? SELECTION_LIST_DEFAULT_LOADING_SKELETON_ROWS;
         return (
-            <SelectionListScrollOffsetFrame
+            <View
                 key={sectionPlan.id}
                 testID={sectionTestIdForRender}
                 style={wrapperStyle}
@@ -390,14 +389,14 @@ function renderSelectionListSectionElement(
                         rowOffset={ctx.optionRowOffsetBySectionId?.get(sectionPlan.id)}
                     />
                 ) : null}
-            </SelectionListScrollOffsetFrame>
+            </View>
         );
     }
 
     if (sectionPlan.dynamicState === 'error') {
         const errorLabel = sectionPlan.hint ?? t('selectionList.dynamicSectionError');
         return (
-            <SelectionListScrollOffsetFrame
+            <View
                 key={sectionPlan.id}
                 testID={sectionTestIdForRender}
                 style={wrapperStyle}
@@ -430,14 +429,14 @@ function renderSelectionListSectionElement(
                         />
                     </View>
                 ) : null}
-            </SelectionListScrollOffsetFrame>
+            </View>
         );
     }
 
     if (sectionPlan.dynamicState === 'notFound') {
         const notFoundLabel = sectionPlan.hint ?? t('selectionList.pathNotFound');
         return (
-            <SelectionListScrollOffsetFrame
+            <View
                 key={sectionPlan.id}
                 testID={sectionTestIdForRender}
                 style={wrapperStyle}
@@ -449,7 +448,7 @@ function renderSelectionListSectionElement(
                     testID={measureMode ? undefined : selectionListTestId(sectionTestId, 'notFound')}
                     measureMode={measureMode}
                 />
-            </SelectionListScrollOffsetFrame>
+            </View>
         );
     }
 
@@ -458,7 +457,7 @@ function renderSelectionListSectionElement(
             return null;
         }
         return (
-            <SelectionListScrollOffsetFrame
+            <View
                 key={sectionPlan.id}
                 testID={sectionTestIdForRender}
                 style={wrapperStyle}
@@ -471,7 +470,7 @@ function renderSelectionListSectionElement(
                         ? undefined
                         : selectionListTestId(sectionTestId, 'emptyHint')}
                 />
-            </SelectionListScrollOffsetFrame>
+            </View>
         );
     }
 
@@ -587,7 +586,7 @@ function renderSelectionListSectionElement(
         && sectionPlan.transitionKey.length > 0;
 
     return (
-        <SelectionListScrollOffsetFrame
+        <View
             key={sectionPlan.id}
             testID={sectionTestIdForRender}
             style={wrapperStyle}
@@ -639,6 +638,6 @@ function renderSelectionListSectionElement(
                     measureMode={measureMode}
                 />
             ) : null}
-        </SelectionListScrollOffsetFrame>
+        </View>
     );
 }

@@ -40,7 +40,8 @@ import { resolveSelectionListSectionLayout, type SelectionListSectionGrid } from
 import { SelectionListVirtualizedOptionRow, SelectionListVirtualizedRowStateProvider } from './SelectionListVirtualizedRowState';
 import { SelectionListPaginationFooter } from './SelectionListPaginationFooter';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
-import { SelectionListScrollIntoViewContext, type SelectionListRegisterScrollItemLayout } from './SelectionListScrollIntoViewContext';
+import type { ScrollItemLayoutRegistrar } from '@/components/ui/scroll/useScrollRectIntoView';
+import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import {
     buildSelectionListGridRowModel,
     retainSelectionListGridRowModel,
@@ -69,7 +70,7 @@ import type {
     SelectionListGridCellPlacement,
 } from './buildSelectionListOptionA11yProps';
 import { buildSelectionListSectionGroupA11yProps } from './buildSelectionListOptionA11yProps';
-import { useSelectionListVirtualizedFocusReveal } from './useSelectionListVirtualizedFocusReveal';
+import { useSelectionListVirtualizedFocusReveal, type SelectionListRegisterBlockCellLayout } from './useSelectionListVirtualizedFocusReveal';
 import { SelectionListOptionPresentationContext, SelectionListSectionGridContext } from './SelectionListOptionPresentationContext';
 
 const styles = StyleSheet.create(() => ({
@@ -463,7 +464,7 @@ export function groupVirtualizedItemsIntoColumnRows(
 }
 
 type FlatRowRenderContext = Readonly<{
-    registerCellLayout?: SelectionListRegisterScrollItemLayout | null;
+    registerCellLayout?: SelectionListRegisterBlockCellLayout | null;
     rootTestID: string | undefined;
     stepId: string;
     onSelect: (id: string, option: SelectionListOption) => void;
@@ -533,6 +534,27 @@ function VirtualizedOptionCellFrame(props: Readonly<{
     );
 }
 
+/**
+ * One column block. Where the list itself cannot see a cell (native), its cells report against the block's node,
+ * so a focus reveal reaches the card rather than the block's top.
+ */
+function VirtualizedColumnBlock(props: Readonly<{
+    registerCellLayout: SelectionListRegisterBlockCellLayout | null;
+    children: React.ReactElement;
+}>): React.ReactElement {
+    const { registerCellLayout } = props;
+    const blockRef = React.useRef<View>(null);
+    const register = React.useMemo<ScrollItemLayoutRegistrar | null>(
+        () => registerCellLayout && ((optionId, cell) => registerCellLayout(optionId, cell, blockRef)),
+        [registerCellLayout],
+    );
+    return (
+        <SelectionListScrollIntoViewContext.Provider value={register}>
+            {register ? <View ref={blockRef} collapsable={false}>{props.children}</View> : props.children}
+        </SelectionListScrollIntoViewContext.Provider>
+    );
+}
+
 function renderVirtualizedListRow(
     item: SelectionListBodyVirtualizedItem,
     ctx: FlatRowRenderContext,
@@ -552,7 +574,7 @@ function renderVirtualizedListRow(
 
     if (item.kind === 'option-row') {
         return inSection(
-            <SelectionListScrollIntoViewContext.Provider value={ctx.registerCellLayout ?? null}>
+            <VirtualizedColumnBlock registerCellLayout={ctx.registerCellLayout ?? null}>
                 <SelectionListColumnRow
                     columnCount={item.columnCount}
                     columnGapPx={ctx.columnGapPx}
@@ -564,7 +586,7 @@ function renderVirtualizedListRow(
                         columnSpan: item.columnSpan,
                     }))}
                 </SelectionListColumnRow>
-            </SelectionListScrollIntoViewContext.Provider>
+            </VirtualizedColumnBlock>
         );
     }
 
@@ -883,7 +905,6 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
         focusedItemIndex: revealItemIndex,
         focusedKey: revealOptionId,
         cellLayoutItems: flatItems,
-        optionPositions: optionPositions.byId,
         focusedCellDomId: revealCell === undefined ? null : resolveSelectionListOptionDomId({
             option: revealCell.option,
             rootTestID: props.rootTestID,

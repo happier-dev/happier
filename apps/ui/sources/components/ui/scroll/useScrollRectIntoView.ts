@@ -21,7 +21,8 @@ type NativeScrollEvent = Readonly<{
 }>;
 
 export type ScrollItemLayoutHandler = (event: NativeLayoutEvent) => void;
-export type ScrollItemLayoutRegistrar = (key: string, anchor?: React.RefObject<unknown>) => ScrollItemLayoutHandler;
+/** Register a row by the node that stands for it; the returned `onLayout` reports that its geometry changed. */
+export type ScrollItemLayoutRegistrar = (key: string, anchor: React.RefObject<unknown>) => ScrollItemLayoutHandler;
 
 export type ScrollRectIntoViewRegistry = Readonly<{
     scrollRef: React.RefObject<ScrollView | null>;
@@ -107,12 +108,24 @@ export function resolveScrollOffsetForVisibleRect(params: Readonly<{
     return null;
 }
 
-function readLayout(event: NativeLayoutEvent): ScrollRect | null {
-    const layout = event.nativeEvent?.layout;
-    const y = layout?.y;
-    const height = layout?.height;
-    if (typeof y !== 'number' || typeof height !== 'number') return null;
-    return { y, height };
+/**
+ * Each row's rect inside `content`, whatever groups and wrappers stand between them: `onLayout` only knows a
+ * row's place in its nearest parent. The browser answers at once, native asynchronously.
+ */
+export function measureRowsInContent(
+    rows: ReadonlyArray<unknown>,
+    content: unknown,
+    apply: (rects: ReadonlyArray<ScrollRect | null>) => void,
+): void {
+    const contentRect = measureDomRectInWindow(content);
+    if (contentRect) {
+        apply(rows.map((row) => {
+            const rowRect = measureDomRectInWindow(row);
+            return rowRect ? { y: rowRect.y - contentRect.y, height: rowRect.height } : null;
+        }));
+        return;
+    }
+    void Promise.all(rows.map((row) => measureLayoutRelativeTo(row, content))).then(apply);
 }
 
 export function useScrollRectIntoViewRegistry(params: Readonly<{
@@ -124,10 +137,7 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
     /** Rest on a whole row (`resolveScrollOffsetForVisibleRect`'s `rowStarts`, taken from the registered items). */
     snapToRowStarts?: boolean;
 }>): ScrollRectIntoViewRegistry {
-    const [itemLayouts] = React.useState(() => new Map<string, Readonly<{
-        layout: ScrollRect;
-        anchor?: React.RefObject<unknown>;
-    }>>());
+    const [itemAnchors] = React.useState(() => new Map<string, React.RefObject<unknown>>());
     const activeKeyRef = React.useRef<string | null>(params.activeKey);
     const metricsRef = React.useRef<ScrollMetrics>({
         offsetY: 0,
@@ -173,12 +183,16 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         const activeKey = activeKeyRef.current;
         if (activeKey === null) return;
         if (params.once === true && settledActiveKeyRef.current === activeKey) return;
-        const item = itemLayouts.get(activeKey);
+        const row = itemAnchors.get(activeKey)?.current;
         const scrollView = scrollRef.current;
-        if (!item || !scrollView?.scrollTo) return;
+        if (!row || !scrollView?.scrollTo) return;
         if (metricsRef.current.viewportHeight <= 0 || metricsRef.current.contentHeight <= 0) return;
+        const content = scrollView.getInnerViewRef?.() ?? scrollView.getInnerViewNode?.();
+        if (!content) return;
 
-        const reveal = (rect: ScrollRect) => {
+        const rows = params.snapToRowStarts ? Array.from(itemAnchors.values(), (anchor) => anchor.current) : [];
+        measureRowsInContent([row, ...rows], content, ([rect, ...rowRects]) => {
+            if (!rect || itemAnchors.get(activeKey)?.current !== row) return;
             if (activeKeyRef.current !== activeKey || scrollRef.current !== scrollView) return;
             if (params.once === true && settledActiveKeyRef.current === activeKey) return;
             const nextOffset = resolveScrollOffsetForVisibleRect({
@@ -186,47 +200,24 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 metrics: metricsRef.current,
                 padding: params.padding,
                 alignment: params.alignment,
-                ...(params.snapToRowStarts ? { rowStarts: Array.from(itemLayouts.values(), ({ layout }) => layout.y) } : {}),
+                rowStarts: rowRects.flatMap((rowRect) => rowRect ? [rowRect.y] : []),
             });
             if (nextOffset !== null) {
                 scrollView.scrollTo({ y: nextOffset, animated: params.animated ?? true });
             }
             // Once the person scrolls on, the revealed row does not pull them back.
             if (params.once === true) settledActiveKeyRef.current = activeKey;
-        };
-
-        if (!item.anchor) {
-            reveal(item.layout);
-            return;
-        }
-
-        // A grouped row's layout is relative to its immediate parent. Compare
-        // the active row and the scroll content in the same coordinate space.
-        const row = item.anchor.current;
-        const content = scrollView.getInnerViewRef?.() ?? scrollView.getInnerViewNode?.();
-        if (!row || !content) return;
-        const rowRect = measureDomRectInWindow(row);
-        const contentRect = rowRect ? measureDomRectInWindow(content) : null;
-        if (rowRect && contentRect) {
-            reveal({ y: rowRect.y - contentRect.y, height: rowRect.height });
-            return;
-        }
-        void measureLayoutRelativeTo(row, content).then((rect) => {
-            if (rect && item.anchor?.current === row) reveal(rect);
         });
-    }, [itemLayouts, params.alignment, params.animated, params.once, params.padding, params.snapToRowStarts, scrollRef]);
+    }, [itemAnchors, params.alignment, params.animated, params.once, params.padding, params.snapToRowStarts, scrollRef]);
 
-    const registerItemLayout = React.useCallback<ScrollItemLayoutRegistrar>((key, anchor) => {
-        return (event) => {
-            const layout = readLayout(event);
-            if (!layout) return;
-            const previous = itemLayouts.get(key);
-            if (previous?.layout.y === layout.y && previous.layout.height === layout.height && previous.anchor === anchor) return;
-            itemLayouts.set(key, { layout, ...(anchor ? { anchor } : {}) });
+    const registerItemLayout = React.useCallback<ScrollItemLayoutRegistrar>((key, anchor) => () => {
+        if (itemAnchors.get(key) !== anchor) {
+            itemAnchors.set(key, anchor);
+            // The rows of one layout pass report one by one; the reveal after them knows every row start.
             bumpRevision();
-            ensureActiveItemVisible();
-        };
-    }, [bumpRevision, ensureActiveItemVisible, itemLayouts]);
+        }
+        if (activeKeyRef.current === key) ensureActiveItemVisible();
+    }, [bumpRevision, ensureActiveItemVisible, itemAnchors]);
 
     const onViewportLayout = React.useCallback((event: NativeLayoutEvent) => {
         const height = event.nativeEvent?.layout?.height;

@@ -357,6 +357,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const registerScrollItemLayout = React.useContext(
     SelectionListScrollIntoViewContext,
   );
+  const optionNodeRef = React.useRef<View>(null);
   const requestInputAttention = React.useContext(
     SelectionListInputAttentionContext,
   );
@@ -970,8 +971,9 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const cellOptionProps = isGridCell ? { dataSet: selectionListCellDataSet(props.option.id) } : null;
   return (
     <View
+      ref={optionNodeRef}
       testID={optionWrapperTestId}
-      onLayout={registerScrollItemLayout?.(props.option.id)}
+      onLayout={registerScrollItemLayout?.(props.option.id, optionNodeRef)}
       {...cardWrapperProps}
       {...((wrapperCellAria ?? rowAria ?? {}) as unknown as Record<
         string,

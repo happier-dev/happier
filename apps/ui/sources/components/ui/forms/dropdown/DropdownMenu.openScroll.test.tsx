@@ -30,11 +30,21 @@ const ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'].map((id, index) => ({
     id, title: id, disabled: index < 2, testID: `row:${id}`, category: index < 3 ? 'First' : 'Second',
 }));
 
+// The nodes the menu focuses and measures.
+const box = (top: number, height: number) => ({
+    offsetTop: top, offsetHeight: height, parentElement: null, hasAttribute: () => false, getAttribute: () => null,
+    querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top, width: 280, height }),
+});
+
 async function openMenu(selectedId: string | null) {
     const scrollTo = vi.fn();
     const screen = await renderScreen(
         <DropdownMenu open onOpenChange={() => {}} items={ITEMS} selectedId={selectedId} onSelect={() => {}} showCategoryTitles trigger={null} />,
-        { createNodeMock: node => node.props && 'keyboardShouldPersistTaps' in node.props ? { scrollTo } : null },
+        { createNodeMock: node => {
+            if (node.props && 'keyboardShouldPersistTaps' in node.props) return { scrollTo, getInnerViewNode: () => box(0, ITEMS.length * ROW) };
+            const index = ITEMS.findIndex(item => node.props?.testID === `${item.testID}:scroll-frame`);
+            return index < 0 ? null : box(index * ROW, ROW);
+        } },
     );
     const scroller = screen.root.findAll(node => node.props && 'keyboardShouldPersistTaps' in node.props && typeof node.props.onLayout === 'function')[0]!;
     await act(async () => {

@@ -134,24 +134,33 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
         const plan: ReadonlyArray<SectionRenderPlan> = [{ id: 'models', options: makeOptions(50, 'model'), virtualization: 'force' }];
         const props = { step: buildBodyStep(), rootTestID: 'sl', selectedOptionIds: new Set<string>(), plan,
             columnCount: 2, declaresColumns: true, listboxId: 'listbox', onSelect() {}, onPushStep() {} };
-        const screen = await renderScreen(<SelectionListBody {...props} focusedOptionId="model-48" scrollTargetOptionId="model-48" />);
+        // Native measures a cell against its block. The last option stands 1,440px down the first column.
+        const block = {};
+        const cellTops: Record<string, number> = { 'model-0': 0, 'model-48': 1440 };
+        const screen = await renderScreen(<SelectionListBody {...props} focusedOptionId="model-48" scrollTargetOptionId="model-48" />, {
+            createNodeMock: (node) => {
+                if (node.props?.collapsable === false) return block;
+                const optionId = /:option-wrapper:(.+)$/.exec(String(node.props?.testID))?.[1];
+                return optionId === undefined ? null : {
+                    measureLayout: (relativeTo: unknown, measured: (x: number, y: number, width: number, height: number) => void) => {
+                        if (relativeTo === block) measured(0, cellTops[optionId] ?? 0, 320, 60);
+                    },
+                };
+            },
+        });
         legendListState.props?.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 400 } } });
         const last = screen.findByTestId('sl:root:option-wrapper:model-48')!;
-        // The option is inside a cell frame stacked 1,440px down the first column.
-        let cellFrame = last.parent;
-        while (cellFrame && !(typeof cellFrame.type === 'string' && typeof cellFrame.props.onLayout === 'function')) cellFrame = cellFrame.parent;
-        if (!cellFrame) throw new Error('Missing cell layout frame');
-        const lastCellFrame = cellFrame;
-        await act(async () => {
-            last.props.onLayout?.({ nativeEvent: { layout: { y: 0, height: 60 } } });
-            lastCellFrame.props.onLayout?.({ nativeEvent: { layout: { y: 1440, height: 60 } } });
-        });
+        await act(async () => { last.props.onLayout?.({ nativeEvent: { layout: { y: 0, height: 60 } } }); });
         expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0, viewOffset: -1440, animated: true });
         scrollToIndex.mockClear();
         await screen.update(<SelectionListBody {...props} focusedOptionId="model-0" scrollTargetOptionId="model-0" />);
         const first = screen.findByTestId('sl:root:option-wrapper:model-0')!;
         await act(async () => { first.props.onLayout?.({ nativeEvent: { layout: { y: 0, height: 60 } } }); });
         expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0, viewOffset: 0, animated: true });
+        // A card above it in the block opens and pushes it down: only that card reports a new layout.
+        cellTops['model-0'] = 90;
+        await act(async () => { last.props.onLayout?.({ nativeEvent: { layout: { y: 0, height: 150 } } }); });
+        expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0, viewOffset: -90, animated: true });
         // A label refresh does not cause native layout events for unchanged cell geometry.
         const refreshedPlan = [{ ...plan[0]!, options: plan[0]!.options.map(option => ({ ...option, label: `Updated ${option.label}` })) }];
         scrollToIndex.mockClear();

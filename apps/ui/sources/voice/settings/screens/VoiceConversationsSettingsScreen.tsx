@@ -34,12 +34,14 @@ export function VoiceConversationsSettingsScreen() {
     animated: false,
     once: true,
   });
+  const providerSectionRef = React.useRef<View>(null);
   const onProviderSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('provider'),
+    () => focusRegistry.registerItemLayout('provider', providerSectionRef),
     [focusRegistry.registerItemLayout],
   );
+  const localSectionRef = React.useRef<View>(null);
   const onLocalSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('local'),
+    () => focusRegistry.registerItemLayout('local', localSectionRef),
     [focusRegistry.registerItemLayout],
   );
   const [voice, setVoice] = useVoiceSettingsMutable();
@@ -75,6 +77,7 @@ export function VoiceConversationsSettingsScreen() {
           <SettingsPageHeader description={t('settingsVoice.pages.conversations.description')} />
           <View
             testID="settings.voice.section.provider"
+            ref={providerSectionRef}
             onLayout={onProviderSectionLayout}
           >
             <VoiceProviderSection
@@ -90,7 +93,7 @@ export function VoiceConversationsSettingsScreen() {
               onRecoveryAction={focusRecovery}
               // Your own stack opens inside its mode row (lab v12); the focus registry still finds it as "local".
               localStack={(
-                <View testID="settings.voice.section.local" onLayout={onLocalSectionLayout}>
+                <View testID="settings.voice.section.local" ref={localSectionRef} onLayout={onLocalSectionLayout}>
                   <LocalConversationSection
                     voice={voice}
                     setVoice={setVoice}
