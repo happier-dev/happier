@@ -107,7 +107,8 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
-    it('picks one window from Home on the chosen source Session\'s Machine and reads it through that Session', async () => {
+    it.each(['Home', 'Project'] as const)('picks one window from %s on the chosen source Session’s Machine and reads it through that Session', async (surface) => {
+        const project = surface === 'Project' ? { serverId: 'home', projectKey: 'checkout' } : undefined;
         const listed: unknown[] = [];
         const captures: unknown[] = [];
         // The mounted UI's session.list rows carry each Session's Machine (projectSessionSummaryV1); a Session the
@@ -115,9 +116,12 @@ describe('Design system sources and the run', () => {
         const row = (id: string, machineId?: string) => ({ id, serverId: 'home', title: id, active: true, presence: null, updatedAt: 1,
             ...(machineId ? { machineId } : {}) });
         const executeAction: ExecuteDesignAction = async (id, input, options) => {
-            if (id === 'session.list') return { sessions: [row('laptop-session', 'laptop'), row('cloud-session')], nextCursor: null };
+            if (id === 'session.list') {
+                expect(input).toEqual(project ? { project } : {});
+                return { sessions: [row('laptop-session', 'laptop'), row('cloud-session', project ? 'different-machine' : undefined)], nextCursor: null };
+            }
             if (id === 'computer.targets.list') {
-                listed.push(input);
+                listed.push({ input, address: options.sessionAddress });
                 return { targets: [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Ledgerline' }] };
             }
             if (id === DESIGN_ACTION_IDS.extract) {
@@ -127,7 +131,7 @@ describe('Design system sources and the run', () => {
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             throw new Error(id);
         };
-        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+        const view = render(<DesignSystemCreate serverId="home" {...(project ? { project, machineId: 'laptop' } : {})} executeAction={executeAction} signal={new AbortController().signal}
             phone={false} onClose={() => undefined} onBlended={() => undefined} />);
         const choose = async (sessionId: string) => {
             const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
@@ -145,7 +149,7 @@ describe('Design system sources and the run', () => {
             expect(listed).toEqual([]);
             expect(view.container.querySelector('[role="group"][aria-label="Open windows"]')).toBeNull();
             await choose('laptop-session');
-            expect(listed).toEqual([{ machineId: 'laptop' }]);
+            expect(listed).toEqual([{ input: { machineId: 'laptop' }, address: { serverId: 'home', sessionId: 'laptop-session' } }]);
             await act(async () => view.button('Ledgerline').click());
             await act(async () => view.button('Add').click());
             await act(async () => view.button('Extract').click());

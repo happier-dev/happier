@@ -14,7 +14,7 @@ import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessi
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
-import { errorMessage } from '../designMessages.js';
+import { errorMessage, failureText, type PresentDesignFailure } from '../designMessages.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignCheckoutPicker, type DesignCheckout, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { SourceMark, SOURCE_GLYPH } from './SourceMark.js';
@@ -132,6 +132,7 @@ export type DesignSystemCreateProps = Readonly<{
     machineId?: string;
     phone: boolean;
     initialReferences?: readonly DesignReference[];
+    presentFailure?: PresentDesignFailure;
     onClose(): void;
     onBlended(outcome: DesignBlendOutcome): void;
 }>;
@@ -141,14 +142,14 @@ export function repoReference(projectName: string, checkout?: DesignCheckout): D
         input: { kind: 'repo', ...(checkout ? { checkout } : {}) } };
 }
 
-function Drawer({ kind, props, machineId, sessionChosen, onAdd, onFiles }: {
+function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
     kind: DesignSourceKind; props: DesignSystemCreateProps;
     /** The Machine whose windows are listed: the Project's, or the chosen source Session's. */
     machineId: string | undefined;
-    sessionChosen: boolean;
+    sourceSession: ActionSessionAddressV1 | undefined;
     onAdd(references: readonly DesignReference[]): void; onFiles(files: readonly File[]): void;
 }) {
-    const { executeAction, signal, phone } = props;
+    const { executeAction, signal, phone, presentFailure } = props;
     const [url, setUrl] = useState('');
     const [message, setMessage] = useState<string>();
     const [checkout, setCheckout] = useState<DesignCheckoutChoice>();
@@ -160,22 +161,26 @@ function Drawer({ kind, props, machineId, sessionChosen, onAdd, onFiles }: {
     const index = SOURCE_CARDS.findIndex(card => card.kind === kind);
 
     useEffect(() => {
-        setMessage(undefined);
-        if (kind === 'window') {
-            setWindows(null);
-            setPicked(undefined);
-            // Without a Project Machine the source Session is chosen first; its Machine holds the window.
-            if (!machineId) {
-                if (sessionChosen) setMessage('This Session isn’t on a Machine with windows. Choose another Session.');
-                return;
-            }
-            void executeAction('computer.targets.list', { machineId }, { signal }).then((result) => {
-                const targets = (result as { targets?: { target: { kind: string; displayId: string; pid?: number; windowId?: number | string }; title?: string; appName?: string }[] }).targets ?? [];
-                setWindows(targets.flatMap(entry => entry.target.kind === 'window' && entry.target.pid && entry.target.windowId !== undefined
-                    ? [{ displayId: entry.target.displayId, pid: entry.target.pid, windowId: entry.target.windowId, title: entry.appName ?? entry.title ?? 'Window' }] : []));
-            }, error => setMessage(errorMessage(error, 'The open windows could not be listed.')));
+        if (kind !== 'window' || !sourceSession) return;
+        if (!machineId) {
+            setMessage(props.machineId ? 'Choose a Session on this Project’s Machine.'
+                : 'This Session isn’t on a Machine with windows. Choose another Session.');
+            return;
         }
-    }, [kind, executeAction, signal, machineId, sessionChosen]);
+        const controller = new AbortController();
+        const active = AbortSignal.any([signal, controller.signal]);
+        void executeAction('computer.targets.list', { machineId }, { signal: active, sessionAddress: sourceSession }).then((result) => {
+            if (active.aborted) return;
+            const targets = (result as { targets?: { target: { kind: string; displayId: string; pid?: number; windowId?: number | string }; title?: string; appName?: string }[] }).targets ?? [];
+            setWindows(targets.flatMap(entry => entry.target.kind === 'window' && entry.target.pid && entry.target.windowId !== undefined
+                ? [{ displayId: entry.target.displayId, pid: entry.target.pid, windowId: entry.target.windowId, title: entry.appName ?? entry.title ?? 'Window' }] : []));
+        }, async (error) => {
+            if (active.aborted) return;
+            const message = await failureText(error, 'The open windows could not be listed.', presentFailure, active);
+            if (!active.aborted) setMessage(message);
+        });
+        return () => controller.abort();
+    }, [kind, executeAction, signal, machineId, props.machineId, sourceSession, presentFailure]);
 
     const addWebsite = () => {
         const parsed = readWebsiteUrl(url);
@@ -295,13 +300,14 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const [sessionError, setSessionError] = useState<string>();
     const [selectedSessionId, setSelectedSessionId] = useState('');
     const needsSession = references.some(reference => reference.kind === 'website' || reference.kind === 'window');
-    // Without a Project Machine, the window drawer asks for the source Session first and lists its Machine's windows.
-    const windowFromSession = open === 'window' && !props.machineId;
-    const listsSessions = needsSession || windowFromSession;
+    const windowDrawerOpen = open === 'window';
+    const listsSessions = needsSession || windowDrawerOpen;
     const sessionScopeLabel = project ? 'in this Project' : 'on this Home';
     const chosenSource = sourceSessions?.length === 1 ? sourceSessions[0]
         : sourceSessions?.find(session => session.address.sessionId === selectedSessionId);
     const chosenSession = chosenSource?.address;
+    const sourceMachine = chosenSource?.machineId;
+    const windowMachine = !props.machineId || sourceMachine === props.machineId ? sourceMachine : undefined;
 
     useEffect(() => {
         if (!listsSessions || sourceSessions) return;
@@ -414,7 +420,9 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
             publish({ status: 'done', evidence, order: ++active.order });
         } catch (error) {
             if (active.signal.aborted) return;
-            publish({ status: 'failed', message: errorMessage(error, 'This reference could not be read.') });
+            const message = await failureText(error, 'This reference could not be read.', props.presentFailure, active.signal);
+            if (active.signal.aborted) return;
+            publish({ status: 'failed', message });
         }
         finishReads(active);
     }
@@ -565,10 +573,11 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                             </button>
                         ))}
                     </div>
-                    {windowFromSession ? sessionPicker : null}
-                    {open ? <Drawer key={open} kind={open} props={props} machineId={props.machineId ?? chosenSource?.machineId}
-                        sessionChosen={chosenSource !== undefined} onAdd={add} onFiles={acceptFiles} /> : null}
-                    {windowFromSession ? null : sessionPicker}
+                    {windowDrawerOpen ? sessionPicker : null}
+                    {open ? <Drawer key={windowDrawerOpen ? `${open}:${chosenSession?.sessionId ?? ''}` : open}
+                        kind={open} props={props} machineId={windowMachine} sourceSession={chosenSession}
+                        onAdd={add} onFiles={acceptFiles} /> : null}
+                    {windowDrawerOpen ? null : sessionPicker}
                 </div>
                 <div className="dss-mf">
                     {phone ? null : <><span className="sp" /><button type="button" className="dce-btn ghost" onClick={props.onClose}>Cancel</button></>}

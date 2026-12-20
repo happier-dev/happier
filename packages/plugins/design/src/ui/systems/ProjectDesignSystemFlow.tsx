@@ -18,7 +18,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact } from '../designArtifactWrites.js';
-import { readDesignHandoff, errorMessage } from '../designMessages.js';
+import { readDesignHandoff, errorMessage, type PresentDesignFailure } from '../designMessages.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
@@ -45,6 +45,7 @@ type FlowView =
 
 export type ProjectDesignSystemFlowProps = Readonly<{
   executeAction: ExecuteDesignAction;
+  presentFailure?: PresentDesignFailure;
   signal: AbortSignal;
   serverId: string;
   project?: DesignStudioProject;
@@ -268,6 +269,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       ) : (
         <DesignSystemCreate
           executeAction={executeAction}
+          {...(props.presentFailure ? { presentFailure: props.presentFailure } : {})}
           signal={signal}
           serverId={serverId}
           projectName={projectName}
