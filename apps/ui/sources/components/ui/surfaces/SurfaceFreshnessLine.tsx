@@ -1,5 +1,5 @@
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
-import { HAPPIER_FRESHNESS_LINE_METRICS, HappierFreshnessClauses, HappierFreshnessLine, HappierPressable, resolveHappierFreshnessText } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, HappierFreshnessClauses, HappierFreshnessLine, HappierPressable, joinHappierFacts, resolveHappierFreshnessText } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -17,6 +17,13 @@ import type { SurfaceStateAction } from './SurfaceStateCard';
 
 /** A recovery on the line; `primary` marks the one forward step when the line offers more than one. */
 export type SurfaceFreshnessAction = SurfaceStateAction & Readonly<{ emphasis?: 'primary' }>;
+
+export type SurfaceMachineUnreachable = Readonly<{
+    name?: string | null;
+    announced?: boolean;
+    retry?: SurfaceFreshnessAction['onPress'];
+    retryTestID?: string;
+}>;
 
 const SurfaceFreshnessOnSheetContext = React.createContext(false);
 
@@ -44,8 +51,10 @@ export function SurfaceFreshnessLine(props: Readonly<{
     testID?: string;
     /** When the retained content was last read. Omit when the reason alone says it ("Reconnecting…"). */
     asOf?: number | null;
-    /** Already-translated reason: "devbox isn't answering", "reconnecting to MacBook Pro…". */
+    /** Already translated. For a Machine outage, this is the consequence for the current surface. */
     reason: string;
+    /** A Machine outage names its cause and Retry once. A surface beneath it supplies just its consequence. */
+    machineUnreachable?: SurfaceMachineUnreachable;
     /** A reconnect or refresh is in flight: a small ring replaces the glyph. */
     busy?: boolean;
     /** `warning` tints the strip when retained work needs attention. */
@@ -78,12 +87,19 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const onSheet = React.useContext(SurfaceFreshnessOnSheetContext);
     const chip = props.presentation === 'chip';
     const inline = props.presentation === 'inline';
-    const actions = props.actions ?? (props.action ? [props.action] : []);
+    const outage = props.machineUnreachable;
+    const outageCause = outage && !outage.announced
+        ? outage.name ? t('projects.checkouts.outOfReach', { machine: outage.name }) : t('terminalEmbedded.errors.machineUnreachable')
+        : undefined;
+    const action: SurfaceFreshnessAction | undefined = outage
+        ? !outage.announced && outage.retry ? { label: t('common.retry'), onPress: outage.retry, testID: outage.retryTestID } : undefined
+        : props.action;
+    const actions = !outage && props.actions ? props.actions : action ? [action] : [];
     // Phones recompose: one short recovery may stay beside the words; more than one moves beneath them (VISUAL-344 N2).
     const phone = useDeviceType() === 'phone';
     const parts = resolveHappierFreshnessText({
         asOf: props.asOf,
-        reason: props.reason,
+        reason: joinHappierFacts(outageCause, props.reason),
         formatAsOf: (time) => t('surfaceState.asOf', { time }),
         locale: getPreferredLanguage(),
         parts: true,

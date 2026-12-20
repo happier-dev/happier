@@ -1472,10 +1472,8 @@ const fileEditingTranslations = {
     useMine: '使用我的',
     useAgents: ({ agent }) => `使用 ${agent} 的`,
     useTheirs: '使用磁碟上的',
-    offline: ({ machine }) =>
-      `${machine} 沒有回應。你的編輯保留在這部裝置上；它恢復後再儲存。`,
-    offlineSaving: ({ machine }) =>
-      `${machine} 沒有回應。你的編輯保留在這部裝置上，它恢復後會自動儲存。`,
+    offline: '你的編輯保留在這部裝置上；它恢復後再儲存。',
+    offlineSaving: '你的編輯保留在這部裝置上，它恢復後會自動儲存。',
     backOnline: ({ machine }) => `${machine} 已恢復。你的編輯可以儲存了。`,
     awaitingApproval: '正在等待儲存核准。你的編輯已保留。',
     saveFailed: '無法儲存。你的編輯已保留。',

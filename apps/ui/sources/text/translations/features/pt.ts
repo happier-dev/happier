@@ -1473,10 +1473,8 @@ const fileEditingTranslations = {
     useMine: 'Usar a minha',
     useAgents: ({ agent }) => `Usar a de ${agent}`,
     useTheirs: 'Usar a do disco',
-    offline: ({ machine }) =>
-      `${machine} não está respondendo. Suas alterações ficam neste dispositivo; salve quando ele voltar.`,
-    offlineSaving: ({ machine }) =>
-      `${machine} não está respondendo. Suas alterações ficam neste dispositivo e serão salvas quando ele voltar.`,
+    offline: 'Suas alterações ficam neste dispositivo; salve quando ele voltar.',
+    offlineSaving: 'Suas alterações ficam neste dispositivo e serão salvas quando ele voltar.',
     backOnline: ({ machine }) =>
       `${machine} voltou. Suas alterações estão prontas para salvar.`,
     awaitingApproval:

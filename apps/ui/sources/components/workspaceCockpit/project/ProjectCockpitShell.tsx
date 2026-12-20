@@ -28,7 +28,7 @@ import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccount
 import { useProjectSurfaceActions } from '@/components/projects/detail/useProjectSurfaceActions';
 import { useProjectSurfaceController } from '@/components/projects/detail/useProjectSurfaceController';
 import { useProjectRouteSurfaceSync } from '@/components/projects/detail/useProjectRouteSurfaceSync';
-import { CheckoutReachabilityLine, CheckoutReachabilityScope } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachability';
 import { checkoutMachineScopeOfProject } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import type { ProjectMobileSurface, ProjectAttachedDashboardSelection, ProjectPageSelection } from './projectCockpitState';
 import { PluginProjectPageBody } from '@/components/projects/detail/PluginProjectPageBody';
@@ -56,19 +56,23 @@ type ProjectCockpitShellProps = Readonly<{
  * resolves its Home's credential once and lends it to every reader below, as a Session's destination
  * scope does: a page that returns from hiding (Code) keeps that resolution instead of reading it again.
  */
-export const ProjectCockpitShell = React.memo((props: ProjectCockpitShellProps) => props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface)
-    ? <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}><PluginProjectPageBody selection={props.selection} /></PageActionsLendScope> : (
-    <ProjectCredentialScope serverId={props.workspaceRef.serverId}>
-    <CheckoutReachabilityScope scope={checkoutMachineScopeOfProject(props.workspaceRef)}>
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-            {/* Context, Memory, Deployments and Session defaults read the Project source, not the checkout. */}
-            {props.surface === 'context' || props.surface === 'memory' || props.surface === 'deployments' || props.surface === 'defaults' ? null
-                : <ProjectReachabilityLine workspaceRef={props.workspaceRef} />}
-            <ProjectCockpitSurface {...props} />
-        </View>
-    </CheckoutReachabilityScope>
-    </ProjectCredentialScope>
-));
+export const ProjectCockpitShell = React.memo(function ProjectCockpitShell(props: ProjectCockpitShellProps) {
+    const checkout = checkoutMachineScopeOfProject(props.workspaceRef);
+    const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(checkout.serverId, checkout.machineId);
+    if (props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface)) {
+        return <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}><PluginProjectPageBody selection={props.selection} /></PageActionsLendScope>;
+    }
+    const announceCheckout = !parentAnnouncesMachine && props.surface !== 'context' && props.surface !== 'memory'
+        && props.surface !== 'deployments' && props.surface !== 'defaults';
+    return <ProjectCredentialScope serverId={props.workspaceRef.serverId}>
+        <CheckoutReachabilityScope scope={announceCheckout ? checkout : undefined}>
+            <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+                {announceCheckout ? <ProjectReachabilityLine workspaceRef={props.workspaceRef} /> : null}
+                <ProjectCockpitSurface {...props} />
+            </View>
+        </CheckoutReachabilityScope>
+    </ProjectCredentialScope>;
+});
 
 // Above the page, the line stands on the page's content edges: the page column (centred, capped as the page's frame is)
 // and its sheet inset, not a list's box edge. The line keeps its own list-box margin, so the slot adds the rest.

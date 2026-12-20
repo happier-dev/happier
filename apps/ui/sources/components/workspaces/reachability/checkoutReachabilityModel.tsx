@@ -58,11 +58,12 @@ const AnnouncedCheckoutMachine =
 
 /** Declares that this subtree's page announces its checkout machine's reachability. */
 export function CheckoutReachabilityScope(
-  props: Readonly<{ scope: CheckoutMachineScope; children: React.ReactNode }>,
+  props: Readonly<{ scope?: CheckoutMachineScope; children: React.ReactNode }>,
 ) {
-  const { serverId, machineId } = props.scope;
+  const parent = useAnnouncedCheckoutMachine();
+  const { serverId, machineId } = props.scope ?? parent ?? {};
   const scope = React.useMemo(
-    () => ({ serverId, machineId }),
+    () => serverId !== undefined && machineId !== undefined ? { serverId, machineId } : null,
     [serverId, machineId],
   );
   return (
@@ -77,6 +78,11 @@ export function useAnnouncedCheckoutMachine(): CheckoutMachineScope | null {
   return React.useContext(AnnouncedCheckoutMachine);
 }
 
+export function useCheckoutReachabilityAnnouncement(serverId?: string, machineId?: string): boolean {
+  const announced = useAnnouncedCheckoutMachine();
+  return announced !== null && announced.serverId === serverId && announced.machineId === machineId;
+}
+
 export function useCheckoutReachability(
   scope: CheckoutMachineScope | null,
 ): CheckoutReachability {
@@ -89,7 +95,7 @@ export function useCheckoutReachabilityPresentation(
   scope: CheckoutMachineScope | null,
   presence: Parameters<typeof describeMachinePresenceSummary>[0],
 ): CheckoutReachability {
-  const announcedScope = React.useContext(AnnouncedCheckoutMachine);
+  const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(scope?.serverId, scope?.machineId);
   const baseRuntime = React.useMemo(() => describeMachinePresenceSummary(presence), [presence]);
   const lastSeenAt = baseRuntime.showStatus ? (presence.lastSeenAt ?? null) : null;
   const readNextRefreshAtMs = React.useCallback((nowMs: number) =>
@@ -104,11 +110,7 @@ export function useCheckoutReachabilityPresentation(
   // Every use of this name is inside a sentence, so a Machine still loading reads "this machine", never "Loading…".
   const machineName = presence.sentenceName ?? scope?.machineId ?? '';
   const reachedThrough = scope?.workspace?.kind === 'managed';
-  const announced =
-    unreachable &&
-    scope != null &&
-    announcedScope?.serverId === scope.serverId &&
-    announcedScope.machineId === scope.machineId;
+  const announced = unreachable && parentAnnouncesMachine;
   return React.useMemo(
     () => ({ unreachable, machineName, lastSeenAt, announced, reachedThrough, runtime }),
     [unreachable, machineName, lastSeenAt, announced, reachedThrough, runtime],

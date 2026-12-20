@@ -1493,10 +1493,8 @@ const fileEditingTranslations = {
     useMine: 'Garder la mienne',
     useAgents: ({ agent }) => `Prendre celle de ${agent}`,
     useTheirs: 'Prendre celle du disque',
-    offline: ({ machine }) =>
-      `${machine} ne répond pas. Tes modifications sont conservées sur cet appareil ; enregistre quand il sera de retour.`,
-    offlineSaving: ({ machine }) =>
-      `${machine} ne répond pas. Tes modifications sont conservées sur cet appareil et seront enregistrées à son retour.`,
+    offline: 'Tes modifications sont conservées sur cet appareil ; enregistre quand il sera de retour.',
+    offlineSaving: 'Tes modifications sont conservées sur cet appareil et seront enregistrées à son retour.',
     backOnline: ({ machine }) =>
       `${machine} est de retour. Tes modifications sont prêtes à être enregistrées.`,
     awaitingApproval:

@@ -1451,10 +1451,8 @@ const fileEditingTranslations = {
     useMine: '使用我的',
     useAgents: ({ agent }) => `使用 ${agent} 的`,
     useTheirs: '使用磁盘上的',
-    offline: ({ machine }) =>
-      `${machine} 没有响应。你的编辑保留在此设备上；它恢复后再保存。`,
-    offlineSaving: ({ machine }) =>
-      `${machine} 没有响应。你的编辑保留在此设备上，它恢复后会自动保存。`,
+    offline: '你的编辑保留在此设备上；它恢复后再保存。',
+    offlineSaving: '你的编辑保留在此设备上，它恢复后会自动保存。',
     backOnline: ({ machine }) => `${machine} 已恢复。你的编辑可以保存了。`,
     awaitingApproval: '正在等待保存批准。你的编辑已保留。',
     saveFailed: '无法保存。你的编辑已保留。',

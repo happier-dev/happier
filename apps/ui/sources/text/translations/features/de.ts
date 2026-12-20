@@ -1468,10 +1468,8 @@ const fileEditingTranslations = {
     useMine: 'Meine verwenden',
     useAgents: ({ agent }) => `Die von ${agent} verwenden`,
     useTheirs: 'Die vom Datenträger verwenden',
-    offline: ({ machine }) =>
-      `${machine} antwortet nicht. Deine Änderungen bleiben auf diesem Gerät; speichere, sobald es wieder da ist.`,
-    offlineSaving: ({ machine }) =>
-      `${machine} antwortet nicht. Deine Änderungen bleiben auf diesem Gerät und werden gespeichert, sobald es wieder da ist.`,
+    offline: 'Deine Änderungen bleiben auf diesem Gerät; speichere, sobald es wieder da ist.',
+    offlineSaving: 'Deine Änderungen bleiben auf diesem Gerät und werden gespeichert, sobald es wieder da ist.',
     backOnline: ({ machine }) =>
       `${machine} ist wieder da. Deine Änderungen können gespeichert werden.`,
     awaitingApproval:
@@ -19903,7 +19901,17 @@ const en = Shared_terminalWorkspaceTranslations.en;
 
 const terminalWorkspaceKeyboardTranslations = Shared_terminalWorkspaceTranslations.terminalWorkspaceKeyboardTranslations;
 
-const terminalWorkspaceTranslations = { de: en };
+const terminalWorkspaceTranslations = { de: {
+    ...en,
+    terminalWorkspace: {
+        ...en.terminalWorkspace,
+        states: {
+            ...en.terminalWorkspace.states,
+            offlineRunning: 'Laufende Befehle werden weiter ausgeführt.',
+            offlineEmpty: 'Du kannst ein Terminal öffnen, sobald der Rechner wieder erreichbar ist.',
+        },
+    },
+} };
 
 return { terminalWorkspaceTranslations };
 })();

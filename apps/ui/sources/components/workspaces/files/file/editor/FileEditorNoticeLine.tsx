@@ -34,6 +34,7 @@ export const FileEditorNoticeLine = React.memo(function FileEditorNoticeLine(
           tone={shown.tone}
           glyph={shown.glyph}
           reason={shown.reason}
+          machineUnreachable={shown.machineUnreachable}
           emphasis={shown.emphasis}
           actions={shown.actions}
         />

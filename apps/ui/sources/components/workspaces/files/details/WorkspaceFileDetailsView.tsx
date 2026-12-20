@@ -1740,7 +1740,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // Offline or behind: the content we hold stays at full strength under one line (FV1o, OR-1); editing
     // is never blocked. One cause, one line: a page above that already says it is not repeated here.
     const stale = Boolean(fileContent || diffContent !== null) && (checkoutReachability.unreachable || staleSince !== null);
-    const freshnessShown = stale && !checkoutReachability.announced;
+    const editingNoticeShown = isEditorSelected && !editorState.comparison;
+    const editorAnnouncesOutage = editingNoticeShown && !editorHeader.conflict && editorHeader.refusal?.kind !== 'awaitingApproval';
+    const freshnessShown = stale && !checkoutReachability.announced && !(checkoutReachability.unreachable && editorAnnouncesOutage);
+    const retryFreshness = React.useCallback(() => { void retryMachineReachability(); onRefresh(); }, [onRefresh]);
     const errorShown = Boolean(error) && !stale && !previewTooLarge && !fatalError;
     // The lines under the header, kept as one element while none of their facts change so the memoized header
     // does not redraw for a render that did not touch them.
@@ -1750,8 +1753,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 <SurfaceFreshnessLine
                     testID="file-details-freshness"
                     asOf={staleSince ?? checkoutReachability.lastSeenAt}
-                    reason={checkoutReachability.unreachable ? unavailableReason : (error ?? unavailableReason)}
-                    action={{ label: t('common.retry'), onPress: () => { void retryMachineReachability(); onRefresh(); } }}
+                    reason={checkoutReachability.unreachable ? '' : (error ?? unavailableReason)}
+                    machineUnreachable={checkoutReachability.unreachable
+                        ? { name: checkoutReachability.machineName, retry: retryFreshness } : undefined}
+                    action={checkoutReachability.unreachable ? undefined : { label: t('common.retry'), onPress: retryFreshness }}
                 />
             ) : null}
             {errorShown && error ? (
@@ -1763,12 +1768,12 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 />
             ) : null}
             {codeIntelligence.notice}
-            <FileEditorNoticeLine editor={editorHeader} editing={isEditorSelected && !editorState.comparison}
+            <FileEditorNoticeLine editor={editorHeader} editing={editingNoticeShown}
                 reachability={checkoutReachability} agentName={editorAttribution.agentName}
                 onOpenApproval={openEditorApproval} />
         </>
-    ), [freshnessShown, errorShown, staleSince, checkoutReachability, unavailableReason, error, onRefresh,
-        codeIntelligence.notice, editorHeader, isEditorSelected, editorState.comparison, editorAttribution.agentName, openEditorApproval]);
+    ), [freshnessShown, errorShown, staleSince, checkoutReachability, unavailableReason, error, retryFreshness,
+        codeIntelligence.notice, editorHeader, editingNoticeShown, editorAttribution.agentName, openEditorApproval]);
     const textKind = fileViewer.kind === 'markdown' || fileViewer.kind === 'code' || fileViewer.kind === 'html';
     const bodyLoading = !showingCapturedChanges && !isEditingFile && !tooLarge && (
         (displayMode === 'diff' && !diffContent && (isDiffLoading || isLoading))

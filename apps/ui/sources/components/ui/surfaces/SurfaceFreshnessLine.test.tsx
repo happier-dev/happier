@@ -19,6 +19,37 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('SurfaceFreshnessLine content', () => {
+    it('announces one Machine outage and one localized retry while both surfaces keep their consequences', async () => {
+        const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const retry = vi.fn();
+        const outage = { name: 'studio', retry };
+        const page = { machineUnreachable: outage };
+        const terminal = { machineUnreachable: { ...outage, announced: true } };
+        try {
+            const screen = await renderScreen(<>
+                <SurfaceFreshnessLine testID="project-outage" reason="" {...page} />
+                <SurfaceFreshnessLine testID="terminal-outage" reason="Die Befehle laufen weiter." {...terminal} />
+            </>);
+            try {
+                const reason = t('projects.checkouts.outOfReach', { machine: outage.name });
+                const label = t('common.retry');
+                expect(screen.findByTestId('project-outage-text')?.props.children).toBe(reason);
+                expect(screen.findByTestId('terminal-outage-text')?.props.children).toBe('Die Befehle laufen weiter.');
+                expect(screen.findByTestId('project-outage-action')?.props.accessibilityLabel).toBe(label);
+                expect(screen.findByTestId('terminal-outage-action')).toBeNull();
+                await screen.pressByTestIdAsync('project-outage-action');
+                expect(retry).toHaveBeenCalledOnce();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
+    });
+
     it('keeps content honest: as of when, why, and one retry', async () => {
         const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
         const retry = vi.fn();

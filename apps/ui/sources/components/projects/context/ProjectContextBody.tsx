@@ -32,7 +32,7 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { CheckoutReachabilityLine } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLine, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachability';
 import { checkoutMachineScopeOfProject } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
 import { ProjectCapabilitiesSection } from './ProjectCapabilitiesSection';
@@ -59,6 +59,8 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
   }>,
 ) {
   const testID = props.testID ?? 'project-context';
+  const checkout = checkoutMachineScopeOfProject(props.workspaceRef);
+  const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(checkout.serverId, checkout.machineId);
   const router = useRouter();
   const model = useProjectContext(props.workspaceRef);
   const projectRef = React.useMemo(() => projectWorkspaceRefV1(props.workspaceRef), [props.workspaceRef]);
@@ -355,7 +357,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         })}
         meta={meta}
       />
-      <CheckoutReachabilityLine scope={checkoutMachineScopeOfProject(props.workspaceRef)} testID="project-checkout-reachability" />
+      {!parentAnnouncesMachine ? <CheckoutReachabilityLine scope={checkout} testID="project-checkout-reachability" /> : null}
       {refusal ? (
         <SurfaceFreshnessLine
           testID={`${testID}.${refusal}`}

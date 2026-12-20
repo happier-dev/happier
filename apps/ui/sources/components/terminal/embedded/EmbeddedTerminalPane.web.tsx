@@ -27,6 +27,7 @@ export type EmbeddedTerminalPaneProps = Readonly<{
     /** See `EmbeddedTerminalPaneFrame` `chrome`. */
     chrome?: 'toolbar' | 'none';
     machineName?: string | null;
+    machineOutageAnnounced?: boolean;
     /** See `EmbeddedTerminalPaneFrame` `ownerStatesExit`. */
     ownerStatesExit?: boolean;
     /** `content`: the terminal hugs its output and gives way to its parent's bound; default `fill`. */
@@ -74,6 +75,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
         <EmbeddedTerminalPaneFrame
             chrome={props.chrome}
             machineName={props.machineName}
+            machineOutageAnnounced={props.machineOutageAnnounced}
             ownerStatesExit={props.ownerStatesExit}
             contentHeight={hugsContent ? contentHeight ?? fontMetrics.lineHeight : null}
             title={props.title}

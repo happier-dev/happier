@@ -47,6 +47,7 @@ export type EmbeddedTerminalPaneProps = Readonly<{
     /** See `EmbeddedTerminalPaneFrame` `chrome`. */
     chrome?: 'toolbar' | 'none';
     machineName?: string | null;
+    machineOutageAnnounced?: boolean;
     /** See `EmbeddedTerminalPaneFrame` `ownerStatesExit`. */
     ownerStatesExit?: boolean;
     /** Web-only: a native renderer does not report its output height, so it always fills. */
@@ -192,6 +193,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
         <EmbeddedTerminalPaneFrame
             chrome={props.chrome}
             machineName={props.machineName}
+            machineOutageAnnounced={props.machineOutageAnnounced}
             ownerStatesExit={props.ownerStatesExit}
             title={props.title}
             controller={props.controller}

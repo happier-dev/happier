@@ -1,4 +1,4 @@
-import type { SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import type { SurfaceFreshnessAction, SurfaceMachineUnreachable } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { WorkspaceFileEditorHeaderModel } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorHeaderModel';
 import { t } from '@/text';
@@ -6,11 +6,13 @@ import { t } from '@/text';
 export type FileEditorNoticeReachability = Readonly<{
   unreachable: boolean;
   machineName: string;
+  announced?: boolean;
 }>;
 
 export type FileEditorNoticeLineModel = Readonly<{
   key: string;
   reason: string;
+  machineUnreachable?: SurfaceMachineUnreachable;
   emphasis?: string;
   tone: 'neutral' | 'warning';
   glyph?: IconName;
@@ -86,15 +88,15 @@ export function resolveFileEditorNoticeLine(
       // A save already pressed waits for the Machine and goes through when it answers (the pill reads
       // Saving), so the line no longer asks the person to save later.
       reason: editor.status === 'saving'
-        ? t('files.editing.offlineSaving', { machine: reachability.machineName })
-        : t('files.editing.offline', { machine: reachability.machineName }),
-      actions: [
-        {
-          label: t('common.retry'),
-          onPress: input.onRetryReachability,
-          testID: 'file-editor-offline-retry',
-        },
-      ],
+        ? t('files.editing.offlineSaving')
+        : t('files.editing.offline'),
+      machineUnreachable: {
+        name: reachability.machineName,
+        announced: reachability.announced,
+        retry: input.onRetryReachability,
+        retryTestID: 'file-editor-offline-retry',
+      },
+      actions: [],
     };
   }
   if (editor.refusal?.kind === 'unreachable' && editor.status === 'dirty') {

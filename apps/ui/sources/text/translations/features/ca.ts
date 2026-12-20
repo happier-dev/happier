@@ -1474,10 +1474,8 @@ const fileEditingTranslations = {
     useMine: 'Fes servir la meva',
     useAgents: ({ agent }) => `Fes servir la de ${agent}`,
     useTheirs: 'Fes servir la del disc',
-    offline: ({ machine }) =>
-      `${machine} no respon. Els teus canvis es conserven en aquest dispositiu; desa quan torni.`,
-    offlineSaving: ({ machine }) =>
-      `${machine} no respon. Els teus canvis es conserven en aquest dispositiu i es desaran quan torni.`,
+    offline: 'Els teus canvis es conserven en aquest dispositiu; desa quan torni.',
+    offlineSaving: 'Els teus canvis es conserven en aquest dispositiu i es desaran quan torni.',
     backOnline: ({ machine }) =>
       `${machine} ha tornat. Els teus canvis estan a punt per desar.`,
     awaitingApproval:

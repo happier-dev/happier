@@ -298,7 +298,7 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         expect((await render({ readOnly: false, outputRetention: retention(true) })).findByTestId('term-retained-notice')).toBeFalsy();
     });
 
-    it('keeps the output when the machine goes offline, with one line and Check again', async () => {
+    it('keeps the output when the machine goes offline, with one line and Retry', async () => {
         const retryConnect = vi.fn();
         const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, {
             title: 'zsh',

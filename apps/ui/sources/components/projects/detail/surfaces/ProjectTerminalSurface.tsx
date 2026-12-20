@@ -19,6 +19,8 @@ import { forgetTerminalSurfaceSummary, useTerminalSurfaceSummaries } from '@/com
 import { createEmptyTerminalSurfaceState, replaceTerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { retryMachineReachability, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
@@ -166,17 +168,21 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
             title={state.descriptor?.title} focused={state.focused} chrome="none" />;
     }, [authority, props.scopeId, tabMenu.presentationId]);
     const terminalMachine = context.sessionMachineName ?? props.machineId;
+    const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(props.serverId, authority?.machineId);
     const canOpenNewShell = managed ? running.status === 'ready' || workspace.tabs.length > 0 : shell.state.kind === 'available';
     const shellStateBlocksEmpty = !managed && workspace.tabs.length === 0 && shell.state.kind !== 'available';
     if (!authority || retired || running.status === 'loading' || running.status === 'unavailable' || shellStateBlocksEmpty) {
         const loading = authority && !retired && (running.status === 'loading' || !managed && shell.state.kind === 'loading');
+        if (authority && !retired && !loading && shell.state.kind === 'offline') {
+            return <SurfaceFreshnessLine testID="project-terminal-unreachable" reason={t('terminalWorkspace.states.offlineEmpty')}
+                machineUnreachable={{ name: terminalMachine, announced: parentAnnouncesMachine, retry: retryMachineReachability }} />;
+        }
         const shellFailure = authority && !retired && !loading && shell.state.kind === 'unavailable' ? shell.failure : null;
         const failureDetails = shellFailure ? readSafeFailureDetails(shellFailure.details) : {};
         return <SurfaceStateCard kind={loading ? 'loading' : 'unavailable'} iconName="terminal"
             title={!authority || retired ? t('machines.terminals.denied')
                 : loading ? t('common.loading')
-                    : shell.state.kind === 'offline' ? t('terminalWorkspace.states.offline', { machine: terminalMachine })
-                        : shellFailure ? resolveTerminalFailureMessage(shellFailure) : t('machines.terminals.unavailable')}
+                    : shellFailure ? resolveTerminalFailureMessage(shellFailure) : t('machines.terminals.unavailable')}
             diagnosticCode={shellFailure?.errorCode}
             diagnosticDetail={Object.keys(failureDetails).length ? JSON.stringify(failureDetails, null, 2) : undefined}
             action={authority && !retired && canOpenNewShell ? { label: t('terminalWorkspace.states.emptyAction'), onPress: openShell } : undefined} />;

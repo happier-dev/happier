@@ -16,6 +16,7 @@ export {
   resolveCheckoutReadPresence,
   retryMachineReachability,
   useAnnouncedCheckoutMachine,
+  useCheckoutReachabilityAnnouncement,
   useCheckoutReachability,
   useCheckoutReachabilityPresentation,
   type CheckoutMachineScope,
@@ -63,9 +64,10 @@ export function CheckoutReachabilityLineView(
           testID={props.testID ?? 'checkout-reachability'}
           reason={shown.reachedThrough && shown.runtime.status === 'offline'
             ? t('projects.checkouts.reachedThroughOffline', { machine: shown.machineName })
+            : shown.runtime.nextAction === 'retry' && !shown.reachedThrough ? ''
             : shown.runtime.label}
-          action={shown.runtime.nextAction === 'retry' && !shown.reachedThrough
-            ? { label: t('common.retry'), onPress: retryMachineReachability } : undefined}
+          machineUnreachable={shown.runtime.nextAction === 'retry' && !shown.reachedThrough
+            ? { name: shown.machineName, retry: retryMachineReachability } : undefined}
         />
       ) : null}
     </ExpandableItem>

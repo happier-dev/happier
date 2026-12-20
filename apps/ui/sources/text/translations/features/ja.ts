@@ -1462,10 +1462,8 @@ const fileEditingTranslations = {
     useMine: '自分の版を使う',
     useAgents: ({ agent }) => `${agent}の版を使う`,
     useTheirs: 'ディスクの版を使う',
-    offline: ({ machine }) =>
-      `${machine}が応答しません。編集はこのデバイスに保持されています。戻ったら保存してください。`,
-    offlineSaving: ({ machine }) =>
-      `${machine}が応答しません。編集はこのデバイスに保持され、戻ったときに保存されます。`,
+    offline: '編集はこのデバイスに保持されています。戻ったら保存してください。',
+    offlineSaving: '編集はこのデバイスに保持され、戻ったときに保存されます。',
     backOnline: ({ machine }) => `${machine}が戻りました。編集を保存できます。`,
     awaitingApproval: '保存の承認を待っています。編集は保持されています。',
     saveFailed: '保存できませんでした。編集は保持されています。',
