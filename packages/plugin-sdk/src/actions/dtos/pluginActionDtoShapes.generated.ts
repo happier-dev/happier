@@ -12280,6 +12280,9 @@ export type ActionDtoShape_3170cb27dc7f7fff = [
         reportsModelLoadState?: boolean | undefined;
     }
 ][0];
+export type ActionDtoShape_318c05eecbd5029b = [
+    undefined | ActionDtoShape_655f768bd337bd52[]
+][0];
 export type ActionDtoShape_318cda20cc104b32 = [
     {
         revision: number;
@@ -24111,6 +24114,13 @@ export type ActionDtoShape_654dd9054c34e7b9 = [
         externalGroupId: string;
         mode: 'directory_created' | 'native_target';
         target: ActionDtoShape_14f3774d5d76071b;
+    }
+][0];
+export type ActionDtoShape_655f768bd337bd52 = [
+    {
+        key: string;
+        mediaType: 'image/gif' | 'image/jpeg' | 'image/png' | 'image/svg+xml' | 'image/webp';
+        contentBase64: string;
     }
 ][0];
 export type ActionDtoShape_656c6da009780065 = [
