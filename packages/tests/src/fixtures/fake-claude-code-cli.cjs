@@ -1259,6 +1259,30 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    // Execute from the actual vendor process: Agent-visible contexts intentionally
+    // carry no bearer, and the real Session MCP owner admits this Agent tree.
+    const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
+    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
+    if (sessionActionIndex >= 0) {
+      const request = JSON.parse(promptText.slice(sessionActionIndex + sessionActionMarker.length).trim());
+      const toolUseId = randomUUID();
+      const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
+        name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
+      proposal.message.stop_reason = 'tool_use';
+      // Native model readback comes from the causing assistant packet. A tool
+      // cannot precede that packet, as it did in this fixture's first MCP turn.
+      emitSdk(proposal);
+      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
+      const result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
+      safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
+        requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
+      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+        content: JSON.stringify(result), is_error: !result.ok }]));
+      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
     if (scenario === 'delegate-json' || reportDelegateEvidence) {
       const assistant = createAssistantMessage([
         {
@@ -1592,30 +1616,6 @@ async function runSdkStreamUntilEof() {
         userTextPreview: promptText.slice(holdMarkerOffset, holdMarkerOffset + 800),
       });
       await waitForRuntimeContinuityReleaseFile();
-    }
-
-    // Execute from the actual vendor process: Agent-visible contexts intentionally
-    // carry no bearer, and the real Session MCP owner admits this Agent tree.
-    const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
-    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
-    if (sessionActionIndex >= 0) {
-      const request = JSON.parse(promptText.slice(sessionActionIndex + sessionActionMarker.length).trim());
-      const toolUseId = randomUUID();
-      const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
-        name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
-      proposal.message.stop_reason = 'tool_use';
-      // Native model readback comes from the causing assistant packet. A tool
-      // cannot precede that packet, as it did in this fixture's first MCP turn.
-      emitSdk(proposal);
-      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
-      const result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
-      safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
-        requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
-      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
-        content: JSON.stringify(result), is_error: !result.ok }]));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
-      emitSdk(createResultSuccess());
-      continue;
     }
 
     // Long streaming run (P03-LONG-TRANSCRIPT): a prompt "lsl <rounds> <deltas> <deltaMs>" streams N rounds of

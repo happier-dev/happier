@@ -1,10 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it, onTestFailed } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExecutionRunGetResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -237,3 +239,81 @@ it('wakes an idle claude lead once with its settled Delegate Run report', { time
 
 it('wakes an idle codex lead once with its settled Delegate Run report', { timeout: journeyTimeoutMs },
   () => assertIdleLeadWake('codex'));
+
+it('returns the exact parent reply after its Delegate Run settles', { timeout: journeyTimeoutMs }, async () => {
+  let checkpoint = 'start the disposable SQLite Home';
+  onTestFailed(() => { console.info(`Delegate reply fixture checkpoint: ${checkpoint}`); });
+  const testDir = run.testDir('work-loop-delegate-parent-reply');
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', daemonAuthentication: 'existing-terminal',
+  });
+  try {
+    checkpoint = 'enroll the daemon and start the parent Session';
+    const account = await home.createAccount('delegate-parent-reply');
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir, captureEnvironmentKeys: [], logFullStdin: false, scenario: 'delegate-json',
+    });
+    const machine = await home.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const cli = await account.actionsFromEnrolledCli(machine);
+    const { sessionId } = await home.assertKnownGoodSessionControl(account, machine, { permissionMode: 'default' });
+    const context = { defaultSessionId: sessionId };
+
+    checkpoint = 'admit Delegate from the Agent Session';
+    const actionId = 'subagents.delegate.start';
+    const requestId = randomUUID();
+    const message = `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId, actionId, input: {
+      backendTargetKeys: ['agent:claude'], instructions: 'Return a Delegate report.', permissionMode: 'read_only',
+    } })}`;
+    const sentToAgent = await cli.execute('session.message.send', { sessionId, reply: 'none', message }, context);
+    expect(sentToAgent).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    let mcpResult: unknown;
+    await waitFor(async () => {
+      const event = (await readFakeClaudeLogEvents(native.logPath)).find(row =>
+        row.type === 'session_mcp_action_result' && row.requestId === requestId);
+      mcpResult = event?.result;
+      return event !== undefined;
+    }, { context: 'the parent Agent receives the Delegate response', timeoutMs: nativeTurnWaitMs });
+    const admitted = ActionExecuteResultSchema.parse(mcpResult);
+    if (!admitted.ok) throw new Error(`Delegate refused (${admitted.errorCode})`);
+    const prepared = prepareActionCompletionV1(getActionSpec(actionId).completion, admitted);
+    if (prepared.kind !== 'awaiting') {
+      const code = 'errorCode' in prepared ? ` (${prepared.errorCode})` : '';
+      throw new Error(`Delegate completion returned ${prepared.kind}${code}`);
+    }
+    const runId = prepared.state.awaitedRuns?.[0]?.runId;
+    if (!runId) throw new Error('Delegate did not retain its Run');
+    checkpoint = 'wait for the actual Delegate Run to settle';
+    const waited = await cli.execute('execution.run.wait', {
+      sessionId, runId, condition: 'terminal', timeoutSeconds: nativeTurnWaitMs / 1000,
+    }, context);
+    if (!waited.ok) throw new Error(`Delegate Wait refused (${waited.errorCode})`);
+    expect(ExecutionRunWaitResultSchema.parse(waited.result)).toMatchObject({
+      ok: true, status: 'succeeded', result: { run: { runId, status: 'succeeded' } },
+    });
+
+    checkpoint = 'join the parent Send with the committed result';
+    const localId = randomUUID();
+    const reply = await cli.execute('session.message.send', {
+      sessionId, localId, reply: 'wait', message: 'Acknowledge the completed Delegate report.',
+      timeoutSeconds: nativeTurnWaitMs / 1000,
+    }, context);
+    const stored = await cli.execute('session.input.result.get', { sessionId, localId }, context);
+    expect(stored).toMatchObject({ ok: true, result: { ok: true, sessionId, localId,
+      result: { kind: 'final_text', text: expect.any(String), messageRef: { session: { sessionId } } },
+    } });
+    expect(reply, 'Send must deliver the committed parent answer').toMatchObject({
+      ok: true, result: { status: 'replied', localId, outcome: { kind: 'answer' } },
+    });
+    if (!reply.ok) throw new Error('Missing parent reply');
+    const sent = SessionMessageSendResultV1Schema.parse(reply.result);
+    if (sent.status !== 'replied' || sent.outcome.kind !== 'answer' || !('text' in sent.outcome)) {
+      throw new Error('Missing inline parent answer');
+    }
+    expect(stored).toMatchObject({ result: { result: {
+      text: sent.outcome.text,
+      messageRef: { kind: 'session', session: { sessionId }, messageId: sent.outcome.messageRef.messageId },
+    } } });
+  } finally {
+    await home.stop();
+  }
+});
