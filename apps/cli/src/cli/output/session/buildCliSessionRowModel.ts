@@ -186,6 +186,8 @@ export function buildCliSessionRowModel(params: Readonly<{
   contributionRegistry?: ResumeContributionRegistry | null;
   /** The recovery history this read already holds, for a Session written before a recovery-key replacement. */
   predecessorHistory?: RecoverySelectedResealHistory;
+  /** The presentation metadata the caller already opened for this row (null when it could not be opened). */
+  presentationMetadata?: Record<string, unknown> | null;
 }>): CliSessionRowModel {
   const raw = params.rawSession;
   const id = raw.id.trim();
@@ -195,12 +197,14 @@ export function buildCliSessionRowModel(params: Readonly<{
   const activeAt = raw.activeAt;
   const archivedAt = resolveArchivedAtValue(raw);
 
-  const metadata = tryDecryptSessionPresentationMetadataView({
-    credentials: params.credentials,
-    accountEncryptionMode: params.accountEncryptionMode,
-    rawSession: params.rawSession,
-    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
-  });
+  const metadata = params.presentationMetadata !== undefined
+    ? params.presentationMetadata
+    : tryDecryptSessionPresentationMetadataView({
+        credentials: params.credentials,
+        accountEncryptionMode: params.accountEncryptionMode,
+        rawSession: params.rawSession,
+        ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
+      });
   const metaRecord = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
     ? (metadata as Record<string, unknown>)
     : null;

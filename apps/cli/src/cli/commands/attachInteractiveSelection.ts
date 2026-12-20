@@ -25,7 +25,7 @@ import {
 } from '@/session/attach/resolveEffectiveSessionTmuxFromAccountSettings';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionMetadataViews, readSessionRowsPredecessorHistory } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionsPage, RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
@@ -128,40 +128,60 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
 >): Promise<AttachSelectionModel> {
   const readHistory = params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {};
   const sessionHostBridge = getSessionHostBridge();
-  const tmuxAvailable = await params.isTmuxAvailableFn();
+  const insideTmux = Boolean(process.env.TMUX);
+  const currentTmuxSocketPath = typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null;
+  const candidates: Array<{
+    rawSession: RawSessionListRow;
+    rowModel: ReturnType<typeof buildCliSessionRowModel>;
+    ownerMetadata: Record<string, unknown> | null;
+  }> = [];
+  for (const rawSession of params.sessions) {
+    const { presentation, ownerMetadata } = readSessionMetadataViews({
+      credentials: params.credentials,
+      rawSession,
+      accountEncryptionMode: params.accountEncryptionMode,
+      ...readHistory,
+    });
+    const rowModel = buildCliSessionRowModel({
+      credentials: params.credentials,
+      rawSession,
+      accountEncryptionMode: params.accountEncryptionMode,
+      ...readHistory,
+      presentationMetadata: presentation.metadata,
+    });
+    if (rowModel.isSystem) continue;
+    candidates.push({ rawSession, rowModel, ownerMetadata });
+  }
+
+  const [tmuxAvailable, evaluatedCandidates] = await Promise.all([
+    params.isTmuxAvailableFn(),
+    Promise.all(candidates.map(async ({ rawSession, rowModel, ownerMetadata }) => {
+      const localInfo = await params.readTerminalAttachmentInfoFn({
+        happyHomeDir: configuration.happyHomeDir,
+        sessionId: rawSession.id,
+      });
+      const resolvedEligibility = await sessionHostBridge.evaluateAttachEligibility({
+        credentials: params.credentials,
+        rawSession,
+        accountEncryptionMode: params.accountEncryptionMode,
+        currentMachineId: params.currentMachineId,
+        currentMachineHost: params.currentMachineHost,
+        localAttachmentInfo: localInfo,
+        insideTmux,
+        currentTmuxSocketPath,
+        ownerMetadataView: ownerMetadata,
+      });
+      return { rowModel, localInfo, resolvedEligibility };
+    })),
+  ]);
+
   const rows: SessionActionSelectorRow[] = [];
   const ineligibilityExplanations: AttachIneligibilityExplanation[] = [];
   const remoteProviderMetadataBySessionId = new Map<string, {
     backendId: string;
     metadata: AttachSessionMetadataV1;
   }>();
-  for (const rawSession of params.sessions) {
-    const rowModel = buildCliSessionRowModel({
-      credentials: params.credentials,
-      rawSession,
-      accountEncryptionMode: params.accountEncryptionMode,
-      ...readHistory,
-    });
-    if (rowModel.isSystem) continue;
-
-    const localInfo = await params.readTerminalAttachmentInfoFn({
-      happyHomeDir: configuration.happyHomeDir,
-      sessionId: rawSession.id,
-    });
-    const eligibility = sessionHostBridge.evaluateAttachEligibility({
-      credentials: params.credentials,
-      rawSession,
-      accountEncryptionMode: params.accountEncryptionMode,
-      currentMachineId: params.currentMachineId,
-      currentMachineHost: params.currentMachineHost,
-      localAttachmentInfo: localInfo,
-      insideTmux: Boolean(process.env.TMUX),
-      currentTmuxSocketPath: typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null,
-      ...(params.predecessorHistory ? { ownerMetadataView: tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-        rawSession, accountEncryptionMode: params.accountEncryptionMode, ...readHistory }) } : {}),
-    });
-    const resolvedEligibility = await eligibility;
-
+  for (const { rowModel, localInfo, resolvedEligibility } of evaluatedCandidates) {
     const metadata = resolvedEligibility.metadata ?? null;
     const metadataMachineId = readMetadataString(metadata, 'machineId');
     const metadataHost = readMetadataString(metadata, 'host');
