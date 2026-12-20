@@ -22,8 +22,12 @@ import {
 
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { runWithScmRequesterCredentials } from '@/scm/accountScope';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -396,12 +400,14 @@ async function setup(input: Readonly<{ visibility?: 'public' | 'private' }> = {}
     ].join('\n');
   return {
     workspace,
+    root,
     forge,
     call,
     calls,
     prepared,
     disposed,
     providerRequests,
+    requesterOwners,
     helperInvoked,
     capturedText,
   };
@@ -415,6 +421,64 @@ afterEach(() => {
 });
 
 describe("a guest on someone else's Machine uses their own hosting account", () => {
+  it('prepares the private Review with the selected requester account and refuses a different requester', async () => {
+    const fixture = await setup();
+    const runtime = await createAdmittedPluginRuntimeFixture({
+      happyHomeDir: join(fixture.root, 'plugin-home'),
+      controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.backend.git', GITHUB.id] },
+    });
+    onTestFinished(runtime.dispose);
+    const head = runGit(fixture.forge.bareRepositoryPath, ['rev-parse', 'refs/heads/main']);
+    const signal = new AbortController().signal;
+    const request = {
+      cwd: fixture.workspace,
+      displayName: 'Private Review',
+      sourceTip: {
+        repository: { kind: 'github', deployment: 'https://github.com', repository: 'guest/project' },
+        cloneUrl: REPOSITORY_URL,
+        branch: 'private-review',
+        sourceHeadSha: head,
+        fetchRef: 'refs/heads/main',
+      },
+      connectedAccount: {
+        providerId: GITHUB_SCM_HOSTING_PROVIDER_ID,
+        account: { service: { pluginId: GITHUB.id, localId: 'github-account' }, accountId: 'guest' },
+      },
+    };
+    const materialize = (requester: 'guest' | 'other-guest') => runWithScmRequesterCredentials({
+      account: readRequesterAccountActionContext(requesterAuthorization(requester)),
+      signal,
+      prepare: async () => {
+        const owner = fixture.requesterOwners.get(requester)!;
+        return { connectedAccounts: owner, prepareConnectedAccountOperationSelection: owner.prepareOperationSelection,
+          dispose: async () => {} };
+      },
+    }, () => executeScmActionOperation({
+      actionId: 'scm.reviewWorkspace.materializePrepared',
+      input: request,
+      workingDirectory: fixture.workspace,
+      accessPolicy: { kind: 'restrictedRoots', roots: [fixture.workspace] },
+      actionContext: { actionRequestId: `review-${requester}` },
+      signal,
+    }));
+
+    await expect(materialize('other-guest')).resolves.toMatchObject({
+      success: false,
+      errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+    });
+    expect(fixture.providerRequests).toEqual([]);
+    const prepared = await materialize('guest');
+    expect(prepared).toMatchObject({ success: true, branchName: 'private-review', created: true });
+    if (!prepared || typeof prepared !== 'object' || !('targetPath' in prepared) || typeof prepared.targetPath !== 'string') {
+      throw new Error('Review Prepare did not return a checkout');
+    }
+    expect(runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(fixture.providerRequests).toEqual(expect.arrayContaining([{ kind: 'git', authorization: basic(GUEST_TOKEN) }]));
+    expect(fixture.providerRequests.every(({ authorization }) => authorization === basic(GUEST_TOKEN))).toBe(true);
+    expect(await fixture.helperInvoked()).toBe(false);
+  });
+
   it("(1)(5) push and fetch carry only the guest's credential; the owner's login and accounts are never consulted", async () => {
     const fixture = await setup();
     const pushed = await fixture.call(

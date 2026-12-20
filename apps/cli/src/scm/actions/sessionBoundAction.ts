@@ -51,6 +51,8 @@ import type { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSu
 import type { createRepositoryCheckpointTranscriptPageReader } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
+import { readScmRequesterCredentials, runWithScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -440,16 +442,31 @@ export function createSessionBoundScmAction(
       });
       const failure = await admission.actionOnHostWorkspace(context as RpcActionExecutorContext);
       if (failure) return { ok: false, ...failure };
-      const { executeScmActionOperation } = await import("@/scm/actions/executeScmActionOperation");
-      return await executeScmActionOperation({
+      const signal = context.signal ?? new AbortController().signal;
+      const materialize = () => executeScmActionOperation({
         actionId,
         input: inputRecord,
         workingDirectory: selectedRoot,
         executeHostingProviderAction,
         emitFileReviewNote,
         accessPolicy: { kind: 'restrictedRoots', roots: [selectedRoot] },
-        ...(context.signal ? { signal: context.signal } : {}),
+        actionContext: context,
+        signal,
       });
+      if (readScmRequesterCredentials()) return await materialize();
+      const custody = selectActionRequesterCustody(context);
+      if (custody.kind !== 'another_account') return await materialize();
+      return await runWithScmRequesterCredentials({
+        account: readRequesterAccountActionContext(custody.authorization),
+        signal,
+        prepare: async (requesterAccount, signal) => {
+          const [{ prepareRequesterOperationMaterial }, { pluginReloadController }] = await Promise.all([
+            import('@/daemon/connectedServices/purposeBindings/requesterOperationMaterial'),
+            import('@/plugins/runtime/reload/singleton'),
+          ]);
+          return await prepareRequesterOperationMaterial({ requesterAccount, reloadController: pluginReloadController, signal });
+        },
+      }, materialize);
     }
     if (context.externalActionTarget?.kind === 'machine') {
       return await executeMachineScmAction(normalizeStringValue(context.externalActionTarget.machineId), inputRecord);

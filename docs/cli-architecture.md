@@ -33,6 +33,12 @@ have, an account that can't be opened, an account the host refuses, a private
 repository and every push end in "authentication required". Happier never retries
 without a sign-in. Fetch and pull follow the same rule.
 
+GitHub Review Prepare uses the Connected Account selected for the pull request
+when fetching the approved source from the matching repository over HTTPS.
+The host opens that account for the fetch and keeps the credential in the
+repository relay. Ordinary Git commands by the Machine custodian may still
+use their existing native sign-in.
+
 ## Project launch environment composition (0.3 development)
 
 `workspaces/projectSetup/projectLaunchEnvironment.ts` owns Project launch inputs.

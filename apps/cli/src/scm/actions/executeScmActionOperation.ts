@@ -56,6 +56,7 @@ import { readScmHostingRepository } from '@/scm/hostingProviders/readRepository'
 import type { ResolvedScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import type { ScmHostingRepositoryResolveAddressRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import type { ScmHostingRepositoryGetRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
+import { withRepositoryAccountSelection } from '@/scm/withRepositoryAccountSelection';
 import {
     runScmHostingRepositoryDescribePublishTargetsRoute,
     runScmHostingRepositoryPublishRoute,
@@ -1150,12 +1151,13 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
         }
         case 'scm.reviewWorkspace.materializePrepared': {
             const request = params.input as ScmReviewWorkspaceMaterializePreparedRequest;
-            return runMutation(async () => await runScmRoute<
+            const materialize = (registry = params.registry) => runScmRoute<
                 ScmReviewWorkspaceMaterializePreparedRequest,
                 ScmReviewWorkspaceMaterializePreparedResponse
             >({
                 request,
                 ...routeBase,
+                registry,
                 onNonRepository: async () => notRepositoryResponse<ScmReviewWorkspaceMaterializePreparedResponse>(),
                 runWithBackend: async ({ context, selection }) => {
                     if (request.verification !== undefined) {
@@ -1198,7 +1200,19 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     }
                     return await prepareReviewWorkspace({ context, request });
                 },
-            }));
+            });
+            return runMutation(async () => {
+                if (!request.connectedAccount || request.verification !== undefined) return await materialize();
+                return await withRepositoryAccountSelection({
+                    ...request.connectedAccount,
+                    operationId: params.actionContext?.actionRequestId ?? undefined,
+                    signal: params.signal,
+                }, materialize) ?? {
+                    success: false,
+                    errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+                    error: 'The selected connected account is unavailable for this repository.',
+                };
+            });
         }
         case 'scm.pullRequest.runStacked': {
             const request = params.input as ScmPullRequestRunStackedRequest;

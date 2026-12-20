@@ -1,5 +1,6 @@
 import type { GithubTriageInvocationContext } from './invocation.js';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { deriveTriageConfiguredSourceInstanceDigestV1, admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1 } from '@happier-dev/triage-sources/runtime';
@@ -28,6 +29,7 @@ import {
   type GithubApiClientV1,
 } from '../observations/githubApiClient.js';
 import { GITHUB_PLUGIN_ID, GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 
 import {
   decodeGithubTriageConfiguration,
@@ -340,6 +342,9 @@ function mapGithubReviewWorkspaceMaterializationFailure(
     case 'INVALID_PATH':
     case 'REMOTE_NOT_FOUND':
       return Object.freeze({ kind: 'workspaceMismatch' as const });
+    case SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED:
+      return Object.freeze({ kind: 'unavailable' as const, reason: 'account' as const,
+        failure: { class: 'authentication' as const, code: errorCode } });
     default:
       return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
   }
@@ -635,6 +640,10 @@ export async function prepareGithubTriageReviewWorkspace(
       cwd: preparation.workspace.rootPath,
       displayName: authorized.sourceTip.branch,
       sourceTip: authorized.sourceTip,
+      ...('account' in preparation.instance.binding ? { connectedAccount: {
+        providerId: GITHUB_SCM_HOSTING_PROVIDER_ID,
+        account: preparation.instance.binding.account,
+      } } : {}),
     },
   });
   if (materialized === null) {

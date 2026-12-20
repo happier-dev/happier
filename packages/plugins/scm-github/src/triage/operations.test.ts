@@ -17,6 +17,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { activate, activateAccount } from '../activate.js';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1 } from './contribution.js';
 import { runTriageScanPass } from '../../../triage/src/projection/scanPass.js';
@@ -1228,8 +1229,7 @@ describe('GitHub Triage source operations', () => {
       // the generic SCM/Reviews producer remains its only grammar validator.
       pullRequest: { number: 1284, title: GITHUB_FORK_PULL_REQUEST_RESPONSE.title },
     });
-    // The source's exact configured account is still the sole credential that
-    // reaches GitHub. The generic materializer receives no account authority.
+    // Both the PR read and the Git fetch use the same selected account.
     expect(stub.materializations).toEqual([{
       purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
       account: CONFIGURED_ACCOUNT,
@@ -1246,6 +1246,7 @@ describe('GitHub Triage source operations', () => {
       {
         cwd: '/selected/repository',
         displayName: 'review-from-fork',
+        connectedAccount: { providerId: GITHUB_SCM_HOSTING_PROVIDER_ID, account: CONFIGURED_ACCOUNT },
         sourceTip: {
           repository: {
             kind: 'github',
@@ -1564,6 +1565,8 @@ describe('GitHub Triage source operations', () => {
     ['NOT_REPOSITORY', { kind: 'workspaceMismatch' }],
     ['INVALID_PATH', { kind: 'workspaceMismatch' }],
     ['REMOTE_NOT_FOUND', { kind: 'workspaceMismatch' }],
+    ['REMOTE_AUTH_REQUIRED', { kind: 'unavailable', reason: 'account',
+      failure: { class: 'authentication', code: 'REMOTE_AUTH_REQUIRED' } }],
     ['COMMAND_FAILED', { kind: 'unavailable', reason: 'scmResolver' }],
   ] as const)('projects generic local materialization %s without granting a fallback path', async (
     errorCode,

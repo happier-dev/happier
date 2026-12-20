@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_35d3d06fc1f088a8, ActionDtoShape_39d847c282097a8d, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_4e78689ee1858106, ActionDtoShape_73d2335de34ca83e, ActionDtoShape_870c9cbc66ad3a86, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_35d3d06fc1f088a8, ActionDtoShape_39d847c282097a8d, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_4e78689ee1858106, ActionDtoShape_73d2335de34ca83e, ActionDtoShape_870c9cbc66ad3a86, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmPullRequestActionInputById = {
@@ -85,6 +85,10 @@ export type ScmPullRequestActionInputById = {
             branch: string;
             sourceHeadSha: string;
             fetchRef: string;
+        };
+        connectedAccount?: undefined | {
+            providerId: string;
+            account: ActionDtoShape_8d1c121da3206070;
         };
         verification?: undefined | {
             targetPath: string;

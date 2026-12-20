@@ -1,3 +1,4 @@
+import { projectScmBackendFailure, type ScmReviewWorkspaceMaterializePreparedRequest } from '@happier-dev/plugin-sdk/scm/backend';
 import type {
     ScmBackendContext,
     ScmWorkspaceIntegration,
@@ -171,15 +172,14 @@ export async function materializeGitWorkspaceSourceCheckout(
 
 export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
     context: ScmBackendContext;
-    request: Readonly<{
-        sourceTip: Parameters<typeof prepareGitReviewWorkspace>[0]['sourceTip'];
-    }>;
+    request: ScmReviewWorkspaceMaterializePreparedRequest;
     signal: AbortSignal;
 }>) {
     try {
         const prepared = await prepareGitReviewWorkspace({
             repoRoot: resolveGitRepoRoot(input.context),
             sourceTip: input.request.sourceTip,
+            useConnectedAccount: input.request.connectedAccount !== undefined,
             signal: input.signal,
             assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,
         });
@@ -191,13 +191,8 @@ export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
             currentness: prepared.currentness,
         };
     } catch (error) {
-        return {
-            success: false as const,
-            error: error instanceof Error ? error.message : String(error),
-            errorCode: error instanceof Error && 'errorCode' in error && error.errorCode === 'INVALID_PATH'
-                ? 'INVALID_PATH' as const
-                : 'COMMAND_FAILED' as const,
-        };
+        const { success, errorCode, error: message } = projectScmBackendFailure(error);
+        return { success, errorCode, error: message };
     }
 }
 

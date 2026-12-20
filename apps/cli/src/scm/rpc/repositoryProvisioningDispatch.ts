@@ -10,7 +10,7 @@ import type { ResolvedSessionProjectFilesV1 as SessionProjectFilesV1 } from '@ha
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { ScmHostingRepositoryDescribePublishTargetsRequest, ScmHostingRepositoryDescribePublishTargetsResponse, ScmHostingRepositoryPublishRequest, ScmHostingRepositoryPublishResponse, ScmRepositoryInitRequest, ScmRepositoryInitResponse, ScmRepositoryRemoveIndexLockRequest, ScmRepositoryRemoveIndexLockResponse } from '@happier-dev/protocol';
 
-import { resolveDefaultScmBackendRegistry, runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
+import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { resolveScmBackendById, type ScmBackendRegistry } from '@/scm/registry';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { resolveTildePath } from '@/scm/runtime';
@@ -26,9 +26,8 @@ import { runWithHolderWorkspaceSource } from '@/workspaces/source/holderWorkspac
 import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
 import { buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries } from '@/scm/workspace/workspaceExportPackaging/artifacts/fromTransferEntries';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { resolveProviderPurposeAuthorization, runWithGitHubAppCloneToken } from '@/scm/hostingProviders/runtimeServices';
-import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials } from '@/scm/accountScope';
+import { runWithGitHubAppCloneToken } from '@/scm/hostingProviders/runtimeServices';
+import { withRepositoryAccountSelection } from '@/scm/withRepositoryAccountSelection';
 
 /** Finite pre-Session clone through the existing SCM owner on the admitted target. */
 export async function materializeManagedProjectClone(input: Readonly<{
@@ -387,28 +386,9 @@ export async function runScmRepositoryCloneRoute(input: {
         error: 'The selected connected account is unavailable for this repository.',
         outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED }),
     });
-    const signal = input.signal;
-    const operationId = accountSelection.operationId;
-    if (!operationId || !signal) return unavailable();
-    const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ signal });
-    try {
-        const authorization = resolveProviderPurposeAuthorization(lease.registry, input.request.provider.id);
-        // Another person's request selects among their own accounts only (decided once at the SCM ingress).
-        const requester = readScmRequesterCredentials();
-        const hostOwner = requester ? undefined : lease.registry.resolveConnectedAccountPurposeBindingOwner?.();
-        const prepareSelection = requester ? requester.prepareOperationSelection : hostOwner?.prepareOperationSelection?.bind(hostOwner);
-        if (!authorization || !prepareSelection) return unavailable();
-        const selection = await prepareSelection({ ...authorization, account: accountSelection.account, operationId, signal })
-            .catch(() => { signal.throwIfAborted(); return null; });
-        if (!selection) return unavailable();
-        try {
-            const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: {
-                ...lease.registry, resolveConnectedAccountPurposeBindingOwner: () => selection.owner,
-            } });
-            return requester ? await runWithAdmittedScmRequesterCredentials(selection.owner, () => cloneWithRegistry(registry))
-                : await cloneWithRegistry(registry);
-        } finally { selection.dispose(); }
-    } finally { await lease.release(); }
+    return await withRepositoryAccountSelection({
+        ...accountSelection, providerId: input.request.provider.id, signal: input.signal,
+    }, cloneWithRegistry) ?? unavailable();
 }
 
 export function runScmRepositoryRemoveIndexLockRoute(input: {
