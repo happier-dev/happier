@@ -205,6 +205,13 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
         expect(choices[0]?.setup).toBeUndefined();
     });
 
+    it('shows the reason carried by inventory when Machine readiness is unavailable', () => {
+        const choices = resolveExecutionRunLauncherBackendChoices({ enabledAgentIds: [], intent: 'review', executionRunsBackends: {},
+            reviewEngines: [{ engineId: 'codex', label: 'Codex', enabled: false, available: false, readiness: 'unknown',
+                unavailableCode: 'unknown', capabilities: { structuredNarration: false } }] });
+        expect(choices[0]).toMatchObject({ disabled: true, unavailableReason: expect.any(String) });
+    });
+
     describe('Machine facts', () => {
         const machineAgent = (overrides: Partial<MachineAgent>): MachineAgent => ({
             agentId: 'claude', title: 'Claude', state: 'ready', installed: true, version: '1.0.0', latestVersion: null, update: null,
