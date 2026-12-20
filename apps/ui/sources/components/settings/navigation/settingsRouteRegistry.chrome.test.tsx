@@ -3,7 +3,10 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Text } from '@/components/ui/text/Text';
 import { DefaultBackButton } from '@/components/navigation/Header';
-import { getSettingsStackScreenDefinitions, shouldShowSettingsParentBackButton } from './settingsRouteRegistry';
+import { normalizePluginUiSettingsPageBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { getSettingsStackScreenDefinitions, resolveSettingsRouteParentPathname, shouldShowSettingsParentBackButton } from './settingsRouteRegistry';
 
 import {
     clearActiveUnsavedChangesGuard,
@@ -270,18 +273,83 @@ describe('a page that heads itself on a phone', () => {
 });
 
 describe('shouldShowSettingsParentBackButton', () => {
+    const show = (pathname: string, hideOnTopLevel: boolean) => shouldShowSettingsParentBackButton({
+        parentPathname: resolveSettingsRouteParentPathname(pathname), hideOnTopLevel,
+    });
+
     it('never shows on the settings index (no parent)', async () => {
-        expect(shouldShowSettingsParentBackButton({ pathname: '/settings', hideOnTopLevel: true })).toBe(false);
-        expect(shouldShowSettingsParentBackButton({ pathname: '/settings', hideOnTopLevel: false })).toBe(false);
+        expect(show('/settings', true)).toBe(false);
+        expect(show('/settings', false)).toBe(false);
     });
 
     it('hides top-level categories in modal mode but keeps them in full-screen mode', async () => {
-        expect(shouldShowSettingsParentBackButton({ pathname: '/settings/appearance', hideOnTopLevel: true })).toBe(false);
-        expect(shouldShowSettingsParentBackButton({ pathname: '/settings/appearance', hideOnTopLevel: false })).toBe(true);
+        expect(show('/settings/appearance', true)).toBe(false);
+        expect(show('/settings/appearance', false)).toBe(true);
     });
 
     it('always shows on deeper sub-screens (the rail does not list them)', async () => {
-        expect(shouldShowSettingsParentBackButton({ pathname: '/settings/appearance/themes', hideOnTopLevel: true })).toBe(true);
-        expect(shouldShowSettingsParentBackButton({ pathname: '/settings/connected-services/abc', hideOnTopLevel: true })).toBe(true);
+        expect(show('/settings/appearance/themes', true)).toBe(true);
+        expect(show('/settings/connected-services/abc', true)).toBe(true);
+    });
+});
+
+describe('a plugin Settings page reached without history', () => {
+    // The admitted Settings projection: one page the plugin stands among the hub's pages (Settings → Channels), one
+    // under its own group below Plugins.
+    function settingsPage(pluginId: string, pageId: string, group: unknown) {
+        const binding = normalizePluginUiSettingsPageBindingV1({ pluginId, pageId, rendererId: `${pageId}-renderer` });
+        if (!binding) throw new Error('settings page fixture needs a registry-normalized binding');
+        return {
+            id: `settingsPage:${pluginId}:${pageId}`, pluginId, contributionKind: 'settingsPage' as const, descriptorId: pageId,
+            page: { id: { pluginId, localId: pageId }, group, title: pageId === 'channels' ? 'Channels' : 'Routing' },
+            binding, renderer: { kind: 'declarative' as const },
+            availability: { state: 'available' as const, reason: 'available' as const, diagnostics: [] },
+        };
+    }
+    const projection: PluginUiProjectionModel = {
+        ...EMPTY_PLUGIN_UI_PROJECTION,
+        settingsGroupsById: { 'settingsGroup:acme.channels:routing': {
+            id: 'settingsGroup:acme.channels:routing', pluginId: 'acme.channels', contributionKind: 'settingsGroup',
+            group: { id: { pluginId: 'acme.channels', localId: 'routing' }, title: 'Routing' },
+        } },
+        settingsPagesById: Object.fromEntries([
+            settingsPage('acme.channels', 'channels', { kind: 'host', id: 'sessionsBehavior' }),
+            settingsPage('acme.channels', 'routing', { kind: 'plugin', id: { pluginId: 'acme.channels', localId: 'routing' } }),
+        ].map((entry) => [entry.id, entry])),
+    };
+
+    async function pressBack(pathname: string): Promise<string[]> {
+        pathnameState.value = pathname;
+        historyState.canGoBack = false;
+        const headerLeft = getSettingsStackScreenDefinitions(identity)
+            .find((candidate) => candidate.name === 'plugins/[pluginId]/[pageId]')?.options.headerLeft;
+        let tree!: ReactTestRenderer;
+        await act(async () => {
+            tree = create(
+                <AppShellPluginUiProjectionValueProvider value={{
+                    pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                    machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+                    reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+                }}>
+                    {React.createElement(headerLeft as React.ElementType, { tintColor: '#111111' })}
+                </AppShellPluginUiProjectionValueProvider>,
+            );
+        });
+        try {
+            const labels = tree.root.findAllByType(Text).flatMap((node) => node.props.children as string);
+            const back = tree.root.findAll((node) => node.props?.accessibilityLabel === 'common.back' && typeof node.props?.onPress === 'function')[0];
+            await act(async () => { back!.props.onPress(); });
+            return labels;
+        } finally { await act(async () => { tree.unmount(); }); }
+    }
+
+    it('names Settings and returns there when the Settings tree stands the page among the hub pages', async () => {
+        expect(await pressBack('/settings/plugins/acme.channels/channels')).toEqual(['settings.title']);
+        expect(dismissToSpy).toHaveBeenCalledWith('/settings');
+    });
+
+    it('keeps the plugin details as the parent of a page under its plugin\'s own group', async () => {
+        expect(await pressBack('/settings/plugins/acme.channels/routing')).toEqual(['settingsPlugins.detailTitle']);
+        expect(dismissToSpy).toHaveBeenCalledWith('/settings/plugins/acme.channels');
     });
 });
