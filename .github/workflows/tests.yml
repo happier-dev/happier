@@ -290,7 +290,7 @@ jobs:
 
       - name: Validate notes and version metadata against the exact checked baseline
         id: notes
-        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && github.run_attempt == 1 }}
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/') && github.run_attempt == 1 }}
         env:
           GH_TOKEN: ${{ github.token }}
           CI_BASE_SHA: ${{ github.event.before }}
@@ -318,7 +318,7 @@ jobs:
         uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
           base: ${{ steps.hotfix_base.outputs.base_sha || steps.affected.outputs.affected_base_sha }}
-          ref: ${{ steps.affected.outputs.affected_base_sha && github.sha || '' }}
+          ref: ${{ (steps.hotfix_base.outputs.base_sha || steps.affected.outputs.affected_base_sha) && github.sha || '' }}
           list-files: json
           filters: |
             changed:

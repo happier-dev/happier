@@ -54,6 +54,11 @@ test('hotfix lane classifier diffs against the stable release even when dev cont
   const classifier = jobs.ci_plan.steps.find(step => step.id === 'changes');
   const tags = { hotfix_base: { outputs: { base_sha: 'stable-tag-sha' } }, affected: { outputs: {} } };
   assert.equal(evaluate(classifier.with.base, {}, {}, {}, tags), 'stable-tag-sha');
+  const push = { event_name: 'push', ref_name: 'hotfix/server', sha: 'event-source-sha', run_attempt: 1 };
+  assert.equal(evaluate(classifier.with.ref, {}, {}, push, tags), push.sha);
+  const notes = jobs.ci_plan.steps.find(step => step.id === 'notes');
+  assert.equal(evaluate(notes.if, {}, {}, push), false, 'hotfixes select against the stable base even on notes-only follow-up pushes');
+  assert.equal(evaluate(notes.if, {}, {}, { ...push, ref_name: 'dev' }), true);
   const baseline = jobs.ci_plan.steps.find(step => step.id === 'hotfix_base');
   assert.ok(baseline, 'stable release owner must supply the classifier base');
   assert.equal(evaluate(baseline.if, {select_jobs_explicitly: false}, {}, {event_name: 'push', ref_name: 'hotfix/server'}), true);

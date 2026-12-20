@@ -15,7 +15,7 @@ import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { canBuildBeforeSourceValidation, devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, releaseValidationPlanInputs, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS, SOURCE_BINARY_SMOKE_NODE_ID } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, devIosNodeIds, isPublicDockerNode, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, releaseValidationPlanInputs, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS, SOURCE_BINARY_SMOKE_NODE_ID } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
@@ -390,11 +390,9 @@ export async function runReleaseOperation(input, {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
       if (input.decision && operationDir) {
-        const idle = input.decision === 'already_current';
         await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(input, process.env,
-          idle ? 'rolling_release_current' : SOURCE_CI_ADMISSION_SURFACE, idle ? 'success' : 'failed'));
+          'rolling_release_current', 'success'));
       }
-      if (input.decision === 'blocked_ci') throw new Error(input.skip);
       return;
     }
     dryRun = input.dryRun;
@@ -652,10 +650,10 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     && context.localIosBuild !== undefined && !Object.keys(upstream).length
     ? parseTestflightBuildRequest(context.localIosBuild)
     : undefined;
-  const publishesDocker = selected.some(({ id }) => id === 'docker:publish');
-  const dockerProducts = publishesDocker ? Object.keys(versions) : [];
-  if (publishesDocker && (dockerProducts.length === 0
-    || dockerProducts.some((product) => !['server', 'cli'].includes(product)))) {
+  const dockerNode = selected.find(isPublicDockerNode);
+  const dockerProducts = dockerNode?.products ?? (dockerNode ? Object.keys(versions) : []);
+  if (dockerNode && (dockerProducts.length === 0 || Object.keys(versions).length !== dockerProducts.length
+    || dockerProducts.some((product) => !['server', 'cli'].includes(product) || !versions[product]))) {
     throw new Error('[release] Docker publication requires selected binary products');
   }
   const products = [...new Set([...nodeProducts(selected), ...dockerProducts, ...npmProducts, ...nodeProducts(Object.keys(upstream).map((id) => ({ id })))])];
@@ -692,7 +690,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       // The detached iOS coordinator dispatches hosted workers. Only those workers install dependencies.
       needs_yarn: desktopDarwin || selected.some(({ id }) =>
         (id.startsWith('mobile:') && placement !== 'dev-ios') || signingDependencyProfile(id)),
-      docker_hub: publishesDocker || has('docker:hosted-ui'),
+      docker_hub: Boolean(dockerNode) || has('docker:hosted-ui'),
       shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
       sentry_source_maps: has('ui-web:publish') || has('mobile:publish-ota'),
       expo: selected.some(({ id }) => id.startsWith('mobile:')),

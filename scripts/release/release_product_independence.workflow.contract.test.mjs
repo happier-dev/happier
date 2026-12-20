@@ -20,6 +20,16 @@ test('dev retains its selected Docker products and leaves standard targets alone
     environment: 'dev', deployTargets: ['cli', 'website', 'docs'],
     bumpPlan: { deploy_website_needed: 'true', resume_deploy_docs_requested: 'true' },
   });
-  assert.deepEqual(dev.get('docker:publish').products, ['cli']);
+  assert.deepEqual(dev.get('docker:publish-dev-box').products, ['cli']);
+  assert.ok(!dev.has('docker:publish-relay'));
   assert.ok(![...dev.keys()].some((id) => /^(?:deploy:|terminal:main|terminal:latest)|^homebrew:publish$/u.test(id)));
+});
+
+test('a saved aggregate Docker node resumes with its recorded image selection', () => {
+  const [node] = planGraph({ environment: 'dev', resumeDockerProducts: ['cli'] }, {
+    resumeNodeIds: ['docker:publish'],
+  });
+  assert.equal(node.id, 'docker:publish');
+  assert.deepEqual(node.products, ['cli']);
+  assert.deepEqual(node.deps, []);
 });

@@ -241,19 +241,25 @@ test('the scheduled dev request with empty deploy targets still selects CLI and 
     GITHUB_EVENT_NAME: 'schedule',
   });
   const graph = planGraph(request);
-  assert.deepEqual(graph.find(({ id }) => id === 'docker:publish').products, ['server', 'cli']);
+  assert.deepEqual(graph.filter(({ id }) => id.startsWith('docker:publish')).map(({ id, products }) => [id, products]),
+    [['docker:publish-relay', ['server']], ['docker:publish-dev-box', ['cli']]]);
   assert.ok(graph.some(({ id }) => id === 'cli:promote'));
   for (const id of ['stack:promote', 'server:promote', 'ui-web:promote', 'mobile:publish-ota', 'mobile:dev-ios', 'desktop:promote']) {
     assert.ok(graph.some((node) => node.id === id), id);
   }
 });
 
-test('nightly binds the exact pending dev push CI before the source evidence gate', async (t) => {
+test('nightly selects the newest completed green dev source without waiting on the tip', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'nightly-ci-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-b', 'dev');
+  git('commit', '--allow-empty', '-m', 'older green source');
+  const older = git('rev-parse', 'HEAD');
+  for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', tag, older);
+  git('commit', '--allow-empty', '-m', 'newest green source');
+  const green = git('rev-parse', 'HEAD');
   git('commit', '--allow-empty', '-m', 'dev head');
   git('remote', 'add', 'origin', dir);
   const sha = git('rev-parse', 'HEAD');
@@ -264,50 +270,49 @@ test('nightly binds the exact pending dev push CI before the source evidence gat
   const dispatchEnv = { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev',
     GITHUB_RUN_ID: '42', INPUTS: JSON.stringify({ channel: 'dev', source_ref: '', ci_run_id: '', resume_run_id: '' }) };
   const prepare = (testEnv) => prepareHostedRelease(hostedReleaseRequestFromEnvironment(testEnv), { repoRoot: dir, env: testEnv });
-  const watched = join(dir, 'watched');
   await writeFile(join(dir, 'gh'), `#!/usr/bin/env node
-const fs = require('node:fs');
 const args = process.argv.slice(2);
-const route = args[1] ?? '';
-if (args[0] === 'run' && route === 'watch' && args[2] === '21') fs.writeFileSync(${JSON.stringify(watched)}, '21');
-else if (args.includes('--paginate')) {
+const route = args.at(-1) ?? '';
+if (route.includes('/workflows/tests.yml/runs?')) {
+  const query = new URLSearchParams(route.split('?')[1]);
+  const runs = !query.has('status') ? [{ ...${JSON.stringify(run)}, status: 'queued' }]
+    : process.env.COMPLETED_SHA ? [{ ...${JSON.stringify(run)}, head_sha: process.env.COMPLETED_SHA,
+        status: 'completed', conclusion: 'success' }]
+    : process.env.NO_GREEN ? [] : [
+      { ...${JSON.stringify(run)}, id: 25, head_sha: '${older}', status: 'completed', conclusion: 'success' },
+      { ...${JSON.stringify(run)}, id: 24, head_sha: '${green}', status: 'completed', conclusion: 'success' },
+      { ...${JSON.stringify(run)}, id: 26, head_sha: '${sha}', status: 'in_progress' },
+    ];
+  const payload = { workflow_runs: runs };
+  console.log(JSON.stringify(args.includes('--slurp') ? [payload] : payload));
+} else if (args.includes('--paginate')) {
   const runs = [{ id: 42, display_title: 'RELEASE — Publish (dev)' }, { id: 43, display_title: 'RELEASE node (rel_fixture, darwin)' }];
   if (process.env.OTHER_RELEASE) runs.push({ id: 44, display_title: 'RELEASE — Publish (manual)' });
-  // Real run pages carry full run objects; a busy repository's pages exceed Node's 1 MiB default buffer.
   console.log(JSON.stringify([{ workflow_runs: runs, padding: process.env.LARGE_PAGES ? 'x'.repeat(2 * 1024 * 1024) : '' }]));
-}
-else if (route.includes('/workflows/tests.yml/runs?')) {
-  const query = new URLSearchParams(route.split('?')[1]);
-  const runs = !query.has('status') && query.get('head_sha') === '${sha}' ? [${JSON.stringify(run)}]
-    : query.get('status') === 'success' && process.env.COMPLETED_SHA
-      ? [{ ...${JSON.stringify(run)}, head_sha: process.env.COMPLETED_SHA, conclusion: 'success' }] : [];
-  console.log(JSON.stringify({ workflow_runs: runs.map((run) => ({ ...run, status: process.env.CI_STATUS })) }));
-} else if (route.endsWith('/actions/runs/21')) {
-  console.log(JSON.stringify(fs.existsSync(${JSON.stringify(watched)})
-    ? { ...${JSON.stringify(run)}, status: 'completed', conclusion: process.env.CI_CONCLUSION }
-    : { ...${JSON.stringify(run)}, status: process.env.CI_STATUS }));
 } else process.exit(83);
 `, { mode: 0o755 });
   for (const testEnv of [env, dispatchEnv]) {
-    await t.test(`queued CI is bound without waiting for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
-      await rm(watched, { force: true });
-      const prepared = await prepare({ ...testEnv, CI_STATUS: 'queued', CI_CONCLUSION: 'success' });
-      assert.equal(prepared.sourceSha, sha);
-      assert.equal(prepared.ciRunId, '21');
+    await t.test(`selects the newest green commit for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
+      const prepared = await prepare(testEnv);
+      assert.equal(prepared.sourceSha, green);
+      assert.equal(prepared.ciRunId, '24');
       assert.equal(prepared.skip, undefined);
-      await assert.rejects(readFile(watched), { code: 'ENOENT' });
     });
   }
   await t.test('in-progress release pages above the default output buffer are read', async () => {
     assert.match((await prepare({ ...dispatchEnv, OTHER_RELEASE: '1', LARGE_PAGES: '1' })).skip, /release is in progress/u);
   });
-  await t.test('plain dispatch skips a different coordinator and reports blocked CI', async () => {
+  await t.test('plain dispatch skips another coordinator and no-ops without an advancing green source', async () => {
     const overlap = await prepare({ ...dispatchEnv, OTHER_RELEASE: '1' });
     assert.match(overlap.skip, /release is in progress/u);
-    assert.equal((await prepare(dispatchEnv)).decision, 'blocked_ci');
+    for (const testEnv of [{ ...dispatchEnv, NO_GREEN: '1' }, { ...dispatchEnv, COMPLETED_SHA: older }]) {
+      const prepared = await prepare(testEnv);
+      assert.ok(prepared.skip);
+      assert.equal(prepared.decision, 'already_current');
+    }
   });
   await t.test('plain dispatch skips a promoted HEAD while exact selectors keep manual semantics', async () => {
-    for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', tag, sha);
+    for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', '-f', tag, sha);
     const currentEnv = { ...dispatchEnv, COMPLETED_SHA: sha, CI_STATUS: 'completed', OTHER_RELEASE: '' };
     assert.equal((await prepare(currentEnv)).decision, 'already_current');
     for (const inputs of [{ source_ref: sha, ci_run_id: '21' }, { ci_run_id: '21' }, { resume_run_id: '20' }]) {
@@ -879,7 +884,7 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       ciRunId: '21', operationId: 'rel_docker_fixture', versions: { cli: '1.2.3', server: '1.2.4' },
       bumpPlan: { publish_cli_binaries: true, publish_docker_dev_box: true },
     };
-    const node = planGraph(admitted).find(({ id }) => id === 'docker:publish');
+    const node = planGraph(admitted).find(({ id }) => id === 'docker:publish-dev-box');
     const inputs = projectHostedReleaseNodeInputs([node], admitted, () => undefined);
     await admitPlacement(inputs);
     const transfer = JSON.parse(await readFile(output, 'utf8'));

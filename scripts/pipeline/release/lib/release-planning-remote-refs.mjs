@@ -143,3 +143,17 @@ export function resolveDevReleasePlanningRefs(repoRoot) {
   const { branches, tags } = resolveRemoteReleasePlanningRefs({ repoRoot, branchNames: ['dev'], tagPrefixes: rollingRefs });
   return { head: branches.dev, rollingSources: rollingRefs.map((ref) => tags[ref]) };
 }
+
+/** @param {string} repoRoot @param {string} sourceSha @param {(string | undefined)[]} rollingSources */
+export function findNonForwardDevSource(repoRoot, sourceSha, rollingSources) {
+  for (const sha of new Set(rollingSources)) {
+    if (!sha || sha === sourceSha) continue;
+    try {
+      runGit(repoRoot, ['merge-base', '--is-ancestor', sha, sourceSha]);
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      return sha;
+    }
+  }
+  return undefined;
+}

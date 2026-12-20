@@ -35,9 +35,9 @@ are uploaded under the hosted run ID.
 ## Release-only source checks
 
 The coordinator verifies the exact source's canonical `tests.yml` push run and
-lane summary before signing or publication. When nightly finds pending push CI
-for dev HEAD, it binds that commit and run and starts eligible unsigned builds
-while CI finishes. Ordinary dev push CI can reuse unaffected lanes from the
+lane summary before signing or publication. Nightly selects the newest commit
+in dev history with completed, successful push CI. It skips if that commit
+cannot advance the rolling release. Ordinary dev push CI can reuse unaffected lanes from the
 nearest first-parent dev ancestor whose canonical run executed those lanes successfully.
 `ci-lane-summary` records the baseline SHA and run ID and distinguishes executed
 lanes from direct inheritance. Dev release admission verifies the ancestor's
@@ -592,7 +592,9 @@ When the release needs source binary smoke and exact CI did not run it, one
 shared source-validation run starts alongside candidate builds. CLI and server
 promotion still require both source smoke and verification of their own signed
 candidate. Other candidate suites keep their product-specific requirements.
-Hotfix releases require exact-SHA CI.
+Hotfix releases require exact-SHA CI. The hotfix push workflow compares the
+pushed commit with the latest stable release and runs the affected lanes and
+required release contracts.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable

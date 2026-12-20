@@ -19,7 +19,7 @@ const workflow = (name) => parse(readFileSync(new URL(`../../.github/workflows/$
 
 test('release history jobs omit historical blobs while retaining full trusted history', () => {
   const { jobs } = workflow('release');
-  for (const id of ['hotfix_analysis', 'coordinator']) {
+  for (const id of ['hotfix_analysis', 'coordinator', 'admit_release_node', 'release_node_docker']) {
     const { with: checkout } = jobs[id].steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
     assert.equal(checkout.filter, 'blob:none', id);
     assert.equal(checkout['fetch-depth'], 0, id);
