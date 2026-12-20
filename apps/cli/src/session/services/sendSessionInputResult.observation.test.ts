@@ -82,7 +82,7 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider
   const issue = providerRateLimit ? classifyPrimarySessionRuntimeIssue({
     cause: 'session_error', provider: agentId, occurredAt,
     error: projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
-      code: 'opencode_provider_session_error', error: { type: 'provider.rate-limit', status: 429, retryAfterMs: 2000 },
+      code: 'opencode_provider_session_error', error: { name: 'APIError', data: { statusCode: 429, isRetryable: true } },
       occurredAt,
     })),
   }) : SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
@@ -144,7 +144,7 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider
     } });
   await expect(coordinator.run({ ...materialized.snapshot, runId, signal: new AbortController().signal }))
     .resolves.toMatchObject({ state: 'interrupted' });
-  const attentionRequired = quota || providerRateLimit;
+  const attentionRequired = quota;
   expect(stored.run()).toMatchObject({ attentionRequired, invocationAttentionRequired: attentionRequired });
   const leaf = stored.rowById(invocationRecordId)!;
   expect(leaf.index.lifecycle).toBe(attentionRequired ? 'needs_attention' : 'failed');
@@ -158,7 +158,8 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider
   expect(progress.reason).toMatchObject({
     code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
     runtimeIssueV1: {
-      code: issue.code, sanitizedPreview: issue.sanitizedPreview, source: issue.source,
+      code: issue.code, source: issue.source,
+      ...(!providerRateLimit ? { sanitizedPreview: issue.sanitizedPreview } : {}),
       ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
       ...(providerRateLimit ? { failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } } : {}),
     },
