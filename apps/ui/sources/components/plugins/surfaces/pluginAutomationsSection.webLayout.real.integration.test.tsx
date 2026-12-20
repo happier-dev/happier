@@ -16,6 +16,9 @@ import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/m
  */
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock(),
+);
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();

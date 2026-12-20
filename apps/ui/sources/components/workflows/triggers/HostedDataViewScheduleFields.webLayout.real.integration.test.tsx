@@ -12,6 +12,9 @@ vi.mock('react-native-reanimated', async () => {
     const { View: Host, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
     return createReanimatedModuleMock({ hostComponents: { View: Host, ScrollView, Text } });
 });
+vi.mock('@shopify/react-native-skia', async () =>
+    (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock(),
+);
 // `SCHEDULE_FIELDS_THEME=dark` renders the same fields on the dark theme for the side-by-side with the lab.
 vi.mock('react-native-unistyles', async () =>
     (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(

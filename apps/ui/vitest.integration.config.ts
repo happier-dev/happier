@@ -99,7 +99,6 @@ export default defineConfig({
         pool: 'threads',
         maxWorkers: 1,
         fileParallelism: false,
-        isolate: false,
         include: [
             'sources/**/*.integration.test.{ts,tsx}',
             'sources/**/*.real.integration.test.{ts,tsx}',
