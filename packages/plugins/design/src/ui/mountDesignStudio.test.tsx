@@ -1007,14 +1007,33 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   };
   const hostNotice = Promise.withResolvers<typeof presentation>();
   const lateNotice = Promise.withResolvers<typeof presentation>();
-  onTestFinished(() => { hostNotice.resolve(presentation); lateNotice.resolve(presentation); });
-  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, width: 1440,
+  const offlinePresentation = {
+    reason: 'The checkout Machine is offline.',
+    nextStep: 'Reconnect the Machine and try Refresh again.',
+    technicalDetails: [],
+  };
+  let checkoutOffline = false;
+  const firstSaveReceipt = Promise.withResolvers<void>();
+  let holdReceipt = true;
+  onTestFinished(() => {
+    hostNotice.resolve(presentation);
+    lateNotice.resolve(presentation);
+    firstSaveReceipt.resolve();
+  });
+  const openStudio = () => mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, width: 1440,
     presentActionFailure: async cause => {
       presentations.push(cause);
-      return presentations.length === 1 ? hostNotice.promise : lateNotice.promise;
+      if (!cause.ok && cause.errorCode === 'source_unavailable') return offlinePresentation;
+      return presentations.filter(result => !result.ok && result.errorCode === 'version_mismatch').length === 1
+        ? hostNotice.promise : lateNotice.promise;
     }, workAction: (id, value) => {
     const firstRead = readPaths.length;
-    pending = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+    pending = checkoutOffline && id === DESIGN_ACTION_IDS.read
+      ? Promise.reject(new PluginError({
+        code: 'source_unavailable', details: { machineId: REPO.machineId, requestId: 'offline-refresh' },
+        remediation: { kind: 'retry' },
+      }))
+      : account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
     if (id === DESIGN_ACTION_IDS.read) observeRead?.({ result: pending });
     else written = pending;
     // The folder import's own reads; the Uploads pane then reads the new images separately.
@@ -1022,18 +1041,34 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
       const operands = () => readPaths.slice(firstRead);
       folderImportReads = pending.then(operands, operands);
     }
+    if (id === DESIGN_ACTION_IDS.edit && holdReceipt) {
+      holdReceipt = false;
+      return pending.then(async receipt => {
+        await firstSaveReceipt.promise;
+        return receipt;
+      });
+    }
     return pending;
   } });
+  let studio = await openStudio();
 
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
   expect(repoHeadline(studio.root).textContent).toBe('From Git');
   await setRepoHeadline(studio.root, 'First edit');
-  await act(async () => { await expect(pending, 'First edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  const firstSave = written;
+  await expect(firstSave, 'First edit reached disk before its receipt is delivered').resolves.toMatchObject({
+    frameRevision: expect.any(Number), repoSaveBasis: expect.anything(),
+  });
   expect(await readFile(framePath, 'utf8')).toContain('First edit');
   await setRepoHeadline(studio.root, 'Second edit');
-  await act(async () => { await expect(pending, 'Second edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  expect(repoHeadline(studio.root).textContent).toBe('Second edit');
+  expect(written).toBe(firstSave);
+  expect(await readFile(framePath, 'utf8')).toContain('First edit');
+  await act(async () => firstSaveReceipt.resolve());
+  expect(written).not.toBe(firstSave);
+  await act(async () => { await expect(written, 'Second edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Second edit');
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
   const external = (await readFile(framePath, 'utf8'))
@@ -1054,6 +1089,20 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   expect.soft(notice?.textContent, 'CHECKOUT_SAVE_OWNER_RECOVERY_IS_VISIBLE').toContain(presentation.nextStep);
   expect.soft(notice?.querySelector('details')?.textContent, 'CHECKOUT_SAVE_OWNER_DIAGNOSTICS_ARE_AVAILABLE').toContain('version_mismatch');
   expect(button(studio.root, 'Undo').disabled).toBe(false);
+  checkoutOffline = true;
+  await act(async () => {
+    button(studio.root, 'Refresh').click();
+  });
+  expect.soft(presentations.find(cause => !cause.ok && cause.errorCode === 'source_unavailable'),
+    'CHECKOUT_REFRESH_OWNER_REFUSAL_REACHES_HOST').toMatchObject({
+    ok: false, errorCode: 'source_unavailable', requestId: 'offline-refresh',
+    details: { machineId: REPO.machineId, requestId: 'offline-refresh' }, remediation: { kind: 'retry' },
+  });
+  expect.soft(studio.root.querySelector('#status')?.textContent).toContain(offlinePresentation.nextStep);
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+  expect(studio.root.querySelector('.dce-repo-notice')?.textContent).toContain(presentation.reason);
+  expect(await readFile(framePath, 'utf8')).toBe(external);
+  checkoutOffline = false;
   const refresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
   observeRead = refresh.resolve;
   await act(async () => {
@@ -1072,6 +1121,12 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   const restored = external.replace('External edit', 'Unsaved draft');
   expect(await readFile(framePath, 'utf8')).toBe(restored);
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
+  await studio.unmount();
+  studio = await openStudio();
+  await act(async () => {
+    await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
+  });
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
 
   const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
   const originalSvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>example()</script><path d="M0 0L1 1"/></svg>');

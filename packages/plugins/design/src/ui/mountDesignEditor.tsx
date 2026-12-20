@@ -2267,7 +2267,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       observeLibraries();
       input.onStatus(draft ? 'Loaded the latest from the checkout. Undo can restore your draft.' : '');
     } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not refresh the checkout.'));
+      await presentActionFailure(error, 'Could not refresh the checkout.');
     } finally {
       repo.refreshing = false;
       if (root && !input.signal.aborted) render();

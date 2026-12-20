@@ -127,6 +127,42 @@ it('opens a populated Work in two reads, then saves consecutive frame edits with
     expect(reopened.media?.assets.get(image.assetId)?.bytes).toEqual(Buffer.from(image.bytes));
 });
 
+it('opens hand-authored HTML without node IDs, saves an edit, and reopens without rewriting a sibling frame', async () => {
+    const { port } = await checkout();
+    const manifest = await seed(port);
+    const framePath = join(root, folder, manifest.frames.Frame!.file);
+    const siblingPath = join(root, folder, manifest.frames.frame!.file);
+    const siblingBytes = Buffer.from('<p>Unchanged sibling &amp; source</p>\r\n');
+    await writeFile(framePath, '<h1>Hand-authored heading</h1>\r\n');
+    await writeFile(siblingPath, siblingBytes);
+
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    const frame = opened.work.frames.Frame!;
+    const headingId = frame.layerTree.roots[0]!;
+    const heading = frame.layerTree.nodes[headingId];
+    expect(heading?.kind).toBe('element');
+    if (heading?.kind !== 'element') throw new Error('Expected the authored heading.');
+    const labelId = heading.children[0]!;
+    expect(frame.layerTree.nodes[labelId]).toEqual({ kind: 'text', text: 'Hand-authored heading' });
+    const edited = {
+        ...opened.work,
+        frames: { ...opened.work.frames, Frame: {
+            ...frame, frameRevision: frame.frameRevision + 1,
+            layerTree: { ...frame.layerTree, nodes: {
+                ...frame.layerTree.nodes, [labelId]: { kind: 'text' as const, text: 'Saved heading' },
+            } },
+        } },
+    };
+    const saved = await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: edited });
+    const { port: reopenedCheckout } = await checkout();
+    const reopened = await openDesignRepoWork(reopenedCheckout, ref);
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.work.frames.Frame).toEqual({ ...edited.frames.Frame, frameRevision: saved.frameRevisions.Frame });
+    expect(await readFile(siblingPath)).toEqual(siblingBytes);
+    expect(reopened.work.frames.frame).toEqual(opened.work.frames.frame);
+});
+
 it('reads one demanded batch for Studio-authored files and one exact follow-up batch for an external asset reference', async () => {
     const { port, reads, listings, writes } = await checkout();
     const externallyReferenced = createDesignPackageAssetV1('image/png', new Uint8Array([1]));
