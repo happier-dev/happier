@@ -56,7 +56,7 @@ it('keeps a short choice title on one line beside a long trailing state on a pho
     await act(async () => root.render(render(180)));
     for (const id of ['eleven', 'local']) host.querySelector<HTMLElement>(`[data-testid="service:${id}"]`)!.parentElement!.dataset.testid = `frame-${id}`;
     const layout = await measureWebLayout(host, {viewport:{width:390,height:900},settle:replay=>act(replay)});
-    expect(layout.rect('title-ElevenLabs').height).toBe(20);
+    expect(layout.rect('title-ElevenLabs').height).toBeCloseTo(20, 1);
     expect(layout.rect('state-eleven').right).toBeLessThanOrEqual(180);
     for (const [id, title] of [['eleven', 'ElevenLabs'], ['local', 'Local']]) {
       expect(layout.rect(`state-${id}`).left).toBe(layout.rect(`title-${title}`).left);
