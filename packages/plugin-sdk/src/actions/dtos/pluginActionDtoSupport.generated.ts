@@ -7261,7 +7261,7 @@ export type ActionSpec = {
     readonly bindings?: undefined | {
         [x: string]: unknown;
         voiceClientToolName?: string | undefined;
-        voiceActionById?: 'current_ui' | undefined;
+        voiceActionById?: 'current_ui' | 'mounted_client' | undefined;
         mcpToolName?: string | undefined;
         sdkMethod?: string | undefined;
         rpcMethod?: string | undefined;
