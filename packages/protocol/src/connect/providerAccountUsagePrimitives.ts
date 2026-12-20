@@ -201,3 +201,6 @@ export class ProviderAccountUsageReadErrorV1 extends Error {
     this.name = 'ProviderAccountUsageReadErrorV1';
   }
 }
+
+/** Existing Q1 default shared by acquired snapshots and persistence freshness. */
+export const DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS = 60_000;
