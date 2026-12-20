@@ -838,8 +838,8 @@ describe('Channels collection declarations', () => {
       },
     } as const;
 
-    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(36);
-    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]);
+    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(37);
+    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]);
     expect(JSON.parse(JSON.stringify(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS)))
       .toEqual(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS);
     expect(staticDeclaration?.migrations).toEqual([{
@@ -924,6 +924,8 @@ describe('Channels collection declarations', () => {
       id: 'channel-state-v34-to-v35', fromSchemaVersion: 34, toSchemaVersion: 35,
     }, {
       id: 'channel-state-v35-to-v36', fromSchemaVersion: 35, toSchemaVersion: 36,
+    }, {
+      id: 'channel-state-v36-to-v37', fromSchemaVersion: 36, toSchemaVersion: 37,
     }]);
     expect(staticDeclaration).not.toHaveProperty('migrations.0.migrate');
     expect(censusPayload?.required).toContain('conflict');
@@ -1043,6 +1045,34 @@ describe('Channels collection declarations', () => {
         attentionForbidden,
       ]));
     }
+  });
+
+  it('retains the v36 PR link while removing its ingress-only projections', async () => {
+    const relation = {
+      id: 'binding-pr-account-fixture',
+      'record-kind': CHANNEL_STATE_RECORD_KIND.pullRequestRelation,
+      v: 1,
+      'binding-id': 'binding-pr-account-fixture',
+      'session-id': 'session-1',
+      'pr-binding': true,
+      'created-at': 10,
+      'updated-at': 10,
+      payload: {
+        sessionId: 'session-1',
+        repositoryId: '12',
+        pullRequest: { repository: 'owner/repo', number: 7 },
+        linkedAtMs: 10,
+      },
+    } as const;
+    const old = { ...relation, attention: true, 'due-at': 20 };
+    const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
+    expect(isValidPluginJsonSchemaValue(validate, relation)).toBe(true);
+    expect(isValidPluginJsonSchemaValue(validate, old)).toBe(false);
+    const edge = CHANNEL_ACCOUNT_COLLECTION_MIGRATIONS['channel-state'].find(step => step.fromSchemaVersion === 36);
+    expect(edge?.toSchemaVersion).toBe(37);
+    expect(await edge?.migrate(old, { currentRevision: 1 })).toEqual(relation);
+    const ingress = { 'record-kind': CHANNEL_STATE_RECORD_KIND.ingressObligation, attention: true, 'due-at': 30 };
+    expect(await edge?.migrate(ingress, { currentRevision: 1 })).toEqual(ingress);
   });
 
   it('admits body-free not-delivered custody through the canonical delivery schema', () => {
