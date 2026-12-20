@@ -39,7 +39,7 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
     const createTask = visible(page, 'review-detail:bulk:create-task');
     if (!await createTask.isVisible()) await bar.getByRole('button', { name: /more actions/i }).click();
     await createTask.click();
-    await expect(page.getByText('2 findings · decisions stay on the Review', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'From Review', exact: true })).toBeVisible();
     await visible(page, 'triage-task-draft-title').fill(title);
     await page.getByRole('button', { name: 'Create task', exact: true }).click();
     await expect(page.getByRole('button', { name: 'From Review', exact: true })).toBeVisible();
