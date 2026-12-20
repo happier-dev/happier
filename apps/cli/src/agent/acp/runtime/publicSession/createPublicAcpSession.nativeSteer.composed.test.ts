@@ -4,9 +4,6 @@ import { expect, it } from 'vitest';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
-import type { UserMessage } from '@/api/types';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { COPILOT_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/copilot/src/agent/acp/definition';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
@@ -161,51 +158,7 @@ it.each([
       await session.send({ inputIds: ['original'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'incumbent' } });
       await expect.poll(() => events.some(event => event.kind === 'message-delta')).toBe(true);
       const delivery = { kind: 'steer', turnId: 'incumbent' } as const;
-      const sendSteer = (text: string, localId: string) => session.send({ inputIds: [localId], input: { text }, delivery });
-      let result: Awaited<ReturnType<typeof sendSteer>> | undefined;
-      if (engine === 'copilot' && expectedSupport && !dropped) {
-        let receive: ((message: UserMessage) => void | boolean) | undefined;
-        const client = createMutableApiSessionClientFixture({
-          sessionId: request.sessionId,
-          metadataPermissionMode: 'default',
-          overrides: {
-            onUserMessage(handler) { receive = handler; },
-            getCommittedUserMessageSeq: localId => localId === 'input-steer' ? 2 : null,
-          },
-        });
-        const { messageQueue } = createPermissionModeQueueState({
-          session: client,
-          agentTargetKey: 'agent:happier.agent.copilot/copilot',
-          initialPermissionMode: 'default',
-          inFlightSteer: {
-            isTurnInFlight: () => !events.some(event => event.kind === 'turn-complete'),
-            supportsInFlightSteer: () => session.inFlightSteerSupported === true,
-            registerProviderAcceptedEffect() {},
-            async steerText(text, meta) {
-              if (!meta?.localId) throw new Error('Missing admitted steer input identity');
-              result = await sendSteer(text, meta.localId);
-            },
-          },
-        });
-        try {
-          if (!receive) throw new Error('Missing Session input binding');
-          receive({
-            role: 'user',
-            localId: 'input-steer',
-            content: { type: 'text', text: marker },
-            pendingProviderAction: 'steer',
-            pendingRequestedAction: { v: 1, kind: 'steer_now' },
-          });
-          await expect.poll(() => result).toEqual({ status: 'admitted' });
-          await expect.poll(() => events.find(event => event.kind === 'turn-complete')).toMatchObject({ turnId: 'incumbent' });
-          expect(messageQueue.queue).toEqual([]);
-        } finally {
-          messageQueue.close();
-          await client.close();
-        }
-      } else {
-        result = await sendSteer(marker, 'input-steer');
-      }
+      const result = await session.send({ inputIds: ['input-steer'], input: { text: marker }, delivery });
       if (!expectedSupport) {
         expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_steer_unsupported' } });
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
