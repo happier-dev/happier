@@ -23,6 +23,7 @@ const filesystemBoundary = vi.hoisted(() => ({
   readFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readFile']>) => void>(),
   lstatSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['lstat']>) => void>(),
   mkdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['mkdir']>) => void>(),
+  rmSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['rm']>) => void>(),
   watchers: new Set<import('node:fs').FSWatcher>(),
 }));
 
@@ -52,6 +53,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
       filesystemBoundary.mkdirSpy(...args);
       return actual.mkdir(...args);
+    },
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      filesystemBoundary.rmSpy(...args);
+      return actual.rm(...args);
     },
     open: async (...args: Parameters<typeof actual.open>) => {
       filesystemBoundary.openSpy(...args);
@@ -103,8 +108,9 @@ describe('executionRunRegistry', () => {
     if (process.platform !== 'win32') expect(statSync(registryDir).mode & 0o777).toBe(0o700);
     writeFileSync(join(original.directory, 'progress.json'), 'saved progress');
     await original.markPrepared();
-    await executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+    const expire = () => executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
       expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    await expire();
 
     const next = {
       ...previous, runId: 'retry-review',
@@ -134,8 +140,7 @@ describe('executionRunRegistry', () => {
     await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'uncommitted-review-copy' },
       happyHomeDir, async () => { throw new Error('Review checkpoint could not be written'); }))
       .rejects.toMatchObject({ code: 'review_work_unavailable' });
-    await executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
-      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    await expire();
     expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
 
     const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir,
@@ -145,8 +150,26 @@ describe('executionRunRegistry', () => {
     writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
     expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
 
-    await executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
-      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    const sibling = { ...previous, runId: 'independent-expired-review' };
+    const siblingWork = await executionRunRegistry.openFiniteReviewWork(sibling, happyHomeDir,
+      () => executionRunRegistry.retainExecutionRunState(sibling, undefined, requester));
+    await siblingWork.markPrepared();
+    filesystemBoundary.rmSpy.mockImplementation(path => {
+      if (path === join(original.directory, '..')) {
+        throw Object.assign(new Error('Review work directory is busy'), { code: 'EBUSY' });
+      }
+    });
+    try {
+      await expect(expire()).resolves.toEqual({ removedRunIds: [] });
+      expect(await executionRunRegistry.readRetainedExecutionRunRecord(previous.runId)).not.toBeNull();
+      expect(existsSync(original.directory)).toBe(true);
+      expect(await executionRunRegistry.readRetainedExecutionRunRecord(sibling.runId)).toBeNull();
+      expect(existsSync(siblingWork.directory)).toBe(false);
+    } finally {
+      filesystemBoundary.rmSpy.mockReset();
+    }
+
+    await expire();
     expect(await executionRunRegistry.readRetainedExecutionRunRecord(previous.runId)).toBeNull();
     expect(existsSync(original.directory)).toBe(false);
     expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('new progress');

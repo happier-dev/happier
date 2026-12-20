@@ -1546,7 +1546,12 @@ export async function gcExecutionRunMarkers(params: Readonly<{
         && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs
         && !readRetryableSavedReviewWorkCwd(current.state)) {
         if (current.state.intent === 'review' && current.state.runClass === 'bounded') {
-          await rm(finiteReviewWorkRoot(run.runId), { recursive: true, force: true });
+          try {
+            await rm(finiteReviewWorkRoot(run.runId), { recursive: true, force: true });
+          } catch (error) {
+            logger.debug('[executionRunRegistry] Failed to remove expired Review work', error);
+            return; // Keep the record so the next sweep can retry the cleanup.
+          }
         }
         await removeProtectedLocalStateFile(retainedStatePath(run.runId));
         for (const listener of retainedRunExpiryListeners) {
