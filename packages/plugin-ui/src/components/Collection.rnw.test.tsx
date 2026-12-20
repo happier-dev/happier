@@ -874,14 +874,14 @@ describe('Collection table', () => {
     }
   });
 
-  it('marks a reference column in its header and keeps its name', () => {
+  it('marks a reference column in its header and keeps its name and type', () => {
     const fields = [{ key: 'customer', title: 'customer_id', subtitle: 'bigint', minWidth: 96, priority: 1, sortable: true, reference: true, render: (item: Entry) => item.title },
       { key: 'plain', title: 'number', minWidth: 96, priority: 1, sortable: true, render: (item: Entry) => item.title }];
     const view = mount({ anatomy: { ...anatomy, columnsOverflow: 'scroll' as const, fields }, detail: 'none', sort: { key: 'plain', direction: 'ascending', onChange: () => {} } });
     try {
       view.measure(1200);
       const header = (name: string) => view.container.querySelector(`[role="button"][aria-label="${name}"]`);
-      expect(header('customer_id')?.textContent).toBe('customer_id↗');
+      expect(header('customer_id')?.textContent).toBe('customer_id↗bigint');
       expect(header('number')?.textContent).toBe('number↑');
     } finally { view.unmount(); }
   });
