@@ -309,6 +309,10 @@ test('direct source CI selects the exact release-contracts proof for alpha', asy
     .map(([name, spec]) => [name, spec.default]));
   const github = { event_name: 'workflow_dispatch', ref_name: 'v0.3', sha: 'a'.repeat(40) };
   assert.deepEqual([...jobsForSelectedInputs({ inputs })], ['release-contracts']);
+  const voice = workflow.jobs['voice-visual-mit-only'];
+  assert.equal(evaluate(voice.if, inputs, {}, github), true);
+  assert.ok(voice['timeout-minutes'] > 0 && voice['timeout-minutes'] <= 60,
+    'the parallel Voice check must settle within the alpha CI execution budget');
   const gate = workflow.jobs['release-contracts'];
   assert.equal(evaluate(gate.if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), inputs, { 'gate-prepare': { result: 'skipped' } }, github), true);
   assert.deepEqual(gate.outputs, {

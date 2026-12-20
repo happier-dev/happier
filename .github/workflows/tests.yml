@@ -681,6 +681,7 @@ jobs:
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=ui
   voice-visual-mit-only:
     name: Voice visual assistance — MIT-only UI
+    timeout-minutes: 60
     if: ${{ !inputs.select_jobs_explicitly || inputs.run_ui || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     steps:
