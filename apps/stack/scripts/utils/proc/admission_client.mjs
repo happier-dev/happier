@@ -373,7 +373,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
   exactAdmission, capacityWatchId, capacityHeadId,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
-  settleStalledPayload = false, deferStallSettlement = false } = {}, action) {
+  settleStalledPayload = false, deferStallSettlement = false, appSeatUnit } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
   // finite preparation. A nested command of another class queues normally.
@@ -576,6 +576,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) }
         : scratchRoot ? { scratchRoot } : {}),
       ...(modernInherited && requiredAdditionalBytes > 0 ? { inheritedDiskSlot: Number(modernInherited) } : {}),
+      ...(appSeatUnit ? { appSeatUnit } : {}),
       pid: process.pid, arrivedAt,
       repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
       ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry, exactPreparationScope } : {}),
@@ -663,6 +664,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               || (measureCompilerMemory && response.compilerMemoryMeasurement !== true))) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
                 `broker must reserve ${measurementKiB} KiB for the compiler measurement`);
+            }
+            if (appSeatUnit && response.appSeatUnit !== appSeatUnit) {
+              throw new AdmissionRefusal('HSTACK_ADMISSION_INHERITANCE_REQUIRED', 'broker did not bind the App Seat startup grant');
             }
             selectedWorkers = response.workers;
             if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS && response.diskParentSlot === undefined
@@ -791,7 +795,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
             if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
-            if (workers !== undefined && response.diskParentSlot === undefined) {
+            if (workers !== undefined && (response.diskParentSlot === undefined || (!modernInherited && selectedWorkers > 0))) {
               applyWorkerLimit(acquiredEnv, workers, className,
                 { explicitVitestArg: exactAdmission?.explicitVitestArg ?? hasExplicitVitestWorkerFlag(commandArgs) });
             }
@@ -1283,7 +1287,8 @@ export async function resolveNativeHostAdmissionContext(env, signal) {
 
 /** In-process mutation shares the native command's reservation and lifecycle. */
 export async function runHostAdmittedTask({ className, repoDir = process.cwd(), locks = [],
-  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, signal, requireInherited } = {}, action) {
+  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, signal,
+  requireInherited, appSeatUnit } = {}, action) {
   if (process.platform !== 'linux') return await action(env, signal);
   const hostIdentity = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT
     && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
@@ -1291,7 +1296,7 @@ export async function runHostAdmittedTask({ className, repoDir = process.cwd(), 
     machine: env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE } : await resolveNativeHostAdmissionContext(env, signal);
   const floorKiB = resolveHeavyweightMemoryFloorKiB(className);
   return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes, scratchRoot, outputRoot,
-    locks, env, signal, requireInherited }, action);
+    locks, env, signal, requireInherited, appSeatUnit }, action);
 }
 
 export async function runAdmissionClient(argv = process.argv.slice(2)) {

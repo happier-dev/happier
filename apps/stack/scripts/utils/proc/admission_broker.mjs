@@ -14,6 +14,7 @@ import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memo
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
+import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
 import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryMarginKiB, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
@@ -1600,6 +1601,10 @@ export function createAdmissionBroker({ root,
   }
   function releaseReservation(slot) {
     if (!slots.delete(slot.address)) return false;
+    if (slot.appSeatUnit) {
+      try { unlinkSync(appSeatAdmissionBinding(slot.address)); }
+      catch (error) { if (error.code !== 'ENOENT') recordFailure(error); }
+    }
     releasePublicationTurns(slot);
     // A provisional blocker can reach ready before its eventual release.
     if (slot.noWait) {
@@ -2305,7 +2310,7 @@ export function createAdmissionBroker({ root,
         slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key, setupPeakKiB: item.setupPeakKiB,
         compilerMemoryMeasurement: item.compilerMemoryMeasurement, compilerBudget: Boolean(item.compilerBudget),
         identityDuration: item.identityDuration, pressureExempt,
-        arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
+        arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment, appSeatUnit: item.appSeatUnit };
       if (holdsDisk) {
         slot.diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes ?? 0 }));
         slot.diskRequest = diskSlotRequest(item);
@@ -2334,6 +2339,7 @@ export function createAdmissionBroker({ root,
         }
       }
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
+        ...(slot.appSeatUnit ? { appSeatUnit: slot.appSeatUnit } : {}),
         ...(publicationPreferences?.length ? { publicationPreferences } : {}),
         ...(excludedPublicationPaths.length ? { excludedPublicationPaths } : {}),
         ...(slot.compilerMemoryMeasurement ? { compilerMemoryMeasurement: true } : {}),
@@ -2508,11 +2514,16 @@ export function createAdmissionBroker({ root,
   }
   function admittedAncestor(pid, inheritedDiskSlot) {
     const activeOwners = new Map();
+    let hasAppSeat = false;
     for (const slot of slots.values()) {
-      if (slot.floorKiB > 0 && (slot.admitted || slot.recovered)) activeOwners.set(slot.pid, slot);
+      if (slot.floorKiB > 0 && (slot.admitted || slot.recovered)) {
+        activeOwners.set(slot.pid, slot);
+        hasAppSeat ||= Boolean(slot.appSeatUnit);
+      }
     }
     if (activeOwners.size === 0) return;
     if (inheritedDiskSlot === pid && activeOwners.has(pid)) return activeOwners.get(pid);
+    const requestPid = pid;
     // The process tree is authoritative even when a launcher dropped the
     // inherited markers. Only the live slot listener can own a grant.
     while (pid > 1) {
@@ -2527,6 +2538,13 @@ export function createAdmissionBroker({ root,
       const slot = activeOwners.get(parent);
       if (slot) return slot;
       pid = parent;
+    }
+    // The user manager reparents App Seats. Only the exact QA unit bound to
+    // a live startup slot can inherit from that launcher.
+    const unit = hasAppSeat ? readAppSeatAdmissionUnit(requestPid) : undefined;
+    if (unit) {
+      const owners = [...activeOwners.values()].filter(slot => slot.appSeatUnit === unit);
+      if (owners.length === 1) return owners[0];
     }
   }
 
@@ -2740,6 +2758,9 @@ export function createAdmissionBroker({ root,
         }
         try {
           await connectSlot(item.slot);
+          if (item.slot.appSeatUnit) {
+            writeFileSync(appSeatAdmissionBinding(item.slot.address), item.slot.appSeatUnit, { flag: 'wx', mode: 0o600 });
+          }
           item.slot.reportsPayloadStart = request.reportsPayloadStart === true;
           item.slot.admitted = true;
           publicationTurnReleased = releasePublicationTurns(item.slot);
@@ -2793,6 +2814,8 @@ export function createAdmissionBroker({ root,
         || (request.diskScratch !== undefined && (typeof request.diskScratch !== 'string' || !isAbsolute(request.diskScratch)))
         || !Number.isSafeInteger(request.pid) || request.pid <= 1 || typeof request.className !== 'string'
         || (request.resourceClass !== undefined && typeof request.resourceClass !== 'string')
+        || (request.appSeatUnit !== undefined && (!isAppSeatAdmissionUnit(request.appSeatUnit)
+          || (request.resourceClass ?? request.className) !== 'runtime-build' || !(request.requiredAdditionalBytes > 0)))
         || (request.component !== undefined && typeof request.component !== 'string')
         || (request.entry !== undefined && typeof request.entry !== 'string')
         || (request.preparesClass !== undefined && typeof request.preparesClass !== 'string')
@@ -2826,6 +2849,11 @@ export function createAdmissionBroker({ root,
       }
       dropCapacityHead(capacityWatches.get(request.capacityWatchId), request.capacityHeadId);
       const parentSlot = admittedAncestor(request.pid, request.inheritedDiskSlot);
+      if (parentSlot && request.appSeatUnit) {
+        send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' });
+        socket.end();
+        return;
+      }
       if (parentSlot && !(request.requiredAdditionalBytes > 0)) {
         send(socket, request.acceptsInheritedGrant === true
           ? { kind: 'admitted', inheritedSlot: parentSlot.pid, floorKiB: parentSlot.floorKiB,
@@ -2839,6 +2867,9 @@ export function createAdmissionBroker({ root,
         locks: request.locks ?? [], env: request.env ?? {}, settled: false, waitHold: undefined, requestedFloorKiB: request.floorKiB,
         arrivedAt: request.arrivedAt ?? Date.now(), arrivalOrder: ++arrivalOrder, ownPriority: headPriorityRank(request),
         preparedPriority: preparedRank(request) };
+      if (!parentSlot && (item.resourceClass ?? item.className) === 'runtime-build' && item.requiredAdditionalBytes > 0) {
+        item.appSeatUnit ??= readRetainedAppSeatAdmissionUnit(item.pid);
+      }
       if (parentSlot) {
         // The parent already owns compute capacity. Reserve just this write
         // window in the same slot ledger. Refuse rather than queue while
@@ -2864,7 +2895,8 @@ export function createAdmissionBroker({ root,
           className: item.className, resourceClass: item.resourceClass,
           diskReservations, diskRequest: diskSlotRequest(item), control: socket };
         slots.set(address, item.slot);
-        send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations, diskParentSlot: parentSlot.pid });
+        send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations,
+          diskParentSlot: parentSlot.pid, workers: parentSlot.workers ?? parentSlot.cpuCores });
         return;
       }
       item.headPriority = Math.max(item.ownPriority, item.preparedPriority);
@@ -2982,7 +3014,13 @@ export function createAdmissionBroker({ root,
         await new Promise((resolveListening, reject) => { server.once('error', reject); server.listen(address, resolveListening); });
         try {
           for (const entry of readdirSync(root, { withFileTypes: true })) {
-            if (!entry.isSocket()) continue;
+            if (!entry.isSocket()) {
+              if (entry.isFile() && entry.name.endsWith(APP_SEAT_BINDING_SUFFIX)) {
+                const slot = readSlotAddress(root, entry.name.slice(0, -APP_SEAT_BINDING_SUFFIX.length));
+                if (slot && !existsSync(slot.address)) unlinkSync(appSeatAdmissionBinding(slot.address));
+              }
+              continue;
+            }
             const slot = readSlotAddress(root, entry.name);
             if (!slot) continue;
             slot.recovered = true;
@@ -2994,6 +3032,12 @@ export function createAdmissionBroker({ root,
             }
             try {
               await connectSlot(slot);
+              if (slot.floorKiB > 0 && slot.recoveringDisk) {
+                let unit;
+                try { unit = readFileSync(appSeatAdmissionBinding(slot.address), 'utf8'); }
+                catch (error) { if (error.code !== 'ENOENT') throw error; }
+                slot.appSeatUnit = isAppSeatAdmissionUnit(unit) ? unit : readRetainedAppSeatAdmissionUnit(slot.pid);
+              }
               // The socket carries the grant until the scope can be measured.
               slots.set(slot.address, slot);
             }
@@ -3003,6 +3047,8 @@ export function createAdmissionBroker({ root,
               // permission and other observation failures cannot erase live work.
               if (!socketGone(error)) throw error;
               try { unlinkSync(slot.address); } catch (unlinkError) { if (unlinkError.code !== 'ENOENT') throw unlinkError; }
+              try { unlinkSync(appSeatAdmissionBinding(slot.address)); }
+              catch (unlinkError) { if (unlinkError.code !== 'ENOENT') throw unlinkError; }
             }
           }
           await observe();

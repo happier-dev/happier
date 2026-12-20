@@ -11,14 +11,85 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { requestAdmissionSample } from './admission_client.mjs';
+import { createAdmissionBroker, readAdmissionMemorySample } from './admission_broker.mjs';
+import { requestAdmissionSample, runAdmittedTask } from './admission_client.mjs';
 import { brokerAddress } from './admission_socket.mjs';
+import { HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.mjs';
 
 const exec = promisify(execFile);
 const real = process.platform === 'linux' && process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS === '1';
 const custody = fileURLToPath(new URL('../dev_targets/remote_execution_custody.sh', import.meta.url));
 const clientModule = JSON.stringify(new URL('./admission_client.mjs', import.meta.url).href);
 const cgroup = async pid => (await readFile(`/proc/${pid}/cgroup`, 'utf8')).trim();
+
+test('a detached App Seat startup builds within its launcher reservation', {
+  skip: !real, timeout: 15000,
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'broker-seat-', parentDir: '/tmp' });
+  const root = fixture.path('admission');
+  await mkdir(root, { mode: 0o700 });
+  const unit = `app-seat-test-${randomUUID().slice(0, 12)}-server.service`;
+  const floorKiB = HEAVYWEIGHT_COMMAND_RESOURCES['runtime-build'].memoryKiB;
+  const memory = () => ({ availableMemoryKiB: floorKiB, totalMemoryKiB: floorKiB });
+  const startBroker = () => createAdmissionBroker({ root, sampleResources: ({ slots }) => readAdmissionMemorySample({
+    slots, readMemory: memory, readProcesses: () => new Map(),
+  }), readHostMemory: memory, readCpuCapacity: () => 16, readSlotWorkingSetKiB: () => null }).start();
+  let broker = await startBroker();
+  t.after(() => broker.close());
+  await writeFile(fixture.path('build.mjs'), `
+    import { runAdmittedTask, requestAdmissionSample } from ${clientModule};
+    import { readFileSync } from 'node:fs';
+    const root = process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT;
+    const machine = process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
+    try {
+      for (const [className, floorKiB, requiredAdditionalBytes] of [
+        ['source-bundle', 12582912, undefined], ['validation', 2097152, 1],
+      ]) {
+        await runAdmittedTask({ root, machine, className, floorKiB, requiredAdditionalBytes,
+          cacheBaseDir: process.cwd(), noWait: true }, async env => {
+          const sample = await requestAdmissionSample(root);
+          console.log(JSON.stringify({ className, slot: env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT,
+            group: readFileSync('/proc/self/cgroup', 'utf8').trim(),
+            reserved: sample.reservedMemoryKiB, waiting: sample.waitingCount }));
+        });
+      }
+    } catch (error) {
+      console.log(JSON.stringify({ refusal: error.code }));
+    }
+  `);
+  const buildInUnit = async (label, env) => {
+    const { stdout } = await exec('systemd-run', [
+      '--user', '--quiet', '--collect', '--wait', '--pipe', '--expand-environment=no',
+      '--slice=happier-qa.slice', `--unit=${label}`, `--working-directory=${fixture.root}`,
+      `--setenv=HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT}`,
+      `--setenv=HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE}`,
+      '--', process.execPath, fixture.path('build.mjs'),
+    ], { signal: t.signal });
+    return stdout.trim().split('\n').map(line => JSON.parse(line));
+  };
+  await runAdmittedTask({ root, machine: 'fixture', className: 'runtime-build', floorKiB,
+    cacheBaseDir: fixture.root, requiredAdditionalBytes: 1, repoDir: fixture.root, env: {},
+    appSeatUnit: unit, signal: t.signal }, async env => {
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, floorKiB);
+    const differentUnit = unit.replace('-server.service', '-metro.service');
+    assert.deepEqual(await buildInUnit(differentUnit, env), [{ refusal: 'HSTACK_MEMORY_BUSY' }]);
+    for (const afterSuccession of [false, true]) {
+      if (afterSuccession) {
+        await broker.close();
+        broker = await startBroker();
+      }
+      const builds = await buildInUnit(unit, env);
+      assert.deepEqual(builds.map(result => result.className ?? result.refusal), ['source-bundle', 'validation']);
+      for (const build of builds) {
+        assert.ok(build.group.endsWith(`/happier-qa.slice/${unit}`));
+        assert.equal(build.slot, env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+        assert.equal(build.reserved, floorKiB);
+        assert.equal(build.waiting, 0);
+      }
+    }
+  });
+});
+
 const brokerProcess = async pid => {
   const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;

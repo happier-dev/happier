@@ -444,7 +444,7 @@ launch() {
 
   local hstack="$checkout/apps/stack/bin/hstack.mjs"
   local url="https://$dns:$https_port" home_url=- app_url=-
-  local -a service_args expo_env=()
+  local -a service_args expo_env=() admission_env=()
   if [[ $mode == both ]]; then
     claim_seat_port "$target_home/app-seats" "$reserved_ports $backend" app_https
     app_backend=$((app_https + 10000))
@@ -477,7 +477,13 @@ launch() {
     fi
     service_args=(--no-server "--server-url=$peer_origin")
   fi
+  # Carry the broker identity. The broker derives the live slot from the
+  # service cgroup because the service can outlive that slot.
+  if [[ -n ${HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT-} && -n ${HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE-} ]]; then
+    admission_env=(--setenv=HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT --setenv=HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE)
+  fi
   systemd-run --user --slice="$seat_slice" --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
+    -p 'UnsetEnvironment=HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN' "${admission_env[@]}" \
     --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
     --setenv="pnpm_config_store_dir=$pnpm_config_store_dir" \
     "${checkout_command[@]}" "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \

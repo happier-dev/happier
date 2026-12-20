@@ -157,6 +157,9 @@ The grant uses the selected worker's disk floor and the measured installed
 seat footprint. The install passes the worker's pnpm store explicitly. The
 launcher releases the grant once readiness and ingress are established, or
 after stopping an interrupted startup. The running seat stays in the QA slice.
+The broker binds that same startup compute grant to the seat's detached service
+cgroup for its source-bundle and validation builds. The binding ends with the
+launcher grant, so later builds on a running seat use normal admission.
 
 If Home is starting independently, set the Stack's existing
 `HAPPIER_STACK_SERVER_READY_TIMEOUT_MS` to the remaining QA window. The

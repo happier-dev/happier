@@ -22,8 +22,11 @@ if (diskFloor !== '-') env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = diskFloor;
 
 // Largest measured installed nl3 checkout (dhf-home-1219, Dec 19).
 const requiredAdditionalBytes = 7_757_864_960;
+const [, mode, label] = args;
+const appSeatUnit = `app-seat-${label}-${mode === 'app' ? 'metro' : 'server'}.service`;
 const result = await runHostAdmittedTask({
   className: 'runtime-build',
+  appSeatUnit,
   repoDir: join(targetHome, 'app-seats'),
   cacheBaseDir: env.pnpm_config_store_dir,
   requiredAdditionalBytes,
