@@ -137,21 +137,32 @@ test('three consumers share the dirty producer probe behind star and named re-ex
   await write('apps/ui/sources/leaf23.ts', 'export const value23 = { old: 23, added: true };\n');
   const trace = join(repo, 'git.trace');
   const moduleUrl = new URL('./commitProducerClosure.mjs', import.meta.url);
-  const tsUrl = new URL('../../node_modules/typescript/lib/typescript.js', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
-    import ts from ${JSON.stringify(tsUrl.href)};
-    import { commitLocalImportClosure } from ${JSON.stringify(moduleUrl.href)};
+    import { createRequire } from 'node:module';
+    import { isAbsolute } from 'node:path';
+    const require = createRequire(${JSON.stringify(moduleUrl.href)});
+    const tsPath = require.resolve('typescript');
+    const ts = require(tsPath);
+    let eagerParentWalks = 0;
+    // The closed member programs parse absolute paths in their compiler host.
+    // Observe redundant parser walks while keeping the real binder and checker.
+    require.cache[tsPath].exports = Object.create(ts, { createSourceFile: { value(...args) {
+      if (isAbsolute(args[0]) && args[3]) eagerParentWalks++;
+      return ts.createSourceFile(...args);
+    } } });
+    const { commitLocalImportClosure } = await import(${JSON.stringify(moduleUrl.href)});
     ts.performance.enable();
     const started = performance.now();
     const { findings } = commitLocalImportClosure({ repo: process.cwd(), base: process.argv[1], tree: process.argv[2] });
-    console.log(JSON.stringify({ findings, programs: ts.performance.getCount('beforeProgram'),
+    console.log(JSON.stringify({ findings, eagerParentWalks, programs: ts.performance.getCount('beforeProgram'),
       programMs: ts.performance.getDuration('Program'), totalMs: performance.now() - started }));
   `, base, tree], { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  const { findings, programs, programMs, totalMs } = JSON.parse(result.stdout);
+  const { findings, eagerParentWalks, programs, programMs, totalMs } = JSON.parse(result.stdout);
   assert.deepEqual(findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from apps/ui/sources/leaf23.ts`));
   t.diagnostic(`three changed consumers: ${programs} compiler programs, ${Math.round(programMs)} ms construction, ${Math.round(totalMs)} ms total`);
   assert.equal(programs, 2, 'both revision probes share one program across consumers');
+  assert.equal(eagerParentWalks, 0, 'the compiler binder owns parent links for these source files');
   const calls = await readFile(trace, 'utf8');
   assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
     'read the barrel and its leaves in batches before probing members');

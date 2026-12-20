@@ -3028,6 +3028,26 @@ test('a refused import after two writers defers to changed gate tooling', async 
   assert.equal(git('rev-parse', ref), parent);
 });
 
+test('a DTO carried by both the candidate and the new parent is rendered from the replayed source', async t => {
+  const { repo, git, base, commit, ref, dto, expected } = protectedRenderFixture(t);
+  const candidate = commit(dto, expected);
+  git('read-tree', base);
+  const renderer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+  commit(renderer, `${git('show', `${base}:${renderer}`)}
+    for (const file of outputs) {
+      writeFileSync(file, readFileSync(file, 'utf8').replace('Example', 'FromParent'));
+    }
+  `);
+  const parent = commit(dto, 'export type FromParent = "before";');
+  git('update-ref', ref, parent, base);
+
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('rev-parse', ref + '^'), parent);
+  assert.equal(git('show', ref + ':' + dto), 'export type FromParent = "after";');
+});
+
 test('a stale supplied DTO stays refused across unrelated publication without repeating the writer', async t => {
   const { repo, git, base, commit, ref, dto } = protectedRenderFixture(t);
   const candidate = commit(dto, 'export type Example = "stale";');

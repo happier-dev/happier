@@ -459,7 +459,7 @@ async function publishFrozenCommit({
   const changedPaths = changedRows.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
-    isRollingDeferredProductOutput, WEBSITE_PLUGIN_SCHEMA, publicationRenderScope,
+    isRollingDeferredProductOutput, isCommitRegenerableOutput, WEBSITE_PLUGIN_SCHEMA, publicationRenderScope,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
     || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
@@ -512,13 +512,13 @@ async function publishFrozenCommit({
   // reloads. Offer the prior bundle to the new planner, never its verdict.
   let previousBundle;
   const regenerable = changedRows.filter(({ status, path }) => status === 'M'
-    && (path === WEBSITE_PLUGIN_SCHEMA || BUNDLED_MANIFEST_ASSET.test(path))
+    && (path === WEBSITE_PLUGIN_SCHEMA || isCommitRegenerableOutput(path))
     && suppliedProducts.includes(path)).map(({ path }) => path);
   const replayCandidate = (head, retainedOutputs, env) => {
     let tree = originalTree;
     const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
     // Merge the authors' sources, then let the registered writer regenerate
-    // overlapping JSON. Adds and deletes still require ordinary reconciliation.
+    // overlapping outputs. Adds and deletes still require ordinary reconciliation.
     const regenerate = head !== base && regenerable.length
       ? git(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=M', base, head, '--', ...regenerable])
         .split('\0').filter(Boolean) : [];

@@ -644,7 +644,8 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     host.getSourceFile = name => {
       const entry = roots.get(name);
       if (!entry) return undefined;
-      const source = sourceFile(name, entry.text, true);
+      // The compiler binder sets parent links before the checker visits members.
+      const source = sourceFile(name, entry.text);
       // Script globals, ambient modules, and explicit references require the
       // original per-consumer scope. Invalidate the combined program before use.
       if (share && (!ts.isExternalModule(source) || source.referencedFiles.length
