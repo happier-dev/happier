@@ -40,7 +40,7 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
-import { SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { renderSelectionListAccessory, SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource,
   type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
@@ -103,7 +103,7 @@ const styles = StyleSheet.create((theme) => ({
   panelBody: { flex: 1, minHeight: 0, minWidth: 0 },
   agentsContent: { paddingBottom: theme.space.s12 },
   agentsPicker: { paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 },
-  agentsLeadNote: { textAlign: 'left', paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8 },
+  agentsLeadNote: { alignItems: 'flex-start', paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8 },
   resolutionBody: {
     ...Typography.variant('body'),
     color: theme.colors.text.secondary,
@@ -1188,15 +1188,14 @@ function DiscussionAgentsList(
     showWhere: false, onProject: noAgentChange });
   const picker = useContextualStartComposer({ ...source, question: undefined }, AGENTS_TAB_ADMISSIBLE);
   // The tab's own title already says Agents: its roster group goes untitled here, as one list under it, and the
-  // note that sat beside the group's heading leads the list instead (where the heading had room for it).
+  // note the roster gives that group's heading (where the heading has room for it) leads the list instead.
+  const agentsSection = current.find(section => section.kind === 'static' && section.id === 'agents');
   const rootStep = React.useMemo(() => ({ id: 'root', sections: current.map(section => section.kind === 'static' && section.id === 'agents'
     ? { ...section, title: undefined, rightAccessory: undefined, count: undefined } : section) }), [current]);
-  const surfaceSize = useSurfaceStateSize();
-  const showNote = surfaceSize !== 'phone' && surfaceSize !== 'pane';
   return (
     <View testID="discussion-agents-tab" style={styles.panel}>
       <ScrollView style={styles.panelBody} contentContainerStyle={styles.agentsContent} keyboardShouldPersistTaps="handled">
-        {showNote ? <Text style={[styles.groupNote, styles.agentsLeadNote]} numberOfLines={1}>{t('session.collaboration.discussion.participants.agentsNote')}</Text> : null}
+        {agentsSection?.rightAccessory ? <View style={styles.agentsLeadNote}>{renderSelectionListAccessory(agentsSection.rightAccessory)}</View> : null}
         <SelectionList
           testID="discussion-agents-list"
           rootStep={rootStep}

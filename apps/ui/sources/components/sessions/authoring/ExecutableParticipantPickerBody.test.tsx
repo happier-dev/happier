@@ -534,4 +534,31 @@ describe('inline executable participant selection', () => {
     expect(inviteExecutable.mock.calls[0]?.[0]).toEqual({ kind: 'session', session: { serverId: home, sessionId: 'tab-peer' } });
     await screen.unmount();
   });
+
+  it('leads the Agents tab with the roster note only when the roster has an Agents group', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    boundary.setRows(home, []);
+    // Only a model started here: the roster projects a Started here group and no Agents group to carry the note.
+    const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion',
+      ownerAccountId: accountLifetime.scope.accountId, access: 'owner', grants: [], participants: [{
+        participant: { kind: 'model', participantSlotId: 'slot-started' },
+        launch: { executionTarget: { serverId: home, machineId: 'tab-host' }, directory: { kind: 'path', path: '/work' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 }] });
+    const noEffect = async () => undefined;
+    const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
+      setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
+      transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
+    storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });
+    // A reader's view: the roster alone decides which groups (and so which note) the tab draws.
+    const screen = await renderScreen(<DiscussionAgentsPanel accountLifetime={accountLifetime} serverId={home}
+      roster={roster} management={management} canManage={false} />);
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-agents-list')).not.toBeNull());
+    const { t } = await import('@/text');
+    const agentsNote = t('session.collaboration.discussion.participants.agentsNote');
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsNote)).toHaveLength(0);
+    await screen.unmount();
+  });
 });
