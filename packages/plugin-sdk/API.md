@@ -169,6 +169,7 @@
 | `.` | `HealthCheckTcpConfigV1ProtocolSchema` | value | any |
 | `.` | `HealthCheckTransitionV1ProtocolSchema` | value | any |
 | `.` | `HealthChecksService` | type | daemon |
+| `.` | `HomeMediaService` | type | any |
 | `.` | `JsonValue` | type | any |
 | `.` | `LocalInferenceModel` | type | any |
 | `.` | `LocalInferenceProgress` | type | any |
@@ -925,6 +926,8 @@
 | `./actions` | `ThemesActionResultById` | type | any |
 | `./actions` | `TodoSessionLinkActionInputById` | type | any |
 | `./actions` | `TodoSessionLinkActionResultById` | type | any |
+| `./actions` | `UnsplashMediaActionInputById` | type | any |
+| `./actions` | `UnsplashMediaActionResultById` | type | any |
 | `./actions` | `UpdatesActionInputById` | type | any |
 | `./actions` | `UpdatesActionResultById` | type | any |
 | `./actions` | `UsageActionInputById` | type | any |
@@ -4563,6 +4566,7 @@
 | `./testing` | `createMachineProvisionerConformanceFixture` | value | daemon |
 | `./testing` | `createPluginActionHandlerUnavailableFixture` | value | any |
 | `./testing` | `createPluginClientTestkit` | value | daemon |
+| `./testing` | `createPluginHomeMediaFixture` | value | daemon |
 | `./testing` | `createPluginHttpFixture` | value | daemon |
 | `./testing` | `createPluginTestkit` | value | daemon |
 | `./testing` | `createPluginUiActionControlTestHost` | value | any |
