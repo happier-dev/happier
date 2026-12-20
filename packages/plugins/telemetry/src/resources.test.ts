@@ -70,10 +70,12 @@ it('follows the issue count and last occurrence across own records and the admit
         const signal = new AbortController().signal;
         const context = {
             accountScope: { serverId: 'home', accountId: 'reader' }, signal,
-            services: { storage: { account: accountStorage }, actions: { async execute(action: unknown, input: { environmentId: string; cursor?: string }) {
-                if (action === 'deployments.environments.get') return { ok: true, environment: { id: input.environmentId,
-                    serverId: 'home', telemetryMachineId: input.environmentId === 'app' ? 'member-colocated-collector' : undefined } };
-                return collector(input.environmentId, input.cursor);
+            services: { storage: { account: accountStorage }, actions: { async execute(action: unknown, input: { environmentId?: string; environmentIds?: readonly string[]; cursor?: string }) {
+                if (action === 'deployments.environments.list') return { ok: true, items: (input.environmentIds ?? []).map(id => ({
+                    id, serverId: 'home', telemetryMachineId: id === 'app' ? 'member-colocated-collector' : undefined,
+                })), nextCursor: null };
+                expect(action).not.toBe('deployments.environments.get');
+                return collector(input.environmentId!, input.cursor);
             } } },
         };
         const options = createTestResourceInvocationContext({ accountStorage, signal, async readAction(ref, input) {

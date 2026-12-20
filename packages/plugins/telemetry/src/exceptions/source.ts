@@ -303,6 +303,7 @@ function collection(context: IssueCollectionContext) {
 type ScanPosition = Readonly<{
   scope: 'own' | 'shared' | 'environment';
   cursor?: string;
+  envSkip?: number;
   limit: number;
   changeCursor?: number;
   moving?: boolean;
@@ -333,6 +334,8 @@ function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null 
       || !('limit' in value) || typeof value.limit !== 'number' || !Number.isSafeInteger(value.limit) || value.limit < 1) return null;
     const cursor = 'cursor' in value ? value.cursor : undefined;
     if (cursor !== undefined && typeof cursor !== 'string') return null;
+    const envSkip = 'envSkip' in value ? value.envSkip : undefined;
+    if (envSkip !== undefined && (typeof envSkip !== 'number' || !Number.isSafeInteger(envSkip) || envSkip < 0)) return null;
     const changeCursor = 'changeCursor' in value ? value.changeCursor : undefined;
     if (changeCursor !== undefined
       && (typeof changeCursor !== 'number' || !Number.isSafeInteger(changeCursor) || changeCursor < 0)) return null;
@@ -344,7 +347,7 @@ function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null 
         || issueCursor !== undefined && typeof issueCursor !== 'string'
         || issueChangeCursor !== undefined && (typeof issueChangeCursor !== 'number'
             || !Number.isSafeInteger(issueChangeCursor) || issueChangeCursor < 0)) return null;
-    return { scope: value.scope, limit: value.limit, cursor, changeCursor, moving, issueCursor, issueChangeCursor, incomplete };
+    return { scope: value.scope, limit: value.limit, cursor, envSkip, changeCursor, moving, issueCursor, issueChangeCursor, incomplete };
   } catch {
     return null;
   }
@@ -379,6 +382,11 @@ export async function scanTelemetryExceptions(
   try {
     const issues = collection(context);
     if (!issues) return { kind: 'failed', failure: UNAVAILABLE };
+    let environmentPage: Readonly<{
+      cursor: string | undefined;
+      items: readonly Readonly<{ id: string; serverId: string; telemetryMachineId?: string | null }>[];
+      nextCursor: string | null | undefined;
+    }> | null = null;
     while (items.length < position.limit) {
       const limit = Math.min(position.limit - items.length, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
       const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: next.cursor, limit } as const;
@@ -408,12 +416,21 @@ export async function scanTelemetryExceptions(
       }
 
       if (!context.accountScope) return completed(incomplete);
-      const homes = await context.services.actions.execute('deployments.environments.list', {
-        serverId: context.accountScope.serverId, limit: 1, ...(next.cursor ? { cursor: next.cursor } : {}),
-      }, cancellation);
-      if (!('ok' in homes) || !homes.ok) return completed(true);
-      const selected = homes.items[0];
-      if (!selected) return completed(incomplete);
+      if (!environmentPage || environmentPage.cursor !== next.cursor) {
+        const homes = await context.services.actions.execute('deployments.environments.list', {
+          serverId: context.accountScope.serverId, ...(next.cursor ? { cursor: next.cursor } : {}),
+        }, cancellation);
+        if (!('ok' in homes) || !homes.ok) return completed(true);
+        environmentPage = { cursor: next.cursor, items: homes.items, nextCursor: homes.nextCursor };
+      }
+      const envIndex = next.envSkip ?? 0;
+      const selected = environmentPage.items[envIndex];
+      if (!selected) {
+        if (!environmentPage.nextCursor) return completed(incomplete);
+        next = { scope: 'environment', cursor: environmentPage.nextCursor, limit: position.limit };
+        environmentPage = null;
+        continue;
+      }
       if (selected.telemetryMachineId) {
         try {
           const page = await readEnvironmentIssues(context, { serverId: selected.serverId, environmentId: selected.id,
@@ -438,8 +455,14 @@ export async function scanTelemetryExceptions(
           incomplete = true;
         }
       }
-      if (!homes.nextCursor) return completed(incomplete);
-      next = { scope: 'environment', cursor: homes.nextCursor, limit: position.limit };
+      if (envIndex + 1 < environmentPage.items.length) {
+        next = { scope: 'environment', ...(next.cursor ? { cursor: next.cursor } : {}), envSkip: envIndex + 1, limit: position.limit };
+      } else if (environmentPage.nextCursor) {
+        next = { scope: 'environment', cursor: environmentPage.nextCursor, limit: position.limit };
+        environmentPage = null;
+      } else {
+        return completed(incomplete);
+      }
     }
   } catch (error) {
     if (context.signal.aborted) throw error;

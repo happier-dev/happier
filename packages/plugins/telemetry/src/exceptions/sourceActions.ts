@@ -1,6 +1,5 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
-import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
@@ -78,32 +77,56 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
     }
     cursor = page.nextCursor;
   } while (cursor);
-  if (accountScope) for (const [environmentId, summary] of facts) {
+  if (accountScope) {
+    const collectorEnvironments = new Map<string, Readonly<{ serverId: string; collector: string }>>();
     try {
-      const selected = await context.services.actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-        { serverId: accountScope.serverId, environmentId }, { signal });
-      if (!('ok' in selected) || !selected.ok || !selected.environment.telemetryMachineId) continue;
-      const remote = state(summary.ids);
-      const { serverId, telemetryMachineId: collector } = selected.environment;
-      let issueCursor: string | undefined;
+      let envCursor: string | undefined;
       do {
-        const page = await readEnvironmentIssues(context, { serverId, environmentId, collector }, {
-          selection: 'page', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(issueCursor ? { cursor: issueCursor } : {}),
-        });
-        if (page.kind !== 'page' || page.items.some(item => item.environmentId !== environmentId)) break;
-        for (const row of page.items) include(remote, row, {
-          kindId: TELEMETRY_EXCEPTION_KIND_ID_V1, collisionScope: `environment:${environmentId}`, entryId: row.id,
-        });
-        issueCursor = page.nextCursor;
-        if (!issueCursor) {
-          summary.openCount += remote.openCount;
-          if (remote.latest && (!summary.latest || remote.latest.seenAtMs > summary.latest.seenAtMs)) summary.latest = remote.latest;
+        const listed = await context.services.actions.execute('deployments.environments.list', {
+          serverId: accountScope.serverId,
+          environmentIds: ids,
+          ...(envCursor ? { cursor: envCursor } : {}),
+        }, { signal });
+        if (!('ok' in listed) || !listed.ok) break;
+        for (const environment of listed.items) {
+          if (environment.telemetryMachineId && facts.has(environment.id) && !collectorEnvironments.has(environment.id)) {
+            collectorEnvironments.set(environment.id, {
+              serverId: environment.serverId,
+              collector: environment.telemetryMachineId,
+            });
+          }
         }
-      } while (issueCursor);
+        envCursor = listed.nextCursor ?? undefined;
+      } while (envCursor);
     } catch (error) {
       if (signal.aborted) throw error;
-      // The reader can still see their already-retained own facts while the collector is unavailable.
+      // The reader can still see their already-retained own facts while Home is unavailable.
     }
+    await Promise.all([...collectorEnvironments].map(async ([environmentId, { serverId, collector }]) => {
+      const summary = facts.get(environmentId);
+      if (!summary) return;
+      try {
+        const remote = state(summary.ids);
+        let issueCursor: string | undefined;
+        do {
+          const page = await readEnvironmentIssues(context, { serverId, environmentId, collector }, {
+            selection: 'page', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(issueCursor ? { cursor: issueCursor } : {}),
+          });
+          if (page.kind !== 'page' || page.items.some(item => item.environmentId !== environmentId)) break;
+          for (const row of page.items) include(remote, row, {
+            kindId: TELEMETRY_EXCEPTION_KIND_ID_V1, collisionScope: `environment:${environmentId}`, entryId: row.id,
+          });
+          issueCursor = page.nextCursor;
+          if (!issueCursor) {
+            summary.openCount += remote.openCount;
+            if (remote.latest && (!summary.latest || remote.latest.seenAtMs > summary.latest.seenAtMs)) summary.latest = remote.latest;
+          }
+        } while (issueCursor);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // The reader can still see their already-retained own facts while the collector is unavailable.
+      }
+    }));
   }
   return [...facts].map(([environmentId, { openCount, latest }]) => ({ environmentId, openCount,
     ...(latest === undefined ? {} : { latest }) }));
