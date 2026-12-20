@@ -3069,6 +3069,11 @@ The Growth page and its column read Sites and Keywords through invoking-UI
 Account Actions. Both lists read the Home Account collections and can load while
 all Machines are offline.
 
+GitHub PRs & Issues uses invoking-UI Account Actions for its repository picker,
+finite HTTP operations and the Session relationship link. The exact GitHub
+Account remains the HTTP credential owner. Machine login, local Git, artifact
+downloads and checkpointed PR Watch keep their native execution.
+
 An Account Action can also declare `execution.agentInvokingUi.when` alongside
 `invokingUi: true` in 0.3 development source. The daemon sends a matching
 Session Agent invocation using the existing reverse Action RPC. That transport

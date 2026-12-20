@@ -3531,6 +3531,50 @@ describe('Board task controls through the contributed Action front door', () => 
 });
 
 describe('Account Action placement through the executable dispatcher', () => {
+    it('lists the selected GitHub Account repositories in a browser with zero Machines', async () => {
+        const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { GITHUB_TRIAGE_ACTION_IDS_V1 } = await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
+        const { GITHUB_CONNECTED_ACCOUNT_PURPOSE } = await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
+        const { buildGithubTriageAccountDraft } = await import('../../../../../../packages/plugins/scm-github/src/triage/configuration');
+        const { listGithubTriageScopeUnits } = await import('../../../../../../packages/plugins/scm-github/src/triage/operations');
+        const { createStubGithubTransport, GITHUB_TEST_ACCOUNT } = await import('../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const lifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('GitHub manifest must ingest');
+        const localId = GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits;
+        const declaration = normalized.manifest.contributes.actions.find(action => action.id === localId);
+        if (declaration?.execution.target !== 'account') throw new Error('Expected the GitHub Account repository picker');
+        const draft = buildGithubTriageAccountDraft({ purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            { v: 1, displayLabel: 'GitHub fixture' });
+        if (!draft) throw new Error('Expected a valid GitHub Account draft');
+        const query = 'repo:org/app';
+        const input = { v: 1, draft, query };
+        const github = createStubGithubTransport({ respond: request => {
+            const url = new URL(request.url);
+            if (url.pathname !== '/search/repositories' || url.searchParams.get('q') !== query) return undefined;
+            return { status: 200, body: { total_count: 1, incomplete_results: false, items: [{ id: 11, full_name: 'org/app' }] } };
+        } });
+        accountBrowserRelay.enabled = true;
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, []);
+            await expect(executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope,
+                action: { pluginId: PLUGIN_MANIFEST.id, localId }, execution: declaration.execution, input,
+                context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+                signal: new AbortController().signal, executeLocal: () => listGithubTriageScopeUnits(input, github.context),
+            })).resolves.toMatchObject({ kind: 'page', status: 'complete',
+                units: [{ id: 'org/app', label: 'org/app', collisionScope: 'github:11' }] });
+        } finally {
+            accountBrowserRelay.enabled = false;
+            lifetime.retire();
+            getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+                machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+
     it('opens the Growth Sites and Keywords lists in a browser Account with zero Machines', async () => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/seo/src/manifest');

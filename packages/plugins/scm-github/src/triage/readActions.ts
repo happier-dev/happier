@@ -13,7 +13,9 @@ import type { GithubTriageInvocationContext, GithubTriageObservationContext } fr
 import { GithubPreviewInputV1Schema, GithubPreviewResultV1Schema } from './detail/contracts.js';
 import { GithubIssueFactsInputV1Schema, GithubIssueFactsResultV1Schema } from './detail/contracts.js';
 
-export const GITHUB_ACCOUNT_EXECUTION = { target: 'account', account: { artifactId: 'github-account-runtime', exportName: 'activate' } } as const;
+export const GITHUB_ACCOUNT_EXECUTION = {
+  target: 'account', invokingUi: true, account: { artifactId: 'github-account-runtime', exportName: 'activate' },
+} as const;
 export const TRIAGE_READ_HOST_ACCESS = ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE];
 export const TRIAGE_INSTANCE_ACCOUNT_BINDINGS = [{ path: 'instance.binding.account', nativeServicePath: 'instance.binding.service', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }];
 const sources = TriageSourcesContributionProtocolV1;
