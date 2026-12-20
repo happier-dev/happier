@@ -652,6 +652,7 @@ it.each([
 ])('uses the secondary Home’s advertised capability for the phone Active notice ($workflowsOnSecondary)', async ({
     workflowsOnSecondary, showsUnsupported,
 }) => {
+    const supportsWorkflows = (home: string) => home === 'beta' || workflowsOnSecondary;
     const homes = await serveSessionActionHome({
         homes: [
             { key: 'alpha', serverUrl: 'https://empty-active-alpha.test', accountId: 'empty-active-alpha' },
@@ -661,7 +662,7 @@ it.each([
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({
                     features: { sessions: { enabled: true, filteredListing: { enabled: true } },
-                        workflows: { enabled: request.home === 'beta' || workflowsOnSecondary } },
+                        workflows: { enabled: supportsWorkflows(request.home) } },
                 }));
             }
             if (request.path === '/v2/sessions/query') {
@@ -671,8 +672,8 @@ it.each([
                     hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
                 }));
             }
-            if (request.home === 'beta') {
-                const runPage = serveEmptyRunWindow(request, 'empty-active-beta');
+            if (supportsWorkflows(request.home)) {
+                const runPage = serveEmptyRunWindow(request, 'empty-active-' + request.home);
                 if (runPage) return runPage;
             }
             return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
@@ -704,16 +705,28 @@ it.each([
             </DestinationInstanceHost>,
         );
         try {
-            const readSessionHomes = () => [...new Set(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
+            const homesReading = (path: string) => [...new Set(homes.httpRequests
+                .filter(request => request.path === path && request.method === 'POST')
                 .map(request => request.home))].sort();
             await waitForHomeGovernance(() => {
-                expect(readSessionHomes()).toEqual(['alpha', 'beta']);
-                expect(homes.httpRequests.some(request => request.home === 'beta' && request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH)).toBe(true);
+                expect(homesReading('/v2/sessions/query')).toEqual(['alpha', 'beta']);
+                expect(homesReading(WORKFLOW_RUN_STORAGE_HTTP_PATH)).toEqual(['beta']);
                 const content = screen.getTextContent();
-                expect({
-                    unsupported: content.includes(t('sessionsList.queryHomesNeedUpdateDescription')),
-                    emptyActive: screen.findHostByTestId('sessions-library:active-empty') !== null,
-                }).toEqual({ unsupported: showsUnsupported, emptyActive: !showsUnsupported });
+                expect(content).toContain(t('sessionsList.queryIncompleteTitle'));
+                expect(content.includes(t('sessionsList.queryHomesNeedUpdateDescription'))).toBe(showsUnsupported);
+                expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            });
+
+            // Only the active Home supplies the Run window. The same empty window
+            // can certify Active as empty once the view is limited to that Home.
+            await act(async () => {
+                await updateEffectiveHomeViewState(current => ({
+                    ...current, activeTargetKind: 'server', activeTargetId: beta.profileId,
+                }), { scope: 'tab' });
+            });
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId('sessions-library:active-empty')).not.toBeNull();
+                expect(screen.getTextContent()).not.toContain(t('sessionsList.queryIncompleteTitle'));
             });
         } finally {
             await screen.unmount();
@@ -1019,7 +1032,7 @@ it.each([
     { name: 'omits the count on a Folder that holds both a Session and a Run, including while closed', mixed: true },
 ])('$name', async ({ mixed }) => {
     const { SESSION_ORGANIZATION_SNAPSHOT_VERSION } = await import('@happier-dev/protocol/sessions/organization/constants');
-    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const keepVisibleTag = 'keep-visible';
     const outsideHint = 'session-folder-header-project-section:outside-view';
     const sourceArtifactId = '10000000-0000-4000-8000-000000000001';
     const runWindow = mixed ? await createWorkflowRunListStorageFixture({
@@ -1046,7 +1059,13 @@ it.each([
             if (request.path === '/v2/session-organization') {
                 // The Home's organization snapshot produces the nested Folder and its Session assignment.
                 return Response.json({ snapshot: {
-                    schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1, pins: [], tags: [], tagAssignments: [],
+                    schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1, pins: [],
+                    tags: [{
+                        tagId: keepVisibleTag, tagKey: keepVisibleTag, sortKey: null,
+                        display: { t: 'plain', v: { label: 'Keep visible', color: null } },
+                        archivedAt: null, createdAt: 1, updatedAt: 1,
+                    }],
+                    tagAssignments: [{ sessionId: 'unfiled-session', tagIds: [keepVisibleTag] }],
                     orderEntries: [], labels: [], folders: [folder('project-section', 'Project section', null),
                         folder('release-folder', 'Release folder', 'project-section')],
                     folderAssignments: mixed && request.url.searchParams.get('entityKind') === 'workflow'
@@ -1057,8 +1076,12 @@ it.each([
                 } });
             }
             if (request.path === '/v2/sessions/query' || request.path === '/v2/sessions' || request.path === '/v2/sessions/active') {
+                const keptSession = { ...record('unfiled-session', true), viewer: createSessionViewerFixture({ tagIds: [keepVisibleTag] }) };
+                const isTagRefinement = request.path === '/v2/sessions/query'
+                    && SessionListQueryV1Schema.parse(request.body).tagIds.include.includes(keepVisibleTag);
                 return Response.json(createSessionListSourceFixture({
-                    sessions: [record('filed-session', true, undefined, 'claude'), record('unfiled-session', true, undefined, 'codex')], hasNext: false, nextCursor: null,
+                    sessions: isTagRefinement ? [keptSession] : [record('filed-session', true), keptSession],
+                    hasNext: false, nextCursor: null,
                     attentionNextCursor: null, attentionHasNext: false,
                 }));
             }
@@ -1211,14 +1234,15 @@ it.each([
             expect(changedKeys()).toEqual(before[key!] === false ? [] : [key]);
 
             await screen.update(tree('sidebar'));
-            const agent = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-folder-header-release-folder')).not.toBeNull());
             await act(async () => {
                 expect(await executor.execute('session.list.view.set', {
-                    filters: { agents: { include: [agent], exclude: [] } },
+                    filters: { tagIds: { include: [{ serverId, tagId: keepVisibleTag }], exclude: [] } },
                 }, context)).toMatchObject({ ok: true });
             });
             await waitForHomeGovernance(() => {
+                expect(homes.httpRequests.some(request => request.path === '/v2/sessions/query'
+                    && SessionListQueryV1Schema.parse(request.body).tagIds.include.includes(keepVisibleTag))).toBe(true);
                 expect(screen.findHostByTestId(outsideHint), screen.getTextContent()).not.toBeNull();
                 expect(screen.getTextContent().split(/\s+/)).not.toContain('filed-session');
                 expect(screen.getTextContent()).toContain('unfiled-session');
