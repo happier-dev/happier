@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatProviderRequestRoutingV1 } from '@happier-dev/plugin-sdk/providers';
 import { ZAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/zai/src/provider/contribution';
 import type { TeamCredentialRequestPolicyV1 } from '@happier-dev/protocol/teams';
 import { classifyTeamCredentialRequestRouteV1, evaluateTeamCredentialRequestPolicyV1, projectTeamCredentialNativeRequestMatchesV1 } from './requestPolicyV1';
@@ -67,6 +68,32 @@ describe('projectTeamCredentialNativeRequestMatchesV1', () => {
 });
 
 describe('evaluateTeamCredentialRequestPolicyV1', () => {
+  it.each([
+    ['openrouter-v1', '{"provider":{"order":["anthropic"],"only":["anthropic"]},"models":["claude-sonnet","google/gemini-3-flash"]}'],
+    ['vercel-v1', '{"providerOptions":{"gateway":{"order":["anthropic"],"only":["anthropic"],"models":["claude-sonnet","google/gemini-3-flash"]}}}'],
+  ] as const)('forwards released SDK routing bytes and checks the same fallback models for %s', (format, expectedRouting) => {
+    const model = 'openai/gpt-5.4';
+    const fallbackAlias = 'claude-sonnet';
+    const canonicalFallback = 'anthropic/claude-sonnet-4.6';
+    const secondFallback = 'google/gemini-3-flash';
+    const routing = formatProviderRequestRoutingV1(format, {
+      providerOrder: ['anthropic'],
+      providerOnly: ['anthropic'],
+      fallbackModelIds: [fallbackAlias, secondFallback],
+    });
+    expect(JSON.stringify(routing)).toBe(expectedRouting);
+
+    const routed = request('/v1/responses', { model, input: 'Use the selected resource.', ...routing });
+    const evaluate = (allowedModelIds: string[]) => evaluateTeamCredentialRequestPolicyV1({
+      policy: { allowedModelIds, allowedProtocolKinds: null, reasoningEffort: null },
+      request: routed,
+      resolveModel: (id) => ({ id: id === fallbackAlias ? canonicalFallback : id }),
+    });
+    const admitted = evaluate([model, canonicalFallback, secondFallback]);
+    expect(admitted).toMatchObject({ ok: true, request: { body: routed.body } });
+    expect(evaluate([model, canonicalFallback])).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+  });
+
   it.each([
     ['/v1/responses', { input: 'Check the selected model.' }],
     ['/v1/chat/completions', { messages: [{ role: 'user', content: 'Check the selected model.' }] }],

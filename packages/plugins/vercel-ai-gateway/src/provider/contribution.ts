@@ -1,4 +1,4 @@
-import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
+import { PROVIDER_REQUEST_ROUTING_FORMATS_V1, type ProviderContribution } from '@happier-dev/plugin-sdk/providers';
 
 const gatewayOrigin = 'https://ai-gateway.vercel.sh';
 
@@ -15,7 +15,7 @@ const endpointTemplates = [
     id: 'vercel-responses', protocol: 'openai-responses',
     // Codex needs the ModelsResponse metadata here; other paths use the standard handlers.
     baseUrl: `${gatewayOrigin}/codex/v1`,
-    requestRouting: { format: 'vercel-v1', baseUrl: `${gatewayOrigin}/v1` },
+    requestRouting: { format: PROVIDER_REQUEST_ROUTING_FORMATS_V1.vercel, baseUrl: `${gatewayOrigin}/v1` },
     publicHeaders: { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' },
     capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' },
   },

@@ -1,4 +1,4 @@
-import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
+import { PROVIDER_REQUEST_ROUTING_FORMATS_V1, type ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
 
 import { OPENROUTER_MODEL_CATALOG_FORMAT } from './models.js';
 import { OPENROUTER_PRESET_CATALOG_FORMAT } from './presets.js';
@@ -38,7 +38,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     {
       id: 'openrouter-openai-responses',
       protocol: 'openai-responses',
-      requestRouting: { format: 'openrouter-v1', baseUrl: `${OPENROUTER_ORIGIN}/api/v1` },
+      requestRouting: { format: PROVIDER_REQUEST_ROUTING_FORMATS_V1.openRouter, baseUrl: `${OPENROUTER_ORIGIN}/api/v1` },
       baseUrl: `${OPENROUTER_ORIGIN}/api/v1`,
       modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,

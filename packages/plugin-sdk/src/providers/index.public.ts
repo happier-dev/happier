@@ -50,7 +50,7 @@ export type { ProviderCredentialFormatV1 } from './projections.js';
 export type { ProviderCredentialTransportV1 } from './projections.js';
 export type { ProviderDetectionDescriptorV1 } from './projections.js';
 export type { ProviderEndpointTemplateV1 } from './projections.js';
-export { formatProviderRequestRoutingV1 } from './projections.js';
+export { formatProviderRequestRoutingV1, PROVIDER_REQUEST_ROUTING_FORMATS_V1 } from './projections.js';
 export { ProviderEndpointUrlSyntaxSchema } from './projections.js';
 export type { ProviderLegacyProfileMigrationDescriptorV1 } from './projections.js';
 export type { ProviderLocalId } from './projections.js';

@@ -6,7 +6,7 @@
  * SDK-owned registration, managed-runtime, and service contracts. Publication
  * remains owned by the normal-surface export gate.
  */
-export { formatProviderRequestRoutingV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
+export { formatProviderRequestRoutingV1, PROVIDER_REQUEST_ROUTING_FORMATS_V1 } from '@happier-dev/protocol/providers/requestRoutingV1';
 
 import type {
     DaemonProviderBindingStatusRequestV1,

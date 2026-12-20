@@ -151,6 +151,7 @@ const PROVIDER_RUNTIME_ADDITIONS = [
     'buildProviderThinkingControlBody',
     'formatProviderReasoningEffortLevelLabel',
     'formatProviderRequestRoutingV1',
+    'PROVIDER_REQUEST_ROUTING_FORMATS_V1',
     'formatReasoningEffortTierLabel',
     'isOpenAIResponsesBearerDestinationV1',
     'isProviderThinkingSwitchValue',
