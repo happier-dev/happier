@@ -10786,6 +10786,8 @@ const fr: MachineAgentsTranslation = {
     spawnCliMissing: ({ agent, machine }) => `${agent} n’est pas installé sur ${machine}.`,
     spawnCliNotReady: ({ agent, machine }) => `${agent} doit être configuré sur ${machine}.`,
     spawnSignedOut: ({ agent, machine }) => `${agent} est déconnecté sur ${machine}.`,
+    sharedSignInRecovery: ({ agent }) => `Demande au propriétaire de la machine de se connecter à ${agent}, ou choisis une autre machine.`,
+    signInOrSwitchMachine: ({ agent }) => `Connecte-toi à ${agent} sur cette machine, ou choisis-en une autre.`,
     setupOwner: ({ owner }) => `Demande à ${owner} de le configurer.`,
     setupMachineOwner: 'Demande au propriétaire de cette machine de le configurer.',
     updatePendingNotice: ({ agent }) => `La mise à jour de ${agent} est en attente`,

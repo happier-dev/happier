@@ -385,6 +385,8 @@ import {
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import {
     AgentSessionProviderEnvironmentV1Schema,
     AgentSessionProviderResumeV1Schema,
@@ -4706,6 +4708,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         handOffLaunchToBackground,
         launchPreparationFailure,
         providerLaunchError,
+        agentLaunchRefusal,
         profileLaunchFailure,
         retryProviderLaunch,
         managedMachineCreationProgress,
@@ -5111,9 +5114,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
             disabledReason: createAdmission.disabledReason
                 ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
             translate: t,
-            agentStartBlock: teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
+            agentStartBlock: agentLaunchRefusal && selectedMachineId
+                ? { text: describeInlineMachineAgentStartRefusal({
+                    code: agentLaunchRefusal.code,
+                    agentTitle: resolveAgentCatalogProjection(agentLaunchRefusal.agentId, { enabledAgentIds: [] }).title,
+                    machineName: selectedMachineSentenceName ?? selectedMachineId,
+                    requesterMachine: requesterDisclosure,
+                }), wrapText: true }
+                : teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, launchPreparationFailure, agentStartBlock, credentialDefaultsBlockLine, teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, launchPreparationFailure,
+            agentLaunchRefusal, selectedMachineId, selectedMachineSentenceName, agentStartBlock, credentialDefaultsBlockLine,
+            teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
     // launch's blocker or progress, on the status line above the card where a session states its status.
@@ -5122,14 +5134,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
         isolationWorkKind, isolationOverride);
     const composerConnectionStatus = React.useMemo(() => {
-        if (connectionStatus || !launchStatus.line) return connectionStatus;
+        if (!launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
                 dotColor: theme.colors.state.warning.foreground, isPulsing: false,
-                detail: launchStatus.line.detail, action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
+                detail: launchStatus.line.detail, wrapText: launchStatus.line.wrapText,
+                action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [connectionStatus, launchStatus.line, theme]);
+    }, [agentLaunchRefusal, connectionStatus, launchStatus.line, theme]);
     const composerStatusBadges = React.useMemo(
         () => [...launchStatus.badges, ...(input?.statusBadges ?? []),
             ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : [])],

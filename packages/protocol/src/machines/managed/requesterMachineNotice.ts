@@ -6,8 +6,8 @@ export const REQUESTER_MACHINE_NOTICE_PREFIX = ACCOUNT_JSON_KV_PREFIXES.workspac
 export const requesterMachineNoticeKey = (machineId: string): string => REQUESTER_MACHINE_NOTICE_PREFIX + machineId;
 
 export const requesterMachineNoticeEnglish = {
-    runsOn: ({ owner, machine }: { owner: string; machine: string }) => `Runs on ${owner}’s ${machine}`,
-    runsOnSomeoneElses: ({ machine }: { machine: string }) => `Runs on someone else’s ${machine}`,
+    runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Runs on "}${owner}’s ${machine}`,
+    runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Runs on "}someone else’s ${machine}`,
     toldOnce: 'Your Happier sign-in is stored on this machine while you work on it. Anyone with terminal or agent access could use your account and see your sessions’ files there.',
     /** A Session start the Home made scoped: no sign-in or Account key goes to that Machine. */
     scopedStart: 'They can see everything in the Sessions you start there. Starting one doesn’t give them your Happier sign-in or Account key.',

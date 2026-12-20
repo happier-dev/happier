@@ -977,8 +977,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     machineRequester: {
         signInPurposes: ({ purposes }: { purposes: string }) => `També poden llegir els inicis de sessió utilitzats per aquesta sessió: ${purposes}, i l’accés de Happier d’aquesta sessió.`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (inici de sessió natiu)`,
-        runsOn: ({ owner, machine }: { owner: string; machine: string }) => `S’executa a ${machine} de ${owner}`,
-        runsOnSomeoneElses: ({ machine }: { machine: string }) => `S’executa a ${machine} d’una altra persona`,
+        runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "S’executa a "}${machine} de ${owner}`,
+        runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "S’executa a "}${machine} d’una altra persona`,
         scopedSignIn: ({ machine }: { machine: string }) => `Happier dona a ${machine} un inici de sessió que només funciona per a aquesta sessió.`,
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `El teu inici de sessió de Happier es desa a ${machine} ${retention === 'trigger' ? 'mentre existeixi l’activador' : retention === 'run' ? 'mentre s’executa aquest workflow' : 'mentre s’executa aquesta sessió'}. Les persones amb accés al terminal o a l’agent d’allà poden fer-lo servir per accedir al teu compte de Happier.`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} i qualsevol persona que pugui iniciar sessió a ${machine} poden veure-hi els fitxers i la sortida d’aquesta sessió.`,

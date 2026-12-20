@@ -10705,6 +10705,8 @@ const ja: MachineAgentsTranslation = {
     spawnCliMissing: ({ agent, machine }) => `${agent} は ${machine} にインストールされていません。`,
     spawnCliNotReady: ({ agent, machine }) => `${machine} で ${agent} のセットアップが必要です。`,
     spawnSignedOut: ({ agent, machine }) => `${agent} は ${machine} でサインアウトしています。`,
+    sharedSignInRecovery: ({ agent }) => `マシンの所有者に ${agent} へのサインインを依頼するか、別のマシンを選んでください。`,
+    signInOrSwitchMachine: ({ agent }) => `このマシンで ${agent} にサインインするか、別のマシンを選んでください。`,
     setupOwner: ({ owner }) => `${owner} にセットアップを依頼してください。`,
     setupMachineOwner: 'このマシンの所有者にセットアップを依頼してください。',
     updatePendingNotice: ({ agent }) => `${agent} の更新は保留中です`,

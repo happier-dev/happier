@@ -10,7 +10,7 @@ type NewSessionLaunchStatusParams = Readonly<{
     launchPresentation?: NewSessionLaunchPresentation;
     disabledReason?: string | null;
     /** The chosen agent cannot start on the chosen machine: that cause leads the line, with its own actions. */
-    agentStartBlock?: AgentSessionStartBlockLine | null;
+    agentStartBlock?: (AgentSessionStartBlockLine & { wrapText?: boolean }) | null;
     requesterDisclosure?: RequesterDisclosureModel;
     translate: (key: 'newSession.startingSession') => string;
 }>;
@@ -23,6 +23,7 @@ export type NewSessionLaunchStatusLine = Readonly<{
     kind: 'blocked' | 'starting';
     text: string;
     detail?: string;
+    wrapText?: boolean;
     action?: AgentSessionStartBlockLine['action'];
     secondaryAction?: AgentSessionStartBlockLine['secondaryAction'];
 }>;

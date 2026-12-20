@@ -15,7 +15,7 @@ import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktr
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
-import { presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice } from '@/components/machines/agents/presentMachineAgentStartRefusal';
+import { isMachineAgentStartRefusalCode, presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice, type MachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { confirmAgentInstallChange } from '@/components/settings/agents/install/agentInstallChangeConfirm';
 import { readMachineAgentsForScope, type MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
@@ -332,9 +332,12 @@ type LaunchErrorScopeParams = Readonly<{
     modelMode: ModelMode;
 }>;
 
+type AgentLaunchRefusal = Readonly<{ code: MachineAgentStartRefusalCode; agentId: string }>;
+
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
+    | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
     | Readonly<{ kind: 'profile'; profileId: string; message: string; profile: AIBackendProfile | null }>
 );
 
@@ -410,7 +413,7 @@ function buildLaunchErrorScopeKey(
         resolveBackendTargetKeyV2(backendTarget),
         params.useProfiles,
         normalizeLaunchScopePart(params.selectedProfileId),
-        ...(kind === 'preparation' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
+        ...(kind === 'preparation' || kind === 'agent' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -591,6 +594,7 @@ export function useCreateNewSession(params: Readonly<{
     /** Lets the in-flight launch outlive this screen (Send and start another). */
     handOffLaunchToBackground: () => void;
     providerLaunchError: ProviderErrorV1 | null;
+    agentLaunchRefusal: AgentLaunchRefusal | null;
     profileLaunchFailure: Readonly<{ profileId: string; message: string }> | null;
     retryProviderLaunch: () => void;
     managedMachineCreationProgress: ManagedMachineCreationProgress;
@@ -2573,6 +2577,16 @@ export function useCreateNewSession(params: Readonly<{
                         return;
                     }
                     const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
+                    if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId
+                        && isMachineAgentStartRefusalCode(spawnFailure.code)) {
+                        const scopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'agent');
+                        if (isLaunchScopeStillActive()
+                            && scopeKey === buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'agent')) {
+                            setLaunchFailure({ kind: 'agent', refusal: { code: spawnFailure.code, agentId: refusedAgentId }, scopeKey });
+                        }
+                        current.setIsCreating(false);
+                        return;
+                    }
                     if (
                         refusedAgentId
                         && selectedMachineId
@@ -3130,6 +3144,7 @@ export function useCreateNewSession(params: Readonly<{
     }, [launchFailure, visibleLaunchFailure]);
     const launchPreparationFailure = visibleLaunchFailure?.kind === 'preparation' ? visibleLaunchFailure.cause : null;
     const providerLaunchError = visibleLaunchFailure?.kind === 'provider' ? visibleLaunchFailure.error : null;
+    const agentLaunchRefusal = visibleLaunchFailure?.kind === 'agent' ? visibleLaunchFailure.refusal : null;
     const profileLaunchFailure = React.useMemo(() => visibleLaunchFailure?.kind === 'profile'
         ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message } : null, [visibleLaunchFailure]);
     const retryProviderLaunch = React.useCallback(() => {
@@ -3218,7 +3233,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineInstallation, retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         deleteManagedMachineAfterFailedCreation, releaseFailedCreationThen, cancelManagedMachineCreation };
 }

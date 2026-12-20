@@ -128,6 +128,8 @@ export type MachineAgentsTranslation = Readonly<{
     spawnCliMissing: (params: Readonly<{ agent: string; machine: string }>) => string;
     spawnCliNotReady: (params: Readonly<{ agent: string; machine: string }>) => string;
     spawnSignedOut: (params: Readonly<{ agent: string; machine: string }>) => string;
+    sharedSignInRecovery: (params: Readonly<{ agent: string }>) => string;
+    signInOrSwitchMachine: (params: Readonly<{ agent: string }>) => string;
     setupOwner: (params: Readonly<{ owner: string }>) => string;
     setupMachineOwner: string;
     updatePendingNotice: (params: Readonly<{ agent: string }>) => string;
@@ -268,6 +270,8 @@ export const en: MachineAgentsTranslation = {
     spawnCliMissing: ({ agent, machine }) => `${agent} isn’t installed on ${machine}.`,
     spawnCliNotReady: ({ agent, machine }) => `${agent} needs setup on ${machine}.`,
     spawnSignedOut: ({ agent, machine }) => `${agent} is signed out on ${machine}.`,
+    sharedSignInRecovery: ({ agent }) => `Ask the Machine’s owner to sign in to ${agent}, or choose another Machine.`,
+    signInOrSwitchMachine: ({ agent }) => `Sign in to ${agent} on this Machine, or choose another Machine.`,
     setupOwner: ({ owner }) => `Ask ${owner} to set it up.`,
     setupMachineOwner: 'Ask this Machine’s owner to set it up.',
     updatePendingNotice: ({ agent }) => `${agent} update is pending`,

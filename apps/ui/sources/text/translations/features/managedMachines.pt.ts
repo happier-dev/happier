@@ -977,8 +977,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     machineRequester: {
         signInPurposes: ({ purposes }: { purposes: string }) => `Também podem ler os dados de início de sessão usados nesta sessão: ${purposes}, e o acesso desta sessão ao Happier.`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (início de sessão nativo)`,
-        runsOn: ({ owner, machine }: { owner: string; machine: string }) => `Executa em ${machine} de ${owner}`,
-        runsOnSomeoneElses: ({ machine }: { machine: string }) => `Executa em ${machine} de outra pessoa`,
+        runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Executa em "}${machine} de ${owner}`,
+        runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Executa em "}${machine} de outra pessoa`,
         scopedSignIn: ({ machine }: { machine: string }) => `O Happier dá a ${machine} um login que funciona só para esta sessão.`,
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `Seu login do Happier fica armazenado em ${machine} ${retention === 'trigger' ? 'enquanto o gatilho existir' : retention === 'run' ? 'enquanto este workflow é executado' : 'enquanto esta sessão é executada'}. Pessoas com acesso ao terminal ou ao agente lá podem usá-lo para acessar sua conta do Happier.`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} e qualquer pessoa que possa entrar em ${machine} podem ver os arquivos e a saída desta sessão lá.`,

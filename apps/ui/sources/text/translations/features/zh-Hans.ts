@@ -10645,6 +10645,8 @@ const zhHans: MachineAgentsTranslation = {
     spawnCliMissing: ({ agent, machine }) => `${agent} 未安装在 ${machine} 上。`,
     spawnCliNotReady: ({ agent, machine }) => `${agent} 需要在 ${machine} 上设置。`,
     spawnSignedOut: ({ agent, machine }) => `${agent} 在 ${machine} 上已退出登录。`,
+    sharedSignInRecovery: ({ agent }) => `请此机器的所有者登录 ${agent}，或选择另一台机器。`,
+    signInOrSwitchMachine: ({ agent }) => `请在此机器上登录 ${agent}，或选择另一台机器。`,
     setupOwner: ({ owner }) => `请 ${owner} 进行设置。`,
     setupMachineOwner: '请此机器的所有者进行设置。',
     updatePendingNotice: ({ agent }) => `${agent} 的更新待处理`,

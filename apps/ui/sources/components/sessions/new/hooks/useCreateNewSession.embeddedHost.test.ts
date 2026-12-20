@@ -309,6 +309,29 @@ describe('useCreateNewSession (embedded new chat)', () => {
     await hook.unmount();
   });
 
+  it('keeps the Side Chat draft and exposes the typed refusal to the composer without an alert', async () => {
+    const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
+    const promptStore = createNewSessionPromptStore('Summarize the document');
+    const params = createRetryParams(storageState.settings, { directoryKind: 'managed', agentType: 'claude', promptStore });
+    const onHandedOff = vi.fn();
+    const host: NewSessionEmbeddedHost = {
+      ...await embeddedHost({ onCreate: vi.fn(), onHandedOff }),
+      kind: 'sideChat',
+      executeSpawnAction: async () => ({ ok: true, result: { type: 'error', code: 'agent_signed_out', agentId: 'claude', retryable: false } }),
+    };
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(hook.getCurrent()).toMatchObject({ agentLaunchRefusal: { code: 'agent_signed_out', agentId: 'claude' } });
+      expect(promptStore.getPrompt()).toBe('Summarize the document');
+      expect(modalAlertSpy).not.toHaveBeenCalled();
+      expect(onHandedOff).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+  });
+
   it('keeps a CLI setup failure informational when the host presents the chat in place', async () => {
     const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
     const params = createRetryParams(storageState.settings, { directoryKind: 'managed' });

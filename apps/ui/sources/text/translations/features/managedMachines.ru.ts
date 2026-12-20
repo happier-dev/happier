@@ -978,8 +978,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     machineRequester: {
         signInPurposes: ({ purposes }: { purposes: string }) => `Они также могут прочитать данные входа, используемые этой сессией: ${purposes}, и доступ этой сессии к Happier.`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (встроенный вход)`,
-        runsOn: ({ owner, machine }: { owner: string; machine: string }) => `Работает на ${machine} пользователя ${owner}`,
-        runsOnSomeoneElses: ({ machine }: { machine: string }) => `Работает на ${machine} другого пользователя`,
+        runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Работает на "}${machine} пользователя ${owner}`,
+        runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Работает на "}${machine} другого пользователя`,
         scopedSignIn: ({ machine }: { machine: string }) => `Happier выдаёт ${machine} вход, который работает только для этого сеанса.`,
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `Ваш вход в Happier хранится на ${machine}, ${retention === 'trigger' ? 'пока существует триггер' : retention === 'run' ? 'пока выполняется этот workflow' : 'пока идёт этот сеанс'}. Люди с доступом к терминалу или агенту там могут использовать его для доступа к вашему аккаунту Happier.`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} и все, кто может войти на ${machine}, видят там файлы и вывод этого сеанса.`,

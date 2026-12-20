@@ -977,8 +977,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     machineRequester: {
         signInPurposes: ({ purposes }: { purposes: string }) => `このセッションで使用するログイン情報（${purposes}）と、このセッションのHappierへのアクセス情報も読み取れます。`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service}（ネイティブログイン）`,
-        runsOn: ({ owner, machine }: { owner: string; machine: string }) => `${owner} さんの ${machine} で実行`,
-        runsOnSomeoneElses: ({ machine }: { machine: string }) => `他の人の ${machine} で実行`,
+        runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${owner} さんの ${machine}${nameOnly ? "" : " で実行"}`,
+        runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `他の人の ${machine}${nameOnly ? "" : " で実行"}`,
         scopedSignIn: ({ machine }: { machine: string }) => `Happier は ${machine} に、このセッションでのみ有効なサインインを付与します。`,
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? 'トリガーが存在する間' : retention === 'run' ? 'このワークフローの実行中' : 'このセッションの実行中'}、Happier のサインイン情報は ${machine} に保存されます。そこでターミナルやエージェントにアクセスできる人が、あなたの Happier アカウントにアクセスするためにそれを使用する可能性があります。`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} さんと ${machine} にサインインできる人は誰でも、このセッションのファイルと出力をそこで見ることができます。`,
