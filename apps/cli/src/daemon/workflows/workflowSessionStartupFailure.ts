@@ -64,7 +64,8 @@ export function readWorkflowSessionStartupError(operation: ActionOperationSnapsh
   if (code === 'account_settings_unavailable') {
     return Object.assign(new WorkflowSessionCompositionError(code), { retryable: true as const });
   }
-  return new WorkflowSessionCompositionError(code);
+  return new WorkflowSessionCompositionError(code, operation.error?.error ?? code, undefined, undefined, undefined,
+    operation.error?.failureCause);
 }
 
 /** Only the creator's typed response settles a definite startup refusal. */

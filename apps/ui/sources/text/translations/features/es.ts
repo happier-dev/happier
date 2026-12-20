@@ -24193,6 +24193,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         didNotFinish: 'Este paso no terminó',
         causeNotRecorded: 'No se registró la causa del fallo',
         usageLimitWait: 'Espera a que se restablezca el límite de uso del proveedor y vuelve a intentarlo.',
+        attentionStepNoAnswer: 'Este paso no devolvió una respuesta a la solicitud de la sesión.',
         stepTimedOut: 'Este paso superó el tiempo límite.',
         agentTimedOut: 'No se pudo contactar con el Agente a tiempo',
         replySecretMasked: 'La respuesta del agente coincidía con uno de tus secretos guardados, así que Happier la ocultó y no pudo leer el resultado. Cambia las opciones de respuesta de este paso o usa otro valor para ese secreto.',

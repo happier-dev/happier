@@ -15,6 +15,8 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
   /** The authored external Agent receives the SDK input-id array and composed
    * host prompt as its last arguments. Internal turn logic stays real. */
   nativeReply?: Readonly<{ executableNames: readonly string[]; args: readonly string[] }>;
+  /** Requester-owned launches need an empty native home. */
+  requesterNativeHome?: true;
   /** The deterministic Agent runs only with the default permission intent. */
   fixedDefaultPermission?: true;
   workspaceRead?: Readonly<{ relativePath: string; text: string }>;
@@ -36,7 +38,8 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
   return {
     manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch',
       hostAccess: { required: [{ id: 'native-process', capability: 'process', reason: 'Read the native Agent response',
-        scope: { executables: [{ kind: 'systemTool', id: 'native-cli' }] } },
+        scope: { executables: [{ kind: 'systemTool', id: 'native-cli' }],
+          ...(options.requesterNativeHome ? { envKeys: ['HOME'] } : {}) } },
       { id: 'workspace', capability: 'filesystem', reason: 'Use the admitted Session directory',
         scope: { locations: [{ root: 'workspace' }], access: ['read'] } }], optional: [] },
       contributes: {
@@ -131,7 +134,15 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
       } } }; }`,
       'daemon.mjs': `import { factory${options.nativeSession?.externalSessionsExport ? `, ${options.nativeSession.externalSessionsExport}` : ''} } from './agent.mjs';
         export function activate(api) { api.agents.register('agent', factory, {
-          sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1${options.nativeSession?.externalSessionsExport ? `, externalSessionsExport: ${JSON.stringify(options.nativeSession.externalSessionsExport)}` : ''} } });
+          sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1${options.nativeSession?.externalSessionsExport ? `, externalSessionsExport: ${JSON.stringify(options.nativeSession.externalSessionsExport)}` : ''} },
+          ${options.requesterNativeHome ? `connectedAccountLaunch: { stateSharingDescriptor: {
+            nativeHome: { environmentKey: 'HOME', defaultRelativePath: '.' },
+            providerSupportStatus: 'supported',
+            config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+            state: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented',
+              symlinkUnavailableDegradePolicy: 'block_continuity' },
+            authIsolation: { mode: 'materialized_home', secretEntries: [] },
+          } },` : ''} });
           ${options.nativeSession?.externalSessionsExport ? `api.agents.registerExternalSessions('agent', ${options.nativeSession.externalSessionsExport});` : ''}
         }`,
     },

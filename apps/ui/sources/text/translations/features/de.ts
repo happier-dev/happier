@@ -23755,6 +23755,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         didNotFinish: 'Dieser Schritt wurde nicht beendet',
         causeNotRecorded: 'Die Fehlerursache wurde nicht aufgezeichnet',
         usageLimitWait: 'Warte, bis das Nutzungslimit des Anbieters zurückgesetzt wird, und versuche es dann erneut.',
+        attentionStepNoAnswer: 'Dieser Schritt hat keine Antwort auf die Sitzungsanfrage geliefert.',
         stepTimedOut: 'Dieser Schritt hat das Zeitlimit überschritten.',
         agentTimedOut: 'Der Agent war nicht rechtzeitig erreichbar',
         replySecretMasked: 'Die Antwort des Agenten entsprach einem deiner gespeicherten Secrets, daher hat Happier sie verborgen und konnte das Ergebnis nicht lesen. Ändere die Antwortoptionen dieses Schritts oder verwende einen anderen Wert für dieses Secret.',

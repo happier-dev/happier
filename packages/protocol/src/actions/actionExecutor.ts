@@ -1302,6 +1302,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       errorCode: 'action_disabled',
       error: 'action_disabled',
       ...(details ? { details } : {}),
+      ...(details?.reason === 'disabled_by_settings' ? { failureCause: {
+        phase: 'action.policy', errorClass: 'Error', errorCode: 'action_disabled',
+        httpStatus: null, nativeErrorReason: details.reason,
+      } } : {}),
     };
   }
 

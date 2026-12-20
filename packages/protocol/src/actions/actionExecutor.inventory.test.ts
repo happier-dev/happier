@@ -3551,6 +3551,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
         reason: 'disabled_by_settings',
         settingsState: 'disabled',
       }),
+      failureCause: { phase: 'action.policy', errorClass: 'Error', errorCode: 'action_disabled',
+        httpStatus: null, nativeErrorReason: 'disabled_by_settings' },
     });
     expect(deps.sessionSendMessage).not.toHaveBeenCalled();
   });

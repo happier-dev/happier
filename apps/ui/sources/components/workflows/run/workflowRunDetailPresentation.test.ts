@@ -127,6 +127,38 @@ describe('managed workflow Run presentation', () => {
             message: null, headline: t('workflows.recovery.stepTimedOut') });
     });
 
+    it.each([
+        { code: 'action_disabled', failureCause: { phase: 'action.policy', errorClass: 'Error',
+            errorCode: 'action_disabled', httpStatus: null, nativeErrorReason: 'disabled_by_settings' } },
+        { code: 'workflow_step_timeout' },
+    ])('explains an unanswered Session request after a classifier step reports $code', reason => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: reason.code,
+            origin: WorkflowRunOriginV1Schema.parse({
+                kind: 'automation', automationId: 'automation-1',
+                cause: { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: 'trigger-1', triggerRevision: 0,
+                    occurrenceKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', occurredAt: 1_700_000_000_000,
+                    evidence: { event: 'userActionRequired', sourceSessionId: 'source-session', sourceTurnId: 'turn-1',
+                        requestId: 'request-1', requestKind: 'user_action', policy: { kind: 'everyMatch' } } },
+            }),
+        });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'classify', scope: [] }, reason });
+        const input = { run, invocation, progress, machineHomeDirectory: null, structure: new Map(), projection: null };
+        const failure = projectWorkflowRunFailure(input)!;
+        const ordinary = projectWorkflowRunFailure({ ...input, run: { ...run, origin: { kind: 'direct' } } })!;
+        const causeLine = formatWorkflowRunFailureCauseLine(failure);
+        const ordinaryCauseLine = formatWorkflowRunFailureCauseLine(ordinary);
+        const consequence = 'This step didn’t return an answer to the Session request.';
+        expect(causeLine).toBe([ordinaryCauseLine, consequence].filter(Boolean).join(' '));
+        expect(failure.recovery.failureCause).toMatchObject({ diagnostics: reason.failureCause ?? null });
+        const laterAction = projectWorkflowRunFailure({ ...input, progress: { ...progress, blockKind: 'action' } })!;
+        expect(formatWorkflowRunFailureCauseLine(laterAction) ?? '').not.toContain(consequence);
+        const uncertain = projectWorkflowRunFailure({ ...input, invocation: { ...invocation, lifecycle: 'outcome_uncertain' } })!;
+        expect(formatWorkflowRunFailureCauseLine(uncertain) ?? '').not.toContain(consequence);
+    });
+
     it('names the refused Compose mount and the recovery in the failed Move step', () => {
         const code = 'deployment_move_has_local_data';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });

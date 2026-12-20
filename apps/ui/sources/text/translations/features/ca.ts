@@ -24271,6 +24271,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         didNotFinish: 'Aquest pas no ha acabat',
         causeNotRecorded: 'No s’ha registrat la causa de l’error',
         usageLimitWait: 'Espera que es restableixi el límit d’ús del proveïdor i torna-ho a provar.',
+        attentionStepNoAnswer: 'Aquest pas no ha retornat cap resposta a la sol·licitud de la sessió.',
         stepTimedOut: 'Aquest pas ha superat el temps límit.',
         agentTimedOut: 'No s’ha pogut contactar amb l’Agent a temps',
         replySecretMasked: 'La resposta de l’agent coincidia amb un dels teus secrets desats, així que Happier l’ha amagada i no n’ha pogut llegir el resultat. Canvia les opcions de resposta d’aquest pas o fes servir un altre valor per a aquest secret.',

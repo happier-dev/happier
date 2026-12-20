@@ -7,6 +7,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { beginActiveAcpCatalogRefresh, commitActiveAcpCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import { createCliAcpCatalogStore } from './acpCatalogStore';
 export { readActiveAcpCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -50,12 +51,12 @@ function failure(error: unknown, signal?: AbortSignal): AcpCatalogSnapshotV1 {
 }
 
 function refresh(input: RefreshInput, captured?: CapturedAccount, afterChange = false): Promise<AcpCatalogSnapshotV1> {
-  const operation = input.operationContext;
+  const operation = input.operationContext && captureSavedSecretOperationContext(input.operationContext);
   if (operation) {
     const existing = pendingByOperation.get(operation);
     if (existing) return existing;
     const work = (async () => {
-      const store = createCliAcpCatalogStore(input);
+      const store = createCliAcpCatalogStore({ ...input, operationContext: operation });
       let catalog: AcpCatalogSnapshotV1;
       // Ordinary reads retain settled authority; publication admits revisions and retains equal observations.
       if (!await operation.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' } as const;

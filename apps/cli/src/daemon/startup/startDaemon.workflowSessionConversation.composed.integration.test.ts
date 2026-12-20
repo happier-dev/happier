@@ -1,17 +1,28 @@
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod/mini';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { startInstalledDaemonFixture } from '@/daemon/testkit/installedDaemon.composed.testkit';
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 // Both targets use the same installed daemon lifetime. Its process-wide
 // plugin registry is terminal after shutdown, just as in the shipped process.
 let f: Awaited<ReturnType<typeof startInstalledDaemonFixture>>;
 let stopDaemon: (() => Promise<void>) | undefined;
 beforeAll(async () => {
-  f = await startInstalledDaemonFixture({ plugins: [createFirstConversationAgentFixture('WORKFLOW_FIRST_INPUT')],
+  f = await startInstalledDaemonFixture({ plugins: [createFirstConversationAgentFixture('WORKFLOW_FIRST_INPUT', { requesterNativeHome: true })],
     registerCleanup: cleanup => { stopDaemon = cleanup; } });
 }, 120_000);
 afterAll(async () => { await stopDaemon?.(); }, 120_000);
@@ -122,5 +133,88 @@ it.each(['session', 'detached_run'] as const)('completes an owner Workflow %s th
     } finally {
       fetch.mockRestore();
     }
+  }
+}, 120_000);
+
+it.each([true, false])('applies the saved Trigger policy at installed Session birth (enabled: %s)', async enabled => {
+  const requester = await f.home.createMachineMember('admin', 'terminal');
+  expect(requester.accountId).not.toBe(f.home.accountId);
+  const credentials = { token: requester.token, encryption: null };
+  const profile = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: {
+    name: `Installed Trigger birth ${enabled ? 'allowed' : 'denied'}`,
+    actions: { [SESSION_SPAWN_NEW_ACTION_ID_V1]: { enabled } },
+    ...(enabled ? { approvalWaivedSurfaces: { [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'] } } : {}),
+  } });
+  const artifact = await runWithServerHttpBaseUrl(f.home.baseUrl, () => createAccountArtifactStore({
+    credentials, getAccountEncryptionMode: async () => 'plain',
+  }).create({ header: buildApprovalProfileArtifactHeaderV1(profile), body: JSON.stringify(profile) }));
+
+  const enrollment = WorkflowTriggerAddRequestV1Schema.parse({
+    target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+      conversation: { kind: 'fresh' }, connectedServices: null,
+    }, blocks: [{ kind: 'step', id: 'classification', result: { kind: 'text' }, input: [],
+      document: { text: 'WORKFLOW_FIRST_INPUT', references: [], attachments: [] } }] } },
+    project: { machineId: f.machineId, directory: f.directory },
+    executionTarget: { kind: 'session' },
+    trigger: { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+  });
+  const before = await f.home.readWorkflowSessionEffects(requester.accountId);
+  const homeDirectory = await mkdtemp(join(f.homeDirectory, 'trigger-requester-'));
+  const child = fork(fileURLToPath(new URL('../testkit/installedWorkflowTriggerRequester.child.ts', import.meta.url)), {
+    execArgv: ['--conditions=happier-source', '--import',
+      new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href],
+    env: { ...process.env, HAPPIER_HOME_DIR: homeDirectory },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  onTestFinished(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const completed = once(child, 'exit');
+      child.kill();
+      await completed;
+    }
+  });
+  const exited = once(child, 'exit');
+  const resultPromise = Promise.race([
+    once(child, 'message').then(([result]) => result as unknown),
+    exited.then(([code]) => { throw new Error(`Requester CLI ended without a result (${code})`); }),
+  ]);
+  child.send({ token: credentials.token, serverId: f.serverId, homeId: f.home.homeId, baseUrl: f.home.baseUrl,
+    artifactId: artifact.artifactId, enrollment });
+  const result = await resultPromise;
+  const failure = z.object({ stage: z.string(), errorCode: z.string(), phase: z.optional(z.string()) }).safeParse(result);
+  expect(failure.success, failure.success ? JSON.stringify(failure.data) : undefined).toBe(false);
+  const { runId, savedContext, settled, listed } = z.object({
+    runId: z.string(), savedContext: z.unknown(), settled: WorkflowRunWaitResultV1Schema,
+    listed: WorkflowInvocationListResultV1Schema,
+  }).parse(result);
+  expect(savedContext).toMatchObject({ approvalProfileId: artifact.artifactId, approvalProfileChosen: true });
+  const invocation = listed.invocationDetails?.find(detail => detail.progress.invocationPath.blockId === 'classification');
+  const effects = await f.home.readWorkflowSessionEffects(requester.accountId);
+  expect(effects.runs.find(run => run.id === runId)).toMatchObject({ accountId: requester.accountId });
+  const newSessions = effects.sessions.filter(session => !before.sessions.some(previous => previous.id === session.id));
+  if (enabled) {
+    expect(newSessions).toHaveLength(1);
+    const turns = effects.turns.filter(turn => newSessions.some(session => session.id === turn.sessionId));
+    const issueFacts = z.object({ code: z.string(), source: z.string(), failureCause: z.optional(z.object({
+      phase: z.string(), failureReason: z.string(),
+      actionCause: z.optional(z.object({ phase: z.string(), errorCode: z.nullable(z.string()) })),
+    })) });
+    const diagnostic = turns.map(turn => {
+      const issue = issueFacts.safeParse(turn.lastRuntimeIssueJson ? JSON.parse(turn.lastRuntimeIssueJson) : null);
+      return { status: turn.status, issue: issue.success ? issue.data : undefined };
+    });
+    expect(settled, JSON.stringify({
+      reason: invocation?.progress.reason?.code, phase: invocation?.progress.reason?.failureCause?.phase, turns: diagnostic,
+    })).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+    expect(invocation?.index.lifecycle).toBe('completed');
+    expect(turns).toEqual([expect.objectContaining({ status: 'completed' })]);
+  } else {
+    expect(settled).toMatchObject({ observation: 'needs_attention', run: { id: runId, state: 'failed' } });
+    expect(invocation?.progress.reason).toMatchObject({ code: 'action_disabled', failureCause: {
+      phase: 'action.policy', errorCode: 'action_disabled', nativeErrorReason: 'disabled_by_settings',
+    } });
+    expect(newSessions).toEqual([]);
   }
 }, 120_000);

@@ -11,6 +11,7 @@ import { readStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { createCliProfileStore, createCliProfileStoreForOperation } from './profileStore';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import { cleanupTransferredProfileSourcesV1, transferLegacyProfilesV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isDeepStrictEqual } from 'node:util';
@@ -229,8 +230,8 @@ export function refreshActiveApprovalProfileCatalog(input: Readonly<{
   credentials: StoredCredentials; signal?: AbortSignal; operationContext?: SavedSecretOperationContextV1;
   artifactIds?: readonly string[]; reobserve?: boolean;
 }>): Promise<readonly ReadableApprovalProfileV1[]> {
+  const context = input.operationContext && captureSavedSecretOperationContext(input.operationContext);
   const activate = async () => {
-    const context = input.operationContext;
     const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
     if (!context && getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey) {
       const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
@@ -291,7 +292,7 @@ export function refreshActiveApprovalProfileCatalog(input: Readonly<{
       reobserveApprovalProfilesAfterPending.delete(key);
     } }
   };
-  return input.operationContext ? runWithServerHttpBaseUrl(input.operationContext.serverHttpBaseUrl, activate) : activate();
+  return context ? runWithServerHttpBaseUrl(context.serverHttpBaseUrl, activate) : activate();
 }
 
 export async function refreshDemandedActiveApprovalProfileCatalog(input: Readonly<{

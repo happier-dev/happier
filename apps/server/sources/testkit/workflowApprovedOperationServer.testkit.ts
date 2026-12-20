@@ -326,29 +326,31 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         if (deploymentTeam) await db.teamMembership.create({ data: {
             teamId: deploymentTeam.id, accountId: account.id, role: 'owner',
         } });
-        const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second']).map(async name => {
-            const installed = input.installedMachine;
-            const machineToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+        const createFixtureMachine = async (name: string, accountId: string,
+            installed?: typeof input.installedMachine, e2ee?: typeof input.e2ee) => {
+            const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
             if (!signInId) throw new Error('Workflow Machine fixture requires a Sign-in');
             const keys = installed ? { publicKey: decodeBase64(installed.installation.publicKey, 'base64url'),
                 secretKey: decodeBase64(installed.installation.privateKey, 'base64url') } : tweetnacl.sign.keyPair();
-            const contentKey = input.e2ee ? tweetnacl.randomBytes(32) : null;
+            const contentKey = e2ee ? tweetnacl.randomBytes(32) : null;
             const metadata = { host: name, platform: 'linux', happyCliVersion: 'test',
                     homeDir: installed?.happyHomeDir ?? '/users/worker', happyHomeDir: installed?.happyHomeDir ?? '/users/worker/.happier',
                     ...(installed ? { agentIsolation: { enabled: false } } : {}),
                     ...(input.requireE2ee ? { installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } : {}) };
-            const machine = await db.machine.create({ data: { id: installed?.machineId ?? randomUUID(), accountId: account.id,
-                metadata: contentKey && input.e2ee ? input.e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
-                dataEncryptionKey: contentKey && input.e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: contentKey,
-                    recipientPublicKey: input.e2ee.contentPublicKey, randomBytes: tweetnacl.randomBytes }))
+            const machine = await db.machine.create({ data: { id: installed?.machineId ?? randomUUID(), accountId,
+                metadata: contentKey && e2ee ? e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
+                dataEncryptionKey: contentKey && e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: contentKey,
+                    recipientPublicKey: e2ee.contentPublicKey, randomBytes: tweetnacl.randomBytes }))
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
                 installationId: installed?.installation.installationId ?? randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey),
                 signInId } });
             return { id: machine.id, installationId: machine.installationId!, keys, contentKey, token: machineToken };
-        }));
+        };
+        const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second'])
+            .map(name => createFixtureMachine(name, account.id, input.installedMachine, input.e2ee)));
         const installedToken = input.installedMachine ? (machines[0]?.token ?? null) : null;
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         if (deploymentTeam) await db.machineGrant.createMany({ data: machines.map(machine => ({ principalKind: 'team',
@@ -435,7 +437,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     else if (adapter.rooms.get(room)?.size) { cleanup(); resolve(); }
                 });
             },
-            createMachineMember: async (accessLevel: 'view' | 'admin') => {
+            createMachineMember: async (accessLevel: 'view' | 'admin', credentialKind: 'account' | 'terminal' = 'account') => {
                 const member = await db.account.create({ data: { encryptionMode: 'plain' } });
                 const machine = input.installedMachine;
                 if (!machine) throw new Error('Installed Machine required for Workflow member');
@@ -443,22 +445,25 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 const grant = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: account.id,
                     machineId: machine.machineId, principal: { kind: 'account', accountId: member.id }, level: accessLevel }));
                 if (grant.kind !== 'saved') throw new Error('Workflow member grant unavailable');
-                return { accountId: member.id,
-                    token: await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
+                // Terminal reach derives from its own paired Machine, including when it calls another Account's Machine.
+                const token = credentialKind === 'terminal'
+                    ? (await createFixtureMachine('workflow-requester', member.id)).token
+                    : await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+                return { accountId: member.id, token };
             },
             createForeignAccount: async () => {
                 const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
                 return { accountId: foreign.id,
                     token: await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
             },
-            readWorkflowSessionEffects: async () => ({
-                sessions: await db.session.findMany({ where: { accountId: account.id },
+            readWorkflowSessionEffects: async (forAccountId = account.id) => ({
+                sessions: await db.session.findMany({ where: { accountId: forAccountId },
                     select: { id: true, metadata: true, pendingCount: true, pendingBlockedCount: true } }),
-                messages: await db.sessionMessage.findMany({ where: { session: { accountId: account.id } },
+                messages: await db.sessionMessage.findMany({ where: { session: { accountId: forAccountId } },
                     orderBy: [{ sessionId: 'asc' }, { seq: 'asc' }], select: { id: true, sessionId: true, localId: true, seq: true, messageRole: true, content: true } }),
-                pending: await db.sessionPendingMessage.findMany({ where: { session: { accountId: account.id } },
+                pending: await db.sessionPendingMessage.findMany({ where: { session: { accountId: forAccountId } },
                     select: { sessionId: true, localId: true } }),
-                turns: await db.sessionTurn.findMany({ where: { session: { accountId: account.id } },
+                turns: await db.sessionTurn.findMany({ where: { session: { accountId: forAccountId } },
                     select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }),
                 runs: await db.automationRun.findMany({ select: { id: true, accountId: true, state: true } }),
             }),

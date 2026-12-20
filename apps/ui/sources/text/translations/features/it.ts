@@ -24253,6 +24253,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         didNotFinish: 'Questo passaggio non è terminato',
         causeNotRecorded: 'La causa dell’errore non è stata registrata',
         usageLimitWait: 'Attendi che il limite di utilizzo del fornitore si reimposti, poi riprova.',
+        attentionStepNoAnswer: 'Questo passaggio non ha restituito una risposta alla richiesta della sessione.',
         stepTimedOut: 'Questo passaggio ha superato il tempo limite.',
         agentTimedOut: 'Impossibile raggiungere l’Agente in tempo',
         replySecretMasked: 'La risposta dell’agente corrispondeva a uno dei tuoi segreti salvati, quindi Happier l’ha nascosta e non ha potuto leggerne il risultato. Cambia le opzioni di risposta di questo passaggio o usa un altro valore per quel segreto.',

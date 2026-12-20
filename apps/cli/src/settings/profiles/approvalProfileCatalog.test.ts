@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -12,6 +13,8 @@ import * as persistence from '@/persistence';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createForwardedSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -423,5 +426,66 @@ it('keeps an Artifact wake received while a requester catalog commit awaits Home
     publication.dispose();
     context.withdrawCatalog();
     await observation.dispose();
+  }
+});
+
+it('hydrates each concurrent invocation’s approval profile snapshot through a reused host reader', async () => {
+  const credentials = { token: 'approval-profile-invocation-owner', encryption: null };
+  const serverHttpBaseUrl = 'http://approval-invocation.test';
+  const snapshot = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey(credentials),
+    settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] };
+  const createOwner = () => createInvocationSavedSecretOperationContextV1({
+    credentials, serverHttpBaseUrl, snapshot, isCurrent: async () => true,
+  });
+  const firstOwner = createOwner();
+  const secondOwner = createOwner();
+  const ownerStorage = new AsyncLocalStorage<SavedSecretOperationContextV1>();
+  const operationContext = createForwardedSavedSecretOperationContext(() => ownerStorage.getStore());
+
+  const firstBody = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  let revision = 1;
+  const row = () => {
+    const name = `Review ${revision}`;
+    return { id: 'picked', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: revision, bodyVersion: revision,
+      seq: revision, createdAt: 1, updatedAt: revision,
+      header: encodePlainArtifactStoredContent({ kind: 'approval-profile.v1', name }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'approval-profile.v1', profile: { name } }) }) };
+  };
+  vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const url = String(input);
+    const path = new URL(url).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(path).toBe('/v1/artifacts');
+    return { status: 200, data: artifactListResponse(url, [{ ...row(), body: undefined }]) };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (_url, input) => {
+    const selected = row();
+    if (selected.bodyVersion === 1) {
+      firstBody.resolve();
+      await releaseFirst.promise;
+    }
+    return artifactReadResponse(input, id => id === selected.id ? selected : null);
+  });
+
+  const open = (owner: SavedSecretOperationContextV1) => ownerStorage.run(owner,
+    () => refreshActiveApprovalProfileCatalog({ credentials, operationContext }));
+  const first = open(firstOwner);
+  let second: ReturnType<typeof open> | undefined;
+  try {
+    await Promise.race([firstBody.promise, first.then(() => { throw new Error('First invocation did not open its profile'); })]);
+    revision = 2;
+    second = open(secondOwner);
+    releaseFirst.resolve();
+    await Promise.all([first, second]);
+    expect(firstOwner.readSnapshot()?.approvalProfileCatalog?.[0]?.profile.name).toBe('Review 1');
+    expect(secondOwner.readSnapshot()?.approvalProfileCatalog?.[0]?.profile.name).toBe('Review 2');
+    expect(getActiveAccountSettingsSnapshot()?.approvalProfileCatalog).toBeUndefined();
+  } finally {
+    releaseFirst.resolve();
+    await Promise.allSettled([first, second]);
   }
 });

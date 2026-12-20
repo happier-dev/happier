@@ -24189,6 +24189,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         didNotFinish: 'このステップは完了しませんでした',
         causeNotRecorded: '失敗の原因は記録されていません',
         usageLimitWait: 'プロバイダーの使用制限がリセットされてから、もう一度試してください。',
+        attentionStepNoAnswer: 'このステップからセッションのリクエストへの回答は返されませんでした。',
         stepTimedOut: 'このステップは制限時間を超えました。',
         agentTimedOut: '時間内にエージェントに接続できませんでした',
         replySecretMasked: 'エージェントの回答が保存済みシークレットのいずれかと一致したため、Happier はそれを非表示にし、結果を読み取れませんでした。このステップの回答の選択肢を変更するか、そのシークレットに別の値を使ってください。',
