@@ -362,7 +362,7 @@ export async function applyDeploymentServiceDefinitionEditV1(
                     if (!resolvedNode || (!api.isMap(resolvedNode) && !api.isSeq(resolvedNode))) {
                         return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
                     }
-                    const resolvedValue = resolvedNode.toJSON();
+                    const resolvedValue = resolvedNode.toJS(doc);
                     if (Array.isArray(resolvedValue)) {
                         const nextEntries = [...resolvedValue];
                         let envChanged = false;

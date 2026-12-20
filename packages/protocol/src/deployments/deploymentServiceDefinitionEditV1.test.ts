@@ -179,6 +179,41 @@ describe('DeploymentServiceDefinitionEditV1', () => {
       expect(parsed.services.database.environment).toEqual({ POSTGRES_DB: 'app', PG_EXTRA: 'enabled' });
       expect(parsed.services.replica.environment).toEqual({ POSTGRES_DB: 'app' });
     }
+
+    const mergedAnchorAlias = [
+      'x-base-env: &base_env',
+      '  POSTGRES_USER: postgres',
+      '  POSTGRES_DB: base',
+      'x-shared-env: &shared_env',
+      '  <<: *base_env',
+      '  POSTGRES_DB: app',
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    environment: *shared_env',
+      '  replica:',
+      '    image: postgres:17',
+      '    environment: *shared_env',
+      '',
+    ].join('\n');
+
+    const mergedAliasPromise = applyDeploymentServiceDefinitionEditV1(mergedAnchorAlias, edit);
+    await expect(mergedAliasPromise).resolves.toMatchObject({ ok: true, changed: true });
+    const mergedAliasResult = await mergedAliasPromise;
+    if (mergedAliasResult.ok) {
+      const parsed = YAML.parse(mergedAliasResult.document, { merge: true }) as {
+        services: Record<string, { environment: Record<string, string> }>;
+      };
+      expect(parsed.services.database.environment).toEqual({
+        POSTGRES_USER: 'postgres',
+        POSTGRES_DB: 'app',
+        PG_EXTRA: 'enabled',
+      });
+      expect(parsed.services.replica.environment).toEqual({
+        POSTGRES_USER: 'postgres',
+        POSTGRES_DB: 'app',
+      });
+    }
   });
 
   it('merges composeService appendCommandArgs and environment while preserving other services', async () => {
