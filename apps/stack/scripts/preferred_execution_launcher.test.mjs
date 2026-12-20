@@ -4139,7 +4139,9 @@ test('QA host observations bypass sync and heavyweight owners while browser plac
       const observed = spawnSync(command, args, { ...fixture.invocation, ...options, encoding: 'utf8' });
       assert.equal(observed.status, 0, observed.stderr);
       const host = JSON.parse(observed.stdout.trim().slice('HSTACK_QA_HOST='.length));
-      observations.push({ target: args.find(arg => arg.startsWith('--allow-target', '--target=')).slice(9), ...host });
+      const targetArg = args.find(arg => arg.startsWith('--target='));
+      assert.ok(targetArg, 'each browser host observation names its target');
+      observations.push({ target: targetArg.slice('--target='.length), ...host });
       return { ok: observed.status === 0, out: observed.stdout, err: observed.stderr, exitCode: observed.status };
     }, logger: { warn() {} },
   });
