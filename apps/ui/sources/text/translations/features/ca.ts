@@ -9603,6 +9603,7 @@ const ca: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "Els informes de Community no estan disponibles en aquest Home",
         title: "Denúncies de Community",
         description: "Denúncies, avisos de drets d’autor i recursos sobre fitxes de l’índex Community d’aquest Home.",
         noticesTitle: "Avisos i recursos",

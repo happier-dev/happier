@@ -9639,6 +9639,7 @@ const ru: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "Жалобы Community недоступны на этом Home",
         title: "Жалобы Community",
         description: "Жалобы, уведомления об авторских правах и апелляции по записям в индексе Community этого Home.",
         noticesTitle: "Уведомления и апелляции",

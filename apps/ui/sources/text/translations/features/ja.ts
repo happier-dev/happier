@@ -9559,6 +9559,7 @@ const ja: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "この Home では Community の報告を利用できません",
         title: "Community の報告",
         description: "この Home の Community インデックスにある掲載への報告、著作権通知、異議申し立て。",
         noticesTitle: "通知と異議申し立て",

@@ -9498,6 +9498,7 @@ const es: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "Las denuncias de Community no están disponibles en este Home",
         title: "Denuncias de Community",
         description: "Denuncias, avisos de derechos de autor y apelaciones sobre fichas del índice Community de este Home.",
         noticesTitle: "Avisos y apelaciones",

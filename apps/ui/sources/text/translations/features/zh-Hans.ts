@@ -9499,6 +9499,7 @@ const zhHans: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "此 Home 不提供 Community 举报",
         title: "Community 举报",
         description: "关于此 Home 的 Community 索引中条目的举报、版权通知和申诉。",
         noticesTitle: "通知与申诉",

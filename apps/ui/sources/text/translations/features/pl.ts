@@ -9630,6 +9630,7 @@ const pl: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "Zgłoszenia Community są niedostępne w tym Home",
         title: "Zgłoszenia Community",
         description: "Zgłoszenia, zawiadomienia o prawach autorskich i odwołania dotyczące wpisów w indeksie Community tego Home.",
         noticesTitle: "Zawiadomienia i odwołania",

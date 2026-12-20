@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * Home boundaries are installed.
  */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
   readPresentationNotice,
@@ -149,6 +150,7 @@ function textUnder(node: RenderedNode | null): string {
 
 async function addHome(
   projection?: Parameters<typeof homeGovernanceProjectionFixture>[0],
+  communityIndexEnabled = true,
 ): Promise<string> {
   const home = await harness.addHome({
     name: 'Home A',
@@ -156,6 +158,11 @@ async function addHome(
     accountId: 'account-ari',
     currentAccount: true,
   });
+  const features = createRootLayoutFeaturesResponse({
+    features: { communityIndex: { enabled: communityIndexEnabled } },
+  });
+  harness.answer(home, '/v1/features', { body: features });
+  harness.answer(home, '/v1/features/authenticated', { body: features });
   harness.answer(home, GOVERNANCE_PATH, {
     body: homeGovernanceProjectionFixture(projection),
   });
@@ -208,6 +215,32 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationCommunityReportsScreen', () => {
+  it('explains why a direct link cannot open reports on an Index-disabled Home', async () => {
+    const home = await addHome(undefined, false);
+    harness.answer(home, `GET ${REPORTS_PATH}`, { status: 404, body: { error: 'not_found' } });
+    resetHomeGovernanceEngineForTests();
+    const screen = await renderScreen(reportsPage(home));
+
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('home-community-reports-unavailable')).toBeTruthy();
+    });
+    expect(screen.findByTestId('home-community-reports-empty')).toBeNull();
+    expect(harness.requestsFor(REPORTS_PATH)).toHaveLength(0);
+  });
+
+  it('shows an empty queue when an Index-enabled Home has no open reports', async () => {
+    const home = await addHome();
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: [] } });
+    resetHomeGovernanceEngineForTests();
+    const screen = await renderScreen(reportsPage(home));
+
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('home-community-reports-empty')).toBeTruthy();
+    });
+    expect(screen.findByTestId('home-community-reports-unavailable')).toBeNull();
+    expect(harness.requestsFor(REPORTS_PATH)).toHaveLength(1);
+  });
+
   it('reads the open queue through the Home and puts notices and appeals before ordinary reports', async () => {
     const home = await addHome();
     const screen = await renderReports(home);

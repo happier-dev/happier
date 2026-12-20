@@ -12,6 +12,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -30,6 +31,8 @@ import { t } from '@/text';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { HomeAdministrationSection } from './HomeAdministrationSection';
+import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
+import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
@@ -512,6 +515,7 @@ export const HomeAdministrationCommunityReportsScreen = React.memo(
   function HomeAdministrationCommunityReportsScreen(
     props: Readonly<{ serverId: string; reportId?: string }>,
   ) {
+    const features = useHomeConsoleFeatures(props.serverId);
     return (
       <HomeAdministrationSection
         serverId={props.serverId}
@@ -519,13 +523,25 @@ export const HomeAdministrationCommunityReportsScreen = React.memo(
         description={t('homeGovernance.communityReports.description')}
         presentation="virtualized-list"
       >
-        {(context, header) => (
-          <CommunityReportsQueue
-            context={context}
-            header={header}
-            reportId={props.reportId}
-          />
-        )}
+        {(context, header) => {
+          if (isHomeConsoleDestinationAvailable('community-reports', context.projection, features)) {
+            return <CommunityReportsQueue context={context} header={header} reportId={props.reportId} />;
+          }
+          const denied = !context.projection.capabilities.viewAdministration;
+          return (
+            <ItemList>
+              {header}
+              <ItemGroup surface="none">
+                <SurfaceStateCard
+                  testID="home-community-reports-unavailable"
+                  kind={denied ? 'denied' : 'unavailable'}
+                  size="line"
+                  title={t(denied ? 'homeGovernance.forbiddenTitle' : 'homeGovernance.communityReports.unavailableTitle')}
+                />
+              </ItemGroup>
+            </ItemList>
+          );
+        }}
       </HomeAdministrationSection>
     );
   },

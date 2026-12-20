@@ -1394,6 +1394,7 @@ export const en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "Community reports are unavailable on this Home",
         title: "Community reports",
         description: "Reports, copyright notices and appeals about listings in this Home’s Community index.",
         noticesTitle: "Notices and appeals",

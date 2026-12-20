@@ -9519,6 +9519,7 @@ const zhHant: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        unavailableTitle: "此 Home 不提供 Community 檢舉",
         title: "Community 檢舉",
         description: "關於此 Home 的 Community 索引中項目的檢舉、著作權通知和申訴。",
         noticesTitle: "通知與申訴",
