@@ -10656,6 +10656,7 @@ const zhHant: MachineAgentsTranslation = {
     spawnCliMissing: ({ agent, machine }) => `${agent} 未安裝在 ${machine} 上。`,
     spawnCliNotReady: ({ agent, machine }) => `${agent} 需要在 ${machine} 上設定。`,
     spawnSignedOut: ({ agent, machine }) => `${agent} 在 ${machine} 上已登出。`,
+    requesterCredentialRequired: ({ agent, machine }) => `若要在${machine}上啟動 ${agent}，請選擇自己的憑證或其他機器。`,
     sharedSignInRecovery: ({ agent }) => `請此機器的擁有者登入 ${agent}，或選擇另一台機器。`,
     signInOrSwitchMachine: ({ agent }) => `請在此機器上登入 ${agent}，或選擇另一台機器。`,
     setupOwner: ({ owner }) => `請 ${owner} 進行設定。`,

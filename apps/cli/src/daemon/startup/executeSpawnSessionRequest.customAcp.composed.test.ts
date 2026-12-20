@@ -5087,6 +5087,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(result).toMatchObject(admitsBirth
       ? { type: 'error', errorDetail: { code: 'credential_scope_denied' } }
       : { type: 'error', errorCode: 'agent_signed_out', agentId: agent });
+    if (!admitsBirth && result.type === 'error') {
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(result))).toMatchObject({
+        code: 'agent_signed_out', agentId: agent,
+        launchError: { failureCause: { code: 'requester_agent_credential_required', phase: 'authentication' } },
+      });
+    }
   });
 
   it("starts another person's Session from its own key without reading the Machine owner's Settings", async () => {

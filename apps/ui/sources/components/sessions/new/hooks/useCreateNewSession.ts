@@ -14,6 +14,7 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { isMachineAgentStartRefusalCode, presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice, type MachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -332,7 +333,11 @@ type LaunchErrorScopeParams = Readonly<{
     modelMode: ModelMode;
 }>;
 
-type AgentLaunchRefusal = Readonly<{ code: MachineAgentStartRefusalCode; agentId: string }>;
+type AgentLaunchRefusal = Readonly<{
+    code: MachineAgentStartRefusalCode;
+    agentId: string;
+    failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+}>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
@@ -2577,12 +2582,15 @@ export function useCreateNewSession(params: Readonly<{
                         return;
                     }
                     const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
+                    const agentFailureCause = 'launchError' in spawnFailure ? spawnFailure.launchError?.failureCause : undefined;
                     if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId
                         && isMachineAgentStartRefusalCode(spawnFailure.code)) {
                         const scopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'agent');
                         if (isLaunchScopeStillActive()
                             && scopeKey === buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'agent')) {
-                            setLaunchFailure({ kind: 'agent', refusal: { code: spawnFailure.code, agentId: refusedAgentId }, scopeKey });
+                            setLaunchFailure({ kind: 'agent', refusal: {
+                                code: spawnFailure.code, agentId: refusedAgentId, failureCause: agentFailureCause,
+                            }, scopeKey });
                         }
                         current.setIsCreating(false);
                         return;
@@ -2592,6 +2600,7 @@ export function useCreateNewSession(params: Readonly<{
                         && selectedMachineId
                         && presentMachineAgentStartRefusal({
                             code: spawnFailure.code,
+                            failureCause: agentFailureCause,
                             agentTitle: resolveAgentCatalogProjection(refusedAgentId, { enabledAgentIds: [] }).title,
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                             setupOwnerName: current.selectedMachine?.access?.role === 'use'

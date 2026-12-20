@@ -2445,8 +2445,10 @@ export function useSessionComposerController({
         usageLimitRecoveryPresentation,
     ]);
     const presentMachineAgentRefusal = useEventCallback((code: unknown, targetMachineId: string | null,
-        agentTitle: string = currentAgentLabel): boolean => presentMachineAgentStartRefusal({
+        agentTitle: string = currentAgentLabel,
+        failureCause?: Parameters<typeof presentMachineAgentStartRefusal>[0]['failureCause']): boolean => presentMachineAgentStartRefusal({
         code,
+        failureCause,
         agentTitle,
         machineName: getMachineSentenceName(sessionMachineRecord),
         // A Machine this person cannot open, or a frame without app routes, has nowhere to lead.
@@ -4773,7 +4775,7 @@ export function useSessionComposerController({
         }
         if (presentation.kind === 'agent_setup') {
             if (!silent) presentMachineAgentRefusal(presentation.errorCode,
-                reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null, agentTitle);
+                reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null, agentTitle, presentation.failureCause);
             return true;
         }
         if (presentation.kind !== 'alert' || !presentation.recovery) return false;

@@ -425,6 +425,9 @@ export const SESSION_WORKSPACE_FAILURE_PREVIEWS = {
 } as const;
 export type SessionWorkspaceFailureCodeV1 = keyof typeof SESSION_WORKSPACE_FAILURE_PREVIEWS;
 
+/** The scoped launch has no credential selected for the requester. */
+export const REQUESTER_AGENT_CREDENTIAL_REQUIRED = 'requester_agent_credential_required';
+
 /** Failure diagnostics, never an authority/retry decision. Provider messages are redacted by their producer. */
 export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictObject({
   actionCause: z.optional(ActionFailureCauseV1Schema),

@@ -10785,6 +10785,7 @@ const ru: MachineAgentsTranslation = {
     spawnCliMissing: ({ agent, machine }) => `${agent} не установлен на ${machine}.`,
     spawnCliNotReady: ({ agent, machine }) => `${agent} требует настройки на ${machine}.`,
     spawnSignedOut: ({ agent, machine }) => `${agent} на ${machine}: выполнен выход.`,
+    requesterCredentialRequired: ({ agent, machine }) => `Чтобы запустить ${agent} на машине ${machine}, выберите свои учётные данные или другую машину.`,
     sharedSignInRecovery: ({ agent }) => `Попросите владельца машины войти в ${agent} или выберите другую машину.`,
     signInOrSwitchMachine: ({ agent }) => `Войдите в ${agent} на этой машине или выберите другую.`,
     setupOwner: ({ owner }) => `Попросите ${owner} выполнить настройку.`,

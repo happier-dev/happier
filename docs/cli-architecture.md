@@ -2599,6 +2599,12 @@ path. Qualification does not rewrite historical birth or create a second stamp.
 Owner Agents retain isolated Agent custody with `separationRequired: false`;
 direct or Team-brokered model selection does not confer person break-glass.
 
+When a scoped Start or Resume has no selected requester credential, the daemon
+still returns `agent_signed_out`. In 0.3 development its existing launch detail
+carries `requester_agent_credential_required` in the authentication cause. The
+Action and App use that cause to direct the person to their own credential.
+Earlier replies that omit the cause retain the usual Machine sign-in recovery.
+
 The installed Session Account Action preparer projects captured Account readers
 from either admitted private birth or that independently qualified ordinary owner
 custody. The latter still requires literal absence of the private capsule and

@@ -61,6 +61,13 @@ describe('session resume failure presentation', () => {
             ...(source === 'action' ? { details: { errorDetail } } : { errorDetail }),
         }, 'Resume failed')).toMatchObject({ kind: 'agent_setup', errorCode: 'agent_signed_out' });
     });
+    it('keeps the scoped requester credential refusal through Resume recovery', () => {
+        const failureCause = { code: 'requester_agent_credential_required',
+            phase: 'authentication', failureReason: 'authentication_required' };
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', details: { errorDetail: {
+            kind: 'launch_error', code: 'agent_signed_out', message: 'Select your own credential.', failureCause,
+        } } }, 'Resume failed')).toMatchObject({ kind: 'agent_setup', errorCode: 'agent_signed_out', failureCause });
+    });
     it('reuses the existing Team credential copy for a stale selection', () => {
         const code = 'team_credential_provider_selection_not_current';
         const presentation = resolveResumeFailurePresentation({ errorCode: code,

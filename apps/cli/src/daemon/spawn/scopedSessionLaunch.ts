@@ -6,6 +6,7 @@ import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWor
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
 import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 type ScopedLaunchRefusal = Extract<SpawnSessionResult, { type: 'error' }>;
 
@@ -84,8 +85,12 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {
-    return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
-      errorMessage: `Sign in to Agent '${input.agentId}' before starting a session.`, agentId: input.agentId };
+    const errorCode = SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+    const message = 'Choose a credential you can use for this Agent.';
+    return { type: 'error', errorCode,
+      errorMessage: message, agentId: input.agentId,
+      errorDetail: { kind: 'launch_error', code: errorCode, message,
+        failureCause: { code: REQUESTER_AGENT_CREDENTIAL_REQUIRED, phase: 'authentication', failureReason: 'authentication_required' } } };
   }
   // The Agent must be able to run in a home of its own, away from the Machine owner's sign-in.
   const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();

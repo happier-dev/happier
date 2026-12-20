@@ -5119,6 +5119,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             agentStartBlock: agentLaunchRefusal && selectedMachineId
                 ? { text: describeInlineMachineAgentStartRefusal({
                     code: agentLaunchRefusal.code,
+                    failureCause: agentLaunchRefusal.failureCause,
                     agentTitle: resolveAgentCatalogProjection(agentLaunchRefusal.agentId, { enabledAgentIds: [] }).title,
                     machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,
