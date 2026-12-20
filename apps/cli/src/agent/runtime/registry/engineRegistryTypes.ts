@@ -37,7 +37,6 @@ import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceRes
 import type { RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
-import type { SessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 
 /**
  * The exact Session-owned Execution Run a tool profile is being composed for.
@@ -201,7 +200,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         agentId: string;
         selection?: TeamCredentialProviderModelSelectionV1;
     }>) => Promise<Readonly<{
-        providerBinding: SessionTeamCredentialProviderBinding['providerBinding'];
+        providerBinding: AgentSessionProviderBinding;
         environmentOverlay: SessionEnvOverlayV1;
         additionalRedactionValues: readonly string[];
         backgroundTaskRequest?: import('@/providers/broker/backgroundTaskRequest').BackgroundTaskBrokerRequest;

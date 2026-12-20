@@ -5,6 +5,7 @@ import type {
   TerminalHostHandle,
 } from '@happier-dev/agents';
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { NativeSubagentControlRequestV1, NativeSubagentControlResultV1 } from '@happier-dev/protocol/sessions/subagents';
 import type { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PluginDevLoopActionInputById, PluginDevLoopActionResultById } from '../actions/dtos/pluginDevLoopActionDtos.generated.js';
@@ -116,33 +117,7 @@ export type AgentConnectedServicesProviderStateSharingPolicy = Readonly<{
 
 export type AgentSessionProviderBinding = Readonly<{
   upstream: AgentSessionProviderBindingUpstream;
-  model: Readonly<{
-    id: string;
-    name: string;
-    description?: string;
-    contextWindowTokens?: number;
-    extendedContextModelId?: string;
-    modelOptions?: readonly Readonly<{
-      id: string;
-      name: string;
-      description?: string;
-      type: string;
-      currentValue: string;
-      options?: readonly Readonly<{
-        value: string;
-        name: string;
-        description?: string;
-      }>[];
-      overridesWhenOn?: Readonly<{
-        optionIds: readonly string[];
-        forcedValue?: string;
-      }>;
-    }>[];
-    capabilities?: Readonly<{
-      toolRoundTrips?: 'supported' | 'unsupported' | 'unknown';
-      reasoningControls?: 'supported' | 'unsupported' | 'unknown';
-    }>;
-  }>;
+  model: ProviderModelDescriptorV1;
   materialization:
     | Readonly<{ v: 1; kind: 'spawnEnv' }>
     | Readonly<{

@@ -1,6 +1,5 @@
 import type { PluginDaemonConnectionStateSource } from '../pluginConnectionStateSource';
 import type { HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
-import type { SessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { RetainedAgentRuntimePreparation } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
@@ -145,7 +144,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         executionRunAgentId?: string;
         signal: AbortSignal;
     }>): Promise<Readonly<{
-        providerBinding: SessionTeamCredentialProviderBinding['providerBinding'];
+        providerBinding: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionProviderBinding;
         environmentOverlay: SessionEnvOverlayV1;
         additionalRedactionValues: readonly string[];
         cleanup?: () => void | Promise<void>;

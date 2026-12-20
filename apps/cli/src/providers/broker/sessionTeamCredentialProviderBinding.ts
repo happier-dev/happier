@@ -6,7 +6,6 @@ import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ProviderBrokerApplicationBindingV1, ProviderBrokerRuntimeConsumerV1, ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1 } from '@happier-dev/protocol';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type {
   SessionTeamCredentialBindingIntentV1,
   TeamCredentialProviderModelCatalogEntryV1,
@@ -55,7 +54,7 @@ import type { ProviderBrokerMachineCarrierTunnel as BrokerTunnel } from '@/daemo
 import { assertSessionTeamCredentialNativeModel, materializeSessionTeamCredentialNativeBinding, type SessionTeamCredentialNativeOpen } from './sessionTeamCredentialNativeBinding';
 
 export type SessionTeamCredentialProviderBinding = Readonly<{
-  providerBinding: AgentSessionProviderBinding & Readonly<{ model: ProviderModelDescriptorV1 }>;
+  providerBinding: AgentSessionProviderBinding;
   environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
   /** Raw binding-selected bytes for native member projection; never persisted host config. */
   memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
