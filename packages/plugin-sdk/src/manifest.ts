@@ -1,5 +1,5 @@
 import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
-import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
+import type { AgentUiCloudDeclarationV1, PluginRoleDeclarationV1 } from '@happier-dev/protocol';
 export type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
 import type { PluginMediaSourceContributionV1 } from './mediaSource.js';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
@@ -682,21 +682,7 @@ export interface PluginManifest {
     workItems?: readonly PluginWorkItemsContributionV1[];
     dropTargets?: readonly PluginDropTargetContributionV1[];
     /** Read-only role sources, overridable through the host's Roles settings. */
-    roles?: readonly Readonly<{
-      id: string;
-      name: string;
-      instructions: string;
-      engine?: Readonly<{ agentTargetKey: string; modelId?: string; effort?: string }>;
-      runsAs: Readonly<{ kind: 'session' }> | Readonly<{
-        kind: 'background_run';
-        intent: 'review' | 'plan' | 'delegate' | 'agent' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question';
-      }>;
-      profileId?: string;
-      workspaceWrites: 'allow' | 'deny';
-      secondOpinion: 'off' | 'encouraged';
-      canDelegateToOtherRoles?: boolean;
-      enabled: boolean;
-    }>[];
+    roles?: readonly Readonly<PluginRoleDeclarationV1>[];
     promptAssets?: readonly (Readonly<{
       id: string;
       readonly [key: string]: unknown;

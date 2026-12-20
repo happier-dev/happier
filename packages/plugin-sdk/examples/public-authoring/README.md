@@ -353,7 +353,7 @@ registration. For example, a `definePlugin(...)` input can include:
 roles: {
   'security-reviewer': {
     name: 'Security reviewer',
-    instructions: 'Review the change for security risks.',
+    instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review the change for security risks.' }],
     runsAs: { kind: 'background_run', intent: 'review' },
     workspaceWrites: 'deny',
     secondOpinion: 'off',

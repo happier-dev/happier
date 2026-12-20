@@ -118,7 +118,7 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
     roles: {
         'security-reviewer': {
             name: 'Security reviewer',
-            instructions: 'Review security boundaries and report evidence. Do not edit files.',
+            instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review security boundaries and report evidence. Do not edit files.' }],
             runsAs: { kind: 'background_run', intent: 'review' },
             workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
         },
