@@ -634,7 +634,7 @@ export type HomeGovernanceActionResultById = {
     readonly "home.accounts.enable": ActionDtoShape_91023cc5ff8df210;
     readonly "home.accounts.delete": {
         status: 'deleted';
-        unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'hosted_analytics' | 'private_repair')[];
+        unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'deployment_access' | 'hosted_analytics' | 'private_repair')[];
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
     } | {
         status: 'disabled_pending_completion';

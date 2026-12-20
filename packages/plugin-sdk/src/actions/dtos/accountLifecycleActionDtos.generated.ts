@@ -35,12 +35,12 @@ export type AccountLifecycleActionResultById = {
         status: 'cancelled';
     } | {
         status: 'deleted';
-        unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'hosted_analytics' | 'private_repair')[];
+        unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'deployment_access' | 'hosted_analytics' | 'private_repair')[];
         manualRevokeNotice?: string | undefined;
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
     } | {
         status: 'deleted_cleanup_pending';
-        unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'hosted_analytics' | 'private_repair')[];
+        unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'deployment_access' | 'hosted_analytics' | 'private_repair')[];
         manualRevokeNotice?: string | undefined;
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
     } | {
