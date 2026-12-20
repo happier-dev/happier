@@ -1988,7 +1988,7 @@ function VirtualizedList<Item>(
     !selectionEnabled ||
     (visibleSections !== undefined && accessibilityPattern !== 'grid')
       ? undefined
-      : { rowCount: collectionRowCount, columnCount: 1, hierarchical: false };
+      : { rowCount: collectionRowCount, itemCount: collectionRowCount, columnCount: 1, hierarchical: false };
   // A band no collection styles stands on the page row inset (a page sheet's own, else the shared page row
   // inset a table band uses), so a group label lines up with its rows' marks and the pane's title, never the edge.
   // Above it, the pause a group edge makes, so the label reads as the start of its rows rather than a tail of

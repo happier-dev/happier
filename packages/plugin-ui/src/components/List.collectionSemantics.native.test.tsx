@@ -20,7 +20,7 @@ vi.mock('react-native', () => ({
   Platform: nativePlatform,
   // Native rows use the static reveal slot; the web easing is only initialized.
   Easing: { bezier: () => (t: number) => t },
-  StyleSheet: { hairlineWidth: 0.5 },
+  StyleSheet: { create: <T extends Record<string, unknown>>(styles: T) => styles, hairlineWidth: 0.5 },
   I18nManager: { isRTL: false },
   FlatList: function MountedFlatList(props: Readonly<{
     data: readonly unknown[];
@@ -197,6 +197,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
       rowCount: entries.length,
       columnCount: 1,
       hierarchical: false,
+      itemCount: entries.length,
     });
   });
 
@@ -207,6 +208,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
     // Android announces "item 2 of 3" only from the collection-item fact.
     expect(second.accessibilityCollectionItem).toEqual({
       rowIndex: 1,
+      itemIndex: 1,
       columnIndex: 0,
       rowSpan: 1,
       columnSpan: 1,
@@ -218,6 +220,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
 
     expect(frame('Pressable', 'row-c').accessibilityCollectionItem).toEqual({
       rowIndex: 2,
+      itemIndex: 2,
       columnIndex: 0,
       rowSpan: 1,
       columnSpan: 1,
@@ -316,6 +319,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
     ]);
     expect(rows[1]?.accessibilityCollectionItem).toEqual({
       rowIndex: 1,
+      itemIndex: 1,
       columnIndex: 0,
       rowSpan: 1,
       columnSpan: 1,

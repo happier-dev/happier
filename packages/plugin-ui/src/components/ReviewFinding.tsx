@@ -11,6 +11,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import type { HappierCountedDisclosureFrameProps } from '../presentation/collection/CountedDisclosure.js';
 import { resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from '../presentation/work/workTheme.js';
 import { ListItemSelectionContext } from './List.js';
+import { nativeCollectionItem } from '../presentation/collection/semantics.js';
 import { ListGridRow } from '../presentation/collection/ListGridRow.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
 
@@ -99,7 +100,7 @@ export function HappierReviewFinding(props: HappierReviewFindingProps) {
     <View testID={`review-finding:${props.rowId}`} onLayout={onLayout}
       {...(grid ? { role: 'row' as const, 'aria-selected': collection.selected,
         accessibilityState: { selected: collection.selected }, 'aria-rowindex': collection.rowIndex + 1,
-        accessibilityCollectionItem: { rowIndex: collection.rowIndex, columnIndex: 0, rowSpan: 1, columnSpan: 1, heading: false } } : {})}
+        accessibilityCollectionItem: nativeCollectionItem(collection.rowIndex) } : {})}
       style={[styles.row, props.divided ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border } : null]}>
       <Disclosure expanded={props.expanded} onExpandedChange={() => props.onToggleExpanded(props.rowId)}
         testID={`review-finding-disclosure:${props.rowId}`} showDivider={false} header={<View style={styles.head}>

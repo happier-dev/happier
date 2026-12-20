@@ -35,6 +35,7 @@ import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../tex
 import { HAPPIER_META_COLUMN_STYLE } from '../text/metaColumn.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import {
+  nativeCollectionItem,
   resolveHappierItemBehavior,
   type HappierItemDensity,
   type HappierRovingCollectionItem,
@@ -543,13 +544,7 @@ export function HappierListSection({
             // @ts-expect-error React Native's published types omit collection-item facts.
             accessibilityCollectionItem={accessibilityRowIndex === undefined || accessibilityRowCount === undefined
               ? undefined
-              : {
-                  rowIndex: accessibilityRowIndex - 1,
-                  columnIndex: 0,
-                  rowSpan: 1,
-                  columnSpan: 1,
-                  heading: true,
-                }}
+              : nativeCollectionItem(accessibilityRowIndex - 1, true)}
             accessibilityRole="header"
             accessibilityLabel={title}
             testID={testID}
@@ -1384,13 +1379,7 @@ export function HappierListItem({
         // item fact; RN's public View types omit the platform prop.
         accessibilityCollectionItem: accessibilityRowIndex === undefined || accessibilityRowCount === undefined
           ? undefined
-          : {
-              rowIndex: accessibilityRowIndex - 1,
-              columnIndex: 0,
-              rowSpan: 1,
-              columnSpan: 1,
-              heading: false,
-            },
+          : nativeCollectionItem(accessibilityRowIndex - 1),
       } : {}) : parentOwnsMembership ? {} : { role: 'listitem' })}
       {...(suppressListItemRole && isGridRow && treeRow !== null ? {
         'aria-level': treeRow.level,
