@@ -1246,7 +1246,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       : source('after');
     if (scenario === 'new workspace importer after deletion') git('update-index', '--force-remove', 'packages/protocol/src/unused.ts');
     let candidate = commit(input, contribution);
-    if (suppliedManifest) candidate = commit(asset, encoded('after'));
+    if (suppliedManifest || scenario === 'rerender bundle') candidate = commit(asset, encoded('after'));
     if (scenario === 'same viewer input') candidate = commit(viewerOutputs[0], entrySource('after'));
     if (expandedViewer) candidate = commit(schema, 'new schema');
     if (staleCopy) {
@@ -1300,10 +1300,19 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     }
     const publication = {};
     t.after(() => publication.releasePreparation?.());
-    const publish = verifyTooling => finalizeFrozenCommit({ repo, candidate, ref, publication, verifyTooling }, undefined, (options, run) => {
+    let waitingRender;
+    const publish = verifyTooling => finalizeFrozenCommit({ repo, candidate, ref, publication, verifyTooling }, undefined, async (options, run) => {
       releases.splice(0).forEach(release => release());
       if (turns++ === 0 && parent && !conflictingManifest) git('update-ref', ref, parent, base);
       else if (turns === 2 && anotherParent) git('update-ref', ref, anotherParent, parent);
+      if (turns === 2 && scenario === 'rerender bundle') {
+        const { withCommitPreparation } = await import(lockModule);
+        const first = Promise.withResolvers();
+        waitingRender = withCommitPreparation({ repo, render: true, onWait: () => first.resolve('queued') },
+          async () => { first.resolve('started'); return 'finished'; });
+        assert.equal(await first.promise, 'queued', 'another full render must not continually displace the retry');
+        assert.equal(await withCommitPreparation({ repo, render: false }, async () => 'quick'), 'quick');
+      }
       return withCommitLock(options, run);
     });
     if (reload) {
@@ -1311,6 +1320,11 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       assert.equal(first.gate?.reason?.code, 'stale_publication_tooling');
     }
     const result = await publish();
+    if (waitingRender) {
+      publication.releasePreparation?.();
+      delete publication.releasePreparation;
+      assert.equal(await waitingRender, 'finished');
+    }
     if (staleCopy) {
       assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
       assert.ok(result.gate.findings.some(finding => finding.includes(asset)));

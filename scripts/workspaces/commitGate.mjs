@@ -14,7 +14,7 @@ import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { checkoutHunksMatch, duplicatesNewInsertion, nonTextChange, textHunks } from './commitCheckoutHunks.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
-import { PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
+import { PUBLICATION_LOCK_WAIT_NOTICE_MS, reserveRenderReplay, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch, waitForCommitGateDisk } from './commitGateScratch.mjs';
 
@@ -511,6 +511,7 @@ async function publishFrozenCommit({
   // The committed-tooling loader keeps this object for one candidate across
   // reloads. Offer the prior bundle to the new planner, never its verdict.
   let previousBundle;
+  let releaseReplay;
   const regenerable = changedRows.filter(({ status, path }) => status === 'M'
     && (path === WEBSITE_PLUGIN_SCHEMA || isCommitRegenerableOutput(path))
     && suppliedProducts.includes(path)).map(({ path }) => path);
@@ -610,6 +611,9 @@ async function publishFrozenCommit({
     let runtime = preparedRuntime;
     if (usesRollingWriter && !rollingGeneratedOutputs) {
       if (!runtime) {
+        if (scope === 'full' && !intervening && (previousRuntime || publication?.previousBundle)) {
+          releaseReplay ??= reserveRenderReplay(repo);
+        }
         const started = performance.now();
         let refusedInputs;
         try {
@@ -883,12 +887,16 @@ async function publishFrozenCommit({
       const head = readHead();
       const prepared = await prepareHead(head);
       if (prepared.error?.code === COMMIT_GATE_DISK_LOW && !dry) {
+        releaseReplay?.();
+        releaseReplay = undefined;
         reportCommitPublicationSegment('preparation-queued', { candidate, head, reason: prepared.error.message });
         await waitForCommitGateDisk(process.env, prepared.error.path);
         result = { retryOrigin: true };
         continue;
       }
       if (dependencyRefreshWriterBusy(prepared.error)) {
+        releaseReplay?.();
+        releaseReplay = undefined;
         await waitForRenderDependencies();
         result = { retryOrigin: true };
         continue;
@@ -988,6 +996,7 @@ async function publishFrozenCommit({
     if (staleTooling) return staleTooling;
     throw error;
   } finally {
+    releaseReplay?.();
     removeScratch?.();
   }
 }
