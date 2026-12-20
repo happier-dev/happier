@@ -17,9 +17,12 @@ any selected profile; a role supplies preferences, not access or credentials.
 
 Open **Settings → Roles** and select a role, or add your own. Edit its
 instructions, choose an **Engine**, and choose whether it runs as a session or
-a background run. A background run also has an intent. The optional launch
-profile supplies startup configuration; see [Profiles](/agents/profiles).
-Save explicitly. The prompt preview shows the host's rendered role instructions.
+a background run. A background run also has an intent. Save explicitly. The
+prompt preview shows the host's rendered role instructions.
+
+To pair a role with saved startup configuration, set the role under **Starts as**
+in a [launch profile](/agents/profiles#what-a-profile-contains). Then select that
+profile when you start a session.
 
 Built-in roles give you starting points such as Orchestrator, Builder and
 Reviewer. Editing their defaults saves your own override; **Reset to default** removes
@@ -45,11 +48,13 @@ removal retains its individual reason so you can resolve it before retrying.
 
 ## Use a role in a session
 
-Open the composer's Agent picker and choose **Roles**, or open the **Role**
-row in [Work](/sessions/work). Selecting a role changes this session's role
-instructions. An engine choice on another Agent is described as **Engine
-applies when starting this role**; choosing the role does not replace the
-Agent already running this conversation.
+To start a new session with a role, open **Start as** in the composer and choose
+**Roles**. Review the Agent and other choices before you send.
+
+In a running session, open the **Role** row in [Work](/sessions/work) to change
+its role instructions. For an engine choice on another Agent, the row shows
+**Engine applies when starting this role**. The conversation keeps running on
+its current Agent.
 
 Work's **Roles** section lists this session's changes and added roles. Use
 **All roles** to see the effective set. Add or change a role for this session
