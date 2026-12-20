@@ -158,6 +158,8 @@ export function createTypescriptModuleInspectionSession({
   });
   child.stdout.on('data', (chunk: Buffer) => {
     stdoutBuffer += stdoutDecoder.write(chunk);
+    // Only the incoming chunk can complete a line. Avoid rescanning the accumulated reply.
+    if (!chunk.includes(0x0a)) return;
     for (;;) {
       const newline = stdoutBuffer.indexOf('\n');
       if (newline < 0) break;
