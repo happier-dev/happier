@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { access, chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -11,6 +11,8 @@ import { delimiter, dirname, join, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { promisify } from 'node:util';
+import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
@@ -1628,8 +1630,11 @@ test('remote Yarn predecessor bootstrap executes the source-owned bootstrap entr
   assert.throws(() => execFileSync(process.execPath, [
     fileURLToPath(new URL('./remote_dependency_bootstrap.mjs', import.meta.url)),
     `--repo-dir=${fixture.root}`, '--execution-placement=remote', '--validation-kind=source-test',
-  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), error => {
-    assert.equal(error.status, 17);
+  ], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '0' },
+  }), error => {
+    assert.equal(error.status, 17, error.stderr);
     const output = JSON.parse(error.stdout);
     assert.equal(output.instance, 'predecessor');
     assert.equal(output.cwd, fixture.root);
@@ -1637,6 +1642,57 @@ test('remote Yarn predecessor bootstrap executes the source-owned bootstrap entr
     assert.ok(output.args.includes('--validation-kind=source-test'));
     return true;
   });
+});
+
+test('routed Yarn predecessor cannot write across the host disk floor', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-predecessor-admission-' });
+  const repoDir = fixture.path('predecessor');
+  const sourceBootstrap = join(repoDir, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
+  const sentinel = fixture.path('installer-started');
+  await mkdir(dirname(sourceBootstrap), { recursive: true });
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22' }));
+  await writeFile(sourceBootstrap, `
+    import { writeFile } from 'node:fs/promises';
+    await writeFile(${JSON.stringify(sentinel)}, 'predecessor writer');
+    process.exit(17);
+  `);
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  const hostMemory = { availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 };
+  let availableBytes = 21_000_000_000;
+  let totalBytes = 26_000_000_000;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'fixture', availableBytes, totalBytes }),
+  });
+  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
+    sampleResources: async () => hostMemory,
+    readHostMemory: () => ({ hostAvailableMemoryKiB: hostMemory.availableMemoryKiB, hostTotalMemoryKiB: hostMemory.totalMemoryKiB }),
+    readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
+  await broker.start();
+  t.after(() => broker.close());
+
+  const invoke = () => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('./remote_dependency_bootstrap.mjs', import.meta.url)),
+    `--repo-dir=${repoDir}`, '--execution-placement=remote', '--tools-only',
+  ], { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.path('cache'), HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
+  } });
+  await assert.rejects(invoke(), error => {
+    assert.match(error.stderr, /HSTACK_DISK_UNAVAILABLE/);
+    return true;
+  });
+  await assert.rejects(access(sentinel), { code: 'ENOENT' });
+
+  availableBytes = 28_000_000_000;
+  totalBytes = 120_000_000_000;
+  await assert.rejects(invoke(), error => {
+    assert.equal(error.code, 17, error.stderr);
+    return true;
+  });
+  assert.equal(await readFile(sentinel, 'utf8'), 'predecessor writer');
+  assert.equal((await broker.status()).activeCount, 0);
 });
 
 test('cancelling remote bootstrap drains the installer process tree before releasing dependency custody', {

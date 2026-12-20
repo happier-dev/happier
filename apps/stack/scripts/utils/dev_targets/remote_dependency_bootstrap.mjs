@@ -1,15 +1,16 @@
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
-import { createRequire, registerHooks } from 'node:module';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
-import { run, runCommand } from '../proc/proc.mjs';
+import { exitWithCommandResult, run, runCommand } from '../proc/proc.mjs';
 import { readJsonIfExists } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
-import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyConsumption, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyConsumption, withDependencyInstallAdmission, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs } from '../proc/ui_postinstall.mjs';
 import { applyPackageManagerCachePaths, ensurePackageManagerStore, resolvePnpmStoreInvocation } from '../proc/package_manager_cache.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
@@ -20,6 +21,10 @@ export const REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS = [
   '--ignore-scripts',
   '--frozen-lockfile',
 ];
+
+// Bytes written by the nl3 Yarn predecessor preparation on 2026-12-20
+// (happier-jobs-624913-7029154.scope, 11:58:16–11:59:16 UTC).
+const measuredPredecessorDependencyWriteBytes = 7_198_633_984;
 
 function resolveInitialInstallEnv(env) {
   const resolved = {
@@ -270,8 +275,8 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
     const repoDir = repo ? resolve(repo.slice('--repo-dir='.length)) : process.cwd();
     const manifest = JSON.parse(await readFile(join(repoDir, 'package.json'), 'utf8'));
     if (isYarnWorkspace(manifest)) {
-      // The predecessor's executable owns Yarn installation and its admission
-      // format. The executor retains placement; it does not replace that owner.
+      // The predecessor owns Yarn installation. The executor holds the worker
+      // grant across that executable, including its own process exit.
       const sourceBootstrap = join(repoDir, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
       if (sourceBootstrap === fileURLToPath(import.meta.url)) {
         throw new Error('Yarn predecessor bootstrap requires its source-owned entrypoint');
@@ -280,15 +285,24 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
       // imports process custody before Yarn has linked the workspace. Resolve
       // those self-references through the predecessor's own package exports.
       const parentURL = pathToFileURL(join(repoDir, 'packages/cli-common/package.json')).href;
-      registerHooks({
-        resolve(specifier, context, nextResolve) {
-          return nextResolve(specifier, specifier.startsWith('@happier-dev/cli-common/')
-            ? { ...context, parentURL } : context);
-        },
-      });
-      process.chdir(repoDir);
-      process.argv[1] = sourceBootstrap;
-      await import(pathToFileURL(sourceBootstrap).href);
+      const sourceExportsHook = `
+        import { registerHooks } from 'node:module';
+        registerHooks({
+          resolve(specifier, context, nextResolve) {
+            return nextResolve(specifier, specifier.startsWith('@happier-dev/cli-common/')
+              ? { ...context, parentURL: ${JSON.stringify(parentURL)} } : context);
+          },
+        });
+      `;
+      const result = await withDependencyInstallAdmission({
+        installDir: repoDir,
+        env: process.env,
+        disk: { requiredAdditionalBytes: measuredPredecessorDependencyWriteBytes, scratchRoot: tmpdir() },
+      }, (env, signal) => runCommand(process.execPath, [
+        '--import', `data:text/javascript,${encodeURIComponent(sourceExportsHook)}`,
+        sourceBootstrap, ...process.argv.slice(2),
+      ], { cwd: repoDir, env, signal, stdio: 'inherit', ownedProcessGroup: true }));
+      exitWithCommandResult(result);
       process.exit(process.exitCode ?? 0);
     }
     // Cold bootstrap must load only dependency-free process boundaries. The
