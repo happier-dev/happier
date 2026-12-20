@@ -1,5 +1,6 @@
-import { markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { markAccountChangesBatch } from "@/app/changes/markAccountChanged";
 import { afterTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, SANDBOX_PLAN_SOURCES, type AccountPlanSource } from "@happier-dev/protocol/plans/accountPlanV1";
 import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
@@ -54,6 +55,157 @@ export async function writeTeamPlanStateInTx(
     await markAccountsChangedForPlanInTx(tx, accountIds);
 }
 
+export type AccountPlanStateSnapshot = Readonly<{
+    plan: string | null;
+    planSource: string | null;
+    planEndsAt: Date | null;
+    planRenews: boolean;
+    planVoiceBillingBlocked?: boolean;
+    supporterRing: boolean;
+}>;
+
+export type AccountPlanStateWriteEntry = Readonly<{
+    accountId: string;
+    next: Partial<AccountPlanColumns>;
+    /** Already-read Account columns from this exact transaction; avoids a redundant re-SELECT. */
+    current?: AccountPlanStateSnapshot;
+    hints?: PlanChangeHints;
+}>;
+
+const ACCOUNT_PLAN_COLUMNS_SELECT = {
+    id: true,
+    plan: true,
+    planSource: true,
+    planEndsAt: true,
+    planRenews: true,
+    planVoiceBillingBlocked: true,
+    supporterRing: true,
+} as const;
+
+function diffAccountPlanColumns(
+    current: AccountPlanStateSnapshot,
+    next: Partial<AccountPlanColumns>,
+): { -readonly [K in keyof AccountPlanColumns]?: AccountPlanColumns[K] } {
+    const data: { -readonly [K in keyof AccountPlanColumns]?: AccountPlanColumns[K] } = {};
+    if (next.plan !== undefined && next.plan !== current.plan) data.plan = next.plan;
+    if (next.planSource !== undefined && next.planSource !== current.planSource) data.planSource = next.planSource;
+    if (next.planEndsAt !== undefined && !sameDate(next.planEndsAt, current.planEndsAt)) data.planEndsAt = next.planEndsAt;
+    if (next.planRenews !== undefined && next.planRenews !== current.planRenews) data.planRenews = next.planRenews;
+    if (next.planVoiceBillingBlocked !== undefined && next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked) {
+        data.planVoiceBillingBlocked = next.planVoiceBillingBlocked;
+    }
+    if (next.supporterRing !== undefined && next.supporterRing !== current.supporterRing) data.supporterRing = next.supporterRing;
+    return data;
+}
+
+function accountPlanWriteDataKey(data: Partial<AccountPlanColumns>): string {
+    return JSON.stringify([
+        "plan" in data ? data.plan : undefined,
+        "planSource" in data ? data.planSource : undefined,
+        "planEndsAt" in data ? (data.planEndsAt?.getTime() ?? null) : undefined,
+        "planRenews" in data ? data.planRenews : undefined,
+        "planVoiceBillingBlocked" in data ? data.planVoiceBillingBlocked : undefined,
+        "supporterRing" in data ? data.supporterRing : undefined,
+    ]);
+}
+
+/**
+ * Canonical batched writer of Account plan columns and ring consent.
+ *
+ * Reads only Accounts whose current columns were not already captured in this transaction,
+ * diffs every row through one rule, locks capacity once, groups identical column mutations
+ * into chunked `updateMany` statements, and publishes monitors/wakes/AccountChanges once.
+ */
+export async function writeAccountPlanStatesInTx(
+    tx: Tx,
+    entries: readonly AccountPlanStateWriteEntry[],
+): Promise<Readonly<{ changedAccountIds: readonly string[] }>> {
+    if (entries.length === 0) return { changedAccountIds: [] };
+
+    const missingAccountIds = [...new Set(
+        entries
+            .filter((entry) => entry.current === undefined || (entry.next.planVoiceBillingBlocked !== undefined && entry.current.planVoiceBillingBlocked === undefined))
+            .map((entry) => entry.accountId),
+    )];
+    const loadedById = new Map<string, AccountPlanStateSnapshot>();
+    for (const chunk of portableQueryChunks({ values: missingAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: ACCOUNT_PLAN_COLUMNS_SELECT,
+        });
+        for (const row of rows) loadedById.set(row.id, row);
+    }
+
+    const changedAccountIds: string[] = [];
+    const entitlementChangedIds: string[] = [];
+    let wakeNeeded = false;
+    const selfOnlyRingIds: string[] = [];
+    const planChangePlainIds: string[] = [];
+    const planChangeWithRingIds: string[] = [];
+    const updatesByDataKey = new Map<string, { data: Partial<AccountPlanColumns>; accountIds: string[] }>();
+
+    for (const entry of entries) {
+        const current = loadedById.get(entry.accountId) ?? entry.current;
+        if (!current) continue;
+        const data = diffAccountPlanColumns(current, entry.next);
+        const changedKeys = Object.keys(data);
+        if (changedKeys.length === 0) continue;
+
+        changedAccountIds.push(entry.accountId);
+        const changedEntitlement = data.plan !== undefined || data.planSource !== undefined || data.planEndsAt !== undefined;
+        const changedBillingBlocked = data.planVoiceBillingBlocked !== undefined;
+        if (changedEntitlement) entitlementChangedIds.push(entry.accountId);
+        if (changedEntitlement || changedBillingBlocked) wakeNeeded = true;
+
+        const key = accountPlanWriteDataKey(data);
+        const bucket = updatesByDataKey.get(key);
+        if (bucket) bucket.accountIds.push(entry.accountId);
+        else updatesByDataKey.set(key, { data, accountIds: [entry.accountId] });
+
+        // Billing can change the Supporter grant in the same transaction. Its hint requires a Plan
+        // wake even when the ring is the only changed Account column.
+        if (!entry.hints && data.supporterRing !== undefined && changedKeys.length === 1) {
+            selfOnlyRingIds.push(entry.accountId);
+        } else if (data.supporterRing !== undefined || entry.hints?.supporterRing === true) {
+            planChangeWithRingIds.push(entry.accountId);
+        } else {
+            planChangePlainIds.push(entry.accountId);
+        }
+    }
+
+    if (changedAccountIds.length === 0) return { changedAccountIds: [] };
+
+    if (entitlementChangedIds.length > 0) await lockAlwaysOnCapacityInTx(tx, entitlementChangedIds);
+    for (const { data, accountIds } of updatesByDataKey.values()) {
+        const uniqueIds = [...new Set(accountIds)];
+        if (uniqueIds.length === 1) {
+            await tx.account.update({ where: { id: uniqueIds[0]! }, data, select: { id: true } });
+        } else {
+            const fixedBindings = Object.keys(data).length + 2;
+            for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings })) {
+                await tx.account.updateMany({ where: { id: { in: [...chunk] } }, data });
+            }
+        }
+    }
+    if (entitlementChangedIds.length > 0) await resumeParkedHomeMonitorsInTx(tx, entitlementChangedIds);
+    if (wakeNeeded) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
+
+    if (selfOnlyRingIds.length > 0) {
+        await markAccountChangesBatch(tx, [{
+            accountIds: [...new Set(selfOnlyRingIds)],
+            entityId: 'self',
+            hint: { supporterRing: true },
+        }]);
+    }
+    if (planChangePlainIds.length > 0) {
+        await markAccountsChangedForPlanInTx(tx, planChangePlainIds);
+    }
+    if (planChangeWithRingIds.length > 0) {
+        await markAccountsChangedForPlanInTx(tx, planChangeWithRingIds, { supporterRing: true });
+    }
+    return { changedAccountIds };
+}
+
 /**
  * The only writer of an Account's plan columns and ring consent.
  *
@@ -68,37 +220,8 @@ export async function writeAccountPlanStateInTx(
     next: Partial<AccountPlanColumns>,
     hints?: PlanChangeHints,
 ): Promise<Readonly<{ changed: boolean }>> {
-    const current = await tx.account.findUnique({
-        where: { id: accountId },
-        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true, supporterRing: true },
-    });
-    if (!current) return { changed: false };
-
-    const data: { -readonly [K in keyof AccountPlanColumns]?: AccountPlanColumns[K] } = {};
-    if (next.plan !== undefined && next.plan !== current.plan) data.plan = next.plan;
-    if (next.planSource !== undefined && next.planSource !== current.planSource) data.planSource = next.planSource;
-    if (next.planEndsAt !== undefined && !sameDate(next.planEndsAt, current.planEndsAt)) data.planEndsAt = next.planEndsAt;
-    if (next.planRenews !== undefined && next.planRenews !== current.planRenews) data.planRenews = next.planRenews;
-    if (next.planVoiceBillingBlocked !== undefined && next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked) {
-        data.planVoiceBillingBlocked = next.planVoiceBillingBlocked;
-    }
-    if (next.supporterRing !== undefined && next.supporterRing !== current.supporterRing) data.supporterRing = next.supporterRing;
-    if (Object.keys(data).length === 0) return { changed: false };
-
-    const changedEntitlement = data.plan !== undefined || data.planSource !== undefined || data.planEndsAt !== undefined;
-    const changedBillingBlocked = data.planVoiceBillingBlocked !== undefined;
-    if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, [accountId]);
-    await tx.account.update({ where: { id: accountId }, data, select: { id: true } });
-    if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, [accountId]);
-    if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
-    // Billing can change the Supporter grant in the same transaction. Its hint requires a Plan
-    // wake even when the ring is the only changed Account column.
-    if (!hints && data.supporterRing !== undefined && Object.keys(data).length === 1) {
-        await markAccountChanged(tx, { accountId, kind: 'account', entityId: 'self', hint: { supporterRing: true } });
-    } else {
-        await markAccountChangedForPlanInTx(tx, accountId, data.supporterRing === undefined ? hints : { supporterRing: true });
-    }
-    return { changed: true };
+    const result = await writeAccountPlanStatesInTx(tx, [{ accountId, next, hints }]);
+    return { changed: result.changedAccountIds.length > 0 };
 }
 
 /**
@@ -112,10 +235,11 @@ export async function markAccountChangedForPlanInTx(tx: Tx, accountId: string, h
 }
 
 export async function markAccountsChangedForPlanInTx(tx: Tx, accountIds: readonly string[], hints?: PlanChangeHints): Promise<void> {
-    await markAccountsChanged(tx, {
-        accountIds,
-        kind: "account",
+    const uniqueAccountIds = [...new Set(accountIds)];
+    if (uniqueAccountIds.length === 0) return;
+    await markAccountChangesBatch(tx, [{
+        accountIds: uniqueAccountIds,
         entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID,
         hint: { plan: true, ...hints },
-    });
+    }]);
 }

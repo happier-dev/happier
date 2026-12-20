@@ -14,7 +14,7 @@ import { storageSql } from '@/storage/storageSql';
 import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 
-import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStateInTx } from './accountPlanState';
+import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
 import {
     resolveAccountAllowances,
@@ -193,6 +193,33 @@ function resolveWinningAccountEntitlement(
             },
         } : teamResolved,
     };
+}
+
+/** Batched entitlement read through the same SQL winner and resolver as single-Account reads. */
+export async function readAccountPlanEntitlementsInTx(
+    tx: Tx,
+    accountIds: readonly string[],
+    table: LimitTable,
+    now: Date,
+    options: Readonly<{ includeVoiceBilling?: boolean }> = {},
+): Promise<ReadonlyMap<string, ReturnType<typeof resolveWinningAccountEntitlement>>> {
+    const uniqueAccountIds = [...new Set(accountIds)];
+    const entitlements = new Map<string, ReturnType<typeof resolveWinningAccountEntitlement>>();
+    if (uniqueAccountIds.length === 0) return entitlements;
+    // Account entitlement SQL includes knownPlans (2x), higherPlans, sandbox sources, and scalar filters.
+    const fixedBindings = 64 + (table.ok ? table.planOrder.length * 4 : 0);
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings })) {
+        const rows = await readAccountEntitlementSqlRowsInTx(tx, {
+            table,
+            now,
+            accountIds: [...chunk],
+            take: chunk.length,
+        });
+        for (const row of rows) {
+            entitlements.set(row.accountId, resolveWinningAccountEntitlement(row, table, now, options));
+        }
+    }
+    return entitlements;
 }
 
 export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date,
@@ -1157,27 +1184,34 @@ export async function admitHostedAnalyticsEventsInTx(
     return admission.ok ? { ok: true as const, allowance: base } : admission;
 }
 
-/** Batched grace-start across one or more Accounts leaving a Team, resolving env & DB clock once. */
+/** Batched grace-start across one or more Accounts leaving a Team, resolving env, DB clock, entitlements & writes in sets. */
 export async function endTeamPlanForMembersInTx(tx: Tx, accountIds: readonly string[], teamId?: string): Promise<void> {
     const uniqueAccountIds = [...new Set(accountIds)];
     if (uniqueAccountIds.length === 0) return;
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
     if (!table.ok || !table.config?.teams) return;
     const now = await readTransactionDatabaseTime(tx);
+    const entitlements = await readAccountPlanEntitlementsInTx(tx, uniqueAccountIds, table, now);
+    const writes: AccountPlanStateWriteEntry[] = [];
     for (const accountId of uniqueAccountIds) {
-        const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+        const entitlement = entitlements.get(accountId);
         if (!entitlement?.team || (teamId !== undefined && entitlement.team.id !== teamId) || !entitlement.resolved.plan) continue;
         const { account } = entitlement;
         const personal = resolveAccountPlan({ account, table, now });
         if (account.planSource !== 'team' && personal.plan && personal.graceEndsAt === null) continue;
         const previousEnd = entitlement.team.planEndsAt;
-        await writeAccountPlanStateInTx(tx, accountId, {
-            plan: entitlement.resolved.plan.id,
-            planSource: 'team',
-            planEndsAt: previousEnd && previousEnd < now ? previousEnd : now,
-            planRenews: false,
+        writes.push({
+            accountId,
+            current: account,
+            next: {
+                plan: entitlement.resolved.plan.id,
+                planSource: 'team',
+                planEndsAt: previousEnd && previousEnd < now ? previousEnd : now,
+                planRenews: false,
+            },
         });
     }
+    if (writes.length > 0) await writeAccountPlanStatesInTx(tx, writes);
 }
 
 /** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */
