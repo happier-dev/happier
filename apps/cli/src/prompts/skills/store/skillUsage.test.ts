@@ -14,12 +14,12 @@ import { recordDaemonSkillUse } from '@/daemon/controlClient';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-function fixture(options?: { deferAccountPublication?: boolean }) {
+function fixture(options?: { deferAccountPublication?: boolean; withoutUsageRow?: boolean }) {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'skill-usage-owner' })).toString('base64url')}.signature`, encryption: null };
     const publishAccount = () => setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
         settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     if (!options?.deferAccountPublication) publishAccount();
-    let revision = 1;
+    let revision = options?.withoutUsageRow ? 0 : 1;
     let value = { v: 1 as const, lastUsedAt: {} as Record<string, number> };
     let unreadable = false;
     let conflict = false;
@@ -30,7 +30,8 @@ function fixture(options?: { deferAccountPublication?: boolean }) {
             settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         if (path === '/v1/account/entity-rows/prompt-library') {
             if (unreadable) throw new Error('Home unavailable');
-            return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
+            return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options
+                .filter(key => key !== 'skill-usage' || revision > 0).map(key => ({ key,
                 revision: key === 'skill-usage' ? revision : 1,
                 content: { t: 'plain', v: key === 'skill-usage' ? { key, value } : emptyPromptLibraryRecordV1(key) } })) } };
         }
@@ -61,8 +62,8 @@ function fixture(options?: { deferAccountPublication?: boolean }) {
 }
 
 describe('daemon Account skill-use writer', () => {
-    it('records a Skill observed through the same Home on a different carrier', async () => {
-        const f = fixture();
+    it('records first Skill use through the same Home on a different carrier', async () => {
+        const f = fixture({ withoutUsageRow: true });
         const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine-one',
             stopSession: async () => ({ status: 'not_found' as const }),
             spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
@@ -79,6 +80,7 @@ describe('daemon Account skill-use writer', () => {
 
             await recordDaemonSkillUse({ skillIds: ['guide'], account: runner }, { target });
             expect(f.read().value.lastUsedAt).toEqual({ guide: expect.any(Number) });
+            expect(f.writes).toEqual([expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: 7 })]);
 
             const otherHome = { ...f.account, serverId: 'different-home-profile' };
             await recordDaemonSkillUse({ skillIds: ['other-home-guide'], account: otherHome }, { target });

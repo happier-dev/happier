@@ -65,7 +65,12 @@ export function createSkillUsageRecorder(input: Readonly<{ credentials: StoredCr
                         inFlight.add(reservation);
                         reserved.push(reservation);
                     }
-                    const result = await store.writeRecord({ record: { key: 'skill-usage', value }, expectedRevision: read.revision });
+                    const source = read.revision === 'absent' ? await store.readSourceSnapshot() : undefined;
+                    const result = await store.writeRecord({
+                        record: { key: 'skill-usage', value },
+                        expectedRevision: read.revision,
+                        ...(source ? { sourceSettingsVersion: source.version } : {}),
+                    });
                     if (result.status === 'updated' || result.status === 'conflict') {
                         // Both receipts require a fresh row before another use can plan.
                         // The existing publication owner withdraws stale reads immediately.
