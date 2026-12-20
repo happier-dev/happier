@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -12,6 +13,7 @@ const fromRepo = path => import(new URL(path, repo).href);
 const { chromium, expect } = createRequire(new URL('packages/tests/package.json', repo))('@playwright/test');
 const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, 'app-revision': { type: 'string' },
+    'background-cdp-url': { type: 'string' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -19,7 +21,7 @@ assert.equal(app.protocol, 'https:');
 assert.equal(home.protocol, 'https:');
 assert.match(values['app-revision'], /^[a-f0-9]{40}$/u, 'Pass the observed loaded App revision');
 const [
-    { createPqEnrolledTestAccount, createTestAccountRecoveryAuth }, { startTestDaemon }, { runCliJson },
+    { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth }, { startTestDaemon }, { runCliJson },
     { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS },
     { buildAuthBootstrapStorageSnapshot }, { installAuthBootstrapStorageSnapshot },
     { observeBrowserMachineRpcCalls }, { formatRecoveryKey }, { RPC_METHODS },
@@ -38,6 +40,33 @@ const serverId = homeConnectionDescriptor?.homeServerIdentityId;
 assert.match(serverId, /^srv_[\w-]+$/u);
 console.info('Resources bed', { app: app.origin, home: home.origin, serverId, revision: values['app-revision'] });
 
+async function checkBackground(page, resources, rowId, calls, cleanupFailures) {
+    const visibility = () => page.evaluate(() => document.visibilityState);
+    const method = RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1;
+    const cover = await page.context().newPage();
+    try {
+        await cover.bringToFront();
+        await expect.poll(visibility, { timeout: 15_000 }).toBe('hidden');
+        const hiddenAt = calls.length;
+        await sleep(26_000);
+        assert.equal(await visibility(), 'hidden');
+        const hiddenCalls = calls.slice(hiddenAt).filter(call => call === method).length;
+        console.info('Hidden scoped calls', hiddenCalls);
+        assert.equal(hiddenCalls, 0);
+
+        await page.bringToFront();
+        await expect.poll(visibility, { timeout: 15_000 }).toBe('visible');
+        const visibleAt = calls.length;
+        await expect.poll(() => calls.slice(visibleAt).includes(method), { timeout: 26_000 }).toBe(true);
+        await expect(resources.getByTestId(rowId)).toBeVisible();
+        console.info('Foreground resumed scoped watch and restored the same row');
+    } finally {
+        for (const result of await Promise.allSettled([cover.close(), page.close()])) {
+            if (result.status === 'rejected') cleanupFailures.push(result.reason);
+        }
+    }
+}
+
 const testDir = await mkdtemp(join(tmpdir(), 'happier-resources-about-'));
 console.info('Fixture directory', testDir);
 const cliHomeDir = join(testDir, 'home');
@@ -46,16 +75,18 @@ await mkdir(cliHomeDir, { mode: 0o700 });
 await writeFile(join(testDir, 'AGENTS.md'), '# Disposable Session Resources fixture\n');
 const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'provider'),
     scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile, captureEnvironmentKeys: [] });
-const { auth } = await createPqEnrolledTestAccount(home.origin, serverId);
 const cli = (label, args, stdin) => runCliJson({
     testDir, cliHomeDir, serverUrl: home.origin, webappUrl: app.origin, label, args: [...args, '--json'], stdin, env: process.env,
     launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
 });
 let daemon;
 let browser;
+let auth;
 let failure;
 const cleanupFailures = [];
 try {
+    auth = await createTestAuth(home.origin);
+    ({ auth } = await createPqEnrolledTestAccount(home.origin, serverId, auth));
     const login = await cli('pair', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
         JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
     assert.ok(login.ok && typeof login.data?.machineId === 'string', 'Recovery pairing returned a Machine');
@@ -80,11 +111,23 @@ try {
     { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe(true);
     console.info('Signed CLI fixture ready');
 
-    browser = await chromium.launch();
-    for (const phone of [false, true]) {
-        const context = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
-            hasTouch: phone, isMobile: phone });
-        const page = await context.newPage();
+    const backgroundCdpUrl = values['background-cdp-url'];
+    if (backgroundCdpUrl) {
+        const browserMetadata = await fetch(new URL('/json/version', backgroundCdpUrl));
+        assert.equal(browserMetadata.status, 200);
+        const { webSocketDebuggerUrl } = await browserMetadata.json();
+        browser = await chromium.connectOverCDP(webSocketDebuggerUrl, { noDefaults: true });
+    } else {
+        browser = await chromium.launch();
+    }
+    for (const phone of backgroundCdpUrl ? [false] : [false, true]) {
+        const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+        const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
+        const page = backgroundCdpUrl ? context.pages()[0] : await context.newPage();
+        if (backgroundCdpUrl) {
+            assert.equal(page.url(), 'about:blank', 'Use a disposable headed browser');
+            await page.setViewportSize(viewport);
+        }
         // The signed App learns its exact descriptor from Home.
         await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({ serverUrl: home.origin,
             serverIdentityId: serverId, mode: 'dataKey', auth, storageScope: '' }));
@@ -98,12 +141,19 @@ try {
         await page.getByTestId('session-info-about-more').click({ timeout: 180_000 });
         await page.getByTestId('session-info-resources').click();
         const resources = page.getByTestId('session-resources');
-        await expect(resources.getByTestId('session-resources-memory')).toContainText(/\d+(?:[.,]\d+)?\s+[KMGT]iB/u, { timeout: 90_000 });
-        await expect.poll(() => calls.includes(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1)).toBe(true);
         const row = resources.getByTestId(/^machine-processes-row-p:[A-Za-z0-9_-]+(?::cell)?$/u).first();
-        await expect(row).toBeVisible();
+        if (!backgroundCdpUrl) {
+            await expect(resources.getByTestId('session-resources-memory')).toContainText(/\d+(?:[.,]\d+)?\s+[KMGT]iB/u, { timeout: 90_000 });
+        }
+        await expect(row).toBeVisible({ timeout: 90_000 });
+        await expect.poll(() => calls.includes(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1)).toBe(true);
         const rowId = await row.getAttribute('data-testid');
         assert.ok(rowId, 'The process had a rendered row');
+        if (backgroundCdpUrl) {
+            console.info('Visible Resources scoped watch observed');
+            await checkBackground(page, resources, rowId, calls, cleanupFailures);
+            continue;
+        }
         await row.click();
         await page.getByTestId(phone ? 'machine-processes-back' : 'session-rightpanel-header.back').click();
         await expect(resources.getByTestId(rowId)).toBeVisible();
@@ -118,7 +168,8 @@ try {
     failure = error;
 } finally {
     for (const cleanup of [
-        () => browser?.close(), () => writeFile(releaseFile, ''), () => daemon?.stop(), async () => {
+        () => writeFile(releaseFile, ''), () => daemon?.stop(), async () => {
+            if (!auth) return;
             const authorization = token => ({ authorization: `Bearer ${token}` });
             const erase = token => fetch(new URL('/v1/auth/account/delete', home), { method: 'POST',
                 headers: { ...authorization(token), 'content-type': 'application/json' }, body: JSON.stringify({ confirmation: 'DELETE' }) });
@@ -128,7 +179,7 @@ try {
             assert.equal(erased.status, 200);
             assert.equal(former.status, 401);
             console.info('Disposable Account erased and former credential refused');
-        },
+        }, () => browser?.close(),
     ]) {
         try { await cleanup(); } catch (error) { cleanupFailures.push(error); }
     }
