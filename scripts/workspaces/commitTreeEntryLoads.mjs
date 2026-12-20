@@ -1485,7 +1485,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     if (selected.routes) {
       const { renderCatalogOutputs } = await import(pathToFileURL(join(dir, ACTION_ROUTING_ENTRY)).href);
       const start = performance.now();
-      const outputs = renderCatalogOutputs({ oneShot: true });
+      const outputs = renderCatalogOutputs();
       timings.actionRoutingMs = Math.round(performance.now() - start);
       for (const path of ACTION_ROUTING_OUTPUTS) {
         const file = join(dir, path);

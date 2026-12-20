@@ -98,16 +98,35 @@ test('recent transforms at the start of the directory do not hide old transforms
   assert.deepEqual(readdirSync(cache).sort(), recent.sort());
 });
 
-test('one-shot Action routing produces the ordinary projections without retaining transforms', { skip: process.platform !== 'linux' }, t => {
+test('Action routing uses current catalog bindings without retaining tsx transforms', { skip: process.platform !== 'linux' }, t => {
   const root = fixtureRoot(t);
   const cache = join(root, `tsx-${process.geteuid()}`);
   mkdirSync(cache);
   mkdirSync(join(root, 'scripts'));
   mkdirSync(join(root, 'src/actions'), { recursive: true });
-  symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'));
+  const dependency = join(root, 'node_modules', 'fixture-routing-dependency');
+  mkdirSync(dependency, { recursive: true });
+  writeFileSync(join(dependency, 'package.json'), '{"type":"module","exports":"./binding.js"}');
+  const writeDependency = method => writeFileSync(join(dependency, 'binding.js'),
+    `export const rpcMethod = ${JSON.stringify(method)};`);
+  for (const name of ['esbuild', 'tsx', 'typescript']) {
+    symlinkSync(fileURLToPath(new URL('../../node_modules/' + name, import.meta.url)), join(root, 'node_modules', name));
+  }
   cpSync(new URL('../../packages/protocol/scripts/generateActionSpecFamilies.mjs', import.meta.url),
     join(root, 'scripts/generateActionSpecFamilies.mjs'));
-  writeFileSync(join(root, 'src/actions/family.ts'), "export const rows = [{ id: 'fixture', surfaces: {} }];");
+  const family = join(root, 'src/actions/family.ts');
+  const writeBinding = name => writeFileSync(family, `
+    import { rpcMethod } from 'fixture-routing-dependency';
+    export const rows = [
+      { id: 'fixture', surfaces: { ui: true, rpc: true }, placements: ['command_palette'],
+        bindings: { mcpToolName: '${name}', rpcMethod } },
+      { id: 'unbound', surfaces: {}, bindings: { mcpToolName: '   ' } },
+    ];
+  `);
+  writeFileSync(join(root, 'src/actions/actionSurfaceAvailability.ts'), `
+    export const getDefaultActionToolExposureMode = (spec, surface) =>
+      spec.id === 'fixture' && surface === 'mcp' ? 'direct' : 'meta';
+  `);
   writeFileSync(join(root, 'src/actions/actionSpecs.ts'), `
     import { rows } from './family.js';
     const lazyActionSpecArray = create => create();
@@ -115,14 +134,29 @@ test('one-shot Action routing produces the ordinary projections without retainin
     export const listActionSpecs = () => ACTION_SPECS_WITHOUT_APPROVAL;
     export const listActionSpecBindingDeclarations = listActionSpecs;
   `);
-  const render = oneShot => execFileSync(process.execPath, ['--input-type=module', '--eval', `
+  const render = () => new Map(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '--eval', `
     import { renderCatalogOutputs } from './scripts/generateActionSpecFamilies.mjs';
-    console.log(JSON.stringify([...renderCatalogOutputs({ oneShot: ${oneShot} })]));
-  `], { cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', TMPDIR: root, TSX_DISABLE_CACHE: '' } });
-  const disposable = render(true);
+    console.log(JSON.stringify([...renderCatalogOutputs()]));
+  `], { cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', TMPDIR: root, TSX_DISABLE_CACHE: '' } })));
+  const output = name => join(root, 'src/actions', name + '.generated.ts');
+  const routing = output('actionSpecFamilies');
+  const asyncRouting = output('actionSpecFamiliesAsync');
+  const rpc = output('actionRpcRegistrations');
+  writeDependency('fixture.call');
+  writeBinding('fixture_tool');
+  const before = render();
+  assert.match(before.get(routing), /\["fixture_tool",\s*"fixture"\]/u);
+  assert.doesNotMatch(before.get(routing), /\["   ",\s*"unbound"\]/u);
+  assert.match(before.get(rpc), /"mcpToolName":"fixture_tool","rpcMethod":"fixture\.call"/u);
+  assert.match(before.get(asyncRouting), /\["fixture",\s*"unbound"\]/u);
+  writeDependency('fixture.updated');
+  writeBinding('renamed_tool');
+  const after = render();
+  assert.match(after.get(routing), /\["renamed_tool",\s*"fixture"\]/u);
+  assert.doesNotMatch(after.get(routing), /fixture_tool/u);
+  assert.match(after.get(rpc), /"mcpToolName":"renamed_tool","rpcMethod":"fixture\.updated"/u);
+  assert.equal(after.get(asyncRouting), before.get(asyncRouting));
   assert.deepEqual(readdirSync(cache), []);
-  assert.equal(render(false), disposable);
-  assert.ok(readdirSync(cache).length > 0);
 });
 
 test('disposable publication CLI transforms do not index or populate the host cache', { skip: process.platform !== 'linux' }, t => {
