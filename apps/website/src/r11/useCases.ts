@@ -1178,6 +1178,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Run the Home inside your network and connect devices and machines to it there.',
             },
             {
+                q: 'Can I connect Claude or ChatGPT to my self-hosted Home?',
+                a: 'In 0.3 development, give your Home a public HTTPS address and copy its MCP address from Connect an assistant on the API tokens page. Add it in Claude or ChatGPT, then approve the connection in Happier and choose what it can do.',
+            },
+            {
                 q: 'Is the self-hosted Home open source?',
                 a: 'Its source is public and it is free to self-host, under a Fair Source licence (FSL). It runs with one command, and ships Kubernetes manifests for larger deployments.',
             },

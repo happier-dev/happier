@@ -141,11 +141,12 @@ happier workflow run wait \\
     id: 'mcp',
     icon: 'agent',
     label: 'External MCP',
-    sub: 'Any stdio MCP client',
-    title: 'Let your editor talk to your sessions',
+    sub: 'Local stdio or your Home’s address',
+    title: 'Let your editor and your assistants talk to your sessions',
     text: 'Add Happier as an MCP server and your editor’s agent can list your sessions, message them and wait for the answer, start a review or a delegated run, decide approvals, or find and run any Action you’ve enabled.',
     points: [
       '<strong>Any stdio MCP client.</strong> Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent.',
+      '<strong>Connect an assistant in 0.3 development.</strong> Use your Home’s MCP address with a client such as Claude or ChatGPT. You choose Read only, Limited or Full access before anything connects, and revoke it like a token.',
       '<strong>You choose the tools.</strong> Expose an Action as a named tool, or keep it discoverable only.',
       '<strong>Same approvals.</strong> An Action set to Ask first still waits for you.',
       '<strong>Code Mode.</strong> Agents can run one short script across your MCP servers and Actions with <code>happier tools run</code>. <a class="ed-inline-link" href="/features/plugins#code-mode">How Code Mode works →</a>',
@@ -182,6 +183,15 @@ happier workflow run wait \\
   }
 }`,
         note: 'One MCP process keeps one Home for its whole life; it never switches or fans out across Homes.',
+      },
+      {
+        id: 'remote',
+        label: 'Connect an assistant',
+        file: 'Happier',
+        lang: 'text',
+        code: `API tokens → Connect an assistant
+Copy your Home’s MCP address into your assistant.`,
+        note: 'In 0.3 development. Approve an OAuth sign-in in Happier and choose what the assistant can do. Hosted assistants such as Claude and ChatGPT need a public HTTPS address.',
       },
       {
         id: 'send',
@@ -653,7 +663,7 @@ export default {
         {
           icon: 'agent',
           title: 'External MCP server',
-          text: 'Connect Cursor, Claude Desktop or any MCP client to your sessions and Actions.',
+          text: 'Connect a local MCP client to your sessions and Actions. In 0.3 development, you can also connect remote assistants such as Claude or ChatGPT.',
           href: '#cs-tab-mcp',
         },
         {
@@ -772,7 +782,7 @@ export default {
         ],
         [
           'Which MCP clients can connect?',
-          'Any client that can launch a stdio MCP server: Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent. Point it at <code>happier mcp serve</code> on a computer that’s signed in to Happier.',
+          'Any client that can launch a stdio MCP server: Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent. Point it at <code>happier mcp serve</code> on a computer that’s signed in to Happier. In 0.3 development, Clients such as Claude and ChatGPT can connect to your Home’s address. Remote MCP clients can sign in through Happier when they support compatible OAuth, or use an API token when they support bearer authentication.',
         ],
         [
           'What can my editor do through MCP?',

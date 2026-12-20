@@ -121,11 +121,12 @@ Revoke or edit the token when its saved access should change.
 
 ## Use a token from the CLI
 
-With a personal sign-in for the selected Home, use
-`hdev auth api-tokens create --label "Build automation"` to create a token or
-`hdev auth api-tokens revoke <token-id>` to revoke one. If your Action approval
-settings require approval, decide the request in the Happier app's Inbox.
-The original CLI command shows the new token once after creation.
+With a direct, current terminal sign-in for the selected Home, use
+`hdev auth api-tokens create --label "Build automation"` and confirm when
+prompted. A terminal bound to a Machine requires Full custody on that Account.
+The command shows the new token once. To revoke one, run
+`hdev auth api-tokens revoke <token-id>`. Decide any Ask-first request in the
+Happier app's Inbox.
 
 Pass a token for one command with the global, prefix-only `--api-token` flag:
 
@@ -233,19 +234,17 @@ Approving any present-user change requires your signed-in present-user authority
 An Approve-scoped token can reject the request, but cannot approve its own or another
 agent's security change. Direct token/security mutations from an API token stay refused.
 Agents can read non-secret token summaries and Account security state normally.
-Creating a PAT remains a human-only UI action in 0.3. Agent/MCP requests,
+Creating a manual API token requires a person. Agent and MCP requests,
 including Session-origin requests, return `action_disabled` before an approval
-or effect. Create the token from the trusted signed-in app; its live invocation
-shows the bearer once, and storage retains only its digest. Approval history and
+or effect. The app or direct CLI command shows the bearer once. Storage retains
+only its digest. Approval history and
 observers retain only the non-secret summary.
 
-In 0.3 development, create and edit API tokens from the signed-in app. Home
-accepts `account.apiTokens.create` and `account.apiTokens.update` only from an
-app sign-in that isn't bound to a Machine. An interactive CLI login, an API token
-or a Machine credential gets `present_user_required`, so
-`hdev auth api-tokens create` and `hdev actions invoke account.apiTokens.create`
-or `account.apiTokens.update` are refused there. From the CLI you can still run
-`hdev auth api-tokens list`, `revoke <tokenId>` and `revoke-all`.
+In 0.3 development, create a manual API token from a current app sign-in that
+isn't bound to a Machine, or from a direct, current CLI terminal sign-in. A
+terminal bound to a Machine requires Full custody on that Account. Confirm the
+command when prompted. Edit API tokens and renew unattended Team access from the
+unbound app sign-in. The CLI also supports listing and revoking API tokens.
 
 To renew unattended Team access in this development flow, a person invokes `account.apiTokens.update` with `tokenId` and `authorizeUnattendedTeamAccess: true` from an app sign-in that isn't bound to a Machine; an interactive CLI login gets `present_user_required`. Happier verifies that person's current
 sign-in evidence and renews only the selected credential, preserving its bearer
@@ -253,7 +252,10 @@ and grant. Existing children need their own renewal; renewing a parent does not
 authorize them. A child's renewal cannot change its label, grant or appearance.
 Unavailable or no-longer-valid sign-in evidence refuses the renewal.
 
-A stored interactive CLI login is your own tool: commands you run can approve requests and change most account settings. Creating and editing API tokens, changing your password or sign-in email, and revoking other sign-ins stay in the signed-in app. Requests that
+With a current interactive CLI sign-in, you can approve requests and change
+many Account settings, including creating manual API tokens under the rules
+above. Use the signed-in app to edit API tokens, change your password or sign-in
+email, or revoke other sign-ins. Requests that
 agents, MCP clients or plugins make through the CLI or daemon are marked as
 theirs and follow your per-Action approval settings in **Settings → Actions**.
 
@@ -266,6 +268,22 @@ This prevents supported automation paths from raising their own authority.
 It does not isolate processes running as your OS user: such a process can read
 local credentials, and a local process able to run the CLI or reach the daemon
 control route can approve.
+
+## Connections from assistants
+
+In 0.3 development, an assistant you connect from **Connect an assistant** on
+the API tokens page signs in through Happier instead of using a token you
+create. Each approved sign-in adds a connection to this list under the name the
+app gave. Its access is **Read only**, **Limited** to an approval profile, or
+**Full access**, with **Approve permission requests** off unless you turned it
+on. A connection lasts 30 days. You choose the expiry of a token you
+create manually.
+
+Open a connection to change its access or, on an end-to-end encrypted Account,
+turn **Allow encrypted content** on or off. The assistant stays signed in.
+Revoke it like any other token; the assistant must sign in again to reconnect.
+See [Connect an assistant](/extending/happier-as-mcp-server#connect-an-assistant-03-development)
+for setup and what each choice allows.
 
 ## Revoke access
 
