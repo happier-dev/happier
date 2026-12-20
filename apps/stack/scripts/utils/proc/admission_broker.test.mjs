@@ -3195,7 +3195,8 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   assert.deepEqual(audited.headWait, snapshot.headWait);
   assert.deepEqual(audited.waitingByClassAndFloor, snapshot.waitingByClassAndFloor);
   assert.equal(audited.unreservedMemoryKiB, snapshot.unreservedMemoryKiB);
-  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'memory-budget' });
+  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'memory-budget',
+    resourceClass: 'compilation', queuePosition: 1, expectedStartMs: null });
   assert.deepEqual(audited.queue.waiting.slice(1).map(row => row.waitCheck), ['later-turn', 'later-turn', 'later-turn']);
   const before = reads;
   broker.status(); broker.status();
@@ -5140,11 +5141,19 @@ test('the projected start serializes waiters whose floors cannot run together (w
   const { root } = await fixture(t);
   const durationClass = 'targeted-validation';
   const held = await (await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 })).admit();
-  await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
-  await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
+  const first = await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
+  const second = await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
   // Capacity 100: each 80-unit job runs alone. The second waiter starts when the first
   // ends (2000); a new arrival starts after that, when the second releases (3000).
   assert.equal((await requestAdmissionSample(root)).expectedStartMs, 3_000);
+  const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(snapshot.queue.waiting.map(({ queuePosition, expectedStartMs, resourceClass }) =>
+    ({ queuePosition, expectedStartMs, resourceClass })), [
+    { queuePosition: 1, expectedStartMs: 1_000, resourceClass: 'validation' },
+    { queuePosition: 2, expectedStartMs: 2_000, resourceClass: 'validation' },
+  ]);
+  assert.equal((await first.next('queued')).expectedStartMs, 1_000);
+  assert.equal((await second.next('queued')).expectedStartMs, 2_000);
   await held.release();
 });
 

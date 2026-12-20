@@ -1008,7 +1008,7 @@ export function createAdmissionBroker({ root,
     const { slotId, judgmentFinished, admitted, recovered } = blockingSlot;
     return { ...detail, blockingSlot: { slotId, phase: judgmentFinished ? 'settling' : admitted || recovered ? 'running' : 'offered' } };
   }
-  function status(observation = cpu, includeForecast = true) {
+  function status(observation = cpu, includeForecast = true, projectedWaiters) {
     const now = Date.now();
     const overruns = [];
     let nextOverrunAt = null;
@@ -1057,6 +1057,8 @@ export function createAdmissionBroker({ root,
     // Publish the same head reservation used by drain and read-only checks.
     // Publication-blocked demand has no memory reservation.
     const { growthKiB, memoryCheck, ...reportedBudget } = budget;
+    const expectedStartMs = includeForecast || projectedWaiters
+      ? projectedArrivalStartMs(now, undefined, budget, false, projectedWaiters) : null;
     return { ...sample, ...reportedBudget, ramDisk, overruns, nextOverrunAt, durationHistoryUnavailableCount, backfillCount, headWait,
       ioAdmission: { rotationalDisk, fullPressureLimitAvg10: IO_FULL_PRESSURE_LIMIT_AVG10 },
       head: head ? { className: symbolicClass(head), minimumFloorKiB: minimumFloor(head),
@@ -1071,7 +1073,7 @@ export function createAdmissionBroker({ root,
       queuedCpuCores: waiting.reduce((sum, item) => sum + (item.slot ? 0 : accountedCpuCores(item, item.floorOptions?.[0]?.workers)), 0),
       unreservedMemoryKiB: Math.max(0, budget.unreservedMemoryKiB - reservation.memoryKiB),
       queuedMemoryKiB: waiting.reduce((sum, item) => sum + (item.slot ? 0 : item.floorKiB), 0),
-      ...(includeForecast ? { expectedStartMs: projectedArrivalStartMs(now, undefined, budget) } : {}),
+      ...(includeForecast ? { expectedStartMs } : {}),
       activeCount: slots.size, waitingCount: waiting.filter(item => !item.slot).length, sampleCount };
   }
   function pruneFinished(now) {
@@ -1167,13 +1169,13 @@ export function createAdmissionBroker({ root,
     }
     publishAdmissionStatus();
   }
-  function observedStatus(includeForecast = true) {
+  function observedStatus(includeForecast = true, projectedWaiters) {
     const now = Date.now();
-    return { ...status(cpu, includeForecast), stalledJobs: [...slots.values()].filter(slot => slot.idleDiagnostic && stallMonitored(slot))
+    return { ...status(cpu, includeForecast, projectedWaiters), stalledJobs: [...slots.values()].filter(slot => slot.idleDiagnostic && stallMonitored(slot))
       .map(slot => ({ ...slot.idleDiagnostic, ageMs: now - slot.admittedAt })) };
   }
 
-  function queueSnapshot() {
+  function queueSnapshot(projectedWaiters) {
     const sampledAt = Date.now();
     pruneFinished(sampledAt);
     const judgments = [];
@@ -1184,7 +1186,12 @@ export function createAdmissionBroker({ root,
       const waitCheck = item.blocked
         ? (item.publicationBlocked ? 'publication-blocked' : 'workspace-blocked')
         : item.waitReason?.check ?? item.waitHold ?? 'unknown';
+      const resourceClass = item.resourceClass ?? item.className;
+      const { diskGate } = item.waitReason ?? {};
       judgments.push({ ...item.judgment, arrivedAt: item.arrivedAt, waitCheck,
+        resourceClass: Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) ? resourceClass : 'unknown',
+        queuePosition: judgments.length + 1, expectedStartMs: projectedWaiters.get(item) ?? null,
+        ...(diskGate === 'io-pressure' || diskGate === 'rotational-writer' ? { diskGate } : {}),
         ...(item.queueFirst ? { queueFirst: true } : {}) });
       // Priority can put a younger job first. Report eligibility for the head, not an immediate grant.
       const ageMs = Math.max(0, sampledAt - item.arrivedAt);
@@ -1361,6 +1368,7 @@ export function createAdmissionBroker({ root,
     if (closing) return;
     orderWaiting();
     const queued = waiting.filter(item => !item.slot);
+    const projectedWaiters = new Map();
     let snapshot;
     for (const [index, item] of queued.entries()) {
       const queuePosition = index + 1;
@@ -1368,9 +1376,10 @@ export function createAdmissionBroker({ root,
       item.queuePosition = queuePosition;
       // One shared status projection keeps a queue advance proportional to
       // its waiters instead of rescanning the queue for every notice.
-      snapshot ??= status();
+      snapshot ??= status(cpu, false, projectedWaiters);
       // Name the floor this broker reserves (identity peak), not the client's class floor.
       send(item.socket, { kind: 'queued', queuePosition, countAhead: index, queueOrder: item.queueOrder ?? item.arrivalOrder,
+        expectedStartMs: projectedWaiters.get(item) ?? null,
         floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB }, snapshot);
     }
   }
@@ -1854,7 +1863,7 @@ export function createAdmissionBroker({ root,
    * of it, by the same comparison drain uses. A slot or waiter without a recorded
    * p99 takes the mean recorded p99; with none recorded, or no achievable
    * memory, there is no projection (null). */
-  function projectedArrivalStartMs(now, arrival, budget = slotResourceBudget(), namedPlacement = false) {
+  function projectedArrivalStartMs(now, arrival, budget = slotResourceBudget(), namedPlacement = false, projectedWaiters) {
     const namedFloor = namedPlacement ? minimumFloor(arrival) : arrival?.floorKiB;
     if (admissionMemoryStalled() || (namedFloor ?? 1) > sample.achievableMemoryKiB) return null;
     if (arrival) orderWaiting();
@@ -1870,8 +1879,11 @@ export function createAdmissionBroker({ root,
     if (!(sample.achievableMemoryKiB > 0) || !recorded.length) return null;
     const meanMs = recorded.reduce((sum, ms) => sum + ms, 0) / recorded.length;
     const startAt = simulateServiceOrder(now, meanMs);
-    for (const item of queued) startAt(minimumFloor(item), projectedDuration(item).p99DurationMs ?? meanMs,
-      minimumCpuCores(item), item);
+    for (const item of queued) {
+      const start = startAt(minimumFloor(item), projectedDuration(item).p99DurationMs ?? meanMs, minimumCpuCores(item), item);
+      // The CPU and RAM model cannot predict when a disk wait clears.
+      if (projectedWaiters && item.waitReason?.check !== 'disk') projectedWaiters.set(item, Math.ceil(start));
+    }
     const floorKiB = namedFloor ?? (queued.length ? Math.min(...queued.map(minimumFloor)) : 1);
     const start = startAt(floorKiB, undefined, arrival?.cores ?? 0,
       arrival && hostMemoryFloorAchievable(arrival) ? arrival : undefined, namedPlacement);
@@ -2666,7 +2678,8 @@ export function createAdmissionBroker({ root,
           }
           cpu = readCpuForOffer();
         }
-        const snapshot = observedStatus(!valid);
+        const projectedWaiters = request.includeQueue === true ? new Map() : undefined;
+        const snapshot = observedStatus(!valid, projectedWaiters);
         const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
           component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB,
           exactPreparationScope: identity.exactPreparationScope,
@@ -2698,7 +2711,7 @@ export function createAdmissionBroker({ root,
           placement = { identityFloorKiB, identityMemoryCapacityFits, expectedStartMs,
             ...(hasWorkerPolicy ? { placementFit: ready ? 'ready' : 'waiting' } : {}) };
         }
-        send(socket, { kind: 'sample', ...(request.includeQueue === true ? { queue: queueSnapshot() } : {}), ...placement }, snapshot);
+        send(socket, { kind: 'sample', ...(projectedWaiters ? { queue: queueSnapshot(projectedWaiters) } : {}), ...placement }, snapshot);
         socket.end(); return;
       }
       if (request.kind === 'check') {

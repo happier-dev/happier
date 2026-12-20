@@ -637,7 +637,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             lastQueuePosition = response.queuePosition ?? null;
             const position = lastQueuePosition === null ? ''
               : `, position=${lastQueuePosition}, ahead=${response.countAhead}`;
-            console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount})`);
+            const estimate = Number.isFinite(response.expectedStartMs) && response.expectedStartMs >= 0
+              ? `${Math.ceil(response.expectedStartMs / 1000)}s` : 'unknown';
+            console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount}, estimated start in=${estimate})`);
           }
           if (response.kind === 'capacity-wait') {
             if (response.releasedReservation === true) {

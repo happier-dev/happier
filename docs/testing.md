@@ -889,7 +889,11 @@ For duplicate-demand measurement, run the native admission client with
 The sample includes waiting entries and terminal completions observed in the
 last 15 minutes of this broker's lifetime. `observedSince` and `sampledAt`
 describe the covered interval. For each local waiter this opt-in sample
-includes its arrival and the last observed admission check (`waitCheck`).
+includes its arrival, resource class, queue position, and the last observed
+admission check (`waitCheck`). The waiting runner logs its rank and estimated
+start when its rank changes. `expectedStartMs` is milliseconds from the sample,
+using the host's CPU and memory projection. It is null when duration evidence
+is missing or a disk wait prevents a forecast.
 Controller-only waits are outside this sample. A point observation does
 not establish how long a job could have run on another worker.
 A complete key uses one of an entry's Git
