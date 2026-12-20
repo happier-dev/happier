@@ -5,11 +5,12 @@
  *   scripts/runTsxEntrypoint.mjs src/testkit/liveQa/vercelD2.browserCli.ts \
  *   --bed-url=https://APP --home-url=https://HOME --home-id=HOME_ID --app-sha=LOADED_SHA \
  *   --repository=OWNER/REPO --ref=PINNED_REF --commit=GIT_SHA \
- *   --vercel-team=team_ID --vercel-project=prj_ID --team-label=TEAM --project-label=PROJECT \
+ *   --vercel-team=team_ID --vercel-project=prj_ID --project-label=PROJECT \
  *   --token-file=/private/disposable-project.token --deploy-to-disposable-project
  *
  * Supply a compatible, independently identified App and an approved disposable
- * Vercel project. The job issues one production deploy on that project. It
+ * Vercel project with an access token scoped to that single project. The job
+ * issues one production deploy on that project. It
  * detaches its Happier target, leaves the provider receipt for readback, erases
  * its disposable Happier Account and closes its one Chromium browser.
  *
@@ -54,7 +55,7 @@ function configuration() {
         appSha: read('app-sha', /^[0-9a-f]{40}$/i), storageScope: values['storage-scope'],
         repository: read('repository', /^[\w.-]+\/[\w.-]+$/), ref: read('ref'),
         commit: read('commit', /^[0-9a-f]{40}$/i), teamId: read('vercel-team', /^team_\w+$/),
-        projectId: read('vercel-project', /^prj_\w+$/), teamLabel: read('team-label'), projectLabel: read('project-label'),
+        projectId: read('vercel-project', /^prj_\w+$/), projectLabel: read('project-label'),
         tokenFile, checkOnly: values['check-config'],
     };
 }
@@ -186,23 +187,14 @@ async function replay(config: ReturnType<typeof configuration>) {
                 && check.data.provider.providerIdentity.providerResourceId === config.projectId
                 && check.data.provider.providerIdentity.providerAccountId === config.teamId
                 && check.data.provider.providerEnvironment.selection.kind === 'production';
-        });
+        }, { timeout: 120_000 });
         void checked.catch(() => undefined);
         stage = 'save scoped Vercel token for Home deploy';
         await page.getByTestId('project-deployments.platform.homeToken.form').locator('input').fill(token);
         await page.getByTestId('project-deployments.platform.homeToken.information').waitFor();
         await page.getByTestId('project-deployments.platform.homeToken.save').click();
         stage = 'hosted Check and confirmation';
-        // The approved Team and project can be selected automatically when theirs are the only options.
-        async function selectIfNeeded(field: string, label: string) {
-            const row = page.getByTestId(`project-deployments.platform.row:${field}`);
-            await row.waitFor();
-            if (await row.getByText(label, { exact: true }).isVisible()) return;
-            await row.getByTestId(`project-deployments.platform.field:${field}`).click();
-            await page.getByText(label, { exact: true }).last().click();
-        }
-        await selectIfNeeded('providerAccountId', config.teamLabel);
-        await selectIfNeeded('projectId', config.projectLabel);
+        // The editor resolves the token's sole Team and project without rendering choice rows.
         await checked;
         await page.getByTestId('project-deployments.draft.continue').click();
         await page.getByTestId('project-deployments.draft.ref.trigger').click();
