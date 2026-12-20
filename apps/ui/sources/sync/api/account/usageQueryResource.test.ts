@@ -7207,45 +7207,6 @@ describe('usage query captured Resource adapter', () => {
     } finally { release(); }
   });
 
-  it('reuses typed Usage results after mounted Action admission on consecutive refreshes', async () => {
-    let count = 4;
-    const captured = await context(request => {
-      if (request.path !== '/v2/usage/query') return undefined;
-      const { dateRange } = UsageAnalyticsQueryRequestSchema.parse(request.body);
-      const accounting: UsageAnalyticsQueryResponse = {
-        v: 1,
-        totals: { eventCount: count, tokens: { input: count * 10, output: count * 5, reasoning: 0,
-          cacheRead: 0, cacheWrite: 0, total: count * 15 },
-          cost: { reportedUsd: count, estimatedUsd: 0, currency: 'USD' } },
-        coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
-          range: { ...dateRange, complete: true },
-          sources: [{ source: 'mounted-refresh', machineId: 'refresh-machine', path: 'runtime',
-            status: 'available', captureKind: 'measured', historyComplete: true, eventCount: count }] },
-      };
-      return Response.json(accounting);
-    });
-    const parse = vi.spyOn(UsageQueryBatchResultSchema, 'parse');
-    const safeParse = vi.spyOn(UsageQueryBatchResultSchema, 'safeParse');
-    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeQuota: false });
-    const callerContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-    const entry = getUsageQueryResourceStore(captured).getEntry({
-      hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }),
-    });
-    try {
-      const first = await entry.refresh({ callerContext });
-      expect(first.error).toBeUndefined();
-      expect(decodeUsageQueryResource(first.value!).results[0]?.accounting?.totals.eventCount).toBe(4);
-      count = 9;
-      const second = await entry.refresh({ callerContext });
-      expect(second.error).toBeUndefined();
-      expect(decodeUsageQueryResource(second.value!).results[0]?.accounting?.totals.eventCount).toBe(9);
-      // The public Action settlement still checks its empty acknowledgment.
-      const validatedFacts = [...parse.mock.calls, ...safeParse.mock.calls].filter(([batch]) =>
-        !!batch && typeof batch === 'object' && 'results' in batch && Array.isArray(batch.results) && batch.results.length > 0);
-      expect.soft(validatedFacts.length, 'batch validation passes over facts on two local reads').toBe(0);
-    } finally { parse.mockRestore(); safeParse.mockRestore(); }
-  });
-
   it('admits usage content without waiting for an unrelated asynchronous platform digest', async () => {
     const captured = await context(request => request.path === '/v2/usage/query' ? Response.json(value) : undefined);
     storage.setState({ profileScope: captured.accountLifetime.scope,

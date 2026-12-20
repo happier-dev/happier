@@ -4,6 +4,7 @@ import { Session } from 'node:inspector/promises';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { db } from '@/storage/db';
+import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
@@ -18,7 +19,8 @@ import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySumma
     sealProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getProviderAccountUsageQuota, type ProviderAccountUsageQuotaReadOptions } from '../../../../../../../ui/sources/sync/api/account/apiProviderAccountUsage';
-import { serveAccountHomes } from '../../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveAccountHomes } from '../../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
+import { captureLazyActionAccountContext } from '../../../../../../../ui/sources/sync/ops/actions/actionAccountContext';
 import { storage } from '../../../../../../../ui/sources/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '../../../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '../../../../../../../ui/sources/sync/domains/scope/activeServerAccountScope';
@@ -642,6 +644,66 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                     observedAtMs: sample.observedAtMs, usedFraction: sample.meters[0]!.used! / 100,
                 })),
             }) })]));
+        });
+    });
+
+    it('reuses typed results returned by Home on consecutive mounted Action refreshes', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': owner.id };
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: 'mounted-accounting', encryptionMode: 'plain', metadata: '{}',
+            } });
+            const ingest = async (start: number, end: number) => {
+                for (let index = start; index < end; index++) {
+                    const written = await app.inject({ method: 'POST', url: '/v2/usage-events', headers,
+                        payload: { sessionId: session.id, turnId: `turn-${index}`, observedAt: 100 + index, agentId: 'claude',
+                            externalKey: `mounted-${index}`, source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                            tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+                            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+                    expect(written.statusCode, written.body).toBe(200);
+                }
+            };
+            await ingest(0, 4);
+            const restore = await installRealActionExecutorModuleLoader();
+            const home = await serveAccountHomes({ homes: [{ key: 'main', serverUrl: 'https://mounted-accounting.test',
+                accountId: owner.id, accountMode: 'plain' }], route: async request => {
+                if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path !== '/v2/usage/query' && request.path !== '/v2/usage/query-batch') return undefined;
+                const response = await app.inject({ method: 'POST', url: request.url.pathname + request.url.search,
+                    headers: { ...Object.fromEntries(request.headers), ...headers, 'content-type': 'application/json' },
+                    payload: JSON.stringify(request.body) });
+                expect(response.statusCode, response.body).toBe(200);
+                return new Response(new Uint8Array(response.rawPayload), { status: response.statusCode,
+                    headers: { 'content-type': String(response.headers['content-type']) } });
+            } });
+            const account = await captureLazyActionAccountContext(home.homes.main!.id);
+            const parse = vi.spyOn(UsageQueryBatchResultSchema, 'parse');
+            const safeParse = vi.spyOn(UsageQueryBatchResultSchema, 'safeParse');
+            try {
+                const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeQuota: false,
+                    includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+                const callerContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+                const entry = getUsageQueryResourceStore(account).getEntry({
+                    hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }),
+                });
+                const first = await entry.refresh({ callerContext });
+                expect(first.error).toBeUndefined();
+                expect(decodeUsageQueryResource(first.value!).results[0]?.accounting?.totals.eventCount).toBe(4);
+                await ingest(4, 9);
+                const second = await entry.refresh({ callerContext });
+                expect(second.error).toBeUndefined();
+                expect(decodeUsageQueryResource(second.value!).results[0]?.accounting?.totals.eventCount).toBe(9);
+                const validatedFacts = [...parse.mock.calls, ...safeParse.mock.calls].filter(([batch]) =>
+                    !!batch && typeof batch === 'object' && 'results' in batch && Array.isArray(batch.results) && batch.results.length > 0);
+                expect(validatedFacts, 'batch validation passes over facts on two local reads').toHaveLength(0);
+            } finally {
+                parse.mockRestore();
+                safeParse.mockRestore();
+                account.dispose();
+                await home.dispose();
+                restore();
+            }
         });
     });
 
