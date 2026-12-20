@@ -6,7 +6,8 @@ import {
 } from './actionIdsDatabaseV1.js';
 import { databaseActionMetadata, readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
 import {
-  pluginActionDeclarationRequiresConfirmationForInput, pluginActionRequiresPresentUserIntent,
+  pluginActionConfirmationDependsOnInput, pluginActionDeclarationRequiresConfirmationForInput,
+  pluginActionRequiresPresentUserIntent,
 } from '../plugins/actions/invocation.js';
 
 it('reviews the connection name without exposing its Saved Secret reference', () => {
@@ -24,18 +25,22 @@ describe('database capture confirmations', () => {
     expect(asks({ project, enabled: false })).toBe(false);
   });
 
-  it('lets the issue view refresh one summary while bulk refresh and saved Ask still require a decision', () => {
+  it('lets mounted requests and CLI refresh one issue while bulk refresh and saved Ask still confirm', () => {
     const refresh = databaseActionMetadata[TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1];
     const environment = { serverId: 'home', environmentId: 'env' };
     const issue = { ...environment, issueId: 'opened-issue' };
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', issue, 'present_user')).toBe(false);
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', environment, 'present_user')).toBe(true);
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', { ...issue, issueId: '' }, 'present_user')).toBe(true);
-    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', issue, 'account_automation')).toBe(true);
-    expect(pluginActionRequiresPresentUserIntent(refresh, 'cli', issue, 'present_user')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', issue, 'account_automation')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', environment, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', { ...issue, issueId: '' }, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(refresh, 'cli', issue, 'present_user')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent(refresh, 'cli', environment, 'present_user')).toBe(true);
     expect(pluginActionRequiresPresentUserIntent(
-      { ...refresh, approvalRequiredByActionSettings: true }, 'ui', issue, 'present_user',
+      { ...refresh, approvalRequiredByActionSettings: true }, 'ui', issue, 'account_automation',
     )).toBe(true);
+    expect(pluginActionConfirmationDependsOnInput(refresh, 'ui', 'account_automation')).toBe(true);
   });
 });
 

@@ -245,7 +245,10 @@ const databaseActionDeclarations = {
     },
     [database.TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1]: {
         ...write, title: 'Refresh exception issues', placementBindings: [],
-        confirmationWhen: { presentUserUi: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } } },
+        confirmationWhen: {
+            presentUserUi: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } },
+            default: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } },
+        },
         confirmation: { title: 'Refresh exception issues?' },
     },
 } as const satisfies Record<database.DatabaseActionIdV1, Metadata>;
