@@ -137,6 +137,7 @@ export type LocalServicePublicRuntime = Readonly<{
      */
     admitExposure(input: LocalServicePublicExposureCreateInput): Readonly<{ ok: true; admission: LocalServicePublicExposureAdmission }>
         | Extract<LocalServicePublicRuntimeCreateResult, { ok: false }>;
+    releaseExposureAdmission(admission: LocalServicePublicExposureAdmission): void;
     createExposure(input: LocalServicePublicExposureCreateInput & Readonly<{
         /**
          * A Home without a public address: the share's own quick-tunnel origin, in place of an
@@ -402,7 +403,7 @@ export function createLocalServicePublicRuntime(
         tokenSecret: string | null;
         landingBase: URL | null;
     }>;
-    const admittedExposures = new WeakMap<LocalServicePublicExposureAdmission, AdmittedExposure>();
+    const admittedExposures = new Map<LocalServicePublicExposureAdmission, AdmittedExposure>();
 
     /** The share's one policy decision. A relayed share is decided before its tunnel starts. */
     function admit(createInput: LocalServicePublicExposureCreateInput, relayed: boolean):
@@ -427,7 +428,7 @@ export function createLocalServicePublicRuntime(
             // The quick tunnel terminates TLS at Cloudflare for its own host.
             dnsTlsValid: relayed ? true : createInput.dnsTlsValid,
             rateLimitProfileId: createInput.rateLimitProfileId,
-            activeExposureCount: entries.size,
+            activeExposureCount: entries.size + admittedExposures.size,
         });
         if (!decision.ok) {
             return decision;
@@ -889,6 +890,7 @@ export function createLocalServicePublicRuntime(
 
     return {
         admitExposure,
+        releaseExposureAdmission: admission => { admittedExposures.delete(admission); },
         createExposure,
         admitViewer,
         resolveExposure,

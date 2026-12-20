@@ -325,7 +325,8 @@ export function registerLocalServiceRoutes(
         },
         quickTunnel: {
             use: (request) => isServerFeatureEnabledForHome('localServices.temporaryPreview.quickTunnel', { env, request }),
-            admit: (input) => runtimes.public.admitExposure(input),
+            admit: runtimes.public.admitExposure,
+            release: runtimes.public.releaseExposureAdmission,
             open: quickTunnels.open,
         },
         openTunnel,
