@@ -6,7 +6,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDo
   ArtifactSignedInLinkJoinCommitResultV1Schema, type ArtifactActionInputV1, type ArtifactSignedInLinkJoinReadV1 } from '../../artifacts/artifactActionsV1.js';
 import { defaultArtifactPublicShareCommentModeV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
-import { readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '../../artifacts/artifactKindV1.js';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '../../artifacts/artifactKindV1.js';
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -335,6 +335,8 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     args.signal?.throwIfAborted();
     if (!resource || resource.artifactId !== input.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     if (resource.access !== 'owner') throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
+    const publishedVersion = audience === 'anonymous' && resource.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && resource.revision
+      ? { kind: 'home' as const, revision: resource.revision } : undefined;
     // Existing publications must remain revocable even if the current kind no longer admits new links.
     if (args.actionId === 'artifact.public_link.create' && !getArtifactUseTargetV1(resource, audience).publicLinkAllowed) {
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
@@ -349,7 +351,12 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
       const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
       const frozen = readDesignPreviewFrozenV1(resource.header);
-      return { ...links, ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }), ...(frozen ? { frozen } : {}) };
+      return {
+        ...links,
+        ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
+        ...(frozen ? { frozen } : {}),
+        ...(links.publicShares.length > 0 && publishedVersion ? { publishedVersion } : {}),
+      };
     }
     if (args.actionId === 'artifact.public_link.update') {
       const { shareId, cloudDestination: _cloudDestination, ...settings } = ArtifactActionInputSchemasV1[args.actionId].parse(input);
@@ -435,7 +442,8 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       throw deliveryUnavailable();
     }
     args.signal?.throwIfAborted();
-    return ArtifactActionOutputSchemasV1[args.actionId].parse({ publicShare: result.publicShare,
-      ...(params.onPublicLinkIssued ? {} : { url }) });
+    const frozen = audience === 'anonymous' ? readDesignPreviewFrozenV1(resource.header) : undefined;
+    return ArtifactActionOutputSchemasV1[args.actionId].parse({ publicShare: result.publicShare, ...(publishedVersion ? { publishedVersion } : {}),
+      ...(frozen ? { frozen } : {}), ...(params.onPublicLinkIssued ? {} : { url }) });
   };
 }

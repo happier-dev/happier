@@ -20,6 +20,7 @@ import {
     AccountDirectoryLinkDeleteResponseV1Schema,
     AccountDirectoryLinkPutRequestV1Schema,
     AccountDirectoryLinkPutResponseV1Schema,
+    AccountDirectoryLinkReadResponseV1Schema,
     AccountDirectoryRouteErrorResponseV1Schema,
     ACCOUNT_DIRECTORY_ERROR_CODES_V1,
     HomeConnectionDescriptorV1Schema,
@@ -50,6 +51,7 @@ import {
 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
 import { parseToken } from '@/utils/auth/parseToken';
+import type { ServerFetch } from '@/sync/http/client';
 
 export type AccountDirectoryHomeEntryV1 = OpenedAccountDirectoryHomeEntryV1;
 export type AccountDirectoryHomesResponseV1 = Omit<WireAccountDirectoryHomesResponseV1, 'homes'> & Readonly<{
@@ -315,6 +317,22 @@ export async function redeemHomeLoginAssertion(
     const parsed = HomeLoginRedemptionResultV1Schema.safeParse(await response.json());
     if (!parsed.success) throw new AccountDirectoryResponseError('home_login_redemption');
     return parsed.data;
+}
+
+/** Read the matching issuer subject through the requester's captured Home transport. */
+export async function readHomeDirectoryLinkSubject(
+    request: ServerFetch,
+    issuerServerIdentityId: string,
+    signal?: AbortSignal,
+): Promise<string | null> {
+    const response = await request(buildAccountDirectoryLinkHttpPathV1(issuerServerIdentityId), {
+        method: 'GET', headers: { Accept: 'application/json' }, signal,
+    }, { includeAuth: true, retry: 'none' });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
+    const parsed = AccountDirectoryLinkReadResponseV1Schema.safeParse(await response.json());
+    if (!parsed.success) throw new AccountDirectoryResponseError('home_directory_link_read');
+    return parsed.data.issuerSubjectId;
 }
 
 /**

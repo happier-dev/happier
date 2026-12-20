@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { request as requestHttp } from 'node:http';
 import { Readable } from 'node:stream';
 
@@ -22,6 +23,7 @@ import { ArtifactQuotaExceededV1Schema, ArtifactStorageUsageV1Schema } from '@ha
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { z } from 'zod';
 
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1,
@@ -101,7 +103,7 @@ async function connectCloudAccount(home: StartedServer, auth: TestAuth) {
     await setAccountServiceEndpoint({ url: endpointUrl, serverIdentityId: cloudIdentity, source: 'user' });
 }
 
-function freezeSourcePreview(text: string, image?: DesignPackageAssetV1) {
+function freezeSourcePreview(text: string, image?: DesignPackageAssetV1, font?: DesignPackageAssetV1) {
     const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
     const snapshot = JSON.stringify({
         v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
@@ -111,16 +113,17 @@ function freezeSourcePreview(text: string, image?: DesignPackageAssetV1) {
         frames: { frame: { frameId: 'frame', frameRevision: 1, styles: {}, stylesheet: '', layerTree: {
             roots: image ? ['headline', 'image'] : ['headline'],
             nodes: {
-                headline: { kind: 'element', namespace: 'html', tag: 'h1', children: ['headline-text'], attributes: {}, styles: {} },
+                headline: { kind: 'element', namespace: 'html', tag: 'h1', children: ['headline-text'], attributes: {},
+                    styles: font ? { 'font-family': 'Review Sans, sans-serif' } : {} },
                 'headline-text': { kind: 'text', text },
                 ...(image ? { image: { kind: 'element', namespace: 'html', tag: 'img', children: [],
                     attributes: { alt: 'Sample image' }, styles: {}, assetId: image.assetId } } : {}),
             },
         } } },
     });
-    return image
+    return image && font
         ? freezePublishedDesignArtifactV1('designTemplate', { header, body: { mime: DESIGN_PACKAGE_MIME_V1 } },
-            encodeDesignPackageV1({ snapshot, assets: [image] }))
+            encodeDesignPackageV1({ snapshot, assets: [image, font], fontFaces: [{ family: 'Review Sans', assetId: font.assetId }] }))
         : freezePublishedDesignArtifactV1('designTemplate', { header, body: snapshot });
 }
 
@@ -155,7 +158,9 @@ async function updatePlainPreviewWithImage(home: StartedServer, auth: TestSignin
     preview: Awaited<ReturnType<typeof storePlainPreview>>, text: string) {
     const image = createDesignPackageAssetV1('image/png', decodeBase64(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2YAAAAASUVORK5CYII='));
-    const bytes = freezeSourcePreview(text, image);
+    const font = createDesignPackageAssetV1('font/woff2',
+        await readFile(new URL('../../../../apps/website/public/fonts/ibm-plex-mono-ramp.woff2', import.meta.url)));
+    const bytes = freezeSourcePreview(text, image, font);
     const blobId = randomUUID();
     const body = { blobId, sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), mime: DESIGN_PACKAGE_MIME_V1 };
     const url = `${home.baseUrl}/v1/artifacts/${preview.id}`;
@@ -175,7 +180,7 @@ async function updatePlainPreviewWithImage(home: StartedServer, auth: TestSignin
     const storedBlob = await readArtifactBlob(home, auth, preview.id, blobId);
     if (storedBlob.t !== 'plain') throw new Error('Plain Home stored an encrypted Design package');
     expect(storedBlob.v).toBe(encodeBase64(bytes));
-    return { ...preview, body, binary: decodeBase64(storedBlob.v) };
+    return { ...preview, body, bodyVersion: stored.bodyVersion, binary: decodeBase64(storedBlob.v) };
 }
 
 function createGuestFetch(cloud: StartedServer, viewerOrigin: string): typeof fetch {
@@ -312,11 +317,13 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         expect(preview.ownerAccountId).toBe(sourceAccount.id);
         expect(currentness.recipientEnvelopeReadiness).toMatchObject({ status: 'available' });
         await connectCloudAccount(cloud, cloudAuth);
-        const { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, resolveDesignCloudPreviewDestination, updateFrozenDesignOnCloud } =
+        const { publishFrozenDesignToCloud, readPublishedDesignPreviewOnCloud, resolveDesignCloudPreviewDestination, updateFrozenDesignOnCloud } =
             await import('../../../../apps/ui/sources/sync/api/accountDirectory/designCloudPreviewPublicLink');
         const destination = await resolveDesignCloudPreviewDestination();
         expect(destination).toEqual({ endpoint: cloud.baseUrl, serverIdentityId: cloudIdentity, accountId: cloudAccount.id });
-        const client = await openDesignCloudPreviewDestination(destination);
+        const { createAccountServiceDesignPreviewPublicationClient } =
+            await import('../../../../apps/ui/sources/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient');
+        const client = createAccountServiceDesignPreviewPublicationClient(destination);
         const artifactId = preview.id;
         const issuedLinks: ArtifactPublicLinkIssuedV1[] = [];
         const published = await publishFrozenDesignToCloud({ client, artifactId, source: preview, options: { commentMode: 'off' },
@@ -341,17 +348,26 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         expect(location.port).toBe(new URL(cloud.baseUrl).port);
         const fetchGuest = createGuestFetch(cloud, location.origin);
         const landing = await fetchGuest(new URL(location.pathname, location.origin));
-        expect(landing.status).toBe(200);
+        expect(landing.status, landing.status === 200 ? undefined : await landing.clone().text()).toBe(200);
         expect((await landing.text()).includes(issued.secret)).toBe(false);
         const guestSecret = readPublicShareGuestSecret(null, issued.lookupId, randomBytes);
-        const openGuest = () => loadPublicShareViewerContent({ location, fetch: fetchGuest, guestSecret: () => guestSecret });
-        const assertGuestPreview = async (headline: string, expectedPackage?: Uint8Array) => {
-            const opened = await openGuest();
+        const assertGuestPreview = async (headline: string, bodyVersion: number, expectedPackage?: Uint8Array) => {
+            let openedBodyVersion: number | undefined;
+            const opened = await loadPublicShareViewerContent({ location, guestSecret: () => guestSecret,
+                async fetch(input, init) {
+                    const response = await fetchGuest(input, init);
+                    if (response.ok) {
+                        const { content } = StoredContentPublicShareReadResponseV1Schema.parse(await response.clone().json());
+                        if (content.kind === 'artifact') openedBodyVersion = content.bodyVersion;
+                    }
+                    return response;
+                } });
             if (opened.status !== 'ready' || !opened.review || !opened.artifact?.body) {
                 throw new Error(`Guest could not open the Design review (${opened.status})`);
             }
             expect(opened.encrypted).toBe(true);
             expect(opened.artifact.header).toEqual(preview.header);
+            expect(openedBodyVersion).toBe(bodyVersion);
             const { body, header } = opened.artifact;
             let html: string | null;
             if (body.kind === 'binary') {
@@ -369,20 +385,43 @@ describe('Happier Cloud Link hosting across real Homes', () => {
                 encrypted: true, fetch: fetchGuest, randomBytes });
         };
 
-        const guest = await assertGuestPreview(initialHeadline);
+        const guest = await assertGuestPreview(initialHeadline, publication.bodyVersion);
         const comment = { name: 'Guest reviewer', text: 'Adjust the headline', email: 'reviewer@example.test',
             pin: { frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 } };
         const posted = await guest.post(comment);
         if (!posted.ok) throw new Error(`Guest comment refused (${posted.failure})`);
         expect(posted.value.opened).toEqual({ name: comment.name, text: comment.text, pin: comment.pin });
 
-        const revisedHeadline = 'Design approved for launch';
-        const revised = await updatePlainPreviewWithImage(source, sourceAuth, preview, revisedHeadline);
-        const updated = await updateFrozenDesignOnCloud({ client, artifactId, source: revised });
+        const privateDraft = await updatePlainPreviewWithImage(source, sourceAuth, preview, 'Private draft '.repeat(2_000));
+        expect(privateDraft.bodyVersion).toBeGreaterThan(preview.bodyVersion);
+        await assertGuestPreview(initialHeadline, publication.bodyVersion);
+        await expect(updateFrozenDesignOnCloud({ client, artifactId, shareId: publication.publicShare.id, source: privateDraft }))
+            .rejects.toMatchObject({ code: 'quota_exceeded', status: 413 });
+        expect(await client.read(artifactId)).toMatchObject({ publicShare: { id: publication.publicShare.id }, bodyVersion: publication.bodyVersion });
+        await assertGuestPreview(initialHeadline, publication.bodyVersion);
+
+        const revisedHeadline = 'Design approved for launch #';
+        const revised = await updatePlainPreviewWithImage(source, sourceAuth, privateDraft, revisedHeadline);
+        const updated = await updateFrozenDesignOnCloud({ client, artifactId, shareId: publication.publicShare.id, source: revised });
         expect(updated.publicShare.id).toBe(publication.publicShare.id);
         expect(updated.viewerOrigin).toBe(publication.viewerOrigin);
         expect(updated.bodyVersion).toBe(publication.bodyVersion + 1);
-        const returningGuest = await assertGuestPreview(revisedHeadline, revised.binary);
+        const beforeOwnerPreview = await client.read(artifactId);
+        await expect(client.read(artifactId, undefined, { previewBodyVersion: updated.bodyVersion }))
+            .resolves.toMatchObject({ blob: { content: { t: 'encrypted' } } });
+        const publishedPreview = await readPublishedDesignPreviewOnCloud({ client, artifactId, shareId: target.shareId,
+            bodyVersion: updated.bodyVersion });
+        expect(publishedPreview.artifact.bodyVersion).toBe(updated.bodyVersion);
+        expect(publishedPreview.binaryBytes).toEqual(revised.binary);
+        const ownerHtml = compilePublishedDesignPreviewHtmlV1({ header: publishedPreview.artifact.rawHeader,
+            body: publishedPreview.artifact.body }, publishedPreview.binaryBytes);
+        expect(ownerHtml).toContain(`${revisedHeadline}</h1>`);
+        expect(ownerHtml).toContain('data:image/png;base64,');
+        expect(ownerHtml).toContain('data:font/woff2;base64,');
+        expect((await client.read(artifactId))?.publicShare.useCount).toBe(beforeOwnerPreview?.publicShare.useCount);
+        await expect(readPublishedDesignPreviewOnCloud({ client, artifactId, shareId: target.shareId,
+            bodyVersion: publication.bodyVersion })).rejects.toMatchObject({ code: 'version-mismatch', status: 409 });
+        const returningGuest = await assertGuestPreview(revisedHeadline, updated.bodyVersion, revised.binary);
         const comments = await returningGuest.list();
         if (!comments.ok) throw new Error(`Guest comments unavailable (${comments.failure})`);
         expect(comments.value.comments).toMatchObject([{ id: posted.value.id, mine: true, opened: { text: comment.text, pin: comment.pin } }]);
@@ -457,7 +496,8 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         expect(await staleRevoke.json()).toEqual({ error: 'public_share_unavailable' });
         expect((await client.read(artifactId))?.publicShare).toMatchObject({ id: publication.publicShare.id, commentMode: 'open' });
         expect(await client.revoke({ artifactId, shareId: publication.publicShare.id })).toEqual({ success: true });
-        expect(await openGuest()).toEqual({ status: 'unavailable' });
+        expect(await loadPublicShareViewerContent({ location, fetch: fetchGuest, guestSecret: () => guestSecret }))
+            .toEqual({ status: 'unavailable' });
         expect(await client.read(artifactId)).toBeNull();
 
         const outagePreview = await storePlainPreview(source, sourceAuth, { title: 'Review during outage', text: initialHeadline });

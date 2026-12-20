@@ -12,7 +12,7 @@ import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountAr
 import type { createCliArtifactActions } from '../artifactActions';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -27,7 +27,8 @@ type RoleSettingsCustody = Readonly<{
 }>;
 
 export function createCliArtifactsActionDeps(
-  params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'credentials' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId'>,
+  params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'credentials' | 'happyHomeDir' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId'
+    | 'serverIdentityId'>,
   { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
@@ -90,6 +91,28 @@ export function createCliArtifactsActionDeps(
         ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
       const { createCliArtifactActions } = await import("../artifactActions");
       const execute = createCliArtifactActions({ store, signedPluginArtifact, onPublicLinkIssued: params.onPublicLinkIssued,
+        refreshDesignCloudPublication: async (input, context, signal, authorizationHeaders) => {
+          const requester = context.actionRequestAttributionV1?.requester;
+          const carried = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
+          const credentials = carried?.credentials ?? params.credentials;
+          const endpoint = carried?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
+          const homeId = carried?.authorization.binding.serverIdentityId ?? params.serverIdentityId ?? params.serverId;
+          const { resolveAdmittedServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
+          if (!requester || !credentials || !endpoint || !homeId
+            || readAccountIdFromToken(credentials.token) !== requester.accountId
+            || (!requesterStore && requester.accountId !== homeAccountId)
+            || !await resolveAdmittedServerProfileHomeIdentityId(homeId, requester.serverId)
+            || (carried ? !await carried.isCurrent() : params.isCredentialCurrent && !await params.isCredentialCurrent())) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_context_unavailable',
+              error: 'requester_account_context_unavailable' });
+          }
+          const { refreshCliDesignCloudPublication } = await import('./designCloudRefresh');
+          return await refreshCliDesignCloudPublication({
+            artifactId: input.artifactId, shareId: input.shareId, destination: input.cloudDestination, store,
+            requester: { accountId: requester.accountId, homeId, endpoint, token: credentials.token },
+            happyHomeDir: params.happyHomeDir, authorizationHeaders, signal,
+          });
+        },
         consumeArtifactSignedInLinkSecret: params.consumeArtifactSignedInLinkSecret,
         consumeSavedArtifactSignedInLinkSecret: async (selection, signal) => {
           const refuse = (errorCode: string) => createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });

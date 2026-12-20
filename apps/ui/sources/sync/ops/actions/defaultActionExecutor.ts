@@ -320,7 +320,7 @@ import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActi
 import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isVoiceHistoryActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { admittedAccountActionRequester, areServerAccountScopesEqual, type AdmittedAccountActionRequester, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
@@ -6126,7 +6126,8 @@ function deferActionPort<T>(create: () => T): () => T {
   // app client's entrypoint, so an unattributed caller is a `ui` caller — a `voice` or `plugin`
   // caller stamps its own surface and still wins. Without this the surface reaches the catalog
   // gate nullish, which now fails closed (INV-1 / DEC-2).
-  const resolveContext = (context: Parameters<typeof executor.execute>[2], input: unknown, actionId?: ActionId): ActionExecutorContext => {
+  const resolveContext = (context: Parameters<typeof executor.execute>[2], input: unknown,
+    actionId?: ActionId): ActionExecutorContext & AdmittedAccountActionRequester => {
     const voiceInvocation = opts?.admittedVoiceBinding?.readInvocation?.();
     const surface = opts?.admittedVoiceBinding?.readInvocation ? voiceInvocation?.surface ?? 'voice' : context?.surface ?? 'ui';
     const installedAuth = getCurrentAuth();
@@ -6163,7 +6164,7 @@ function deferActionPort<T>(create: () => T): () => T {
     // execute/prepare reaches the strict approval-origin owner.
     const creationKey = typeof input === 'object' && input !== null && 'creationKey' in input
       && typeof input.creationKey === 'string' ? input.creationKey.trim() : undefined;
-    return {
+    const resolved: UiActionExecutorContext & AdmittedAccountActionRequester = {
       ...(context ?? {}),
       actionsSettings: resolveActionsSettingsV1FromState({ settings }),
       surface,
@@ -6174,6 +6175,11 @@ function deferActionPort<T>(create: () => T): () => T {
         ? { actionRequestId: context?.actionRequestId ?? (creationKey || randomUUID()) }
         : {}),
     };
+    if (accountContext && !resolved[admittedAccountActionRequester] && !resolved.approvedActionReplay
+      && !resolved.actionRequestAttributionV1 && isPresentUserHostInvocation(resolved)) {
+      return { ...resolved, [admittedAccountActionRequester]: accountContext.accountLifetime.scope };
+    }
+    return resolved;
   };
 
   // A confirmed re-execution after a receiving executor's refusal re-sends the same exact input, bound (at each

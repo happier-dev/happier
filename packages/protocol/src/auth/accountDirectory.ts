@@ -430,10 +430,29 @@ export const AccountDirectoryLinkPutResponseV1Schema = AccountDirectoryLinkV1Sch
 export type AccountDirectoryLinkPutResponseV1 = AccountDirectoryLinkV1;
 export const AccountDirectoryLinkDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1) }));
 export type AccountDirectoryLinkDeleteRequestV1 = z.infer<typeof AccountDirectoryLinkDeleteRequestV1Schema>;
-export const AccountDirectoryLinkDeleteParamsV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryLinkParamsV1Schema = lazyZodSchema(() => z.strictObject({
   issuerServerIdentityId: ServerIdentityIdSchema,
 }));
-export type AccountDirectoryLinkDeleteParamsV1 = z.infer<typeof AccountDirectoryLinkDeleteParamsV1Schema>;
+export const AccountDirectoryLinkDeleteParamsV1Schema = AccountDirectoryLinkParamsV1Schema;
+export type AccountDirectoryLinkDeleteParamsV1 = z.infer<typeof AccountDirectoryLinkParamsV1Schema>;
+
+export const AccountDirectoryLinkReadResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  issuerSubjectId: BoundedIdentifierSchema,
+}));
+/** Admit the held Directory subject from the requester's own Home relationship. */
+export async function readMatchingDirectoryRequesterSubjectV1({
+  requesterAccountId, custodySubjectId, sameService, readLinkedSubject,
+}: Readonly<{
+  requesterAccountId: string;
+  custodySubjectId: string | null;
+  sameService: boolean;
+  readLinkedSubject: () => Promise<string | null>;
+}>): Promise<string | null> {
+  const subject = sameService ? requesterAccountId : await readLinkedSubject();
+  return subject === custodySubjectId ? subject : null;
+}
+
 export const AccountDirectoryLinkDeleteResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   deleted: z.literal(true),

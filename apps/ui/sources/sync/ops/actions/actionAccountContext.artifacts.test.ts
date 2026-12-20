@@ -159,6 +159,16 @@ describe('scoped Account workflow Artifact operations', () => {
         runtimeFetch.mockImplementation(async (request: unknown, init?: RequestInit) => {
             const url = new URL(String(request));
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
+            if (url.origin === 'https://studio-home.test') {
+                if (url.pathname === '/v2/account/settings') return json({ content: { t: 'plain', v: {} }, version: 1 });
+                if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+                if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            }
+            if (url.pathname === `/v1/account/directory-links/${serverIdentityId}`) {
+                expect(url.origin).toBe('https://studio-home.test');
+                expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token('studio-owner')}`);
+                return json({ v: 1, issuerSubjectId: accountId });
+            }
             expect(url.origin).toBe(endpoint);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token(accountId)}`);
             requests.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`);
@@ -180,7 +190,7 @@ describe('scoped Account workflow Artifact operations', () => {
                     return json({ success: true });
                 }
                 return json({ publicShare,
-                    viewerOrigin: 'https://studio-preview.test', headerVersion: 1, bodyVersion: 1, dataEncryptionKey: 'AA==',
+                    viewerOrigin: 'https://studio-preview.test', headerVersion: 1, bodyVersion: 6, dataEncryptionKey: 'AA==',
                     sealedDiscussionKey: 'AA==', discussionDataEncryptionKey });
             }
             if (url.searchParams.get('shareId') !== shareId) return json({ error: 'discussion_not_found' }, 404);
@@ -211,16 +221,21 @@ describe('scoped Account workflow Artifact operations', () => {
         try {
             const action = createUiArtifactAction(account);
             const context = { surface: 'ui', authority: 'present_user', serverId: home.id } as const;
-            const { createPluginSurfaceActionDispatchHandler } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+            const [{ createPluginSurfaceActionDispatchHandler }, { executeDefaultActionInCapturedAccount }] = await Promise.all([
+                import('@/components/plugins/surfaces/pluginSurfaceActionDispatch'), import('./defaultActionExecutor'),
+            ]);
+            await expect(executeDefaultActionInCapturedAccount(account, 'artifact.public_link.list', { artifactId, cloudDestination },
+                { ...context, expectedAccountId: 'studio-owner' }))
+                .resolves.toMatchObject({ ok: true, result: { publicShares: [publicShare], publishedVersion: { kind: 'cloud', bodyVersion: 6 } } });
             let confirmDelete = false;
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: action,
                 presentUserActionConfirmation: async ({ actionId, input }) => {
                     if (actionId === 'artifact.public_link.revoke') {
-                        expect(input).toMatchObject({ artifactId, shareId, cloudDestination });
+                        expect(input).toMatchObject({ artifactId, cloudDestination });
                         return true;
                     }
                     expect(actionId).toBe('artifact.public_link.comments.delete');
-                    expect(input).toMatchObject({ artifactId, shareId, cloudDestination, commentId: 'guest-comment' });
+                    expect(input).toMatchObject({ artifactId, cloudDestination, commentId: 'guest-comment' });
                     return confirmDelete;
                 },
             }));
@@ -238,16 +253,18 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'inactive-studio-review' }))
                 .resolves.toMatchObject({ code: 'artifact_access_forbidden' });
             expect(requests).toHaveLength(beforeAutomation);
-            await expect(action({ actionId: 'artifact.public_link.list', input: { artifactId, cloudDestination }, context }))
-                .resolves.toEqual({ publicShares: [publicShare] });
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-list',
+                payload: { action: 'artifact.public_link.list', input: { artifactId, cloudDestination } },
+            }, { activeHostedWebUi: true }))
+                .resolves.toEqual({ publicShares: [publicShare], publishedVersion: { kind: 'cloud', bodyVersion: 6 } });
             await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-settings',
                 payload: { action: 'artifact.public_link.update', input: { artifactId, shareId, cloudDestination, commentMode: 'view_only' } },
             }, { activeHostedWebUi: true })).resolves.toMatchObject({ publicShare: { id: shareId, commentMode: 'view_only' } });
-            await expect(action({ actionId: 'artifact.public_link.revoke',
-                input: { artifactId, shareId: 'older-share', cloudDestination }, context }))
-                .resolves.toMatchObject({ ok: false, errorCode: 'public_share_unavailable' });
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-old-share',
+                payload: { action: 'artifact.public_link.revoke', input: { artifactId, shareId: 'older-share', cloudDestination } },
+            }, { activeHostedWebUi: true })).resolves.toMatchObject({ code: 'public_share_unavailable' });
             showRecoveredReview = true;
-            const recovered = await action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId }, context });
+            const recovered = await executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-list-again' }, { activeHostedWebUi: true });
             expect(recovered).toMatchObject({ discussionId: 'review-discussion', comments: [
                 { id: 'guest-comment', content: guest, email },
                 { id: 'current-comment', content: guest, email: currentEmail },
@@ -271,14 +288,14 @@ describe('scoped Account workflow Artifact operations', () => {
             confirmDelete = true;
             await expect(executeFromStudio({ ...deleteRequest, requestId: 'studio-review-confirm-delete' }, { activeHostedWebUi: true }))
                 .resolves.toEqual({ success: true });
-            await expect(action({ actionId: 'artifact.public_link.comments.delete',
-                input: { artifactId, cloudDestination, shareId: 'older-share', commentId: 'guest-comment' }, context }))
-                .resolves.toMatchObject({ ok: false, errorCode: 'discussion_not_found' });
+            await expect(executeFromStudio({ ...deleteRequest, requestId: 'studio-review-old-share',
+                payload: { action: 'artifact.public_link.comments.delete', input: { ...comment, shareId: 'older-share' } },
+            }, { activeHostedWebUi: true })).resolves.toMatchObject({ code: 'discussion_not_found' });
             expect(moderated).toEqual(['PATCH', 'DELETE']);
             const beforeWrongAccount = requests.length;
-            await expect(action({ actionId: 'artifact.public_link.list',
-                input: { artifactId, cloudDestination: { ...cloudDestination, accountId: 'another-owner' } }, context }))
-                .resolves.toMatchObject({ ok: false, errorCode: 'cloud_link_destination_changed' });
+            await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-destination-changed',
+                payload: { action: 'artifact.public_link.list', input: { artifactId, cloudDestination: { ...cloudDestination, accountId: 'another-owner' } } },
+            }, { activeHostedWebUi: true })).resolves.toMatchObject({ code: 'cloud_link_destination_changed' });
             expect(requests.slice(beforeWrongAccount)).not.toContain(`GET ${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`);
             const beforeSession = requests.length;
             await expect(action({ actionId: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId },

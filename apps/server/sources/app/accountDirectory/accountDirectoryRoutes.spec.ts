@@ -51,6 +51,7 @@ describe("Account Directory route response contracts", () => {
 
         expect(linkRoutes.map((route) => `${route.method} ${route.path}`).sort()).toEqual([
             "DELETE /v1/account/directory-links/:issuerServerIdentityId",
+            "GET /v1/account/directory-links/:issuerServerIdentityId",
             "GET /v1/auth/home-login/approvals",
             "POST /v1/auth/home-login/approvals/:approvalId/decision",
             "PUT /v1/account/directory-links/:issuerServerIdentityId",

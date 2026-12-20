@@ -7,6 +7,7 @@ import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_A
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { PublicShareCommentModeV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 
 
 export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly<{
@@ -202,6 +203,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       { path: 'path', title: 'Workspace path', widget: 'text', description: 'Workspace-relative destination for the existing Session workspace export.' },
       { path: 'overwrite', title: 'Overwrite', widget: 'boolean', description: 'Allow replacing an existing workspace file.' },
       { path: 'portable', title: 'Portable document', widget: 'json', description: 'Role or Launch-profile document to save on the answering client.' },
+    ] : id === 'artifact.public_link.update' ? [
+      { path: 'artifactId', title: 'Artifact id', widget: 'text', required: true },
+      { path: 'commentMode', title: 'Comment mode', widget: 'select',
+        options: PublicShareCommentModeV1Schema.options.map(value => ({ value, label: value })) },
     ] : id === 'artifact.list' ? [{ path: 'sort', title: 'Sort', widget: 'select',
       options: ARTIFACT_LIST_SORTS_V1.map(value => ({ value, label: ARTIFACT_SORT_LABELS[value],
         labelKey: `artifacts.browser.sort.${value}` })),

@@ -34,6 +34,8 @@ export function createCliArtifactActions(params: Readonly<{
     signal?: AbortSignal) => Promise<string>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
+  refreshDesignCloudPublication?: (input: Extract<ArtifactActionInputV1<'artifact.public_link.update'>, { refreshContent: true }>,
+    context: ActionExecutorContext, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => Promise<unknown>;
   signedPluginArtifact?: boolean;
 }>) {
   const readUpload = async (context: ActionExecutorContext, input: Readonly<{ uploadPath: string; mime?: string; header: Readonly<Record<string, unknown>> }>, signal?: AbortSignal) => {
@@ -87,7 +89,15 @@ export function createCliArtifactActions(params: Readonly<{
             input: input.audience === 'signed_in' ? input : { ...input, commentMode: input.commentMode ?? 'off' }, signal },
           params.onPublicLinkIssued, effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
         }
-        case 'artifact.public_link.update':
+        case 'artifact.public_link.update': {
+          const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const authorizationHeaders = effectAuthorization?.(args.context, args.actionId);
+          if ('refreshContent' in input && params.refreshDesignCloudPublication) {
+            return await params.refreshDesignCloudPublication(input, args.context, signal, authorizationHeaders);
+          }
+          return await params.store.publicLinks({ actionId: args.actionId, input, signal }, params.onPublicLinkIssued,
+            authorizationHeaders, params.resolveReviewLinkMaterial);
+        }
         case 'artifact.public_link.comments.list':
         case 'artifact.public_link.comments.set_hidden':
         case 'artifact.public_link.comments.delete':

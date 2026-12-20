@@ -2,7 +2,7 @@ import {
     CloudDesignPreviewDestinationV1ProtocolSchema, CloudDesignPreviewDestinationV1Schema,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, type CloudDesignPreviewDestinationV1,
 } from '@happier-dev/plugin-sdk/resources';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
     defineAccountCollection,
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
@@ -27,6 +27,7 @@ import {
 
 const publishOptions = {
     cloudDestination: z.optional(CloudDesignPreviewDestinationV1Schema),
+    cloudShareId: z.string().min(1).optional(),
     unsplashPhotoDelivery: z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1).optional(),
 };
 const publishInput = z.union([
@@ -101,7 +102,7 @@ export const designPreviewActions = {
         }, { invokingUi: true }),
     [ids.previewPublish]: {
         ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
-            const { existingPreviewRef, cloudDestination, unsplashPhotoDelivery = 'embedded' } = input;
+            const { existingPreviewRef, cloudDestination, cloudShareId, unsplashPhotoDelivery = 'embedded' } = input;
             const serverId = context.accountScope?.serverId;
             if (!serverId) unavailableSource();
             const { signal } = context;
@@ -138,6 +139,7 @@ export const designPreviewActions = {
             const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };
+            const frozen = { at: header.frozenAt, ...(sourceVersion === undefined ? {} : { version: sourceVersion }) };
             const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
             const effectiveWork = designWorkWithEffectiveTokens(
                 designWorkWithEffectiveViewports(work, viewports),
@@ -156,17 +158,41 @@ export const designPreviewActions = {
                 const opened = { ...current, header };
                 // An identical refresh keeps the copy and its stamp; a copy frozen before stamps existed gains one.
                 const { frozenAt: stamp, ...currentFacts } = current.header;
-                const saved = sameContent && typeof stamp === 'number' && pluginJsonValuesEqual(currentFacts, facts) ? current
+                const retainedStamp = sameContent && typeof stamp === 'number' && pluginJsonValuesEqual(currentFacts, facts) ? stamp : undefined;
+                const saved = retainedStamp !== undefined ? current
                     : bytes ? await saveDesignPackageContent(context, opened, bytes)
                         : await saveDesignSnapshotContent(context, opened, snapshot);
-                return { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };
+                const home = { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };
+                if (cloudDestination) {
+                    try {
+                        if (!cloudShareId) throw new PluginError({ code: 'cloud_link_destination_unavailable' });
+                        const { publishedVersion, frozen } = completed(await context.services.actions.execute('artifact.public_link.update', {
+                            artifactId: current.artifactId, shareId: cloudShareId, cloudDestination, refreshContent: true,
+                        }, { signal }));
+                        if (!publishedVersion) throw new PluginError({ code: 'invalid_action_output' });
+                        return { ...home, publishedVersion, ...(frozen ? { frozen } : {}) };
+                    } catch (error) {
+                        const failure = isPluginError(error) ? error : new PluginError({
+                            // Read the nested Action's settlement code separately from its diagnostic cause.
+                            code: projectActionFailureCauseV1({ cause: error }).errorCode ?? 'action_failed',
+                            failureCause: projectActionFailureCauseV1(error),
+                        });
+                        throw new PluginError({ ...failure.data, code: failure.code,
+                            message: 'The Home preview is saved, but its Cloud copy could not refresh.',
+                            effectAttempted: saved !== current ? true : failure.data.effectAttempted,
+                            details: { ...(failure.details && typeof failure.details === 'object' && !Array.isArray(failure.details)
+                                ? failure.details : failure.details === undefined ? {} : { cloud: failure.details }), home },
+                        }, { cause: error });
+                    }
+                }
+                return { ...home, frozen: { ...frozen, at: retainedStamp ?? frozen.at } };
             }
             const artifactId = globalThis.crypto.randomUUID();
             await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }),
                 ...(cloudDestination ? { cloudDestination } : {}) },
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
-            return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision };
+            return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
         }, { invokingUi: true, confirmInUi: true, settings: true }),
         confirmVerb: 'Publish',
         confirmation: { title: 'Publish this Design preview?', body: 'Save a frozen copy of this version so you can create a public link.',

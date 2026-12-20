@@ -12,6 +12,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createActionExecuteFailureError } from '../../../../protocol/src/actions/actionExecutionResult.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
@@ -41,8 +42,9 @@ const unusedFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 7
 const fontFaces = [{ family: 'Review Sans', assetId: font.assetId }, { family: 'Sans', assetId: unusedFont.assetId }];
 
 type RepoTransport = (id: string, value: JsonValue) => Promise<JsonValue>;
-async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport }: {
+async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud }: {
     packaged?: boolean; denied?: boolean; access?: string; repo?: boolean; repoTransport?: RepoTransport;
+    refreshCloud?: (input: JsonValue) => Promise<JsonValue>;
 } = {}) {
     const snapshot = JSON.stringify(DesignWorkV1Schema.parse({
         v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Review', children: [] } },
@@ -88,6 +90,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                     work: { ...scene, frames: { frame: { ...scene.frames.frame!, frameRevision: currentFrameRevision } } } };
             }
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
+            // The nested host Action crosses the Cloud transport boundary.
+            if (id === 'artifact.public_link.update' && refreshCloud) return refreshCloud(value);
             if (id === 'artifact.list') {
                 artifactListCalls += 1;
                 const request = ArtifactActionInputSchemasV1['artifact.list'].parse(value);
@@ -264,7 +268,8 @@ it('publishes the admitted checkout into the requester’s Preview and keeps its
     try {
         const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis }, { accountScope, surface: 'ui' });
         const [[previewId, opened]] = [...created.entries()];
-        expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId } });
+        expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId },
+            frozen: { at: opened.header.frozenAt } });
         expect(associations.get(previewId)).toEqual({ id: previewId, repo: repoRef });
         expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', unsplashPhotoDelivery: 'embedded', frozenAt: expect.any(Number) });
         for (const value of [repoRef.path, repoRef.workspaceId, repoRef.machineId]) {
@@ -491,10 +496,10 @@ it.each([false, true])('publishes the selected Work as a distinct Preview with p
     const { kit, created } = await setup({ packaged });
     try {
         const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, { accountScope, surface: 'ui' });
-        expect(result).toEqual({ ref: { serverId: ref.serverId, artifactId: expect.any(String) }, revision: previewRevision });
         const [[previewId, opened]] = [...created.entries()];
         expect(previewId).not.toBe(ref.artifactId);
-        expect(result).toMatchObject({ ref: { artifactId: previewId } });
+        expect(result).toEqual({ ref: { serverId: ref.serverId, artifactId: previewId }, revision: previewRevision,
+            frozen: { at: opened.header.frozenAt, version: expectedRevision.bodyVersion } });
         expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title, unsplashPhotoDelivery: 'embedded',
             sourceVersion: expectedRevision.bodyVersion, frozenAt: expect.any(Number) });
         const bundle = opened.body instanceof Uint8Array ? decodeDesignPackageV1(opened.body) : undefined;
@@ -519,11 +524,11 @@ it.each([false, true])('republishes the associated Work into the same Preview wi
         const [{ header: originalHeader }] = created.values();
         await expect(invoke({ existingPreviewRef })).resolves.toEqual(published);
         nextVersion();
-        await expect(invoke({ existingPreviewRef })).resolves.toEqual({
-            ref: existingPreviewRef, revision: { headerVersion: 2, bodyVersion: 2 },
-        });
+        const result = await invoke({ existingPreviewRef });
         expect(created.size).toBe(1);
         const updated = created.get(existingPreviewRef.artifactId)!;
+        expect(result).toEqual({ ref: existingPreviewRef, revision: { headerVersion: 2, bodyVersion: 2 },
+            frozen: { at: updated.header.frozenAt, version: expectedRevision.bodyVersion + 1 } });
         // The refresh freezes the Work's latest version; nothing else in the header moves.
         expect(updated.header).toEqual({ ...originalHeader, sourceVersion: (originalHeader as { sourceVersion: number }).sourceVersion + 1,
             frozenAt: expect.any(Number) });
@@ -664,7 +669,10 @@ it('keeps readable Previews when another selected Artifact header has no kind', 
 });
 
 it('keeps a Cloud publication bound to its destination Account alongside existing Home previews', async () => {
-    const { kit, created, associations, nextVersion } = await setup({ packaged: true });
+    const { kit, created, associations, nextVersion } = await setup({ packaged: true,
+        refreshCloud: async () => ({ publicShare: { id: 'captured-share' },
+            publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 } }),
+    });
     const caller = { accountScope, surface: 'ui' } as const;
     const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
     try {
@@ -683,8 +691,9 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
         }, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
         expect(created.get(cloud.ref.artifactId)).toEqual(beforeCloud);
 
-        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ...basis, cloudDestination }, caller)).resolves.toEqual({
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ...basis, cloudDestination, cloudShareId: 'captured-share' }, caller)).resolves.toEqual({
             ref: cloud.ref, revision: { headerVersion: 2, bodyVersion: 2 },
+            publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 },
         });
         const updated = created.get(cloud.ref.artifactId)!.body;
         expect(JSON.parse(typeof updated === 'string' ? updated : decodeDesignPackageV1(updated).snapshot))
@@ -694,6 +703,47 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
             previews: [{ artifactId: home.ref.artifactId, frozenAt: 1 }],
             cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination }],
         });
+    } finally { await kit.dispose(); }
+});
+
+it.each(['plugin', 'executor'] as const)('preserves the %s refusal when retrying the captured Cloud refresh after a Home save', async failureType => {
+    const code = 'cloud_link_destination_unreachable';
+    const refusal = failureType === 'plugin' ? new PluginError({ code }) : createActionExecuteFailureError({
+        ok: false, errorCode: code, error: 'Cloud link destination is unavailable',
+        failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null },
+    });
+    expect(refusal.code).toBe(code);
+    const requests: JsonValue[] = [];
+    let unavailable = false;
+    const { kit, nextVersion, created } = await setup({ refreshCloud: async input => {
+        requests.push(input);
+        if (unavailable) throw refusal;
+        return { publicShare: { id: 'captured-share' },
+            publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 } };
+    } });
+    const caller = { accountScope, surface: 'ui' } as const;
+    const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination }, caller) as { ref: typeof ref };
+        const input = { existingPreviewRef: published.ref, cloudDestination, cloudShareId: 'captured-share' };
+        await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, input, caller);
+        expect(requests).toEqual([{ artifactId: published.ref.artifactId, shareId: 'captured-share', cloudDestination, refreshContent: true }]);
+        nextVersion();
+        unavailable = true;
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, input, caller)).rejects.toMatchObject({
+            code: 'cloud_link_destination_unreachable', data: { effectAttempted: true,
+                ...(failureType === 'executor' ? { failureCause: { errorCode: 'target_unavailable' } } : {}),
+            },
+            details: { home: { ref: published.ref, revision: { headerVersion: 2, bodyVersion: 2 } } },
+        });
+        const committedHome = created.get(published.ref.artifactId);
+        unavailable = false;
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, input, caller)).resolves.toMatchObject({
+            revision: { headerVersion: 2, bodyVersion: 2 },
+            publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 },
+        });
+        expect(created.get(published.ref.artifactId)).toEqual(committedHome);
+        expect(requests).toHaveLength(3);
     } finally { await kit.dispose(); }
 });
 

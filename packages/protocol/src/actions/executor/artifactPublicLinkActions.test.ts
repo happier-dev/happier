@@ -53,6 +53,25 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(getActionSpec('artifact.public_link.comments.list').inputSchema.safeParse(input).success).toBe(true);
     await expect(execute({ actionId: 'artifact.public_link.comments.list', input }))
       .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
+    await expect(execute({ actionId: 'artifact.public_link.update', input: { ...input, refreshContent: true } }))
+      .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
+  });
+
+  it('keeps the native comment settings form while accepting a typed Cloud refresh', () => {
+    const action = getActionSpec('artifact.public_link.update');
+    const refresh = { artifactId: 'artifact-1', shareId: 'share-1', refreshContent: true,
+      cloudDestination: { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' } };
+    expect(action.inputSchema.safeParse(refresh)).toMatchObject({ success: true, data: refresh });
+    expect(action.inputHints?.fields.map(({ path, widget }) => [path, widget])).toEqual([
+      ['artifactId', 'text'],
+      ['commentMode', 'select'],
+      ['commentVisibility', 'select'],
+      ['activation', 'json'],
+      ['cloudDestination', 'json'],
+      ['shareId', 'text'],
+    ]);
+    expect(action.inputHints?.fields.find(({ path }) => path === 'commentMode')?.options)
+      .toContainEqual({ value: 'open', label: 'open' });
   });
 
   it('refuses Cloud publication inputs that address a signed-in link', () => {
@@ -68,6 +87,18 @@ describe('keyholding Artifact public-link Actions', () => {
       expect(schema.safeParse(input).success).toBe(true);
       expect(schema.safeParse({ ...input, audience: 'signed_in' }).success).toBe(false);
     }
+  });
+
+  it('lists the frozen Home revision belonging to the existing Design guest link', async () => {
+    const revision = { headerVersion: 4, bodyVersion: 11 };
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
+        encryptionMode: 'plain', dataKey: null, revision }),
+      randomBytes: length => new Uint8Array(length),
+      request: async () => ({ publicShares: [publicShare] }),
+    });
+    const result = await execute({ actionId: 'artifact.public_link.list', input: { artifactId: 'artifact-1' } });
+    expect(result).toMatchObject({ publicShares: [publicShare], publishedVersion: { kind: 'home', revision } });
   });
 
   it('passes anonymous review settings on create and updates the retained link without minting a new URL', async () => {

@@ -3185,6 +3185,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1': () => import('../../sessions/work/workflow/sessionWorkflowRunSnapshotV1.js'),
     '@happier-dev/protocol/settings/registry/buildSettingArtifacts': () => import('../../settings/registry/buildSettingArtifacts.js'),
     '@happier-dev/protocol/settings/registry/settingDefinition': () => import('../../settings/registry/settingDefinition.js'),
+    '@happier-dev/protocol/sharing/cloudDesignPreviewRefresh': () => import('../../sharing/cloudDesignPreviewRefresh.js'),
     '@happier-dev/protocol/sharing/public-viewer': () => import('../../sharing/publicViewer.js'),
     '@happier-dev/protocol/sharing/publicViewer': () => import('../../sharing/publicViewer.js'),
     '@happier-dev/protocol/sharing/storedContentPublicShareV1': () => import('../../sharing/storedContentPublicShareV1.js'),

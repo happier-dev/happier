@@ -222,6 +222,34 @@ unpublished 0.3 direct cut. Existing guest links and Discussions still use
 their stored keys, and current owner readers accept retained `plain` and
 `encrypted` email. There is no migration.
 
+Design’s preview publication Action saves Home content, then refreshes the
+captured Cloud share through the closed `artifact.public_link.update` input.
+The connected Directory read returns encrypted preview body content only on
+request. A client compares it with the saved snapshot before uploading. The
+refresh keeps the link, recipient key and existing review Discussion.
+
+Use matching unreleased Design, Action schema and SDK, execution host, and
+Directory Home builds for refresh. Earlier strict development Action readers
+refuse the new input. A failed Cloud step returns a typed partial failure with
+the saved Home reference. Existing publication and settings requests retain
+their shapes. Stored content requires no migration.
+
+The App and fixed Account execution host admit Cloud owner operations against
+the Action requester, including agent Session callers. On a linked Home the
+host reads that authenticated Home Account's subject at
+`GET /v1/account/directory-links/:issuerServerIdentityId` and uses the
+Directory credential only when its subject matches. Homes sharing the
+Directory service compare the subjects directly. Older Homes without the
+GET produce the typed `directory_identity_not_linked` refusal on this path.
+The existing PUT and DELETE requests and the link table keep their shapes.
+
+The Design Link card requests the captured Cloud body version on the existing
+Directory publication GET when opening What guests see. Matching Cloud builds
+can return that version’s encrypted body and current blob. The request names
+only the body version. A published version that has since changed gives the
+existing version-mismatch result. Normal list and refresh calls keep their
+existing projections.
+
 ## Managed PostgreSQL backups (unreleased 0.3)
 
 Managed PostgreSQL backups require matching Home, controller and Action client

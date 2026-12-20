@@ -96,7 +96,10 @@ import {
     machinePluginUiTargetedContributionsRead,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { observeDaemonActionRead } from './daemonActionRead';
-import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import {
+    admittedAccountActionRequester, areServerAccountScopesEqual, type AdmittedAccountActionRequester,
+    type ServerAccountScope, type ServerAccountScopeLifetime,
+} from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import {
@@ -290,7 +293,7 @@ export type PluginSurfaceHostActionExecute = ((
 }>;
 
 /** Branch 1 wiring: the canonical ActionExecutor plus the host front-door context. */
-export type PluginSurfaceActionExecutorContext = ActionExecutorContext & Readonly<{
+export type PluginSurfaceActionExecutorContext = ActionExecutorContext & AdmittedAccountActionRequester & Readonly<{
     /** The host's physical Action Control press, scoped to the request it prepared. */
     presentedActionControlRequestId?: string;
     /** Rebinds the mounted control to a new request issued for its accepted review. Never serialized. */
@@ -1950,14 +1953,21 @@ async function executeClientContributedAction(
                 const targets = hostContext.sessionTargetsV1?.targets;
                 const claimSend = (ownUiPress || invocationSurface === 'ui' && confirmedInvocation) && targets?.length === 1
                     ? createConfirmedSessionSendClaimV1(targets[0], areServerProfileIdentifiersEquivalent) : undefined;
-                const nestedHostAction = accountOrigin && reviewedInput && input.hostAction ? {
+                // The trusted host supplies the admitted cause. Review can authorize the effect,
+                // but an approver standing in for a replay cannot supply its requester.
+                const requester = hostContext[admittedAccountActionRequester] ?? (hostContext.actionRequestAttributionV1
+                    ? hostContext.actionRequestAttributionV1.requester
+                    : ownUiPress && !hostContext.approvedActionReplay ? accountLifetime?.scope : undefined);
+                const nestedHostAction = accountOrigin && input.hostAction ? {
                     ...input.hostAction,
                     context: { ...input.hostAction.context,
-                        hostReviewedChild: createHostReviewedChildPortV1({
+                        ...(requester ? { [admittedAccountActionRequester]: Object.freeze({ ...requester }) } : {}),
+                        ...(reviewedInput ? { hostReviewedChild: createHostReviewedChildPortV1({
                             actionId: 'action.invoke', input: reviewedInput,
                             context: hostContext,
                             reviewAdmitted: true,
-                        }) },
+                        }) } : {}),
+                    },
                 } : input.hostAction;
                 const accountCapability = accountOrigin && accountLifetime ? createPluginSurfaceAccountActionServices({
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
@@ -2567,7 +2577,7 @@ async function executeHostAction(
     const originSurface = opensNativeMedia && !isDirectActiveMountedUi(input, binding.context) ? null
         : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 || reviewedUiMachineList
         ? origin : null;
-    let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
+    let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     if (caller && input.activeHostedWebUi && input.actionAccountLifetime?.isCurrent()
         && isDirectActiveMountedUi(input, binding.context) && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
         context = { ...context, mountedHostedUiEffect: true };
@@ -2581,6 +2591,7 @@ async function executeHostAction(
         // fence and ordinary UI confirmations while Directory custody admits the Cloud target.
         context = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+            [admittedAccountActionRequester]: lifetime.scope,
             externalActionTarget: undefined, bypassApprovals: false };
     }
     if (input.sessionAddress !== undefined) {

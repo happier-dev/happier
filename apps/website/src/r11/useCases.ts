@@ -2416,7 +2416,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Publish a frozen link and choose its access',
-                detail: 'Publish that revision. The link sheet sets who can open it, whether link comments are on, and when the link expires. Later edits stay private until you publish again.',
+                detail: 'Publish that revision. The link sheet sets who can open it, whether link comments are on, and when the link expires. Later edits stay private until you publish again. In 0.3 development builds, use What guests see to check the published revision from the link sheet.',
                 featureSlug: '/features/artifacts',
                 featureLabel: 'Artifacts',
                 shot: {

@@ -138,9 +138,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         enabled: signedInLinkAllowed && controller.canLoadPublicLink, canManage: signedInRow });
     const signedInOperation = useSignedInLinkOperation(!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly);
     const existingPreviewId = publicLink.publication?.subject.id;
-    const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId
+    const existingPreviewShareId = publicLink.publication?.id;
+    const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
-            cloudSelected && cloud ? { destination: cloud.destination, uploadPreview: cloudLink.uploadPreview } : undefined) : undefined;
+            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
         editable: controller.model.editable });
     const publicLinkState = publicLink.error ? t('common.error')
@@ -260,9 +261,10 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
         enabled: cloudSelected, canManage: cloud !== undefined });
     const link = cloudSelected ? cloudLink : homeLink;
     const previewId = link.publication?.subject.id;
-    const updatePreview = previewId
+    const existingPreviewShareId = link.publication?.id;
+    const updatePreview = previewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, previewId, isCurrent, photoDelivery,
-            cloudSelected && cloud ? { destination: cloud.destination, uploadPreview: cloudLink.uploadPreview } : undefined) : undefined;
+            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     if (!enabled) return <Text>{t('shareSheet.documents.errors.unavailable')}</Text>;
     return <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
         link={link} kind={kind} idPrefix="" updatePreview={updatePreview}

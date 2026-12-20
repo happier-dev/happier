@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import {
-    CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationCreateV1Schema,
+    CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationCreateV1Schema, CloudDesignPreviewPublicationReadQueryV1Schema,
     CloudDesignPreviewPublicationUpdateV1Schema, CloudDesignPreviewPublicationV1Schema, PublicShareReviewCommentResultV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewOwnerCommentsV1Schema, PublicShareReviewOwnerReplyV1Schema,
     StoredContentPublicShareV1Schema,
@@ -108,10 +108,11 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
     app.get(publicationPath, {
         config: readConfig,
         preHandler: [app.authenticate],
-        schema: { params: publicationParams, response: { 200: CloudDesignPreviewPublicationV1Schema } },
+        schema: { params: publicationParams, querystring: CloudDesignPreviewPublicationReadQueryV1Schema, response: { 200: CloudDesignPreviewPublicationV1Schema } },
     }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
         sendPublicationResult(reply, await getCloudDesignPublication({
             ...request.params, userId: request.userId, configEnv: await readRequestHomeEnv(request),
+            includeBody: request.query.includeBody === 'true', previewBodyVersion: request.query.previewBodyVersion,
         }))));
 
     app.patch(sharePath, {

@@ -41,6 +41,9 @@ import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/a
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { readDiscussionMessages } from '@/app/discussions/queries';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
+import { publishCloudDesignPreview } from '@/app/share/cloudDesignPreviewPublication';
+import { registerCloudDesignPreviewPublicationRoutes } from '@/app/accountDirectory/registerCloudDesignPreviewPublicationRoutes';
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 
 async function prepareArtifactOwner(mode: 'plain' | 'e2ee', key: Uint8Array, fixtureSeed: number) {
     if (mode === 'plain') {
@@ -67,6 +70,83 @@ describe("stored-content public share owner (real SQLite)", () => {
         } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('reads only the admitted Cloud publication revision and its encrypted blob through the Directory route', async () => {
+        const key = new Uint8Array(32).fill(61);
+        const owner = await prepareArtifactOwner('e2ee', key, 61);
+        const artifactId = crypto.randomUUID();
+        const header = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ kind: 'design_preview.v1', title: 'Captured' }, key));
+        async function sealPackage(value: string) {
+            const blobId = crypto.randomUUID();
+            const bytes = new TextEncoder().encode(value);
+            const body = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ body: {
+                blobId, sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), mime: 'application/octet-stream',
+            } }, key));
+            const cipher = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, key));
+            return { body, blob: { blobId, content: { t: 'encrypted' as const, c: privacyKit.encodeBase64(cipher) } } };
+        }
+        const { body, blob } = await sealPackage('First frozen package');
+        const created = await publishCloudDesignPreview({ artifactId, userId: owner.ownerId, configEnv: process.env,
+            authentication: { authority: 'present_user', env: process.env, authenticationEvidence: undefined } }, {
+            artifactId, header, body, dataEncryptionKey: owner.dataEncryptionKey,
+            expectedOwnerContentPublicKeyFingerprint: owner.expectedOwnerContentPublicKeyFingerprint!,
+            encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret: new Uint8Array(32).fill(62),
+                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) }),
+            lookupId: crypto.randomUUID(), commentMode: 'off', hideGuestEmail: false, maxUses: 1, blob,
+        });
+        expect(created).toMatchObject({ ok: true });
+        if (!created.ok) throw new Error('Cloud publication fixture was refused');
+        await withAuthenticatedTestApp(app => {
+            // Directory sign-in identity is supplied by the authentication boundary in production.
+            app.addHook('onRequest', async request => { request.authSignInId = 'directory-fixture'; });
+            registerCloudDesignPreviewPublicationRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': owner.ownerId, 'x-test-auth-token-kind': 'account_directory' };
+            const url = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`;
+            const ordinary = await app.inject({ method: 'GET', url, headers });
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            expect(CloudDesignPreviewPublicationV1Schema.parse(ordinary.json())).toMatchObject({ header, headerVersion: 1, bodyVersion: 1 });
+            expect(ordinary.json()).not.toHaveProperty('body');
+            expect(ordinary.json()).not.toHaveProperty('blob');
+            const stale = await app.inject({ method: 'PATCH', url: `${url}/${created.value.publicShare.id}`, headers,
+                payload: { body: { content: body, expectedVersion: 2 } } });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: 'version-mismatch' });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const preview = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(preview.json()).toMatchObject({ publicShare: { id: created.value.publicShare.id, useCount: 0 },
+                body, bodyVersion: 1, blob });
+            const forbidden = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`,
+                headers: { ...headers, 'x-test-user-id': outsider.id } });
+            expect(forbidden.statusCode, forbidden.body).toBe(404);
+            expect(forbidden.json()).toEqual({ error: 'public_share_unavailable' });
+            const callerBlob = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1&blobId=${blob.blobId}`, headers });
+            expect(callerBlob.statusCode, callerBlob.body).toBe(400);
+            expect(callerBlob.json()).not.toHaveProperty('blob');
+            const captured = await app.inject({ method: 'GET', url: `${url}?includeBody=true`, headers });
+            expect(captured.statusCode, captured.body).toBe(200);
+            expect(CloudDesignPreviewPublicationV1Schema.parse(captured.json())).toMatchObject({
+                publicShare: { id: created.value.publicShare.id, useCount: 0 }, header, body, headerVersion: 1, bodyVersion: 1,
+            });
+            expect(captured.json()).not.toHaveProperty('blob');
+            const next = await sealPackage('Second frozen package');
+            const refresh = await app.inject({ method: 'PATCH', url: `${url}/${created.value.publicShare.id}`, headers,
+                payload: { body: { content: next.body, expectedVersion: 1 }, blob: next.blob } });
+            expect(refresh.statusCode, refresh.body).toBe(200);
+            expect(refresh.json()).toMatchObject({ bodyVersion: 2 });
+            await expect(db.artifactRevision.findFirst({ where: { artifactId, bodyVersion: 1 } }))
+                .resolves.toMatchObject({ blobId: blob.blobId });
+            const otherRevision = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
+            expect(otherRevision.statusCode, otherRevision.body).toBe(409);
+            expect(otherRevision.json()).toEqual({ error: 'version-mismatch' });
+            const current = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=2`, headers });
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toMatchObject({ body: next.body, bodyVersion: 2, blob: next.blob });
+            await expect(db.publicSessionShare.findUniqueOrThrow({ where: { id: created.value.publicShare.id } }))
+                .resolves.toMatchObject({ useCount: 0 });
+        });
+    });
 
     it('updates Artifact review settings as the owner without rotating or spending the public link', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

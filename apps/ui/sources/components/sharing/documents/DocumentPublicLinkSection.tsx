@@ -36,6 +36,10 @@ import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommen
 import { describePublicLinkEnvironment } from '@/components/sharing/publicLinkEnvironment';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { ArtifactReadOnlyPreview } from '@/components/artifacts/ArtifactReadOnlyPreview';
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { DesignPreviewFrozenV1Schema, DesignPreviewPublishedVersionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 type LinkDestination = 'home' | 'cloud';
 const unsplashHost = new URL(UNSPLASH_PHOTO_IMAGE_ORIGIN_V1).host;
@@ -88,7 +92,15 @@ export function DocumentPublicLinkSection(props: Readonly<{
         try {
             const outcome = await props.updatePreview(() => mounted.current, photoDelivery);
             if (mounted.current && outcome.ok) {
-                link.recordPreviewUpdate(id, photoDelivery);
+                const result = isJsonObject(outcome.result) ? outcome.result : null;
+                const home = ArtifactRevisionV1Schema.safeParse(result?.revision);
+                const cloud = DesignPreviewPublishedVersionV1Schema.safeParse(result?.publishedVersion);
+                const publishedVersion = link.cloudHosted
+                    ? cloud.data?.kind === 'cloud' ? cloud.data : undefined
+                    : home.success ? { kind: 'home' as const, revision: home.data } : undefined;
+                link.recordPreviewRefresh(id, photoDelivery, publishedVersion ? {
+                    publishedVersion, frozen: DesignPreviewFrozenV1Schema.safeParse(result?.frozen).data,
+                } : undefined);
             }
             if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
                 alertActionExecutionFailure({ ...outcome, errorCode: outcome.code, error: outcome.message ?? outcome.reason }, {
@@ -143,6 +155,8 @@ export function DocumentPublicLinkSection(props: Readonly<{
     const needsNewLink = comments?.kind === 'failed'
         && parseActionExecuteFailure(comments.failure)?.errorCode === 'public_share_review_key_required';
     const auditIssue = audit.failed ? link.presentFailure(audit.failure, 'recipient') : null;
+    const publishedVersion = link.publishedVersion;
+    const shownVersion = publishedVersion?.kind === 'home' ? publishedVersion.revision.bodyVersion : publishedVersion?.bodyVersion;
     return <View testID={`${idPrefix}document-share-public-link-controls`}>
         {props.destination ? <SegmentedChoiceItem<LinkDestination>
             testID={`${idPrefix}document-share-link-destination`} testIDPrefix={`${idPrefix}document-share-link-destination`}
@@ -172,14 +186,17 @@ export function DocumentPublicLinkSection(props: Readonly<{
                     kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : null}
                 {environment ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-environment`} size="line"
                     kind="warning" title={environment} /> : null}
-                {frozen ? <View testID={`${idPrefix}document-share-public-link-frozen`}>
-                    <Text style={styles.fact}>{frozen.version === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
-                        : t('shareSheet.publicLink.frozenAt', { version: frozen.version, when: frozenWhen })}</Text>
+                {link.publication && (shownVersion !== undefined || frozen) ? <View testID={`${idPrefix}document-share-public-link-frozen`}>
+                    <Text style={styles.fact}>{shownVersion === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
+                        : t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: frozenWhen })}</Text>
                     {newerVersions > 0 ? <Text style={styles.fact}>{t('shareSheet.publicLink.newerVersions', { count: newerVersions })}</Text> : null}
                 </View> : null}
                 {link.publication ? <Text testID={`${idPrefix}document-share-public-link-served`} style={styles.fact}>
                     {t('shareSheet.publicLink.servedBy', { name: servedBy })}
                 </Text> : null}
+                {link.publication && link.readPreview ? <PublishedDesignLinkPreview
+                    key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])}
+                    link={link} read={link.readPreview} idPrefix={idPrefix} /> : null}
                 {link.publication && link.unsplashPhotoDelivery === 'linked_unsplash'
                     ? <Text testID={`${idPrefix}document-share-public-link-unsplash`}>
                         {t('shareSheet.publicLink.unsplashGuestSummary')}
@@ -211,5 +228,45 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 {[formatWithCachedDateTimeFormatter(row.accessedAt, undefined, LOCALE_DATE_TIME_OPTIONS), row.ipAddress, row.userAgent].filter(Boolean).join(' · ')}
             </Text>)}
         </View> : null}
+    </View>;
+}
+
+function PublishedDesignLinkPreview({ link, read, idPrefix }: Readonly<{
+    link: ReturnType<typeof useDocumentPublicLinkController>;
+    read: NonNullable<ReturnType<typeof useDocumentPublicLinkController>['readPreview']>;
+    idPrefix: string;
+}>) {
+    type Opened = Awaited<ReturnType<typeof read>>;
+    const request = React.useRef<AbortController | null>(null);
+    const [state, setState] = React.useState<{ kind: 'loading' } | { kind: 'failed'; error: unknown }
+        | { kind: 'ready'; value: Opened } | null>(null);
+    React.useEffect(() => () => request.current?.abort(), []);
+
+    async function open() {
+        if (request.current) return;
+        const controller = new AbortController();
+        request.current = controller;
+        setState({ kind: 'loading' });
+        try {
+            const value = await read(controller.signal);
+            if (!controller.signal.aborted) setState({ kind: 'ready', value });
+        } catch (error) {
+            if (!controller.signal.aborted) setState({ kind: 'failed', error });
+        } finally {
+            if (request.current === controller) request.current = null;
+        }
+    }
+
+    const issue = state?.kind === 'failed' ? link.presentFailure(state.error) : null;
+    return <View style={styles.audit}>
+        <ToolbarButton testID={`${idPrefix}document-share-public-link-open-preview`}
+            label={t(state?.kind === 'ready' ? 'common.close' : 'shareSheet.publicLink.whatGuestsSee')}
+            busy={state?.kind === 'loading'} disabled={state?.kind === 'loading'}
+            onPress={() => { if (state?.kind === 'ready') setState(null); else void open(); }} />
+        {issue ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-preview-failed`} size="line"
+            kind="error" title={issue.message} diagnosticCode={issue.code} diagnosticDetail={issue.diagnosticDetail} /> : null}
+        {state?.kind === 'ready' ? <ArtifactReadOnlyPreview {...state.value}>
+            <SurfaceStateCard size="line" kind="unavailable" title={t('session.collaboration.pane.linkLoadFailed')} />
+        </ArtifactReadOnlyPreview> : null}
     </View>;
 }

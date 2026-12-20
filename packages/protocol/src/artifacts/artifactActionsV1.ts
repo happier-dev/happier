@@ -44,6 +44,17 @@ const subject = z.strictObject({ artifactId: z.string().check(z.minLength(1)) })
 const linkAudience = { audience: z.optional(z.enum(['anonymous', 'signed_in'])) };
 const cloudSelection = { cloudDestination: z.optional(z.lazy(() => CloudDesignPreviewDestinationV1Schema)) };
 const publicLinkScope = z.strictObject({ ...subject.shape, ...linkAudience, ...cloudSelection });
+export const DesignPreviewPublishedVersionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('home'), revision: ArtifactRevisionV1Schema }),
+  z.strictObject({ kind: z.literal('cloud'), bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion }),
+]));
+export type DesignPreviewPublishedVersionV1 = z.infer<typeof DesignPreviewPublishedVersionV1Schema>;
+/** A served preview's freeze time and the Work version that was copied. */
+export const DesignPreviewFrozenV1Schema = lazyZodSchema(() => z.strictObject({
+  at: z.number().check(z.int(), z.nonnegative()),
+  version: z.optional(z.number().check(z.int(), z.positive())),
+}));
+export type DesignPreviewFrozenV1 = z.infer<typeof DesignPreviewFrozenV1Schema>;
 const anonymousCloudLink = z.refine<z.infer<typeof publicLinkScope>>(value =>
   value.audience !== 'signed_in' || value.cloudDestination === undefined, { message: 'Cloud publication requires an anonymous link' });
 export const ArtifactPublicLinkListInputV1Schema = publicLinkScope.check(anonymousCloudLink);
@@ -317,9 +328,14 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.revisions.trim': subject,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryInputV1Schema,
   'artifact.public_link.create': ArtifactPublicLinkCreateInputV1Schema,
-  'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateRequestV1Schema.shape, ...cloudSelection,
-    shareId: z.string().check(z.minLength(1)),
-  })),
+  'artifact.public_link.update': lazyZodSchema(() => z.union([
+    z.strictObject({ ...ArtifactPublicShareUpdateRequestV1Schema.shape, ...cloudSelection,
+      shareId: z.string().check(z.minLength(1)),
+    }),
+    z.strictObject({ ...subject.shape, cloudDestination: CloudDesignPreviewDestinationV1Schema,
+      shareId: z.string().check(z.minLength(1)), refreshContent: z.literal(true),
+    }),
+  ])),
   'artifact.public_link.list': ArtifactPublicLinkListInputV1Schema,
   'artifact.public_link.join': lazyZodSchema(() => z.strictObject({
     lookupId: z.string().check(z.minLength(1)),
@@ -367,13 +383,15 @@ export const ArtifactActionOutputSchemasV1 = {
   ])),
   'artifact.revisions.restore': acknowledgement,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryResultV1Schema,
-  'artifact.public_link.create': lazyZodSchema(() => z.strictObject({ publicShare: StoredContentPublicShareV1Schema, url: z.optional(z.string().check(z.url())) })),
-  'artifact.public_link.update': lazyZodSchema(() => ArtifactPublicShareUpdateResponseV1Schema),
+  'artifact.public_link.create': lazyZodSchema(() => z.strictObject({ publicShare: StoredContentPublicShareV1Schema,
+    url: z.optional(z.string().check(z.url())), publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema),
+    frozen: z.optional(DesignPreviewFrozenV1Schema) })),
+  'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateResponseV1Schema.shape,
+    publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema), frozen: z.optional(DesignPreviewFrozenV1Schema) })),
   'artifact.public_link.list': lazyZodSchema(() => z.strictObject({ ...StoredContentPublicSharesListResponseV1Schema.shape,
     unsplashPhotoDelivery: z.optional(z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1)),
-    /** When the served frozen copy was frozen and which Work version it holds, read from that copy's header. */
-    frozen: z.optional(z.strictObject({ at: z.number().check(z.int(), z.nonnegative()),
-      version: z.optional(z.number().check(z.int(), z.positive())) })),
+    frozen: z.optional(DesignPreviewFrozenV1Schema),
+    publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema),
   })),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,

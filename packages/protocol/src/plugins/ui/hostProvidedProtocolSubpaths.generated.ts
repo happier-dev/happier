@@ -3183,6 +3183,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1',
     '@happier-dev/protocol/settings/registry/buildSettingArtifacts',
     '@happier-dev/protocol/settings/registry/settingDefinition',
+    '@happier-dev/protocol/sharing/cloudDesignPreviewRefresh',
     '@happier-dev/protocol/sharing/public-viewer',
     '@happier-dev/protocol/sharing/publicViewer',
     '@happier-dev/protocol/sharing/storedContentPublicShareV1',

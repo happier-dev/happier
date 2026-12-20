@@ -7,7 +7,7 @@ import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromAc
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
     type ArtifactPublicLinkIssuedV1, type ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
-import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { admittedAccountActionRequester, type AdmittedAccountActionRequester } from '@/sync/domains/scope/serverAccountScope';
 import type { CloudDesignPreviewDestinationV1, CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { artifactActionListSelectionV1, listArtifactHeadersV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
@@ -47,7 +47,7 @@ import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts
 import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
 import { createDiscussionStoredContentCodec, openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
-import { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, readFrozenDesignForCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
+import { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, readFrozenDesignForCloud, updateFrozenDesignOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { openResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
@@ -64,7 +64,7 @@ export type ArtifactSignedInLinkOpenSink = (opened: ArtifactSignedInLinkOpenedV1
 
 async function executeCloudArtifactPublicLink(params: Readonly<{
     account: LazyActionAccountContext;
-    context: ActionExecutorContext;
+    context: ActionExecutorContext & AdmittedAccountActionRequester;
     destination: CloudDesignPreviewDestinationV1;
     artifactId: string;
     input: unknown;
@@ -75,12 +75,13 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
 }>) {
     const { account, context, destination, artifactId, actionId, shareId, signal } = params;
-    if (!isPresentUserHostInvocation(context)) throw cloudDesignPreviewFailure('artifact_access_forbidden');
+    const requester = context[admittedAccountActionRequester];
+    if (!requester) throw cloudDesignPreviewFailure('artifact_access_forbidden');
     if (actionId === 'artifact.public_link.create' && !await isRuntimeFeatureEnabled({
         featureId: 'happierCloud.hostLinks', scope: { scopeKind: 'spawn', serverId: account.serverId }, signal,
     })) throw cloudDesignPreviewFailure('feature_disabled');
     account.assertCurrent();
-    const client = await openDesignCloudPreviewDestination(destination, signal);
+    const client = await openDesignCloudPreviewDestination(destination, requester, signal);
     account.assertCurrent();
     function checkPublication(publication: CloudDesignPreviewPublicationV1) {
         account.assertCurrent();
@@ -101,8 +102,16 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
         return await publishFrozenDesignToCloud({ client, artifactId, source, options, signal, onIssued: params.onIssued });
     }
     if (actionId === 'artifact.public_link.update') {
-        const { artifactId, shareId, cloudDestination: _destination, ...settings } =
-            ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        const input = ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        if ('refreshContent' in input) {
+            const source = await readFrozenDesignForCloud(account, input.artifactId, signal);
+            const { publicShare, bodyVersion } = await updateFrozenDesignOnCloud({ client, artifactId: input.artifactId,
+                shareId: input.shareId, source, signal });
+            account.assertCurrent();
+            const frozen = readDesignPreviewFrozenV1(source.header);
+            return { publicShare, publishedVersion: { kind: 'cloud' as const, bodyVersion }, ...(frozen ? { frozen } : {}) };
+        }
+        const { artifactId, shareId, cloudDestination: _destination, ...settings } = input;
         const target = { artifactId, shareId };
         const result = await updateArtifactPublicReviewSettingsV1(target, {
             randomBytes: getRandomBytes, resolveOwnerSealRecipient: client.resolveOwnerRecipient,
@@ -122,9 +131,10 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
         const publication = await readPublication();
         if (!publication) return { publicShares: [] };
         const { publicShare, header } = publication;
-        if (!header) return { publicShares: [publicShare] };
+        const result = { publicShares: [publicShare], publishedVersion: { kind: 'cloud' as const, bodyVersion: publication.bodyVersion } };
+        if (!header) return result;
         const key = await client.openDataKey(publication.dataEncryptionKey, 'artifact', signal);
-        if (!key) return { publicShares: [publicShare] };
+        if (!key) return result;
         try {
             const opened = await new ArtifactEncryption(key).decryptHeaderRaw(header);
             account.assertCurrent();
@@ -132,7 +142,7 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
             const unsplashPhotoDelivery = opened && readDesignPreviewPhotoDeliveryV1(opened);
             // The copy Cloud serves says when it froze; a refused update leaves it behind the Home preview.
             const frozen = opened && readDesignPreviewFrozenV1(opened);
-            return { publicShares: [publicShare], ...(unsplashPhotoDelivery ? { unsplashPhotoDelivery } : {}), ...(frozen ? { frozen } : {}) };
+            return { ...result, ...(unsplashPhotoDelivery ? { unsplashPhotoDelivery } : {}), ...(frozen ? { frozen } : {}) };
         } finally {
             key.fill(0);
         }

@@ -9879,6 +9879,32 @@ and the Discussion owner rejects email submissions when the source Home has no
 Account content key at publication. Studio review operations address the exact Cloud
 publication through that Account's Directory sign-in.
 
+Refreshing a Cloud preview goes through Design's `previewPublish` Action. After
+freezing Home content, it invokes `artifact.public_link.update` with the captured
+Artifact, share ID and Cloud destination, even when Home content is unchanged.
+The Directory owner read includes encrypted body content only when explicitly
+requested. The keyholding host compares the decrypted header and body, excluding
+destination-local blob IDs, before sealing or uploading; an unchanged public copy
+causes no write. A changed copy keeps its existing URL, recipient key and review
+Discussion. A replaced share is refused instead of refreshing another link.
+
+The App and fixed Account execution host retain the admitted requester across
+Account Action children, including agent Session calls. For a linked Home, the
+host reads only the requester's row for the Directory issuer with the requester's
+Home credential. For the same service, it compares subjects directly. A
+mismatch refuses before a Directory request. Directory authorizes the
+publication with its existing Account and share checks.
+
+The owner’s What guests see preview opens the already-published revision from
+Home or Cloud. The explicit Cloud read selects the current blob through the
+admitted Artifact and body version. It supplies ciphertext and opens it with
+the owner’s existing Account content key. Opening this preview leaves guest
+visits unchanged. A Cloud refresh refusal leaves the last published revision
+on the card and at the guest link.
+
+If the Cloud step fails, the typed failure includes the saved Home reference and
+revision. The owner can retry once the requester's Directory sign-in is available.
+
 The Home indexes the review Discussion by its owning Artifact independently of
 the active publication. The owner can find past Discussion IDs through
 `GET /v1/artifacts/:artifactId/public-review-discussions` and open their messages

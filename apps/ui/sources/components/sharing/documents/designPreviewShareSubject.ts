@@ -18,20 +18,13 @@ function previewActionFailure(outcome: Extract<PluginSurfaceActionDispatchOutcom
 
 export async function updateDesignPreviewLink(scope: ServerAccountScope, artifactId: string, isCurrent: () => boolean,
     unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
-    cloud?: Readonly<{ destination: CloudDesignPreviewDestinationV1; uploadPreview: (artifactId: string) => Promise<void> }>,
+    cloud?: Readonly<{ destination: CloudDesignPreviewDestinationV1; shareId: string }>,
 ) {
     const outcome = await runDesignPreviewAction(scope, 'previewPublish', {
         existingPreviewRef: { serverId: scope.serverId, artifactId },
         unsplashPhotoDelivery,
-        ...(cloud ? { cloudDestination: cloud.destination } : {}),
+        ...(cloud ? { cloudDestination: cloud.destination, cloudShareId: cloud.shareId } : {}),
     }, isCurrent);
-    if (outcome.ok && cloud && isCurrent()) {
-        const published = publishedPreviewSchema.safeParse(outcome.result);
-        if (!published.success || published.data.ref.serverId !== scope.serverId || published.data.ref.artifactId !== artifactId) {
-            throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
-        }
-        await cloud.uploadPreview(artifactId);
-    }
     return outcome;
 }
 

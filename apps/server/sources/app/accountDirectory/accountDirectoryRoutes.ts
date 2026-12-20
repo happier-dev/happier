@@ -10,6 +10,7 @@ import { registerCommunityIndexPublisherCredentialRoute } from "@/app/api/routes
 import { registerCloudDesignPreviewPublicationRoutes } from "./registerCloudDesignPreviewPublicationRoutes";
 import {
     accountDirectoryProtocolErrorResponse,
+    AccountDirectoryError,
 } from "./accountDirectoryErrors";
 import {
     AccountDirectoryHomePutRequestSchema,
@@ -20,7 +21,8 @@ import {
     AccountDirectoryHomesResponseV1Schema,
     AccountDirectoryLinkPutRequestSchema,
     AccountDirectoryLinkPutResponseV1Schema,
-    AccountDirectoryLinkDeleteParamsV1Schema,
+    AccountDirectoryLinkParamsV1Schema,
+    AccountDirectoryLinkReadResponseV1Schema,
     AccountDirectoryLinkDeleteRequestV1Schema,
     AccountDirectoryLinkDeleteResponseV1Schema,
     AccountDirectoryMeResponseSchema,
@@ -39,6 +41,7 @@ import {
     listAccountHomeDirectory,
     mintAccountHomeLoginAssertion,
     readAccountDirectoryMe,
+    readAccountDirectoryLinkSubject,
     redeemHomeLoginAssertion,
     setPreferredAccountHome,
     upsertAccountDirectoryLink,
@@ -139,11 +142,23 @@ export function registerAccountDirectoryRoutes(app: Fastify): void {
 }
 
 export function registerAccountDirectoryLinkRoutes(app: Fastify): void {
+    app.get(ACCOUNT_DIRECTORY_LINKS_HTTP_PATH_V1, {
+        errorHandler: accountDirectoryRouteErrorHandler,
+        preHandler: [app.authenticate, requirePresentUser],
+        config: { connectionAuthFailureError: "invalid_token", rateLimit: resolveApiHotEndpointRateLimit(process.env, "accountDirectory.read") },
+        schema: { params: AccountDirectoryLinkParamsV1Schema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES,
+            200: AccountDirectoryLinkReadResponseV1Schema, 403: PresentUserRequiredResponseSchema, 404: AccountDirectoryRouteErrorResponseV1Schema } },
+    }, async (request, reply) => {
+        const issuerSubjectId = await readAccountDirectoryLinkSubject(request.userId, request.params.issuerServerIdentityId);
+        if (issuerSubjectId === null) throw new AccountDirectoryError("directory_link_not_found", undefined, 404);
+        return reply.send({ v: 1, issuerSubjectId });
+    });
+
     app.put(ACCOUNT_DIRECTORY_LINKS_HTTP_PATH_V1, {
         errorHandler: accountDirectoryRouteErrorHandler,
         preHandler: [app.authenticate, requirePresentUser],
         config: { connectionAuthFailureError: "invalid_token", rateLimit: resolveApiHotEndpointRateLimit(process.env, "accountDirectory.mutate") },
-        schema: { params: AccountDirectoryLinkDeleteParamsV1Schema, body: AccountDirectoryLinkPutRequestSchema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES, 200: AccountDirectoryLinkPutResponseV1Schema, 403: PresentUserRequiredResponseSchema, 409: AccountDirectoryRouteErrorResponseV1Schema } },
+        schema: { params: AccountDirectoryLinkParamsV1Schema, body: AccountDirectoryLinkPutRequestSchema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES, 200: AccountDirectoryLinkPutResponseV1Schema, 403: PresentUserRequiredResponseSchema, 409: AccountDirectoryRouteErrorResponseV1Schema } },
     }, async (request, reply) => {
         if (request.body.issuerServerIdentityId !== request.params.issuerServerIdentityId) {
             return reply.code(400).send({ error: "invalid_request" });
@@ -167,7 +182,7 @@ export function registerAccountDirectoryLinkRoutes(app: Fastify): void {
         errorHandler: accountDirectoryRouteErrorHandler,
         preHandler: [app.authenticate, requirePresentUser],
         config: { connectionAuthFailureError: "invalid_token", rateLimit: resolveApiHotEndpointRateLimit(process.env, "accountDirectory.mutate") },
-        schema: { params: AccountDirectoryLinkDeleteParamsV1Schema, body: AccountDirectoryLinkDeleteRequestV1Schema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES, 200: AccountDirectoryLinkDeleteResponseV1Schema, 403: PresentUserRequiredResponseSchema } },
+        schema: { params: AccountDirectoryLinkParamsV1Schema, body: AccountDirectoryLinkDeleteRequestV1Schema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES, 200: AccountDirectoryLinkDeleteResponseV1Schema, 403: PresentUserRequiredResponseSchema } },
     }, async (request, reply) => {
         await deleteAccountDirectoryLink({ accountId: request.userId, issuerServerIdentityId: request.params.issuerServerIdentityId });
         return reply.send({ v: 1, deleted: true, issuerServerIdentityId: request.params.issuerServerIdentityId });
