@@ -71,6 +71,10 @@ abandon a pending request. Core adapters bind their existing virtualizer or
 near-viewport window to this lifecycle rather than retaining a separate DOM
 focus bridge.
 
+When a web Collection detail closes with its opener hidden, the Collection
+restores lost focus to its current row tab stop. Any control that still has
+focus keeps it.
+
 Fleet's Wide and Full row groups share one page window across both columns.
 Web Tab order runs down the leading column and continues at the top of the
 trailing column. When the next row is outside the window, the Collection reveals

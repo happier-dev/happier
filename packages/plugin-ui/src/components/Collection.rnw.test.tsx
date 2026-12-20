@@ -6199,6 +6199,29 @@ describe('a page-sized collection (scroll page)', () => {
 });
 
 describe('collapsed groups', () => {
+  it('returns lost detail focus to the visible collection tab stop when its opener is collapsed', async () => {
+    const pane = createPaneHost();
+    const view = mount({
+      pane,
+      renderDetail: (key) => <button data-testid={`detail:${key}`}>Inspect detail</button>,
+    });
+    view.measure(1440);
+    act(() => view.query('row:c')!.click());
+    await view.setOpen('c');
+    await view.update({ collapsedGroups: new Set(['rest']) });
+    expect(view.query('row:c')).toBeNull();
+
+    const detail = view.query('detail:c')!;
+    act(() => detail.focus());
+    expect(document.activeElement).toBe(detail);
+    act(() => pane.close());
+    expect(view.openChanges.at(-1)).toBeNull();
+    await view.setOpen(null);
+
+    expect(document.activeElement).toBe(view.query('row:a'));
+    view.unmount();
+  });
+
   it('does not pull focus to a closed detail row when its group expands again', async () => {
     const pane = createPaneHost();
     const view = mount({ pane });

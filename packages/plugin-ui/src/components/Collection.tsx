@@ -3822,13 +3822,19 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     return () => { document.removeEventListener('keydown', onKeyDown); };
   }, [close, hasOpen]);
 
-  // Return focus to the opener while it remains in the collection's keyboard order.
   const paneOpenKeyRef = useRef(openKey);
   useEffect(() => {
     const previous = paneOpenKeyRef.current;
     paneOpenKeyRef.current = openKey;
-    if (previous !== null && openKey === null && navigationKeys.includes(previous)) model.actions.requestFocus(previous);
-  }, [model.actions, navigationKeys, openKey]);
+    if (previous === null || openKey !== null) return;
+    if (navigationKeyIndexByKey.has(previous)) {
+      model.actions.requestFocus(previous);
+    } else if (tabStopKey !== null && Platform.OS === 'web' && typeof document !== 'undefined'
+      && document.activeElement === document.body) {
+      // The detail had focus and its opener is hidden. Resume at the collection's current tab stop.
+      model.actions.requestFocus(tabStopKey);
+    }
+  }, [model.actions, navigationKeyIndexByKey, openKey, tabStopKey]);
   const authorFocusRequest = props.selection?.focusRequest;
   useEffect(() => {
     if (authorFocusRequest !== undefined) model.actions.requestFocus(authorFocusRequest.key);
