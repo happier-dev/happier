@@ -1500,7 +1500,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents}
-                inheritedModel={reviewInheritedModel}
+                inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepControls={reviewStepControls}
                 transcriptAvailable={props.sessionId !== null} walkthrough={comparisonReview.fields.walkthrough}
                 disabled={!editable} details={agentDetails}

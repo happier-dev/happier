@@ -10,6 +10,7 @@ import { ContextualStartComposerBody, useContextualStartComposer, useContextualS
 import { useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
@@ -24,7 +25,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
 const ADMISSIBLE = { who: ['newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
@@ -37,6 +38,7 @@ type Props = Readonly<{
     costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
     inheritedModel?: ReviewLauncherInheritedModel;
     transcriptAvailable: boolean;
+    inventory?: ReviewEngineInventory;
     walkthrough: boolean;
     disabled: boolean;
     details?: ReadonlyMap<string, () => React.ReactNode>;
@@ -148,8 +150,11 @@ export function ReviewStartBody(props: Props) {
                 serverId={accountLifetime?.scope.serverId ?? null} size={ICON_SIZE.sm} />
                 : <ReviewerKindMark reviewer={reviewer} candidates={participantDiscovery?.candidates.candidates}
                     viewerAccountId={accountLifetime?.scope.accountId ?? null} />,
+            canReadTranscript: reviewer.kind === 'engine'
+                ? readReviewInventoryItemForReviewer(props.inventory, reviewer, choice?.reviewInventoryItem)?.capabilities.sessionTranscript === true
+                : reviewer.kind !== 'person',
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
-    }, [props.choices, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId]);
+    }, [props.choices, props.inventory, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId]);
     const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,

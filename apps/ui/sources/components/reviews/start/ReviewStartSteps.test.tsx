@@ -49,6 +49,7 @@ function present(
   return {
     name: NAMES[id] ?? id,
     mark: null,
+    canReadTranscript: reviewer.kind !== 'person' && id !== 'coderabbit',
     warning: id === 'coderabbit' ? 'CodeRabbit needs an API key' : null,
   };
 }
@@ -167,7 +168,7 @@ describe('ReviewStartSteps', () => {
     await screen.unmount();
   });
 
-  it("offers the transcript to a Session subject and binds it to every reviewer in the step that takes input", async () => {
+  it("offers the transcript to a Session subject and keeps the choice on the selected reviewer", async () => {
     const person: ReviewReviewerSelectionV1 = { kind: 'person', principal: { kind: 'account', accountId: 'mika' }, required: true };
     const mixed: readonly ReviewStepV1[] = [
       {
@@ -177,14 +178,14 @@ describe('ReviewStartSteps', () => {
       },
     ];
     const without = await renderScreen(<Harness initial={mixed} />);
-    expect(without.findByTestId('review-start-step:0:transcript')).toBeNull();
+    expect(without.findByTestId('review-start-step:0:transcript:1')).toBeNull();
     await without.unmount();
 
     // People read the Review, not a prompt: a step of only people has nothing to pass the transcript to.
     const peopleOnly = await renderScreen(
       <Harness initial={[{ kind: 'review', reviewers: [person], instructions: '' }]} transcriptAvailable />,
     );
-    expect(peopleOnly.findByTestId('review-start-step:0:transcript')).toBeNull();
+    expect(peopleOnly.findByTestId('review-start-step:0:transcript:1')).toBeNull();
     await peopleOnly.unmount();
 
     const seen: (readonly ReviewStepV1[])[] = [];
@@ -198,13 +199,16 @@ describe('ReviewStartSteps', () => {
     expect(screen.getTextContent()).toContain(
       'Include the session’s transcript',
     );
-    await screen.pressByTestIdAsync('review-start-step:0:transcript');
+    const readerToggle = screen.findByTestId('review-start-step:0:transcript:1')
+      ? 'review-start-step:0:transcript:1' : 'review-start-step:0:transcript';
+    await screen.pressByTestIdAsync(readerToggle);
     expect(seen.at(-1)?.[0]?.reviewers).toEqual([
-      { kind: 'engine', engineId: 'coderabbit', includeSessionTranscript: true },
+      engine('coderabbit'),
       { ...session('s1'), includeSessionTranscript: true },
       person,
     ]);
-    await screen.pressByTestIdAsync('review-start-step:0:transcript');
+    expect(screen.findByTestId('review-start-step:0:transcript:0')).toBeNull();
+    await screen.pressByTestIdAsync(readerToggle);
     expect(seen.at(-1)?.[0]?.reviewers).toEqual([
       { kind: 'engine', engineId: 'coderabbit' },
       session('s1'),

@@ -758,7 +758,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                         label: engineId, enabled: backends[engineId]!.available,
                         ...(!backends[engineId]!.available ? { available: false, unavailableCode: 'notInstalled', readiness: 'notInstalled' } : {}),
                         ...(engineId === signedOutEngineId ? { readiness: 'needsSignIn' } : {}),
-                        capabilities: { structuredNarration: true, sessionTranscript: reviewTranscriptAvailable },
+                        capabilities: { structuredNarration: true, sessionTranscript: reviewTranscriptAvailable && engineId !== 'codex' },
                         ...(reviewProfileIds[engineId] ? { profileId: reviewProfileIds[engineId] } : {}),
                         ...reviewRunners[engineId],
                         ...(engineId === reviewCostEngineId && reviewCostConsent ? { costConsent: reviewCostConsent } : {}),
@@ -2847,14 +2847,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         reviewTranscriptAvailable = true;
         if (mode === 'denied') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
         await mount({ intent: 'review', initialActionInput: { scope: 'repository' } });
-        await reviewers(['claude']);
-        if (mode !== 'unselected') await screen.pressByTestIdAsync('review-start-step:0:transcript');
+        await reviewers(['claude', 'codex']);
+        if (mode !== 'unselected') await screen.pressByTestIdAsync(screen.findByTestId('review-start-step:0:transcript:0')
+            ? 'review-start-step:0:transcript:0' : 'review-start-step:0:transcript');
         expect(relayedReviewStarts).toEqual([]);
         await send('Inspect the change');
-        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', instructions: 'Inspect the change', reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
+        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', instructions: 'Inspect the change', reviewers: [{ kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'codex' }] }]);
         const relayed = relayedReviewStarts[0]!;
+        expect(relayed.reviewers[1]).not.toHaveProperty('includeSessionTranscript');
         if (mode === 'unselected') expect(relayed.reviewers[0]).not.toMatchObject({ includeSessionTranscript: true });
-        else expect(relayed).toMatchObject({ sourceSession: { serverId, sessionId: 'session_1' }, reviewers: [{ includeSessionTranscript: true }] });
+        else expect(relayed).toMatchObject({ sourceSession: { serverId, sessionId: 'session_1' }, reviewers: [{ includeSessionTranscript: true }, { engineId: 'codex' }] });
         if (mode === 'denied') {
             expect(reviewRouterPush).not.toHaveBeenCalled();
             expect(input().props.value).toBe('Inspect the change');

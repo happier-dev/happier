@@ -31,6 +31,7 @@ import { ReviewLabel } from '../ReviewLabel';
 export type ReviewStartReviewerPresentation = Readonly<{
   name: string;
   mark: React.ReactNode;
+  canReadTranscript?: boolean;
   /** The owner's readiness reason ("CodeRabbit needs an API key"), said on the folded step. */
   warning?: string | null;
 }>;
@@ -218,15 +219,11 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
   );
   const warning =
     reviewers.find((reviewer) => reviewer.warning)?.warning ?? null;
-  // Every reviewer that takes input (engine, Agent, Session) reads the transcript; people read the Review.
-  const readers = step.reviewers.filter(
-    (reviewer) => reviewer.kind !== 'person',
-  );
-  const transcriptOn =
-    readers.length > 0 &&
-    readers.every(
-      (reviewer) => reviewer.includeSessionTranscript === true,
-    );
+  const transcriptReaders = props.transcriptAvailable ? step.reviewers.flatMap((reviewer, reviewerIndex) => {
+    const presentation = reviewers[reviewerIndex];
+    if (reviewer.kind === 'person' || !presentation?.canReadTranscript) return [];
+    return [{ reviewerIndex, name: presentation.name, enabled: reviewer.includeSessionTranscript === true }];
+  }) : [];
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuAnchor = React.useRef<View | null>(null);
   const menuItems = React.useMemo<readonly DropdownMenuItem[]>(
@@ -289,16 +286,20 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       description: `${commandPrefix}.remove — Remove this step.`,
       invoke: () => onMenu('remove'),
     }] : []),
-    ...(props.transcriptAvailable && readers.length > 0 ? [{
-      key: `${commandPrefix}.transcript`,
-      title: t('reviewWalkthrough.start.includeTranscript'),
-      description: `${commandPrefix}.transcript — Include the Session transcript with {value: boolean}.`,
+    ...transcriptReaders.map(({ reviewerIndex, name }) => ({
+      key: `${commandPrefix}.reviewer.${reviewerIndex}.transcript`,
+      title: `${name} · ${t('reviewWalkthrough.start.includeTranscript')}`,
+      description: `${commandPrefix}.reviewer.${reviewerIndex}.transcript — Set transcript input for this reviewer with {value: boolean}.`,
       invoke: (input: PluginUiJsonValueV1 | undefined) => {
         if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
         const include = input.value;
-        onUpdate(index, current => ({ ...current, reviewers: current.reviewers.map(reviewer => withTranscript(reviewer, include)) }));
+        onUpdate(index, current => ({
+          ...current,
+          reviewers: current.reviewers.map((reviewer, position) =>
+            position === reviewerIndex ? withTranscript(reviewer, include) : reviewer),
+        }));
       },
-    }] : []),
+    })),
   ], { unbound: 'local' });
   const onExpandedChange = React.useCallback(
     (next: boolean) => onToggle(index, next),
@@ -438,25 +439,26 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
           editable={!props.disabled}
         />
       </View>
-      {props.transcriptAvailable && readers.length > 0 ? (
-        <Item
-          testID={`${testID}:transcript`}
-          title={t('reviewWalkthrough.start.includeTranscript')}
-          subtitle={t('reviewWalkthrough.start.includeTranscriptLine')}
-          accessibilityRole="switch"
-          accessibilityChecked={transcriptOn}
-          onPress={() => { void commands.invoke(`${commandPrefix}.transcript`, { value: !transcriptOn }); }}
-          disabled={props.disabled}
-          showChevron={false}
-          rightElement={
-            <Switch
-              value={transcriptOn}
-              disabled={props.disabled}
-              onValueChange={value => { void commands.invoke(`${commandPrefix}.transcript`, { value }); }}
-            />
-          }
-        />
-      ) : null}
+      {transcriptReaders.map(({ reviewerIndex, name, enabled }) => {
+        const setIncluded = (value: boolean) => {
+          void commands.invoke(`${commandPrefix}.reviewer.${reviewerIndex}.transcript`, { value });
+        };
+        return (
+          <Item
+            key={reviewerIndex}
+            testID={`${testID}:transcript:${reviewerIndex}`}
+            title={name}
+            subtitle={t('reviewWalkthrough.start.includeTranscript')}
+            accessibilityLabel={`${name} · ${t('reviewWalkthrough.start.includeTranscript')}`}
+            accessibilityRole="switch"
+            accessibilityChecked={enabled}
+            onPress={() => setIncluded(!enabled)}
+            disabled={props.disabled}
+            showChevron={false}
+            rightElement={<Switch value={enabled} disabled={props.disabled} onValueChange={setIncluded} />}
+          />
+        );
+      })}
     </ExpandableItem>
   );
 });

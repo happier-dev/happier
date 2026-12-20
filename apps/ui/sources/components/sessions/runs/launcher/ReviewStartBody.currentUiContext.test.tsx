@@ -59,7 +59,7 @@ it('edits the mounted Review controls through semantic commands and the existing
             backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
             reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
-                capabilities: { structuredNarration: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
+                capabilities: { structuredNarration: true, sessionTranscript: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
         }, {
             backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
@@ -100,8 +100,8 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(screen.findByTestId('review-start-step:0:focus')).not.toBeNull();
     expect(await invoke('review.start.step.0.focus', { value: 'Check account isolation' })).toMatchObject({ ok: true });
     expect(screen.findByTestId('review-start-step:0:focus')?.props.value).toBe('Check account isolation');
-    expect(await invoke('review.start.step.0.transcript', { value: true })).toMatchObject({ ok: true });
-    expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-step:0:transcript')!
+    expect(await invoke('review.start.step.0.reviewer.0.transcript', { value: true })).toMatchObject({ ok: true });
+    expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-step:0:transcript:0')!
         .findByType(Switch).props.value).toBe(true);
     await screen.update(<Surface overlay />);
     await vi.waitFor(() => expect(commands().some(row => row.description === 'launcher-test.menu')).toBe(true));
@@ -113,6 +113,7 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(await invoke('review.start.step.1.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(screen.getTextContent()).toContain('Codex');
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
+    expect(commands().some(row => row.description?.startsWith('review.start.step.0.reviewer.1.transcript'))).toBe(false);
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });
     expect(screen.tree.findByType(SegmentedChoiceItem).props.value).toBe('fix');

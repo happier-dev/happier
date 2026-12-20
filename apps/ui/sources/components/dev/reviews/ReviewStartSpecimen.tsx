@@ -150,7 +150,7 @@ function fixtureFor(reviewer: ReviewReviewerSelectionV1): Fixture | undefined {
 function withoutTranscript(
   reviewer: ReviewReviewerSelectionV1,
 ): ReviewReviewerSelectionV1 {
-  if (reviewer.kind !== 'engine') return reviewer;
+  if (reviewer.kind === 'person') return reviewer;
   const { includeSessionTranscript: _drop, ...rest } = reviewer;
   return rest;
 }
@@ -203,6 +203,7 @@ function present(
     name: fixture?.name ?? reviewer.kind,
     mark: fixture?.mark() ?? null,
     warning: fixture?.warning ?? null,
+    canReadTranscript: reviewer.kind !== 'person' && (reviewer.kind !== 'engine' || reviewer.engineId !== 'coderabbit'),
   };
 }
 
