@@ -3754,6 +3754,21 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('shows the Code start choice in the simple composer with Launch profiles off', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = false;
+        settingsState.useEnhancedSessionWizard = false;
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(model.simpleProps.profilePopover).toBeDefined();
+            expect(model.simpleProps.startAsLabel).toBe('Code');
+        } finally { await hook.unmount(); }
+    });
+
     it('shows No folder for Work even when the Machine has a remembered folder', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
