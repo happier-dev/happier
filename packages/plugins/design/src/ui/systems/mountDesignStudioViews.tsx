@@ -36,21 +36,17 @@ import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
 } from '../designStudioRoutes.js';
-import { DesignStylesheet } from '../DesignStylesheet.js';
-import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
-import { DesignSystemLibrary } from './DesignSystemLibrary.js';
+import { DesignSystemsSurface as Shell, SavedDesignSystemPreview } from './SavedDesignSystemPreview.js';
 import {
   blendDesignReferences,
   readDesignSourceEvidence,
   type DesignBlendOutcome,
   type ExecuteDesignAction,
 } from './DesignSystemCreate.js';
-import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
 import {
   designMarkdownSections,
-  savedDesignSystemOutcome,
 } from './designSystemsModel.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 
@@ -62,18 +58,6 @@ type StudioViewBase = Readonly<{
   presentFailure?: PresentDesignFailure;
   onBack(): void;
 }>;
-
-function Shell({
-  phone,
-  children,
-}: Readonly<{ phone: boolean; children: React.ReactNode }>) {
-  return (
-    <div className={`dce dss${phone ? ' ph' : ''}`}>
-      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
-      {children}
-    </div>
-  );
-}
 
 function Waiting({
   phone,
@@ -131,7 +115,6 @@ function SavedSystem({
   const { phone, mode, theme } = useDesignAppearance(appearance);
   const [opened, setOpened] = useState<{
     title: string;
-    outcome: DesignBlendOutcome;
     owned: boolean;
     readOnly: boolean;
     revision: ArtifactRevisionV1;
@@ -147,9 +130,9 @@ function SavedSystem({
       { signal },
     )
       .then(document => {
-        const { title, system, access, revision } = document;
+        const { title, access, revision } = document;
         if (!signal.aborted)
-          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner', readOnly: access === 'view', revision, document });
+          setOpened({ title, owned: access === 'owner', readOnly: access === 'view', revision, document });
       })
       .catch(async (reason) => {
         const text = await failureText(reason, 'The design system could not be opened.', presentFailure, signal);
@@ -159,17 +142,15 @@ function SavedSystem({
   if (!opened) return <Waiting phone={phone} label="Loading design system…" onBack={onBack} {...(error ? { error } : {})} />;
   const copy = opened.document.storeCopy;
   const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
-      <DesignSoulPreview
+      <SavedDesignSystemPreview
         title={opened.title}
-        outcome={opened.outcome}
+        document={opened.document}
         executeAction={executeAction}
         signal={signal}
         presentFailure={presentFailure}
         phone={phone}
         initialMode={mode}
         initialTab={systemTab}
-        renderComponents={appearanceMode => <DesignSystemLibrary document={opened.document} mode={appearanceMode} />}
-        saveLabel="Save design system"
         onBack={onBack}
         {...storeUpdate}
         {...(opened.owned && onShare ? { onShare } : {})}

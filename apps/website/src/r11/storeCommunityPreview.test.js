@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { freezeRegistryWorkflowV1 } from '@happier-dev/protocol/registries';
-import { freezePublishedDesignTemplateV1 } from '../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
+import { freezePublishedDesignSystemV1, freezePublishedDesignTemplateV1 } from '../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
 
 import { renderCommunityListingMarkdown } from '../../../ui/sources/components/store/catalog/communityListingMarkdown.ts';
 import { mountCommunityPayloadPreview } from './storeCommunityPreview.js';
@@ -134,6 +134,78 @@ describe('mountCommunityPayloadPreview', () => {
       expect(onRefusal).not.toHaveBeenCalled();
       expect(host.querySelector('.design-preview')).not.toBeNull();
       expect(host.textContent).toContain('Hero Card');
+    } finally {
+      dispose();
+      host.remove();
+    }
+  }, 30_000);
+
+  it('opens the exact published Design System and inspects its dark specimen tokens', async () => {
+    const bytes = freezePublishedDesignSystemV1({
+      v: 1, kind: 'design_system.v1',
+      designMarkdown: '## Layout\nAllow room for the title.',
+      tokenModes: [
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-accent': '#234567' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-accent': '#abcdef' } },
+      ],
+      provenance: [], specimens: [], assets: [],
+    }, undefined);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = await mountCommunityPayloadPreview({
+      container: host,
+      item: { slug: 'item-community-night-sky', title: 'Night Sky', version: '1', kind: 'designSystem' },
+      readPayload: async () => ({
+        summary: { sourceId: 'builtin:happier-community', kind: 'designSystem', itemId: 'night-sky', title: 'Night Sky', version: '1' },
+        payload: { kind: 'designSystem', state: 'published', version: '1', contentBase64: encodeBase64(bytes) },
+        fetchedAt: 1,
+      }),
+    });
+    try {
+      const tab = label => Array.from(host.querySelectorAll('button[role="tab"]'))
+        .find(button => button.textContent.trim() === label);
+      await vi.waitFor(() => expect(tab('Tokens')).toBeDefined());
+      tab('Tokens').click();
+      tab('Dark').click();
+      await vi.waitFor(() => expect(host.textContent).toContain('#abcdef'));
+      expect(host.textContent).not.toContain('#234567');
+      expect(host.querySelector('button[aria-label="Back"]')).toBeNull();
+      expect(host.textContent).not.toContain('Save design system');
+      Array.from(host.querySelectorAll('button[role="tab"]'))
+        .find(button => /^Soul/u.test(button.textContent.trim())).click();
+      await vi.waitFor(() => expect(host.textContent).toContain('Allow room for the title.'));
+      expect(host.textContent).not.toContain('from undefined');
+    } finally {
+      dispose();
+      host.remove();
+    }
+  }, 30_000);
+
+  it('shows the named images from the exact Asset Pack and can reveal the rest', async () => {
+    const contentBase64 = encodeBase64(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"/>'));
+    const items = Array.from({ length: 13 }, (_, index) => ({
+      id: `asset-${index}`, label: `Shade ${index + 1}`, mediaType: 'image/svg+xml', contentBase64,
+    }));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = await mountCommunityPayloadPreview({
+      container: host,
+      item: { slug: 'item-community-shades', title: 'Shades', version: '1', kind: 'asset' },
+      readPayload: async () => ({
+        summary: { sourceId: 'builtin:happier-community', kind: 'asset', itemId: 'shades', title: 'Shades', version: '1' },
+        payload: { kind: 'asset', version: '1', itemType: 'icon', items },
+        fetchedAt: 1,
+      }),
+    });
+    try {
+      await vi.waitFor(() => expect(host.querySelectorAll('img')).toHaveLength(12));
+      const first = host.querySelector('img');
+      expect(first.getAttribute('src')).toBe(`data:image/svg+xml;base64,${contentBase64}`);
+      expect(host.querySelector('figcaption')?.textContent).toBe('Shade 1');
+      expect(host.textContent).not.toContain('Shade 13');
+      host.querySelector('button').click();
+      await vi.waitFor(() => expect(host.querySelectorAll('img')).toHaveLength(13));
+      expect(host.textContent).toContain('Shade 13');
     } finally {
       dispose();
       host.remove();

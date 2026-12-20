@@ -174,7 +174,9 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
         __DEV__: JSON.stringify(mode !== 'production'),
     },
     resolve: {
-        dedupe: ['preact'],
+        // Shared Store source is also imported from apps/ui. Resolve its Design
+        // adapter from the Website's dependency graph on both builds.
+        dedupe: ['preact', '@happier-dev/plugins-design'],
         alias: {
             // Website source imports itself by relative path, so `@/` only ever comes from an app viewer the Store
             // preview loads (publicViewerWords).

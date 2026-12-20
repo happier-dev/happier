@@ -2,11 +2,19 @@
 
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+    CommunityIndexListingReadV1Schema,
     HAPPIER_COMMUNITY_CATALOG_URL,
+    RegistryAssetPackPayloadV1Schema,
+    RegistryItemV1Schema,
+    projectRegistryAssetPackListingV1,
     communityIndexListingUrlV1,
     communityIndexVersionUrlV1,
     freezeRegistryWorkflowV1,
 } from '@happier-dev/protocol/registries';
+
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { freezePublishedDesignSystemV1 } from '../../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
 
 import { HTML } from './html/store';
 
@@ -75,6 +83,23 @@ it('opens an exact listing while browse is pending and restores Discover with th
     });
     const catalog = (items: { summary: typeof summary }[]) =>
         Response.json({ v: 1, kind: 'happier-catalog', items });
+    const designSummary = { sourceId: summary.sourceId, kind: 'designSystem', itemId: 'color-guide', title: 'Color Guide', version: '1' };
+    const designPayload = {
+        kind: 'designSystem', state: 'published', version: designSummary.version,
+        contentBase64: encodeBase64(freezePublishedDesignSystemV1({
+            v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+            designMarkdown: '## Air\nGive labels room to breathe.',
+            tokenModes: [], provenance: [], specimens: [], assets: [],
+        }, undefined)),
+    };
+    const assetPayload = RegistryAssetPackPayloadV1Schema.parse({
+        kind: 'asset', version: '1', itemType: 'icon',
+        items: [{ id: 'sun', label: 'Morning sun', mediaType: 'image/svg+xml', contentBase64: encodeBase64(
+            new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"/>'),
+        ) }],
+    });
+    const assetSummary = { sourceId: summary.sourceId, kind: 'asset', itemId: 'weather-symbols', title: 'Weather Symbols',
+        version: assetPayload.version, assetPackMetadata: projectRegistryAssetPackListingV1(assetPayload) };
     let finishRefresh!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { finishRefresh = resolve; });
     let finishInitialCatalog!: (response: Response) => void;
@@ -98,6 +123,18 @@ it('opens an exact listing while browse is pending and restores Discover with th
             });
         }
         if (url === versionUrl) return Response.json({ summary, payload, fetchedAt: 1 });
+        for (const [summary, payload] of [[designSummary, designPayload], [assetSummary, assetPayload]] as const) {
+            const exactListing = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId));
+            exactListing.searchParams.set('creatorProfile', '1');
+            if (url === exactListing.href) return Response.json(CommunityIndexListingReadV1Schema.parse({
+                status: 'live', summary,
+                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+                versions: [{ version: summary.version, changelog: null, createdAt: 1 }],
+            }));
+            if (url === communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version)) {
+                return Response.json(RegistryItemV1Schema.parse({ summary, payload, fetchedAt: 1 }));
+            }
+        }
         if (url === HAPPIER_COMMUNITY_CATALOG_URL) {
             catalogReads += 1;
             return catalogReads === 1 ? initialCatalog : pending;
@@ -167,9 +204,18 @@ it('opens an exact listing while browse is pending and restores Discover with th
         navigateTo(fullPageLink!.hash);
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
         expect(galleryUrls(document.querySelector('[data-page]')!)).toEqual(expectedGallery);
+
+        for (const [id, text] of [['color-guide', 'Tokens'], ['weather-symbols', 'Morning sun']] as const) {
+            navigateTo(`#item-community-${id}`);
+            await vi.waitFor(() => expect(sheet.querySelector('[data-sheet-stage]')?.textContent).toContain(text), { timeout: 10_000 });
+            const fullLink = sheet.querySelector<HTMLAnchorElement>('[data-open-page]')!;
+            expect(fullLink.hash).toBe(`#page-community-${id}`);
+            navigateTo(fullLink.hash);
+            await vi.waitFor(() => expect(document.querySelector('[data-page] [data-stage]')?.textContent).toContain(text));
+        }
     } finally {
         Reflect.deleteProperty(document, 'startViewTransition');
         finishInitialCatalog(catalog([]));
         finishRefresh(catalog([]));
     }
-}, 30_000);
+}, 60_000);

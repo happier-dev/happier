@@ -19,7 +19,7 @@ import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens,
 
 export type DesignSoulPreviewProps = Readonly<{
     outcome: DesignBlendOutcome;
-    executeAction: ExecuteDesignAction;
+    executeAction?: ExecuteDesignAction;
     signal: AbortSignal;
     presentFailure?: PresentDesignFailure;
     title: string;
@@ -33,8 +33,8 @@ export type DesignSoulPreviewProps = Readonly<{
     renderComponents?(mode: 'light' | 'dark'): React.ReactNode;
     /** Opens a swap menu at rest (the specimen states only). */
     initialMenu?: DesignAspectV1;
-    saveLabel: string;
-    onBack(): void;
+    saveLabel?: string;
+    onBack?(): void;
     onShare?(): Promise<unknown>;
     onDuplicate?(): Promise<void>;
     /** Absent for a saved system, which the preview only shows. */
@@ -101,13 +101,14 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const [target, setTarget] = useState<(typeof PREVIEW_TARGETS)[number][0]>('app');
     const { result, evidence, references } = outcome;
     const palette = specimenPalette(result.system.tokenModes, mode);
-    const plan = evidence.length > 1 ? blendPlanRows({ choices: result.choices, evidence, references, evidenceOf: outcome.evidenceOf }) : [];
+    const plan = props.executeAction && evidence.length > 1 ? blendPlanRows({ choices: result.choices, evidence, references, evidenceOf: outcome.evidenceOf }) : [];
     const blended = references.length > 1;
     const faces = (palette.face === 'inherit' ? 'Product face' : palette.face.split(',')[0]!.replace(/["']/gu, ''));
     const sections = designMarkdownSections(result.designMarkdown);
     const modeTokens = specimenTokens(result.system.tokenModes, mode);
 
     const applyChoices = async (choices: Partial<Record<DesignAspectV1, string>>, previous: DesignBlendOutcome['result']) => {
+        if (!props.executeAction) return;
         setBusy(true);
         setMessage(undefined);
         try {
@@ -205,7 +206,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         </div>
     ) : tab === 'soul' ? (
         <>
-            <div className="dss-soulh"><span className="mono">DESIGN.md</span><span>{blended ? `from ${references.length} references` : `from ${references[0]?.name}`}</span></div>
+            <div className="dss-soulh"><span className="mono">DESIGN.md</span>{references.length > 0 ? <span>{blended ? `from ${references.length} references` : `from ${references[0]?.name}`}</span> : null}</div>
             {planBody}
             {sections.map(section => (
                 <section key={section.title} className="dss-rule"><div className="rh"><b>{section.title}</b></div>{section.lines.map((line, index) => <p key={index}>{line}</p>)}</section>
@@ -222,9 +223,9 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     return (
         <div className="dss-pv">
             <header className="dss-pvbar">
-                <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button>
+                {props.onBack ? <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <h1 className="dss-wt">{props.title}</h1>
-                {phone || props.mainPage ? null : badge}
+                {phone || props.mainPage || !references.length ? null : badge}
                 {history.length && !phone && !props.mainPage ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
                 <span className="sp" />
                 {props.mainPage ? null : <div className="dce-seg" role="tablist" aria-label="Specimen mode">
@@ -248,7 +249,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             </header>
             {props.notice}
             {props.mainPage ?? <>
-            {phone ? <div className="dss-phhd">{badge}</div> : null}
+            {phone && references.length > 0 ? <div className="dss-phhd">{badge}</div> : null}
             <div className="dss-pvb">
                 {!phone ? <div className="dss-cvs">
                     <div className={`dss-board app${target === 'phone' ? ' phone-target' : ''}`}>

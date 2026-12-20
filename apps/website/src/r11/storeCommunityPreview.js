@@ -25,12 +25,17 @@ export async function mountCommunityPayloadPreview({ container, item, readPayloa
 
   const payload = result.payload;
   if (!payload || typeof payload !== 'object') return dispose;
+  if (payload.kind === 'asset') {
+    const { mountCommunityAssetPackGallery } = await import('./storeCommunityAssetPackGallery');
+    if (!controller.signal.aborted) unmountViewer = mountCommunityAssetPackGallery(container, payload);
+    return dispose;
+  }
 
-  const [{ openStorePayloadPreview }, { artifactReadOnlyViewerLoaders }] = await Promise.all([
+  const [{ isStoreArtifactPayload, openStorePayloadPreview }, { artifactReadOnlyViewerLoaders }] = await Promise.all([
     import('../../../ui/sources/components/store/catalog/storePayloadPreview.ts'),
     import('../../../ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js'),
   ]);
-  if (controller.signal.aborted) return dispose;
+  if (controller.signal.aborted || !isStoreArtifactPayload(payload)) return dispose;
   const preview = await openStorePayloadPreview(payload, item.title || 'Store preview');
   if (controller.signal.aborted || !preview?.artifact) return dispose;
 

@@ -8,21 +8,23 @@ export function decodeDesignSystemContent(body: unknown, bytes?: Uint8Array) {
 }
 
 export function openDesignSystemSnapshot(body: unknown, bytes?: Uint8Array, options?: DesignPackageReadOptionsV1) {
-    let text: string;
-    let media: ReturnType<typeof decodeDesignPackageV1> | undefined;
-    if (typeof body === 'string') {
-        text = body;
-    } else {
-        const reference = ArtifactBlobReferenceV1Schema.safeParse(body);
-        if (!bytes || !reference.success || reference.data.mime !== DESIGN_PACKAGE_MIME_V1) {
-            throw new PluginError({ code: 'design_content_unavailable', message: 'The Design System snapshot could not be opened.' });
-        }
-        media = decodeDesignPackageV1(bytes, options);
-        text = media.snapshot;
+    if (typeof body === 'string') return readDesignSystemSnapshot(body);
+    const reference = ArtifactBlobReferenceV1Schema.safeParse(body);
+    if (!bytes || !reference.success) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The Design System snapshot could not be opened.' });
     }
+    return readDesignSystemSnapshot({ mime: reference.data.mime, bytes }, options);
+}
+
+/** Read the portable snapshot after the host has opened the Artifact body and brought its bytes. */
+export function readDesignSystemSnapshot(body: string | Readonly<{ mime: string; bytes: Uint8Array }>, options?: DesignPackageReadOptionsV1) {
+    if (typeof body !== 'string' && body.mime !== DESIGN_PACKAGE_MIME_V1) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The Design System snapshot could not be opened.' });
+    }
+    const source = typeof body === 'string' ? { snapshot: body } : decodeDesignPackageV1(body.bytes, options);
     let snapshot: unknown;
     try {
-        snapshot = JSON.parse(text);
+        snapshot = JSON.parse(source.snapshot);
     } catch {
         throw new PluginError({ code: 'design_invalid_snapshot', message: 'The Design System snapshot is not valid JSON.' });
     }
@@ -30,8 +32,10 @@ export function openDesignSystemSnapshot(body: unknown, bytes?: Uint8Array, opti
     if (!system.success) {
         throw new PluginError({ code: 'design_invalid_snapshot', message: 'The Design System snapshot is invalid.' });
     }
-    return { system: system.data, media };
+    return { system: system.data, ...('assets' in source ? { media: source } : {}) };
 }
+
+export type DesignSystemSnapshot = ReturnType<typeof readDesignSystemSnapshot>;
 
 export function readProjectDesignSystem(body: unknown, bytes?: Uint8Array) {
     try { return decodeDesignSystemContent(body, bytes); }

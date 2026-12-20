@@ -3,4 +3,5 @@ export const artifactReadOnlyViewerIds: ReadonlyMap<string, string> = new Map([
     ["workflow-definition.v1","core/workflow"],
     ["design_preview.v1","happier.design/design-preview"],
     ["design_work.v1","happier.design/design-preview"],
+    ["design_system.v1","happier.design/design-system"],
 ]);

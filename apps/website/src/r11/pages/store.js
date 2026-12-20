@@ -552,7 +552,7 @@ let previewDispose = null;
 const clearCommunityPreview = () => { previewDispose?.(); previewDispose = null; };
 function mountLiveCommunityPreview(container, it, page) {
   clearCommunityPreview();
-  if (!container || !it?.slug?.startsWith('item-community-') || (it.kind !== 'workflow' && it.kind !== 'designTemplate')) return;
+  if (!container || !it?.slug?.startsWith('item-community-') || !['workflow', 'designTemplate', 'designSystem', 'asset'].includes(it.kind)) return;
   let cancelled = false;
   let innerDispose = null;
   previewDispose = () => { cancelled = true; innerDispose?.(); innerDispose = null; };

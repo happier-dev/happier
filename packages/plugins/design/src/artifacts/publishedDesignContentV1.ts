@@ -1,7 +1,7 @@
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod/v4';
 
 import { designTreeHasBlockProvenance, stripDesignTreeBlockProvenance } from './designMarkup.js';
@@ -72,13 +72,11 @@ export function openPublishedDesignContentV1(kind: 'designTemplate' | 'designSys
 }
 
 /**
- * Selected Store bytes as the shared read-only viewer reads them: the exact snapshot text, and for a Template the
- * frozen `design_preview.v1` Artifact the Design preview viewer opens. A System has no viewer, so only its text.
+ * Selected Store bytes as the shared read-only viewers read them, alongside the exact public snapshot text.
  */
 export function openPublishedDesignPreviewV1(kind: 'designTemplate' | 'designSystem', bytes: Uint8Array) {
     const { snapshot, media } = openPublishedDesignContentV1(kind, bytes, false);
-    if (kind === 'designSystem') return { snapshot, preview: null };
-    const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 };
+    const header = { kind: kind === 'designSystem' ? DESIGN_SYSTEM_ARTIFACT_KIND_V1 : DESIGN_PREVIEW_ARTIFACT_KIND_V1 };
     return {
         snapshot,
         preview: media ? { header, body: { mime: DESIGN_PACKAGE_MIME_V1 }, bytes } : { header, body: snapshot, bytes: undefined },

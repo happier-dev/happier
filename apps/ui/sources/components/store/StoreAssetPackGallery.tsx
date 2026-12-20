@@ -8,33 +8,30 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { STORE_PACK_PICTURE_SIZE, storePackPictureUri, useStoreAssetPackGallery } from './storeAssetPackGalleryModel';
 
-const PICTURE = { width: 72, height: 72 };
-/** Two rows on a page and four on a phone; a longer pack mounts the rest when asked. */
-const FIRST_ITEMS = 12;
 const sharedUtf8Decoder = new TextDecoder();
 
 /** What a pack holds, seen at once: every picture with the name people search it by (expressions lab, pack listing). */
 export function StoreAssetPackGallery({ pack }: Readonly<{ pack: RegistryAssetPackPayloadV1 }>) {
-    const [all, setAll] = React.useState(false);
-    const items = all ? pack.items : pack.items.slice(0, FIRST_ITEMS);
+    const { items, canExpand, expand } = useStoreAssetPackGallery(pack);
     return <View style={styles.gallery} testID="store.asset.gallery">
         <View style={styles.grid}>{items.map(asset => <PackItem key={asset.id} asset={asset} />)}</View>
-        {items.length < pack.items.length ? <TextLinkButton label={t('memoryContext.memory.showAll', { count: pack.items.length })}
-            onPress={() => setAll(true)} testID="store.asset.gallery.showAll" /> : null}
+        {canExpand ? <TextLinkButton label={t('memoryContext.memory.showAll', { count: pack.items.length })}
+            onPress={expand} testID="store.asset.gallery.showAll" /> : null}
     </View>;
 }
 
 const PackItem = React.memo(function PackItem({ asset }: Readonly<{ asset: RegistryAssetPackPayloadV1['items'][number] }>) {
     return <View style={styles.item}>
-        <StorePackPicture asset={asset} size={PICTURE} accessibilityLabel={asset.label} testID="store.asset.gallery.picture" />
+        <StorePackPicture asset={asset} size={STORE_PACK_PICTURE_SIZE} accessibilityLabel={asset.label} testID="store.asset.gallery.picture" />
         <Text variant="meta" numberOfLines={1} style={styles.label} accessible={false} aria-hidden>{asset.label}</Text>
     </View>;
 });
 
 export function StorePackPicture({ asset, size, accessibilityLabel, testID }: Readonly<{
     asset: RegistryAssetPackPayloadV1['items'][number];
-    size: typeof PICTURE;
+    size: typeof STORE_PACK_PICTURE_SIZE;
     accessibilityLabel?: string;
     testID: string;
 }>) {
@@ -42,7 +39,7 @@ export function StorePackPicture({ asset, size, accessibilityLabel, testID }: Re
     const svgText = React.useMemo(() => svg && Platform.OS !== 'web'
         ? sharedUtf8Decoder.decode(decodeBase64(asset.contentBase64)) : null, [asset.contentBase64, svg]);
     return <MediaPicture kind={svg ? 'svg' : 'image'} fit="contain" size={size}
-        uri={`data:${asset.mediaType};base64,${asset.contentBase64}`} svgText={svgText}
+        uri={storePackPictureUri(asset)} svgText={svgText}
         accessibilityLabel={accessibilityLabel} testID={testID} />;
 }
 

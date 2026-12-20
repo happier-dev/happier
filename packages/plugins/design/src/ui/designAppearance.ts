@@ -22,7 +22,7 @@ export type DesignAppearanceSource = Readonly<{
 }>;
 
 /** A guest narrower than this composes for a phone: Home's layout and the editor's touch canvas both read it here. */
-const PHONE_WIDTH = 600;
+export const isDesignPhoneWidth = (width: number) => width < 600;
 
 const schemeOf = (colorScheme: string | undefined) =>
   colorScheme === 'dark' ? ('dark' as const) : ('light' as const);
@@ -38,7 +38,7 @@ export function watchDesignAppearance(
   const postedGifListeners = new Set<() => void>();
   let postedGifRevision = context.surface.postedGifRevision;
   let current: DesignAppearance = {
-    phone: view.innerWidth < PHONE_WIDTH,
+    phone: isDesignPhoneWidth(view.innerWidth),
     mode: schemeOf(context.surface.colorScheme),
     theme: context.surface.theme,
     sideChatDocked: context.surface.page?.sideChatDocked === true,
@@ -59,7 +59,7 @@ export function watchDesignAppearance(
   }
   view.addEventListener(
     'resize',
-    () => update({ phone: view.innerWidth < PHONE_WIDTH }),
+    () => update({ phone: isDesignPhoneWidth(view.innerWidth) }),
     { signal },
   );
   void (async () => {

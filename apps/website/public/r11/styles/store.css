@@ -404,6 +404,14 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 .ls__stage > canvas { z-index: -1; }
 .ls__stage .lp__float { margin-top: 0; }
 :is(.lp__stage, .ls__stage):has(> .design-preview) { height: min(60dvh, 400px); }
+:is(.lp__stage, .ls__stage):has(.dss-pv) { height: min(72dvh, 540px); }
+:is(.lp__stage, .ls__stage):has(> .store-pack-gallery-mount) { height: auto; }
+.store-pack-gallery { padding: var(--s-4); background: var(--fill); }
+.store-pack-gallery__grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: var(--s-3); }
+.store-pack-gallery figure { margin: 0; display: grid; justify-items: center; gap: var(--s-2); }
+.store-pack-gallery img { display: block; object-fit: contain; max-width: 100%; }
+.store-pack-gallery figcaption { color: var(--fg-2); font-size: 13px; text-align: center; overflow-wrap: anywhere; }
+.store-pack-gallery > button { margin-top: var(--s-3); }
 .ls__id { margin-top: 20px; }
 .ls__id .id__kicker { margin-top: 0; }
 .ls__lede { margin: 12px 0 0; max-width: 62ch; font-size: 17px; line-height: 1.5; color: var(--fg); text-wrap: pretty; }
