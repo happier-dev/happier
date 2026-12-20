@@ -1338,9 +1338,12 @@ const standaloneProductProjections = [
   { entry: embedPlaceholderEntry, args: ['--write'], outputs: [embedPlaceholderOutput], scoped: true,
     inputs: [embedPlaceholderInputs], inputDeclaration: embedPlaceholderInputs, capture: ['apps/ui/package.json'] },
   { entry: 'apps/website/scripts/i18n-dump-route-meta.mjs', args: ['--write-locales'],
+    // i18n-apply-route-meta reads only routeMeta.<locale>.json in .parts.
+    // The full website source capture below still supplies every locale.
+    inputPrefix: `${websiteOverlayRoot}.parts/routeMeta.`,
     outputs: [`${websiteI18n}/generated/routeMeta.en.json`, 'apps/website/src/data/routeMetaI18n.ts'],
     inputs: ['apps/website/src/routes.tsx', 'apps/website/src/data', 'apps/website/src/r11/agentRoster.ts',
-      `${websiteOverlayRoot}.parts`, 'apps/website/scripts/i18n-apply-route-meta.mjs', 'apps/website/scripts/siteDeployment.mjs'],
+      'apps/website/scripts/i18n-apply-route-meta.mjs', 'apps/website/scripts/siteDeployment.mjs'],
     capture: ['apps/website/package.json', 'apps/website/src', 'apps/website/tsconfig.json',
       'apps/website/worker/email/links.ts', 'apps/website/worker/email/encoding.ts'],
     workspaceInputs: ['@happier-dev/brand', '@happier-dev/plugin-ui'] },
@@ -1380,7 +1383,8 @@ function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths)
       ? JSON.parse(git(['show', `${tree}:${inputDeclaration}`]).toString()) : [];
     const projectionInputs = [...inputs, ...declaredInputs];
     const triggers = [entry, ...projectionInputs, ...outputs];
-    const matches = path => triggers.some(input => path === input || path.startsWith(input + '/'));
+    const matches = path => (projection.inputPrefix && path.startsWith(projection.inputPrefix))
+      || triggers.some(input => path === input || path.startsWith(input + '/'));
     // On retry the previous render's recorded inputs were already checked.
     // A parent can select a new writer only if this packet also selects it.
     if (!sources.some(matches) || (inlinePaths && !inlinePaths.some(path => !TEST_OR_DOC.test(path) && matches(path)))) {
@@ -1412,6 +1416,8 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
 function runtimeGenerationScope(selected, standalone, paths) {
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';
+  if (standalone.length === 1 && standalone[0].entry === websiteSliceEntry
+    && paths.every(path => path.startsWith(websiteOverlayRoot) || standalone[0].outputs.includes(path))) return 'scoped';
   // UI and server source can travel with their docs and the regenerated copy. A second producer
   // (including schema sync or font coverage) still needs full preparation.
   return standalone.length === 1 && standalone[0].scoped

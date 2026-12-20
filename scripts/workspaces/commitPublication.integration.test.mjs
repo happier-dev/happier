@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { finalizeFrozenCommit } from './commitGate.mjs';
-import { checkRollingGeneratedFreshness } from './commitTreeEntryLoads.mjs';
+import { checkRollingGeneratedFreshness, publicationRenderScope } from './commitTreeEntryLoads.mjs';
 import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
 import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
@@ -1750,6 +1750,7 @@ test('Website i18n publication verifies the English catalogue and existing trans
   const slice = `${generated}/slices/fr/plansCopy.json`;
   const manifest = `${generated}/slices/fr/_routes.json`;
   const overlay = `${website}/src/i18n/messages/overlays/fr.json`;
+  const fragment = `${website}/src/i18n/messages/overlays/.parts/fr.plans-open.json`;
   const format = (englishCopy, translatedCopy) => ({
     [copy]: JSON.stringify(englishCopy),
     [english]: JSON.stringify({ 'plansCopy.title': englishCopy }) + '\n',
@@ -1759,6 +1760,13 @@ test('Website i18n publication verifies the English catalogue and existing trans
   });
   const { repo, git, base, commit } = fixture(t, {
     ...format('Before', 'Avant'),
+    [`${website}/scripts/i18n-dump-route-meta.mjs`]: `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync('${generated}/routeMeta.en.json', '{}');
+      writeFileSync('${website}/src/data/routeMetaI18n.ts', 'export {};');
+    `,
+    [`${generated}/routeMeta.en.json`]: '{}',
+    [`${website}/src/data/routeMetaI18n.ts`]: 'export {};',
     [manifest]: JSON.stringify({ plans: ['plansCopy'] }),
     [`${website}/package.json`]: '{"name":"@fixture/website"}',
     [`${website}/scripts/i18n-extract.mjs`]: `
@@ -1776,8 +1784,17 @@ test('Website i18n publication verifies the English catalogue and existing trans
   });
   const ref = 'refs/heads/v0.3';
   git('update-ref', ref, base);
+  const updated = format('After', 'Après');
+  commit(fragment, updated[overlay]);
+  commit(overlay, updated[overlay]);
+  const localized = commit(slice, updated[slice]);
+  assert.equal(await publicationRenderScope({ repo, base, tree: localized, paths: [fragment, overlay, slice] }), 'scoped');
+  const localizedResult = await finalizeFrozenCommit({ repo, candidate: localized, ref });
+  assert.ok(localizedResult.commit, JSON.stringify(localizedResult));
+  git('update-ref', ref, base);
   let fresh;
-  for (const [path, value] of Object.entries(format('After', 'Après'))) fresh = commit(path, value);
+  for (const [path, value] of Object.entries(updated)) fresh = commit(path, value);
+  assert.equal(await publicationRenderScope({ repo, base, tree: fresh, paths: Object.keys(updated) }), 'full');
   const published = await finalizeFrozenCommit({ repo, candidate: fresh, ref });
   assert.ok(published.commit, JSON.stringify(published));
   assert.equal(git('show', `${published.commit}:${slice}`), '{"plansCopy.title":"Après"}');
