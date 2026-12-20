@@ -152,6 +152,45 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
+    it("admits unbound and own Full terminals to the mint owner while refusing Restricted custody", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "e2ee" } });
+        const issueTerminal = async (binding?: "restricted") => {
+            const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
+            if (binding) {
+                await db.machine.create({ data: {
+                    id: randomUUID(), accountId: account.id, signInId: signIn.id, accessClass: binding, metadata: "{}",
+                } });
+            }
+            return auth.createToken(account.id, undefined, {
+                kind: "terminal", authority: "account_automation", signIn: { existing: signIn.id },
+            });
+        };
+        const app = createTestApp();
+        try {
+            const unbound = await issueTerminal();
+            const full = await createFullMachineTerminal(account.id);
+            const restricted = await issueTerminal("restricted");
+            const tokenId = randomUUID();
+            // Deliberately fail label admission after custody has been checked under the mint fence.
+            // This distinguishes admission from refusal without creating a bearer.
+            const create = (signIn: string) => app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signIn),
+                payload: { tokenId, label: plainPrivateLabel("Wrong mode") },
+            });
+            for (const signIn of [unbound, full]) {
+                const response = await create(signIn);
+                expect(response.statusCode).toBe(400);
+                expect(response.json<{ error?: string }>().error).toBe("api_token_label_mode_mismatch");
+            }
+            const refused = await create(restricted);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json<{ error?: string }>().error).toBe("present_user_required");
+            expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("issues a session-scoped credential through HTTP and admits only its stored grant at transcript ingress", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
