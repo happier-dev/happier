@@ -1669,7 +1669,16 @@ test('publication regenerates a conflicting website plugin schema from both auth
   assert.ok(result.commit, JSON.stringify(result));
   assert.equal(git('show', result.commit + ':' + schema), '[1,2]');
   const conflict = commit(first, '3');
-  assert.equal((await finalizeFrozenCommit({ repo, candidate: conflict, ref })).gate?.check, 'stale_base');
+  const publication = {};
+  t.after(() => publication.releasePreparation?.());
+  const marker = commitGateLockPath(repo) + '.cutover';
+  writeFileSync(marker, 'paused');
+  await assert.rejects(finalizeFrozenCommit({ repo, candidate: conflict, ref, publication }),
+    { code: 'publication_intake_closed' });
+  rmSync(marker);
+  const refused = await finalizeFrozenCommit({ repo, candidate: conflict, ref, publication });
+  assert.equal(refused.gate?.check, 'stale_base');
+  assert.equal(publication.releasePreparation, undefined, 'an existing source conflict must not acquire a render seat');
   git('update-ref', ref, base);
   assert.equal((await finalizeFrozenCommit({ repo, candidate: stale, ref })).gate?.check, 'runtime generated outputs');
 });

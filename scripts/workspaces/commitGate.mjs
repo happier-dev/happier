@@ -407,33 +407,10 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
   return result;
 }
 
-async function publishFrozenCommit(options, beforePublish, withPublicationLock) {
-  const { repo, candidate, publication, ref = 'HEAD', rollingGeneratedOutputs } = options;
-  const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
-  if (target !== 'refs/heads/v0.3') return await finalizeAdmittedCommit(options, beforePublish, withPublicationLock, false);
-  const git = gitIn(repo);
-  const base = git(['rev-parse', candidate + '^']).trim();
-  const tree = git(['rev-parse', candidate + '^{tree}']).trim();
-  const paths = commitChangedPaths({ repo, base, tree }).map(({ path }) => path);
-  const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
-  const scope = rollingGeneratedOutputs ? 'none' : await publicationRenderScope({ repo, base, tree, paths });
-  const render = scope !== 'none';
-  if (!options.dry && !publication?.releasePreparation) {
-    const blocked = knownCheckoutConflict(git, { repo, ref: target, changedPaths: paths, render });
-    if (blocked) return blocked;
-  }
-  const run = (scopedOnly = false) => finalizeAdmittedCommit(options, beforePublish, withPublicationLock, scopedOnly, render);
-  const scoped = scope === 'scoped';
-  const admission = { repo, render, scoped, onWait: () => {
-    reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
-  } };
-  return await withCommitPreparation(admission, run, publication);
-}
-
-async function finalizeAdmittedCommit({
+async function publishFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication = {},
-}, beforePublish, withPublicationLock = withCommitLock, scopedOnly, render) {
+  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication,
+}, beforePublish, withPublicationLock = withCommitLock) {
   const runGit = gitIn(repo);
   let replayDeadline;
   const git = (args, options) => {
@@ -456,16 +433,13 @@ async function finalizeAdmittedCommit({
       // An already-running pre-cutover writer can still verify its loaded function.
       if (!git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
       const source = git(['show', `${head}:${gatePath}`]);
-      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(publishFrozenCommit.toString())
-        && source.includes(finalizeAdmittedCommit.toString())) return;
+      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(publishFrozenCommit.toString())) return;
     }
     reportCommitPublicationSegment('stale-tooling', { candidate, head, boundary });
     return { gate: { verdict: 'incomplete', check: 'publication tooling',
       reason: { code: 'stale_publication_tooling', message: 'Replay on current tooling', head } } };
   };
   const currentTooling = boundary => checkTooling(git(['rev-parse', '--verify', targetRef]).trim(), boundary);
-  const toolingAtStart = currentTooling('start');
-  if (toolingAtStart) return toolingAtStart;
   const lane = commitLane(git, candidate);
   if (targetRef === 'refs/heads/v0.3' && !lane) {
     return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
@@ -475,7 +449,7 @@ async function finalizeAdmittedCommit({
   const changedPaths = changedRows.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
-    isRollingDeferredProductOutput, WEBSITE_PLUGIN_SCHEMA,
+    isRollingDeferredProductOutput, WEBSITE_PLUGIN_SCHEMA, publicationRenderScope,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
     || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
@@ -491,6 +465,10 @@ async function finalizeAdmittedCommit({
   const suppliedProducts = usesRollingWriter && !rollingGeneratedOutputs
     ? changedPaths.filter(isProductGeneratedOutput) : [];
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
+  const scope = usesRollingWriter && !rollingGeneratedOutputs
+    ? await publicationRenderScope({ repo, base, tree: originalTree, paths: changedPaths }) : 'none';
+  const render = scope !== 'none';
+  let scopedOnly;
   let scratch;
   let syncIndex = false;
   let published = false;
@@ -521,17 +499,8 @@ async function finalizeAdmittedCommit({
   const replay = {};
   let previous;
   let previousBundle;
-  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
-    if (rollingGeneratedOutputs && head !== base && !intervening) {
-      const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
-      if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, tree: head, paths: moved,
-        inputs: rollingGeneratedInputs })) return stale('HEAD changed inputs since the generated files were rendered.');
-    }
-    const staleTooling = checkTooling(head, 'prepare');
-    if (staleTooling) return staleTooling;
-    let commit = candidate;
+  const replayCandidate = (head, retainedOutputs, env) => {
     let tree = originalTree;
-    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
     const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
     // The minified schema cannot merge line by line. Keep the parent copy until
     // its registered writer renders both authors' source changes together.
@@ -564,6 +533,24 @@ async function finalizeAdmittedCommit({
       }
       tree = git(['write-tree'], { env }).trim();
     }
+    return { head, tree, regenerateSchema };
+  };
+  let preflight;
+  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
+    if (rollingGeneratedOutputs && head !== base && !intervening) {
+      const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
+      if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, tree: head, paths: moved,
+        inputs: rollingGeneratedInputs })) return stale('HEAD changed inputs since the generated files were rendered.');
+    }
+    const staleTooling = checkTooling(head, 'prepare');
+    if (staleTooling) return staleTooling;
+    let commit = candidate;
+    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+    const applied = preflight?.head === head && !retainedOutputs.length
+      ? preflight : replayCandidate(head, retainedOutputs, env);
+    if (applied.gate) return applied;
+    const { regenerateSchema } = applied;
+    let { tree } = applied;
     // Reject invalid merged source before the first expensive render. Only the
     // renderer's delta still needs parsing on this pass. Replays use the normal gate.
     let syntaxBase = head;
@@ -786,10 +773,16 @@ async function finalizeAdmittedCommit({
       ...(importFindings?.length ? { importFindings: [...new Set(importFindings)] } : {}) };
   };
 
-  let result;
-  scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
-  const removeScratch = registerCommitIndexScratch(scratch);
-  try {
+  let removeScratch;
+  const run = async (borrowed = false) => {
+    const toolingAtStart = currentTooling('start');
+    if (toolingAtStart) return toolingAtStart;
+    if (!scratch) {
+      scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
+      removeScratch = registerCommitIndexScratch(scratch);
+    }
+    scopedOnly = borrowed;
+    let result;
     const finalize = (head, run) => {
       // A dry result describes the checked parent. Only a writer needs to catch up with the ref.
       if (dry) return run(head);
@@ -900,15 +893,44 @@ async function finalizeAdmittedCommit({
       }
       if (indexInterrupted) rmSync(join(scratch, 'index.lock'), { force: true });
     } while (result.retryOrigin);
+    return result.commit && syncIndex ? { ...result, syncIndex } : result;
+  };
+
+  if (usesRollingWriter && !dry && !publication?.releasePreparation) {
+    const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths, render });
+    if (blocked) return blocked;
+  }
+  const beforeQueue = () => {
+    if (dry || !render) return;
+    // Replay overlapping packets before admission. Only a Git tree survives
+    // the wait. A different parent or retained output requires a fresh replay.
+    const head = readHead();
+    if (head !== base && commitChangedPaths({ repo, base, tree: head, git })
+      .some(({ path }) => packetPaths.has(path))) {
+      const dir = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
+      const cleanup = registerCommitIndexScratch(dir);
+      try {
+        preflight = replayCandidate(head, [], { ...process.env, GIT_INDEX_FILE: join(dir, 'index') });
+        if (preflight.gate && head === readHead()) return checkTooling(head, 'preflight') ?? preflight;
+      } finally {
+        cleanup();
+      }
+    }
+  };
+  try {
+    if (!usesRollingWriter) return await run();
+    const scoped = scope === 'scoped';
+    return await withCommitPreparation({ repo, render, scoped, beforeQueue, onWait: () => {
+      reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
+    } }, run, publication);
   } catch (error) {
-    if (published) throw error;
+    if (!scratch || published) throw error;
     const staleTooling = currentTooling('failed-before-publication');
     if (staleTooling) return staleTooling;
     throw error;
   } finally {
-    removeScratch();
+    removeScratch?.();
   }
-  return result.commit && syncIndex ? { ...result, syncIndex } : result;
 }
 
 const send = message => new Promise((resolve, reject) => process.send(message, error => error ? reject(error) : resolve()));
