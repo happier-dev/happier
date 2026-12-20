@@ -861,9 +861,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       && message.role === 'user' && message.turnId) {
       readTurnTranscriptState(message.turnId).userLocalIds.add(message.messageId);
     }
-    const parsedProjectionTurnId = 'turnId' in message
-      ? message.turnId
-      : null;
+    const parsedProjectionTurnId = message.kind === 'input-accepted'
+      ? message.delivery.turnId
+      : 'turnId' in message ? message.turnId : null;
     const projectionTurnId = isSessionScopedRuntimeTranscriptEvent(message)
       ? null
       : typeof parsedProjectionTurnId === 'string'

@@ -134,6 +134,7 @@ export type RuntimeTranscriptProjectionResult =
       | 'skill-usage'
       | 'context-compaction'
       | 'usage-observed'
+      | 'input-accepted'
       | 'tool-result'
       | 'file-edit'
       | 'turn-complete'
@@ -691,11 +692,12 @@ function assertStreamedTranscriptFlushDurability(
  * Unnamed output carries no message identity, so its rows end only where the projection closes
  * them. Named messages keep their own identity across these boundaries.
  */
-async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, turnId: string): Promise<void> {
-  await bridge.flushAll({
+async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, turnId: string): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
+  const summaries = await bridge.flushAll({
     reason: 'tool-call-boundary',
     selectStream: (stream) => stream.foregroundTurnId === turnId && stream.messageId === undefined,
   });
+  return readFlushedAssistantReceipt(summaries);
 }
 
 async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
@@ -721,6 +723,12 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
     );
   }
   assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
+  return readFlushedAssistantReceipt(summaries);
+}
+
+function readFlushedAssistantReceipt(
+  summaries: readonly StreamedTranscriptFlushSummary[],
+): Readonly<{ finalAssistantMessageSeq?: number }> {
   let finalAssistantMessageSeq: number | undefined;
   for (const summary of summaries) for (const segment of summary.segments) {
     if (segment.kind === 'assistant' && segment.sidechainId === null && segment.didDeliver
@@ -826,6 +834,7 @@ async function projectRuntimeTranscriptEventContent(
   const event = params.event;
   const holderReplay = getHolderReplayCommit(event);
   if (event.kind === 'context-compaction') return projectRuntimeCompactionEvent({ ...params, event });
+  let closedReply: Readonly<{ finalAssistantMessageSeq?: number }> | undefined;
   if (event.kind === 'usage-observed' && event.source === ACP_USAGE_UPDATE_SOURCE && event.turnId) {
     const boundary = readSteerReplyBoundary(params.provider, params.session, event.turnId);
     if (boundary) {
@@ -835,7 +844,7 @@ async function projectRuntimeTranscriptEventContent(
       // reply, so a pending steer cut waits for the report that does.
       if (boundary.cutPending && reportEndsReply && params.runtimeMessageDeltaBridge) {
         boundary.cutPending = false;
-        await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
+        closedReply = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
       }
     }
   }
@@ -852,7 +861,10 @@ async function projectRuntimeTranscriptEventContent(
       provenance: { kind: 'non_dependent', source: 'external' },
     });
     if (!result.persisted) throw new Error('Native context usage could not be published');
-    return { projected: true, kind: event.kind };
+    return { projected: true, kind: event.kind, ...closedReply };
+  }
+  if (event.kind === 'usage-observed' && closedReply?.finalAssistantMessageSeq !== undefined) {
+    return { projected: true, kind: event.kind, ...closedReply };
   }
   if (event.kind === 'skill-usage') {
     if (!params.usageAccount) return { projected: false, reason: 'unsupported_event' };
@@ -899,7 +911,10 @@ async function projectRuntimeTranscriptEventContent(
     const boundary = readSteerReplyBoundary(params.provider, params.session, event.delivery.turnId);
     // A reply that has not started yet also comes before the steer's reply.
     if (boundary && (boundary.replyStreamingSinceUsageReport || !boundary.replyStarted)) boundary.cutPending = true;
-    else await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.delivery.turnId);
+    else {
+      const receipt = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.delivery.turnId);
+      if (receipt.finalAssistantMessageSeq !== undefined) return { projected: true, kind: event.kind, ...receipt };
+    }
     return { projected: false, reason: 'unsupported_event' };
   }
   if (event.kind === 'message-delta') {
@@ -926,7 +941,7 @@ async function projectRuntimeTranscriptEventContent(
       && params.runtimeMessageDeltaBridge.hasStream(buildRuntimeMessageStreamArgs(event, 'assistant').streamKey)) {
       // Reasoning streamed after visible reply text starts a new model step, so it and the reply
       // that follows are new rows rather than continuations of the rows streamed before them.
-      await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
+      closedReply = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
     }
     const appendDelta = event.channel === 'reasoning'
       ? params.runtimeMessageDeltaBridge.appendThinkingDelta
@@ -943,7 +958,7 @@ async function projectRuntimeTranscriptEventContent(
         },
       } } : {}),
     });
-    return { projected: true, kind: event.kind,
+    return { projected: true, kind: event.kind, ...closedReply,
       ...(reusedSequence !== undefined && event.channel === 'assistant' && isForegroundTurnRuntimeTranscriptEvent(event)
         ? { finalAssistantMessageSeq: reusedSequence } : {}),
     };

@@ -9,6 +9,44 @@ import { createExternalSessionTerminalFollowProjector } from '@/session/external
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
 
 describe('native transcript finalization and live source follow', () => {
+  it.each(['steer', 'usage', 'reasoning'] as const)('reports the committed assistant sequence when %s closes the last reply', async (boundary) => {
+    type Commit = NonNullable<RuntimeTranscriptProjectionSession['enqueueAgentMessageCommitted']>;
+    const rows = new Map<string, { body: Parameters<Commit>[1]; seq: number }>();
+    const provider = boundary === 'usage' ? 'antigravity' : 'fx';
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId: 'foreground-reply-boundary',
+      async enqueueAgentMessageCommitted(_provider, body, opts) {
+        const seq = rows.get(opts.localId)?.seq ?? rows.size + 10;
+        rows.set(opts.localId, { body, seq });
+        return { persisted: true, delivered: true, committedSequence: seq };
+      },
+    };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider, createSessionForStream: () => session });
+    let sequence = 0;
+    const turnId = 'held-turn';
+    const project = (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({
+      session, provider, runtimeMessageDeltaBridge: bridge,
+      event: { sessionId: session.sessionId, emittedAtMs: 1, sequence: ++sequence, ...event },
+    });
+    const acceptSteer = () => project({ kind: 'input-accepted', inputIds: ['steer-input'], delivery: { kind: 'steer', turnId } });
+    const usage = () => project({ kind: 'usage-observed', turnId, observationId: 'usage', source: 'acp-usage-update',
+      scope: 'session_cumulative', tokens: { input: 1, output: 1, reasoning: null, cacheRead: null, cacheWrite: null, total: 2 } });
+    try {
+      // FX can deliver the reply before acknowledging that a tool continuation absorbed the Steer.
+      await project({ kind: 'message-delta', turnId, channel: 'assistant', text: 'Final reply' });
+      if (boundary === 'usage') await acceptSteer();
+      if (boundary === 'steer') await usage();
+      const closed = boundary === 'usage' ? await usage() : boundary === 'steer' ? await acceptSteer()
+        : await project({ kind: 'message-delta', turnId, channel: 'reasoning', text: 'Final reasoning' });
+      await project({ kind: 'turn-complete', turnId });
+      const replies = [...rows.values()].filter(row => row.body.type === 'message');
+      expect(replies).toEqual([{ body: { type: 'message', message: 'Final reply' }, seq: 10 }]);
+      expect(closed).toMatchObject({ projected: true, finalAssistantMessageSeq: replies[0]!.seq });
+    } finally {
+      bridge.clear();
+    }
+  });
+
   it.each(['channel', 'sidechain'] as const)('refuses a cached native receipt for a conflicting %s identity', async (conflict) => {
     const session: RuntimeTranscriptProjectionSession = {
       sessionId: 'conflicting-native-identity',
