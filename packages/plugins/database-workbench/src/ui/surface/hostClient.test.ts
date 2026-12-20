@@ -261,6 +261,115 @@ it('reconnects a failed catalogue demand on explicit Refresh and keeps the recov
   } finally { unsubscribe(); instance.close(); client.dispose(); await fixture.dispose(); }
 });
 
+it.each([
+  ['Refresh', 2], ['Refresh', 20], ['filter changes', 2], ['filter changes', 20],
+  ['Refresh then filter changes', 2], ['Refresh then filter changes', 20],
+] as const)('handles %s with %i superseded Browse Actions and leaves the shared watch open', async (transition, supersessions) => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const targetKey = workbenchTargetKey(descriptor.target);
+  const relation = { schema: 'public', name: 'items' };
+  const location = { targetKey, relation, mode: 'data' as const, sort: [], columns: ['id'], page: { rows: 40, offset: 0 }, fkTrail: [] };
+  const content = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+  const dispose = vi.fn(async () => {});
+  const watchResource = vi.fn<PluginUiHostApi['watchResource']>(async () => ({
+    subscriptionId: 'shared', dispose, initialSnapshot: { contentType: 'application/json',
+      digest: `sha256:${computeSha256HexDigest(content)}`, bytes: new TextEncoder().encode(content) },
+  }));
+  const column = { name: 'id', nativeType: 'bigint', semanticType: 'integer', nullable: false, generated: false } as const;
+  let releaseStructure!: () => void;
+  const structure = new Promise<void>(resolve => { releaseStructure = resolve; });
+  const readStructure = vi.fn(async () => {
+    await structure;
+    return projectNativeJsonValueForTransport({ ok: true, operation: 'relation.structure', structure: {
+      relation, kind: 'table', columns: [column], primaryKey: ['id'], indexes: [], foreignKeys: [], capabilities: [],
+    } });
+  });
+  const rows: Array<() => void> = [];
+  const cancelled: number[] = [];
+  const fixture = await createHostFixture('superseded-browse');
+  // Hold replies at the transport, allowing an already generated stale reply to arrive after cancellation.
+  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource,
+    async executeAction(_action, operand, options) {
+      const input = DatabaseOperationInputV1Schema.parse(operand);
+      expect(input).toMatchObject({ subscriptionId: 'shared' });
+      if (input.operation === 'relation.structure') return readStructure();
+      if (input.operation === 'schemas.list') return { ok: true, operation: input.operation, schemas: [{ name: 'public' }], completeness: { complete: true } };
+      if (input.operation !== 'rows.read') throw new Error('Unexpected database Action');
+      const sequence = rows.length;
+      const filter = transition === 'Refresh then filter changes' ? sequence - 1 : sequence;
+      if (transition !== 'Refresh' && filter > 0) {
+        expect(input.filter).toMatchObject({ kind: 'comparison', column: 'id', operator: 'eq',
+          value: { type: 'integer', value: String(filter) } });
+      }
+      const signal = options?.signal;
+      expect(signal?.aborted).toBe(false);
+      const abort = () => cancelled.push(sequence);
+      const reply = new Promise<void>(resolve => { rows.push(resolve); });
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        await reply;
+        const cell = { type: 'integer', value: String(sequence) } as const;
+        return projectNativeJsonValueForTransport({ ok: true, operation: input.operation, result: {
+          columns: [column], rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }] } }], completeness: { complete: true },
+        } });
+      } finally { signal?.removeEventListener('abort', abort); }
+    },
+  }, { pageLocation: false });
+  const mount = () => createWorkbenchInstance({ client, scope: { kind: 'catalog' }, selectedTarget: descriptor, location,
+    cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
+  const instance = mount();
+  const neighbor = mount();
+  let page = instance.page(location);
+  const visible: unknown[] = [];
+  const subscribe = (selected: typeof page) => selected.subscribe(() => {
+    if (selected.get().status === 'ready') visible.push(selected.get().data?.rows[0]?.cells[0]);
+  });
+  let unsubscribe = subscribe(page);
+  const superseded = [] as Array<typeof page>;
+  const reads: Promise<void>[] = [];
+  try {
+    for (let sequence = 0; sequence <= supersessions; sequence++) {
+      reads.push(transition === 'Refresh' ? page.demand() : page.demand({ borrow: false }));
+      await vi.waitFor(() => expect(rows).toHaveLength(sequence + 1));
+      if (sequence === supersessions) break;
+      if (transition === 'Refresh') page.refresh();
+      else if (transition === 'Refresh then filter changes' && sequence === 0) instance.refresh(targetKey, relation);
+      else {
+        superseded.push(page);
+        unsubscribe();
+        const filter = transition === 'Refresh then filter changes' ? sequence : sequence + 1;
+        page = instance.page({ ...location, conditions: {
+          kind: 'comparison', column: 'id', operator: 'eq', value: { type: 'integer', value: String(filter) },
+        } });
+        unsubscribe = subscribe(page);
+      }
+    }
+    expect(readStructure).toHaveBeenCalledTimes(transition === 'Refresh then filter changes' ? 2 : 1);
+    expect([...cancelled]).toEqual(Array.from({ length: supersessions }, (_, index) => index));
+    releaseStructure();
+    rows.at(-1)!();
+    await reads.at(-1)!;
+    rows.slice(0, -1).forEach(settle => settle());
+    await Promise.all(reads);
+    expect(visible).toEqual([{ type: 'integer', value: String(supersessions) }]);
+    expect(superseded.every(previous => previous.get().data === undefined)).toBe(true);
+    instance.close();
+    await neighbor.relations(targetKey).demand();
+    expect(neighbor.relations(targetKey).get()).toMatchObject({ status: 'ready', data: { schemas: [{ name: 'public' }] } });
+    expect(dispose).not.toHaveBeenCalled();
+    expect(watchResource).toHaveBeenCalledTimes(1);
+  } finally {
+    releaseStructure();
+    rows.forEach(settle => settle());
+    unsubscribe();
+    instance.close();
+    neighbor.close();
+    await Promise.all(reads);
+    await fixture.dispose();
+  }
+  expect(dispose).toHaveBeenCalledTimes(1);
+});
+
 it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supplied and refreshes both workbenches from producer revisions (%s)', async watch => {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-host-demand-'));
   const path = join(directory, 'database.sqlite');

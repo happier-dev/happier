@@ -169,7 +169,6 @@ export function useDatabaseRelationSearch(targetKey: string, search: string) {
     const identity = useMemo(() => ({ targetKey, search }), [targetKey, search]);
     const cursor = usePageCursor<RelationCursor>(identity);
     const resource = useMemo(() => instance.searchRelations(targetKey, search, cursor.after), [instance, targetKey, search, cursor.after]);
-    useEffect(() => resource.cancel, [resource]);
     return useRelationCataloguePage(resource, cursor);
 }
 function useRelationCataloguePage(

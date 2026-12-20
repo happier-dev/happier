@@ -31,13 +31,11 @@ function usePanelCatalogue(hostApi: RenderContext['hostApi'], launch: WorkbenchL
   const catalogue = React.useMemo(() => {
     if (!launch) return null;
     const { scope, descriptor } = launch;
-    const request = new AbortController();
     const client = createHostTargetCatalogueClient(hostApi);
     const descriptors = new Map<string, DatabaseDescriptorV1>();
-    const resource = createResource(() => readTargetCatalogue(client, scope, request.signal, descriptors, descriptor),
+    const resource = createResource(signal => readTargetCatalogue(client, scope, signal, descriptors, descriptor),
       equivalentTargetCatalogue);
     return { resource, scope, descriptors, close() {
-      request.abort();
       resource.dispose();
       descriptors.clear();
     } };

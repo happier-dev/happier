@@ -14,6 +14,8 @@ export async function readTargetCatalogue(
     const result: Awaited<ReturnType<WorkbenchClient['targets']>> = selectedTarget
         ? { targets: [selectedTarget], completeness: { complete: true } }
         : await client.targets({ scope }, signal);
+    // The descriptor map serves subsequent target opens independently of the visible catalogue snapshot.
+    signal.throwIfAborted();
     const targets = result.targets.map(descriptor => {
         const targetKey = workbenchTargetKey(descriptor.target);
         descriptors.set(targetKey, descriptor);

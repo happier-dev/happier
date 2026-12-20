@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
-import type { DatabaseTargets, WorkbenchTarget } from './models.js';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { workbenchTargetKey } from '../targetIdentity.js';
+import type { DatabaseTargets, WorkbenchClient, WorkbenchTarget } from './models.js';
 
 import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogue.js';
 
@@ -117,6 +119,23 @@ describe('targetCatalogue', () => {
 });
 
 describe('readTargetCatalogue', () => {
+    it('does not replace the current descriptor when a cancelled catalogue reply arrives late', async () => {
+        const current = createDatabaseDescriptorV1Fixture();
+        const previous = { ...current, label: 'Previous descriptor' };
+        const descriptors = new Map();
+        type TargetReply = Awaited<ReturnType<WorkbenchClient['targets']>>;
+        let releaseReply!: (value: TargetReply) => void;
+        const lateReply = new Promise<TargetReply>(resolve => { releaseReply = resolve; });
+        const cancellation = new AbortController();
+        const cancelled = readTargetCatalogue({ targets: () => lateReply }, { kind: 'catalog' }, cancellation.signal, descriptors);
+        cancellation.abort();
+        await readTargetCatalogue({ targets: async () => ({ targets: [current], completeness: { complete: true } }) },
+            { kind: 'catalog' }, new AbortController().signal, descriptors);
+        releaseReply({ targets: [previous], completeness: { complete: true } });
+        await cancelled.catch(error => { expect(error).toBe(cancellation.signal.reason); });
+        expect(descriptors.get(workbenchTargetKey(current.target))).toBe(current);
+    });
+
     it('says who connected a database only when its name does not already say it (lab dbFind-devservers)', async () => {
         const base = makeWorktreeTarget() as unknown as Record<string, unknown>;
         const descriptor = (source: Record<string, unknown>, label: string, origin: string) => ({

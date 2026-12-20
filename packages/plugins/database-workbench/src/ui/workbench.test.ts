@@ -155,12 +155,14 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         const nextChange = { ...change, change: { ...change.change, key: [{ column: 'id', value: { type: 'integer' as const, value: firstId } }] } };
         instance.drafts.stage(instance.draftKey(nextChange), nextChange);
         await apply.controller.prepare({ signal: new AbortController().signal });
+        const lastVisiblePage = page.get().data;
+        const beforeReturning = calls.length;
         firstId = '9007199254740997';
         apply.controller.onSettled({ ok: true, result: { ok: true, operation: 'edits.apply',
             status: 'committed', inserted: '0', updated: '0', deleted: '1' } });
         await vi.waitFor(() => expect(instance.applyOutcomes.get(scopeKey)).toMatchObject({ kind: 'applied', count: '1' }));
-        expect(page.get().data).toBeUndefined();
-        const beforeReturning = calls.length;
+        expect(page.get().data).toBe(lastVisiblePage);
+        expect(calls).toHaveLength(beforeReturning);
         await page.demand();
         expect(page.get().data?.rows[0]?.cells).toEqual([{ type: 'integer', value: firstId }]);
         expect(calls.slice(beforeReturning)).toEqual(['rows.read']);

@@ -88,7 +88,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         if (descriptor) client.retryReadDemand?.(descriptor.target);
     }
     function resource<T>(
-        resourceKey: string, load: () => Promise<T>, targetKey?: string, scope?: ResourceScope,
+        resourceKey: string, load: (signal: AbortSignal) => Promise<T>, targetKey?: string, scope?: ResourceScope,
         equivalent?: (previous: T, next: T) => boolean,
     ): WorkbenchResource<T> {
         if (closed) throw new Error('Workbench instance is closed');
@@ -129,11 +129,11 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         (target, policy) => accessResource(workbenchTargetKey(target)).accept(policy),
     );
     function accessResource(targetKey: string) {
-        return resource(key(['access', targetKey]), () => client.access(target(targetKey).target, reads.signal), targetKey, { kind: 'access' });
+        return resource(key(['access', targetKey]), signal => client.access(target(targetKey).target, signal), targetKey, { kind: 'access' });
     }
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
-        return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });
+        return resource(key(['structure', targetKey, relation]), async signal => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });
     }
     function completionMetadata(targetKey: string, relation?: DatabaseRelationV1, qualifier?: string): DatabaseCompletionMetadata {
         const schemas = new Map<string, DatabaseRelations['schemas'][number]>();
@@ -159,7 +159,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     }
     type RelationFilters = Pick<DatabaseRelationsListInputV1, 'schema' | 'search' | 'exactName'>;
     type RelationCursor = DatabaseRelationsListInputV1['page']['after'];
-    async function readRelationCatalogue(targetKey: string, filters: RelationFilters, rows: number, after?: RelationCursor, signal = reads.signal) {
+    async function readRelationCatalogue(targetKey: string, filters: RelationFilters, rows: number, signal: AbortSignal, after?: RelationCursor) {
         const result = success(await client.operation({ ...filters, operation: 'relations.list', target: target(targetKey).target,
             page: { rows, ...(after ? { after } : {}) } }, signal), 'relations.list');
         return { relations: result.relations.map(item => ({ schema: item.relation.schema, name: item.relation.name,
@@ -327,9 +327,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         },
         /** One statements/tables/indexes read per open or Refresh; the producer owns ranking and coverage. */
         stats(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>): WorkbenchResource<DatabaseStatsObservationV1> {
-            return resource(key(['stats', targetKey, request]), async () => success(await client.operation({
+            return resource(key(['stats', targetKey, request]), async signal => success(await client.operation({
                 operation: 'stats.read', target: target(targetKey).target, request,
-            }, reads.signal), 'stats.read').observation, targetKey, { kind: 'stats', group: request.group });
+            }, signal), 'stats.read').observation, targetKey, { kind: 'stats', group: request.group });
         },
         lastLook(targetKey: string) {
             if (closed) throw new Error('Workbench instance is closed');
@@ -341,54 +341,54 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         statementRanges: options.statementRanges,
         client,
         targets(scope: DatabaseTargetsListInputV1['scope']) {
-            return resource<DatabaseTargets>(key(['targets', scope]), async () => {
-                return readTargetCatalogue(client, scope, reads.signal, targets, options.selectedTarget);
-            }, undefined, undefined, equivalentTargetCatalogue);
+            return resource<DatabaseTargets>(key(['targets', scope]),
+                signal => readTargetCatalogue(client, scope, signal, targets, options.selectedTarget),
+                undefined, undefined, equivalentTargetCatalogue);
         },
         machineDisplayName(targetKey: string) {
             const { serverId, machineId } = target(targetKey).placement;
-            return resource(key(['machineDisplayName', serverId, machineId]), async () => {
-                const machine = await client.machineDisplayName?.({ serverId, machineId }, { signal: reads.signal });
+            return resource(key(['machineDisplayName', serverId, machineId]), async signal => {
+                const machine = await client.machineDisplayName?.({ serverId, machineId }, { signal });
                 return machine?.status === 'ready' ? machine.displayName : null;
             });
         },
         completionMetadata,
         /** Schema page only. Expanded groups demand their own relation page. */
         relations(targetKey: string, after?: string) {
-            return resource<DatabaseRelations>(key(['schemas', targetKey, after]), async () => {
+            return resource<DatabaseRelations>(key(['schemas', targetKey, after]), async signal => {
                 const result = success(await client.operation({ operation: 'schemas.list', target: target(targetKey).target,
-                    page: { rows: options.cataloguePageRows, ...(after ? { after } : {}) } }, reads.signal), 'schemas.list');
+                    page: { rows: options.cataloguePageRows, ...(after ? { after } : {}) } }, signal), 'schemas.list');
                 return { schemas: result.schemas.map(schema => ({ name: schema.name, relations: [] })), completeness: result.completeness };
             }, targetKey, { kind: 'schemas' });
         },
         schemaRelations(targetKey: string, schema: string, after?: RelationCursor) {
-            return resource(key(['relations', targetKey, schema, after]), () =>
-                readRelationCatalogue(targetKey, { schema }, options.cataloguePageRows, after), targetKey, { kind: 'relations' });
+            return resource(key(['relations', targetKey, schema, after]), signal =>
+                readRelationCatalogue(targetKey, { schema }, options.cataloguePageRows, signal, after), targetKey, { kind: 'relations' });
         },
         searchRelations(targetKey: string, search: string, after?: RelationCursor) {
             // The mounted search owns this page. Typing does not retain every query in the Workbench's resource map.
             return createResource(async signal => {
                 const cancellation = mergeAbortSignals([reads.signal, signal]);
-                try { return await readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after, cancellation.signal); }
+                try { return await readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, cancellation.signal, after); }
                 finally { cancellation.dispose(); }
             }, undefined, () => retryReadDemand(targetKey));
         },
         relationSummary(targetKey: string, relation: DatabaseRelationV1) {
-            return resource(key(['relationSummary', targetKey, relation]), async () =>
-                (await readRelationCatalogue(targetKey, { schema: relation.schema, exactName: relation.name }, 1)).relations[0],
+            return resource(key(['relationSummary', targetKey, relation]), async signal =>
+                (await readRelationCatalogue(targetKey, { schema: relation.schema, exactName: relation.name }, 1, signal)).relations[0],
                 targetKey, { relation, kind: 'rows' });
         },
         structure,
         page(location: WorkbenchLocation) {
             if (!location.relation) throw new Error('Select a relation first');
             const relation = location.relation;
-            return resource(key(['page', location.targetKey, relation, location.conditions, location.sort, location.columns, location.page]), async () => {
+            return resource(key(['page', location.targetKey, relation, location.conditions, location.sort, location.columns, location.page]), async signal => {
                 const detail = structure(location.targetKey, relation);
                 const [metadataDemand, page] = await Promise.allSettled([
                     detail.demand(),
                     client.operation({ operation: 'rows.read', target: target(location.targetKey).target, relation,
                         columns: [...location.columns], order: [...location.sort], ...(location.conditions ? { filter: location.conditions } : {}),
-                        page: { rows: location.page.rows, ...(location.page.continuation ? { continuation: location.page.continuation } : {}) } }, reads.signal),
+                        page: { rows: location.page.rows, ...(location.page.continuation ? { continuation: location.page.continuation } : {}) } }, signal),
                 ]);
                 if (metadataDemand.status === 'rejected') throw metadataDemand.reason;
                 const metadata = detail.get();
@@ -443,9 +443,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 async function readCell(rowKey: string, column: string, range: Parameters<import('./models.js').WorkbenchCellRead>[2]): Promise<DatabaseCellResultV1> {
                     const row = rowsByKey.get(rowKey);
                     if (!row?.identity) throw new Error('This result has no row identity for value inspection');
-                    const cell = resource(key(['cell', location.targetKey, relation, row.identity.key, column, range]), async () => {
+                    const cell = resource(key(['cell', location.targetKey, relation, row.identity.key, column, range]), async signal => {
                         const value = success(await client.operation({ operation: 'cell.read', target: target(location.targetKey).target,
-                            relation, key: row.identity!.key, column, range }, reads.signal), 'cell.read');
+                            relation, key: row.identity!.key, column, range }, signal), 'cell.read');
                         return { value: value.value, completeness: value.completeness };
                     }, location.targetKey, { relation, kind: 'rows' });
                     await cell.demand();
@@ -498,8 +498,8 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const location = local.get('location');
             if (!relation || location.targetKey !== targetKey || !sameRelation(location.relation, relation)) return;
             // The selected view's Refresh is demand even if its subscription is being reattached.
-            if (location.mode === 'data') void instance.page(location).demand();
-            if (location.mode === 'structure') void structure(location.targetKey, relation).demand();
+            if (location.mode === 'data') void instance.page(location).demand({ borrow: false });
+            if (location.mode === 'structure') void structure(location.targetKey, relation).demand({ borrow: false });
         },
         apply(relation: DatabaseRelationV1, targetKey = local.get('location').targetKey): WorkbenchControlBinding & { disabled: boolean } {
             const scope = { targetKey, relation };

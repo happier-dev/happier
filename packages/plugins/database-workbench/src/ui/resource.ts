@@ -4,7 +4,7 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
     let state: ResourceSnapshot<T> = { status: 'loading' };
     // Keep the current request through settlement so a reveal reuses its answer.
     let request: Promise<void> | undefined;
-    let cancellation: AbortController | undefined;
+    let pending: { controller: AbortController; borrowed: boolean } | undefined;
     let disposed = false;
     const readers = new Set<() => void>();
     const observers = new Set<() => void>();
@@ -17,43 +17,55 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
         if (equivalent && state.status === 'ready' && state.data !== undefined && equivalent(state.data, data)) return;
         publish({ status: 'ready', data });
     }
-    function demand(): Promise<void> {
+    function demand({ borrow = true }: Readonly<{ borrow?: boolean }> = {}): Promise<void> {
+        // Imperative callers may still need a pending answer after the last mounted reader leaves.
         if (disposed) return Promise.resolve();
-        if (request) return request;
+        if (request) {
+            if (pending && borrow) pending.borrowed = true;
+            return request;
+        }
         const controller = new AbortController();
-        cancellation = controller;
+        pending = { controller, borrowed: borrow };
         const next = Promise.resolve().then(() => {
             controller.signal.throwIfAborted();
             return load(controller.signal);
         }).then(data => {
+            if (pending?.controller === controller) pending = undefined;
             if (request === next) publishReady(data);
         }, error => {
+            if (pending?.controller === controller) pending = undefined;
             if (request === next) publish({ status: 'failed', ...(state.data === undefined ? {} : { data: state.data }), error });
-        }).finally(() => {
-            if (cancellation === controller) cancellation = undefined;
         });
         request = next;
         return next;
     }
     function cancel() {
-        if (!cancellation) return;
-        cancellation.abort();
-        cancellation = undefined;
+        const cancelled = pending;
+        if (!cancelled) return;
+        pending = undefined;
         request = undefined;
+        cancelled.controller.abort();
+    }
+    function releaseReader(reader: () => void) {
+        readers.delete(reader);
+        if (readers.size === 0 && pending && !pending.borrowed) cancel();
     }
     function invalidate() {
         if (disposed) return;
         cancel();
         request = undefined;
-        if (readers.size) void demand();
+        if (readers.size) void demand({ borrow: false });
     }
     return {
         cancel,
         get: () => state,
         subscribe(listener: () => void, demandOnInvalidation = true) {
-            const listeners = demandOnInvalidation ? readers : observers;
-            listeners.add(listener);
-            return () => { listeners.delete(listener); };
+            if (demandOnInvalidation) {
+                readers.add(listener);
+                return () => releaseReader(listener);
+            }
+            observers.add(listener);
+            return () => { observers.delete(listener); };
         },
         demand,
         holdForWrite() {
@@ -64,7 +76,7 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
             readers.add(reader);
             return (committed: boolean) => {
                 if (!committed) {
-                    readers.delete(reader);
+                    releaseReader(reader);
                     return;
                 }
                 return Promise.resolve().then(async () => {
@@ -82,13 +94,14 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
                             publish({ status: 'failed', error: state.error });
                         }
                     } finally {
-                        readers.delete(reader);
+                        releaseReader(reader);
                     }
                 });
             };
         },
         accept(data: T) {
             if (disposed) return;
+            cancel();
             request = Promise.resolve();
             publishReady(data);
         },
