@@ -681,7 +681,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         ? t('sessionsList.filterShowCount', { count: result.matchedCount }) : props.labels.done);
     const build = React.useCallback((labels: CollectionFilter['labels']): CollectionFilter => ({
         model: conditionModel,
-        labels,
+        labels: onSaveAsSpace === undefined ? labels : { ...labels, saveAsView: t('sessionsList.spacesSaveAs').replace(/…$/u, '') },
         onChange: handleEdit,
         hiddenFieldIds,
         lockedFieldIds: library ? LIBRARY_LOCKED_FIELDS : SESSION_LIST_LOCKED_CONDITION_FIELDS,
