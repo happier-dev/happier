@@ -339,6 +339,11 @@ Assistants that run on your computer can return to `localhost`, `127.0.0.1` or
 `[::1]` on any port. Everything else in the callback must match what the assistant
 registered.
 
+On a Plain Account, an OAuth connection can use SDK `apiTokens.createChild` to
+issue a narrower MCP credential. The child keeps the parent's Home audience and
+approval requirements. Home withdraws child credentials when the parent's access
+changes or the parent is revoked.
+
 A dynamic registration works only with the Home address that issued it. If Home says
 it doesn't recognize the app's registration, remove the connection in the assistant
 and add it again.

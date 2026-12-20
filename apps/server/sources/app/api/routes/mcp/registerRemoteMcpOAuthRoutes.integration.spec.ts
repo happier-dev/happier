@@ -15,6 +15,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
 import {
     ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
 } from "@happier-dev/protocol/auth/accountApiTokens";
@@ -957,11 +958,12 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("issues the consent sheet's Limited choice unchanged and retains its target restriction", async () => {
+    it("issues the consent sheet's Limited choice unchanged and lets the OAuth root mint only narrower children", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const person = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const dispatch = vi.fn<ExternalActionDaemonDispatcher>();
         const app = createTestApp({ dispatch, oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        registerAccountApiTokenManagementRoutes(app);
         await app.ready();
         try {
             // The grant McpOAuthConsentSheet posts for Limited with two Actions picked, one set to Ask first, and one machine.
@@ -989,9 +991,29 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(oauth).toMatchObject({ resource });
             expect(rest).toEqual(chosen);
 
-            const call = async (actionId: string) => {
+            const bearer = issued.json().access_token as string;
+            const mint = async (grant: object) => app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { tokenId: crypto.randomUUID(), grant, label: await preparePlainAccountApiTokenLabel(account.id, "Child"),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString() } });
+            const child = await mint(stored);
+            expect(child.statusCode, child.statusCode === 200 ? undefined : child.body).toBe(200);
+            expect(child.json().apiToken).toMatchObject({ parentTokenId: issued.json().token_id, grant: stored, embedConfig: null });
+
+            const self = await app.inject({ method: "GET", url: ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${bearer}` } });
+            expect(self.statusCode).toBe(200);
+            expect(self.json()).toMatchObject({ accountEncryptionMode: "plain", credentialId: issued.json().token_id, grant: stored });
+
+            for (const grant of [rest, { ...stored, actionPolicy: {} }, { ...stored, targets: null }]) {
+                const refused = await mint(grant);
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toEqual({ error: "api_token_child_invalid" });
+            }
+
+            const call = async (actionId: string, credential = bearer) => {
                 const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
-                    headers: { authorization: `Bearer ${issued.json().access_token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                    headers: { authorization: `Bearer ${credential}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                     payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "action_execute", arguments: { actionId, input: {} } } } }));
                 expect(response.statusCode, response.body).toBe(200);
                 const { result, error } = response.json();
@@ -1002,6 +1024,9 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 isError: true, payload: { errorCode: "credential_scope_denied", reason: "target_required" },
             });
             expect(await call(ACCOUNT_PLAN_GET_ACTION_ID)).toMatchObject({
+                isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
+            });
+            expect(await call(ACCOUNT_PLAN_GET_ACTION_ID, child.json().token)).toMatchObject({
                 isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
             });
             expect(dispatch).not.toHaveBeenCalled();
@@ -1115,10 +1140,10 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect((await update(connected.tokenId, { grant: { ...API_TOKEN_FULL_GRANT_V1, actions } })).statusCode).toBe(200);
             expect(await readGrant(connected.tokenId)).toMatchObject({ actions, oauth: consent });
 
-            // A connection is refused outside MCP, so it can't make a child (embed) key that could hold
-            // the consent; giving and withdrawing it on the connection itself works repeatedly.
-            const embed = await child(connected.token, await readGrant(connected.tokenId).then(grant => ({ ...grant, oauth: binding })));
-            expect(embed.statusCode, embed.body).toBe(403);
+            // The child route accepts an OAuth parent, but a child cannot carry the person's consent.
+            const embed = await child(connected.token, await readGrant(connected.tokenId));
+            expect(embed.statusCode).toBe(403);
+            expect(embed.json()).toEqual({ error: "credential_scope_denied" });
             for (const change of [{ oauthEncryptedContent: null }, give, { oauthEncryptedContent: null }]) {
                 const changed = await update(connected.tokenId, change);
                 expect(changed.statusCode, `${JSON.stringify(change)} ${changed.body}`).toBe(200);

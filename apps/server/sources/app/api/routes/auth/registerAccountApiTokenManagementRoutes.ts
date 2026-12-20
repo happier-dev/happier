@@ -315,7 +315,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
     });
 
     app.post(ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, {
-        config: { allowApiToken: true, allowScopedApiToken: true,
+        config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: AccountApiTokenChildCreateRequestV1Schema, response: {
@@ -367,7 +367,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
     });
 
     app.get(ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, {
-        config: { allowApiToken: true, allowScopedApiToken: true,
+        config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read") },
         preHandler: app.authenticate,
         schema: { response: { 200: AccountApiTokenSelfV1Schema, 403: AccountApiTokensServerErrorV1Schema,
