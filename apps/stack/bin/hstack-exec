@@ -1251,12 +1251,12 @@ if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
 else
   for candidate_config in "$storage_root"/repo-*/dev-targets.json; do
     if [ -f "$candidate_config" ]; then
-      has_stack_config=1
-      break
+      has_stack_config=$((has_stack_config + 1))
+      [ "$has_stack_config" -lt 2 ] || break
     fi
   done
 fi
-[ "$has_stack_config" -eq 1 ] || run_local_without_target_config "$@"
+[ "$has_stack_config" -gt 0 ] || run_local_without_target_config "$@"
 
 repo_token=${repo_root##*/}
 case "$repo_token" in
@@ -1307,8 +1307,19 @@ load_current_execution_projection() {
   config_path=$candidate_config
   projection_path=$candidate_projection
 }
-if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
-  candidate_config=$HAPPIER_EXEC_CONFIG_PATH
+candidate_config=${HAPPIER_EXEC_CONFIG_PATH-}
+if [ "$has_stack_config" -gt 1 ]; then
+  # A sibling can refresh the shared projection with its checkout path.
+  # In ambiguous storage prefer the repository's own config to those mutable
+  # paths. Retain legacy discovery when no repository config exists.
+  candidate_config=$(run_dependency_free_node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const { resolveRepoStackIdentity } = await import(pathToFileURL(process.argv[1]));
+    process.stdout.write(resolveRepoStackIdentity({ repoRoot: process.argv[2], stacksStorageRoot: process.argv[3] }).devTargetsConfigPath);
+  ' "$script_dir/../scripts/utils/stack/repo_stack_identity.mjs" "$repo_root" "$storage_root") || exit $?
+  [ -f "$candidate_config" ] || candidate_config=
+fi
+if [ -n "$candidate_config" ]; then
   candidate_projection=$(dirname -- "$candidate_config")/dev-target-exec-v1.sh
   if [ ! -f "$candidate_config" ]; then
     printf '%s\n' '[preferred-execution] explicit execution config is unavailable' >&2

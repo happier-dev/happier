@@ -2844,6 +2844,41 @@ test('the worker connection query applies the dispatch pool and exclusions befor
   }), '');
 });
 
+test('exact inventory follows the repository Stack when another Stack claims the checkout', async t => {
+  const { root, stackDir, config, invocation, binDir } = await memoryRoutingFixture(t);
+  const checkout = join(root, 'renamed');
+  const localLauncher = join(checkout, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(localLauncher), { recursive: true });
+  await cp(launcher, localLauncher);
+  await symlink(import.meta.dirname, join(checkout, 'apps/stack/scripts'), 'dir');
+  await mkdir(join(checkout, '.git'));
+  await writeFile(join(checkout, '.git/happier-stack-stackless-base'), 'primary\n');
+  await writeFile(join(checkout, '.git/happier-stack-stackless-id'), '0123456789abcdef\n');
+  // Keep the projection CLI's argv[1] and main module URL aligned through the symlink.
+  await writeFile(join(binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --preserve-symlinks-main "$@"\n`);
+  const primary = join(dirname(stackDir), 'repo-primary-0123456789');
+  await mkdir(primary);
+  const pool = async (directory, target, repoRoot) => {
+    const policy = { ...config, targets: [{ ...target, sshConfigFile: '/dev/null' }],
+      commandExecution: { ...config.commandExecution, targets: [target.name] } };
+    const configPath = join(directory, 'dev-targets.json');
+    await writeFile(configPath, JSON.stringify(policy));
+    await writeNativeProjectionFixture(join(directory, 'dev-target-exec-v1.sh'),
+      renderNativeExecutionProjection(policy, { repoRoot, configPath }));
+    return configPath;
+  };
+  const other = await pool(stackDir, config.targets[0], checkout);
+  await pool(primary, config.targets[1], join(root, 'sibling'));
+  const inventory = override => {
+    const result = spawnSync('/bin/sh', [localLauncher, '--execution-worker-endpoints=focused-validation-ui'],
+      { ...invocation, cwd: checkout, env: { ...invocation.env, HAPPIER_EXEC_CONFIG_PATH: override } });
+    assert.equal(result.status, 0, result.stderr);
+    return [...parseExecutionWorkerConnections(result.stdout, { endpoints: true }).keys()];
+  };
+  assert.deepEqual(inventory(undefined), ['roomy']);
+  assert.deepEqual(inventory(other), ['starved']);
+});
+
 test('the exact endpoint inventory preserves configured zero separately from missing floors', async t => {
   const fixture = await memoryRoutingFixture(t);
   const [inherits, zero] = fixture.config.targets;
