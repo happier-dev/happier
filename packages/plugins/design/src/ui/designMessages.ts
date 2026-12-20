@@ -69,8 +69,9 @@ export function readDesignHandoff(result: unknown): DesignHandoff {
                 outcome: 'status' in handoff.result && handoff.result.status === 'outcomeUnknown'
                     ? 'Delivery could not be confirmed. Check your Session before retrying.'
                     : 'This Session could not accept the request.' };
-            return { delivered: true, outcome: handoff.result.status === 'held' ? 'Waiting in your Session.'
-                : handoff.result.status === 'failed' && handoff.result.code === 'resume_failed'
+            const { receipt } = admission;
+            return { delivered: true, outcome: receipt.status === 'held' ? 'Waiting in your Session.'
+                : receipt.status === 'failed' && receipt.code === 'resume_failed'
                     ? 'Waiting in your Session; it could not resume.' : 'Sent to your Session.',
                 session: handoff.session, sendResult: handoff.result };
         }

@@ -673,7 +673,9 @@ function RedesignFlowSheet({
               onPress={() =>
                 onOpenSession(session).then(
                   () => onOpenChange(false),
-                  (error) => setHandoff({ session, outcome: errorText(error, 'The Session could not be opened.') }),
+                  (error) => setHandoff(current => current && current === handoff
+                    ? { ...current, outcome: errorText(error, 'The Session could not be opened.') }
+                    : current),
                 )
               }
               testID="design.home.redesign.open"

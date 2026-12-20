@@ -1,5 +1,6 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
@@ -117,8 +118,10 @@ export function designToggledViewports(
 
 /** Redesign and Draw use the same source-owned destination and delivery defaults. */
 export function designHandoffDefaults(redesignSessionId?: string) {
-  return { destination: redesignSessionId ? { kind: 'existing' as const, session: redesignSessionId }
-    : { kind: 'new' as const, seed: {} }, delivery: 'compose' as const };
+  const destination: { kind: 'existing'; session: string } | { kind: 'new'; seed: Record<string, never> } = redesignSessionId
+    ? { kind: 'existing', session: redesignSessionId }
+    : { kind: 'new', seed: {} };
+  return { destination, delivery: 'compose' } satisfies NonNullable<SessionInputHandoffInputV1['defaults']>;
 }
 
 export type DesignMarkupImage = Readonly<{
