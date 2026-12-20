@@ -328,7 +328,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   }
   const historyFailed = historyRead?.status === 'rejected';
   const historyReady = historyRead?.status === 'fulfilled';
-  const historyState = accounts.length === 0 || historyReady ? null
+  const historyState = historyReady ? null
     : historyFailed
       ? <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
       : <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;

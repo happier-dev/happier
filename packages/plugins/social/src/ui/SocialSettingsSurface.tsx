@@ -10,9 +10,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const [accountsRead, reloadAccounts] = useSocialRead(hostApi, readSettingsAccounts);
   const settings = accountsRead?.status === 'fulfilled' ? accountsRead.value : undefined;
   const accountsFailed = accountsRead?.status === 'rejected' || settings?.accounts.status === 'rejected';
-  // Scheduled posts belong to accounts, so with none there is nothing to count and nothing on a Machine to ask.
-  const hasAccounts = settings?.accounts.status === 'fulfilled' && settings.accounts.value.length > 0;
-  const [attentionRead, reloadAttention] = useSocialRead(hostApi, hasAccounts ? readScheduledAttention : null);
+  const [attentionRead, reloadAttention] = useSocialRead(hostApi,
+    settings?.accounts.status === 'fulfilled' ? readScheduledAttention : null);
   const retryFailedReads = () => {
     if (accountsFailed) reloadAccounts();
     if (attentionRead?.status === 'rejected') reloadAttention();
@@ -25,7 +24,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={retryFailedReads} /> : null}
       accounts={settings?.accounts.status === 'fulfilled' ? settings.accounts.value : []}
       providers={settings?.providers ?? NATIVE_PROVIDERS}
-      needsYou={attentionRead?.status === 'fulfilled' ? attentionRead.value : 0}
+      needsYou={attentionRead?.status === 'fulfilled' ? attentionRead.value ?? 0 : 0}
       networkMark={renderNetworkMark}
       intents={{
         connect: service => hostApi.openConnectedAccounts({ service }).then(reloadAccounts),

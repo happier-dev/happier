@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
@@ -47,6 +47,19 @@ export type HistoryRow = Readonly<{
   keywordListIds?: readonly string[];
 }>;
 
+async function readScheduledPage(host: PluginUiHostApi, input: Record<string, JsonValue>, signal: AbortSignal) {
+  try {
+    return await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), input, { signal, machineAvailability: 'current' });
+  } catch (error) {
+    signal.throwIfAborted();
+    // The host presents its own Machine availability. Storage and execution failures still reach Social's retry UI.
+    if (isPluginError(error) && error.diagnostics?.some(({ code }) =>
+      code === 'plugin_surface_contributed_action_unavailable:binding_missing'
+      || code === 'plugin_surface_contributed_action_unavailable:interaction_disabled')) return undefined;
+    throw error;
+  }
+}
+
 async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
   const rows: HistoryRow[] = [];
   let cursor: string | null = null;
@@ -54,7 +67,8 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
     signal.throwIfAborted();
     const pageInput: Record<string, JsonValue> = {};
     if (cursor) pageInput.cursor = cursor;
-    const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), pageInput, { signal });
+    const result = await readScheduledPage(host, pageInput, signal);
+    if (result === undefined) return rows;
     if (!result || typeof result !== 'object' || !('items' in result) || !('nextCursor' in result) || !Array.isArray(result.items)
       || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
       throw new PluginError({ code: 'social_history_unavailable' });
@@ -108,7 +122,8 @@ export async function readSettingsAccounts(host: PluginUiHostApi, signal: AbortS
 }
 
 export async function readScheduledAttention(host: PluginUiHostApi, signal: AbortSignal) {
-  const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), { summary: true }, { signal });
+  const result = await readScheduledPage(host, { summary: true }, signal);
+  if (result === undefined) return undefined;
   if (!result || typeof result !== 'object' || !('needYou' in result) || typeof result.needYou !== 'number') {
     throw new PluginError({ code: 'social_history_unavailable' });
   }
@@ -243,7 +258,6 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
 export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
   const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts, enabled);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
-  const hasAccounts = qualifiedAccounts !== null && qualifiedAccounts.length > 0;
   const readProfiles = useMemo(() => {
     if (!qualifiedAccounts?.length) return null;
     return async (host: PluginUiHostApi, signal: AbortSignal) => ({
@@ -252,7 +266,7 @@ export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
     });
   }, [qualifiedAccounts]);
   const [profilesRead] = useSocialRead(host, readProfiles, enabled);
-  const [historyRead, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null, enabled);
+  const [historyRead, reloadHistory] = useSocialRead(host, accountsRead?.status === 'fulfilled' ? readHistory : null, enabled);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();

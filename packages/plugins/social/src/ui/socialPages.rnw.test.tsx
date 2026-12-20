@@ -17,6 +17,7 @@ import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
 import * as social from '../manifest.js';
 import { scheduledPosts } from '../postRecords.js';
 import { activateAccount as activateSeoAccount } from '../../../seo/src/accountRuntime.js';
+import { activate as activateBing, bingAccount } from '../../../seo/src/bing.js';
 import { keywordLists } from '../../../seo/src/keywords.js';
 import * as seo from '../../../seo/src/manifest.js';
 import { SEO_ACTION_IDS } from '../../../seo/src/seoActionIds.js';
@@ -213,7 +214,7 @@ describe('Social native surfaces', () => {
     const page = await mountNative(surface, {
       executeAction: ({ action }) => {
         if (action === 'connectedServices.accounts.list') return { accounts: [] };
-        throw new PluginError({ code: 'machine_unavailable' });
+        throw new PluginError({ code: 'unavailable', diagnostics: [{ code: 'plugin_surface_contributed_action_unavailable:interaction_disabled', severity: 'warning' }] });
       },
       openSurface: request => { opened.push(request); },
     });
@@ -495,12 +496,12 @@ describe('Social native surfaces', () => {
         const id = typeof action === 'string' ? action : action.localId;
         reads.push(id);
         if (id === 'connectedServices.accounts.list') return { accounts: [] };
-        throw new PluginError({ code: 'unavailable' });
+        throw new PluginError({ code: 'unavailable', diagnostics: [{ code: 'plugin_surface_contributed_action_unavailable:interaction_disabled', severity: 'warning' }] });
       },
     });
     expect(byTestId('social.settings.network.x')?.textContent).toContain('Not connected');
     expect(document.body.textContent).not.toContain('Some Social details could not be loaded');
-    expect(reads, 'No account means no scheduled posts to count').not.toContain('scheduled-list');
+    expect(reads).toContain(SOCIAL_ACTIONS.scheduledList);
   });
 
   it('scrolls as one page in its column, its read notice under the header and no empty Accounts box', async () => {
@@ -519,6 +520,59 @@ describe('Social native surfaces', () => {
       .some(node => Number.parseFloat(getComputedStyle(node).borderTopWidth) > 0);
     expect(bordered('social.settings.posts')).toBe(true);
     expect(bordered('social.settings.accounts')).toBe(false);
+  });
+
+  it('keeps scheduled attention visible after the last Social account disconnects', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        if (id === SOCIAL_ACTIONS.providersList) return { providers: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) {
+          expect(input).toEqual({ summary: true });
+          return { needYou: 1 };
+        }
+        throw new Error('Unexpected Social Settings Action');
+      },
+    });
+    expect(document.body.textContent).toContain('1 need you');
+  });
+
+  it('reopens retained Social posts after the last Social account disconnects', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const saved = { id: 'retained', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Retained release after disconnect' }], automation: null,
+      outcome: { status: 'failed', code: 'rate_limited' } };
+    const connects: unknown[] = [];
+    const page = await mountNative(surface, {
+      openConnectedAccounts: ({ request }) => { connects.push(request); },
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [saved], nextCursor: null };
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Retained release after disconnect'));
+    await page.press(await page.getByRole('button', { name: 'Post now' }));
+    expect(connects).toEqual([nativeAccount]);
+    expect(document.body.textContent).not.toContain('Social posts could not be loaded');
+  });
+
+  it('reports scheduled history read failures after the last Social account disconnects', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          throw new PluginError({ code: 'plugin_action_storage_read_failed' });
+        }
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    expect(await page.getByText('Social posts could not be loaded')).toBeDefined();
   });
 
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
@@ -801,7 +855,7 @@ describe('Growth → Social → Posts', () => {
   });
 
   it('without a connected account leads to Settings → Social instead of an empty queue', async () => {
-    const { page, calls } = await postsPage({ accounts: [] });
+    const { page, calls } = await postsPage({ accounts: [], posts: [], published: [] });
     expect(document.body.textContent).toContain('Connect an account to post');
     expect(byTestId('social.queue')).toBeNull();
     await page.press(
@@ -1760,7 +1814,14 @@ describe('Growth → Social → New post', () => {
     const requesterAccount = { accountId: 'publisher' };
     const inScope = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.PLUGIN_MANIFEST.id }).collection;
     const foreign = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.PLUGIN_MANIFEST.id }).collection;
-    const library = await createPluginTestkit({ manifest: seo.PLUGIN_MANIFEST, module: { ...seo.plugin, activateAccount: activateSeoAccount } });
+    const library = await createPluginTestkit({ manifest: seo.PLUGIN_MANIFEST, module: {
+      ...seo.plugin,
+      activateAccount(api, target) {
+        const bing = bingAccount.declaration.authentication.account;
+        if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
+        return activateSeoAccount(api, target);
+      },
+    } });
     mediaHosts.push(library);
     const seoOptions = { surface: 'ui' as const, requesterAccount, services: {
       storage: { account: { collection: () => inScope } as PluginAccountStorageScope },
@@ -2228,7 +2289,7 @@ describe('Social surface: Send to Social', () => {
 });
 
 describe('Social surface: optional plugins', () => {
-  it('opens the connection prompt without reading scheduled history, Sites, or probing integrations', async () => {
+  it('opens the connection prompt with empty history without reading Sites or probing integrations', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const siteReads = vi.fn(() => ({ items: [], nextCursor: null }));
     let historyReads = 0;
@@ -2247,7 +2308,7 @@ describe('Social surface: optional plugins', () => {
       },
     });
     expect(byTestId('social.noAccount')).not.toBeNull();
-    expect(historyReads).toBe(0);
+    expect(historyReads).toBe(1);
     expect(integrationProbes).toBe(0);
     expect(siteReads).toHaveBeenCalledTimes(0);
   });

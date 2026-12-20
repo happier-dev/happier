@@ -1053,7 +1053,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       testID: 'social.noAccount',
     };
     const label = t('plugins.social.noAccount.action', 'Open Settings → Social');
-    if (!composing) {
+    if (!composing && props.queue.length === 0 && props.published.length === 0 && !props.historyState) {
       return (
         <Screen testID="social.posts">
           {header}
@@ -1128,6 +1128,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
       {props.feedback}
+      {connectionNotice}
       {posted ? (
         <Row gap="small" align="center" testID="social.posted">
           <Text

@@ -314,6 +314,17 @@ function attentionOf(
   return null;
 }
 
+function disconnectedPostAccount(id: string, service: Readonly<{ localId: string; pluginId?: string }>): SocialAccountFacts {
+  return {
+    id,
+    network: service.localId,
+    service: { pluginId: service.pluginId ?? SOCIAL_PLUGIN_ID, localId: service.localId },
+    handle: id,
+    displayName: id,
+    reconnectRequired: true,
+  };
+}
+
 /** Both immediate and scheduled receipts are returned by Social's history Action. */
 export function projectSocialPublished(input: Readonly<{
   posts: readonly Readonly<{
@@ -341,9 +352,11 @@ export function projectSocialPublished(input: Readonly<{
     else replies.set(entry.scheduledPostId, [entry]);
   }
   return input.posts.flatMap(post => {
-    const account = accounts.get(accountKey(post.account.accountId, post.account.service.localId, post.account.service.pluginId));
     const outcome = post.outcome;
-    if (!account || !outcome || !('posts' in outcome) || !outcome.posts?.[0]) return [];
+    if (!outcome || !('posts' in outcome) || !outcome.posts?.[0]) return [];
+    const { accountId, service } = post.account;
+    const account = accounts.get(accountKey(accountId, service.localId, service.pluginId))
+      ?? disconnectedPostAccount(accountId, service);
     const { id, url } = outcome.posts[0];
     const publishedAt = ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt;
     return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length), publishedAt, url,
@@ -389,7 +402,10 @@ export function projectSocialQueue(
   const nowDay = startOfDay(input.now, input.timeZone);
   const queued: SocialQueuedPost[] = [];
   for (const post of input.posts) {
-    const account = post.service ? qualifiedAccounts.get(accountKey(post.accountId, post.service.localId, post.service.pluginId)) : accounts.get(post.accountId);
+    const account = post.service
+      ? qualifiedAccounts.get(accountKey(post.accountId, post.service.localId, post.service.pluginId))
+        ?? disconnectedPostAccount(post.accountId, post.service)
+      : accounts.get(post.accountId);
     if (account === undefined) continue;
     if (
       post.outcome?.status === 'published' ||
