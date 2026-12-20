@@ -90,8 +90,11 @@ bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 ```
 
 Placement probes registered native Linux workers for user systemd, cgroup v2,
-and Tailscale Serve access. It requires about 4 GiB of room for one measured
-Metro seat. Room is the smaller of available host memory above the target's
+and Tailscale Serve access. The room required for a new seat is based on the
+highest measured cgroup memory peak for its mode across the workers, rounded
+up to a whole MiB. Home with `--with-ui` uses the paired Home and App
+measurement. Use `placement --only=home` or `placement --only=app` to check a
+standalone seat. The default checks a pair. Room is the smaller of available host memory above the target's
 reserve and space below the calculated QA slice throttle. The worker disk
 budget checks the target's configured disk floor for the seat's write
 filesystems before selection. If every worker refuses, the launcher exits

@@ -114,23 +114,37 @@ test('seat admission spends the residual host budget after both jobs slices and 
     name: 'nl4', platform: 'posix', ssh: 'nl4', repoDir: '/mirror', cliHomeDir: '/worker/nl4', hostDiskFloorBytes: 8_600_000_000,
   }] }));
   const prepare = join(root, 'prepare');
+  const belowThrottle = roomMiB => String(36_238_786_560 - roomMiB * 1024 ** 2);
   const env = {
     ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
     TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
     CONTROLLER_HOST: execFileSync('hostname', { encoding: 'utf8' }).trim(),
-    CONTROLLER_MAX: '77309411328', SEAT_CURRENT: '27917287424', TEST_PREPARE: prepare,
+    CONTROLLER_MAX: '77309411328', SEAT_CURRENT: belowThrottle(19_255), TEST_PREPARE: prepare,
     TEST_FINITE_START: join(root, 'finite-start'),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args], { cwd: root, env, encoding: 'utf8' });
-  const start = flow('start', '--only=app', '--owner=lane-a', '--home=https://home.test', 'demo');
+  const startApp = () => flow('start', '--only=app', '--owner=lane-a', '--home=https://home.test', 'demo');
+  env.SEAT_CURRENT = belowThrottle(19_254);
+  const refused = startApp();
+  assert.notEqual(refused.status, 0, 'Metro admission needs room for its measured peak');
+  assert.match(refused.stderr, /19254 MiB free, 19255 MiB required/);
+  assert.equal(existsSync(env.TEST_FINITE_START), false);
+
+  env.SEAT_CURRENT = belowThrottle(19_255);
+  const start = startApp();
   assert.equal(start.status, 0, start.stderr);
   assert.equal(existsSync(prepare), false, 'seat preparation must happen inside the finite startup grant');
   const command = readFileSync(env.TEST_FINITE_START, 'utf8').trimEnd();
   assert.match(command, /-- '\/mirror' '8600000000'/);
   assert.match(command, /'36238786560' '48318382080'$/);
-  env.SEAT_CURRENT = '33285996544';
-  assert.match(flow('placement').stderr, /insufficient QA seat headroom/);
-  env.SEAT_CURRENT = '27917287424';
+  env.SEAT_CURRENT = belowThrottle(14_679);
+  assert.match(flow('placement').stderr, /14679 MiB free, 14680 MiB required/);
+  env.SEAT_CURRENT = belowThrottle(14_680);
+  assert.equal(flow('placement').stdout.trim(), 'nl4');
+  env.SEAT_CURRENT = belowThrottle(4_016);
+  assert.match(flow('placement', '--only=home').stderr, /4016 MiB free, 4017 MiB required/);
+  env.SEAT_CURRENT = belowThrottle(4_017);
+  assert.equal(flow('placement', '--only=home').stdout.trim(), 'nl4');
   env.CONTROLLER_MAX = 'infinity';
   assert.match(flow('placement').stderr, /controller.*hard memory cap/);
 });

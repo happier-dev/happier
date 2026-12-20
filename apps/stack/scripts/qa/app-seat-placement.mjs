@@ -9,10 +9,20 @@ import { hostMemoryMarginKiB } from '../utils/proc/admission_memory.mjs';
 import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
 
 const exec = promisify(execFile);
-// P03's Dec 19 sample measured 86 GB for 21 Metro seats.
-const minimumSeatHeadroomKiB = 4 * 1024 * 1024;
+const mib = 1024 ** 2;
+// Highest cgroup memory.peak by mode on nl1–nl4, Dec 20, 2026.
+// The paired service accounts for Home and Metro together. Measured installer
+// peaks were lower than these service peaks for each mode.
+const observedSeatPeakBytes = {
+  home: 4_211_683_328, // pc1214-plain-1219
+  app: 20_189_880_320, // reviews-wave-1220-app-e0d1ef3
+  both: 15_392_083_968, // record-current-1220
+};
 const worker = readFileSync(new URL('./app-seat-worker.sh', import.meta.url), 'utf8');
-const [operation, targetName, reuse] = process.argv.slice(2);
+const [operation, targetName, reuse, mode = 'both'] = process.argv.slice(2);
+if (operation !== 'configured' && !Object.hasOwn(observedSeatPeakBytes, mode)) {
+  throw new Error(`Unknown App seat mode: ${mode}`);
+}
 const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
 const { stackName } = resolveRepoStackIdentity({ repoRoot: dirname(commonDir) });
 const { config, path } = await loadDevTargetExecutionConfig({ stackName });
@@ -73,7 +83,7 @@ async function seatBudget(totalKiB, workerLimits, onController) {
   return Math.min(residual, controllerSeatCeiling);
 }
 
-async function probe(target) {
+async function probe(target, requiredMiB) {
   if (!target.cliHomeDir.startsWith('/')) return null;
   try {
     const { stdout } = await exec('ssh', [...transport(target), [
@@ -102,7 +112,6 @@ async function probe(target) {
       throw new Error('ineligible host or invalid memory/load/DNS observation');
     }
     const onController = host === controllerHost;
-    const mib = 1024 ** 2;
     const residual = await seatBudget(total, `${high}\n${max}`, onController);
     const memoryMax = Math.floor(residual / mib) * mib;
     // Keep the existing 24:32 soft-to-hard split, scaled to the residual budget.
@@ -110,9 +119,9 @@ async function probe(target) {
     const memoryHigh = Math.floor(memoryMax * 3 / 4 / mib) * mib;
     const hostFloor = Math.max(target.autoHostMemoryFloorKiB ?? 0, onController ? hostMemoryMarginKiB(total) : 0);
     const headroom = Math.min(available - hostFloor, (memoryHigh - charge) / 1024);
-    if (headroom < minimumSeatHeadroomKiB) {
+    if (headroom < requiredMiB * 1024) {
       const roomMiB = Math.max(0, Math.floor(headroom / 1024));
-      throw new Error(`insufficient QA seat headroom (${roomMiB} MiB free, ${minimumSeatHeadroomKiB / 1024} MiB required)`);
+      throw new Error(`insufficient QA seat headroom (${roomMiB} MiB free, ${requiredMiB} MiB required)`);
     }
     return { target, onController, available, headroom, load, dns: dns.replace(/\.$/, ''), memoryHigh, memoryMax };
   } catch (error) {
@@ -124,7 +133,8 @@ async function probe(target) {
 if (operation === 'configured') {
   for (const target of targets) console.log([...fields(target), target.executorRepoDir ?? target.repoDir].join('\t'));
 } else {
-  const [selected] = (await Promise.all(targets.map(probe))).filter(Boolean)
+  const requiredMiB = Math.ceil(observedSeatPeakBytes[mode] / mib);
+  const [selected] = (await Promise.all(targets.map(target => probe(target, requiredMiB)))).filter(Boolean)
     .sort((a, b) => Number(a.onController) - Number(b.onController)
       || Number(a.load >= 1) - Number(b.load >= 1)
       || b.headroom - a.headroom || a.load - b.load || b.available - a.available);

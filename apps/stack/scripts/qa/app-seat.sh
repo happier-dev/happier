@@ -11,7 +11,7 @@ usage() {
     "       $0 list --owner=LANE [--target=NAME]" \
     "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
     "       $0 reclaim-ports --target=NAME [--orphan-stack=LABEL] PORT..." \
-    "       $0 placement [--target=NAME]"
+    "       $0 placement [--target=NAME] [--only=home|app]"
 }
 valid_label() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]]; }
 
@@ -34,7 +34,7 @@ while (($#)); do
     --target) shift; [[ $# -gt 0 ]] || fail 'Missing target'; target_override=$1 ;;
     --owner=*) owner=${1#*=} ;;
     --owner) shift; [[ $# -gt 0 ]] || fail 'Missing owner'; owner=$1 ;;
-    --only=home|--only=app) [[ $mode == start ]] || fail 'Use --only with start'; only=${1#*=} ;;
+    --only=home|--only=app) [[ $mode == start || $mode == placement ]] || fail 'Use --only with start or placement'; only=${1#*=} ;;
     --home=*) [[ $mode == start ]] || fail 'Use --home with start'; home_peer=${1#*=} ;;
     --home-stack=*) [[ $mode == start ]] && valid_label "${1#*=}" || fail 'Pass a named Home Stack with --home-stack'; home_stack=${1#*=} ;;
     --app=*) [[ $mode == start ]] || fail 'Use --app with start'; app_peer=${1#*=} ;;
@@ -102,7 +102,7 @@ start_at_home_cut() {
 
 if [[ $mode == placement ]]; then
   [[ $# == 0 ]] || fail 'placement takes no positional arguments'
-  selection=$(node "$placement" select "$target_override")
+  selection=$(node "$placement" select "$target_override" - "$only")
   printf '%s\n' "${selection%%$'\t'*}"
   exit
 fi
@@ -184,7 +184,9 @@ if [[ $current_source == false ]]; then
 fi
 [[ $home_origin =~ ^https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
 
-selection=$(node "$placement" select "$target_override" "$reuse_label")
+placement_mode=$mode
+if [[ $home_ui == true ]]; then placement_mode=both; fi
+selection=$(node "$placement" select "$target_override" "$reuse_label" "$placement_mode")
 IFS=$'\t' read -r target ssh_host ssh_config target_home dns memory_high memory_max executor_dir disk_floor <<< "$selection"
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
 base=$revision
