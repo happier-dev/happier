@@ -15,6 +15,7 @@ const { values } = parseArgs({ options: {
   stack: { type: 'string' }, 'cli-entry': { type: 'string' }, 'cli-home': { type: 'string' },
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
+  resume: { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
 } });
 
 let stage = 'preflight';
@@ -43,6 +44,14 @@ async function runJourney() {
   assert.equal(features.status, 200);
   const { homeServerIdentityId: serverId } = (await features.json()).homeConnectionDescriptor;
   assert.match(serverId, /^srv_[\w-]+$/u);
+  const resume = values.resume === true;
+  if (resume) assert.match(values.account, /^[\w-]+$/u);
+  const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
+  if (confirmedAlias) {
+    const canonicalFeatures = await fetch(new URL('/v1/features', confirmedAlias), { redirect: 'error' });
+    assert.equal(canonicalFeatures.status, 200);
+    assert.equal((await canonicalFeatures.json()).homeConnectionDescriptor.homeServerIdentityId, serverId);
+  }
   const fromRepo = path => import(new URL(path, repo).href);
   const [{ runQaBrowserSession }, { resolveControlledQaBrowserTarget }, { runQaBrowserSignin }, { readQaBrowserCdpTargets }] = await Promise.all([
     fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
@@ -78,7 +87,9 @@ async function runJourney() {
   assert.equal(binding.data.status, 'current');
 
   stage = 'signed-saved-reply';
-  const marker = `QARETAINED${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+  const marker = `QARETAINED${randomUUID().slice(0, 8).toUpperCase()}`;
+  const resumedMarker = resume ? `QARESSECOND${randomUUID().slice(0, 8).toUpperCase()}` : undefined;
+  const resumedInput = resumedMarker ? `Reply with the single word ${resumedMarker}. Use no tools.` : undefined;
   const send = await action('session.message.send', { ...session, localId: randomUUID(),
     message: `Reply with the single word ${marker}. Use no tools.`, reply: 'wait', timeoutSeconds: 90 });
   assert.equal((await status()).data.observedControls?.model?.id, modelId);
@@ -106,7 +117,7 @@ async function runJourney() {
   try {
     await runQaBrowserSession({ target, stackName: stack, stackBaseDir: authority.producerStackBaseDir,
       sessionName: `provider-retained-${randomUUID().slice(0, 12)}`, url: app.href,
-      extraUrls: [home.origin], env, onReady: seat => {
+      extraUrls: confirmedAlias ? [home.origin, confirmedAlias] : [home.origin], env, onReady: seat => {
         step = checkMountedReply(seat).catch(error => { browserError = error; }).finally(endBrowser);
       } }, { signalSource: browserLifecycle });
     assert.ok(step, 'Managed browser exited before pairing');
@@ -129,24 +140,48 @@ async function runJourney() {
       assert.ok(pairingTarget, 'Expected the disposable pairing page');
       const login = await runQaBrowserSignin({ sessionName: seat.sessionName, stackName: stack,
         rootDir: resolve('.'), uiUrl: app.origin, homeUrl: home.origin, cdpHttpUrl: seat.cdpHttpUrl,
-        targetId: pairingTarget.id, input: process.stdin });
+        targetId: pairingTarget.id, confirmHomeAliasUrl: confirmedAlias, input: process.stdin });
       assert.equal(login.ok, true, 'Pair the browser with the signed fixture Account');
       stage = 'mounted-saved-reply';
-      const reopened = await context.newPage();
+      if (resume) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
+      const reopened = resume ? pairingPage : await context.newPage();
       await reopened.goto(route.href, { waitUntil: 'commit' });
       await reopened.getByText(marker, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 300_000 });
       assert.equal(new URL(reopened.url()).pathname, route.pathname);
+      if (resumedInput) {
+        stage = 'mounted-resume-send';
+        const composer = reopened.locator(
+          '[data-testid="session-composer-input"]:is(textarea,input,[contenteditable=true]), [data-testid="session-composer-input"] :is(textarea,input,[contenteditable=true])',
+        ).filter({ visible: true }).first();
+        await composer.fill(resumedInput);
+        await reopened.getByTestId('session-composer-send').filter({ visible: true }).first().click();
+        await reopened.getByText(resumedMarker, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 300_000 });
+        assert.equal(new URL(reopened.url()).pathname, route.pathname);
+      }
     } finally {
       await browser.close();
     }
   }
   stage = 'signed-retained-readback';
   const after = await history();
-  assert.deepEqual(after.data.items.map(row => row.id), before.data.items.map(row => row.id));
   assert.ok(after.data.items.some(row => row.id === reply.id && joined(row)));
-  assert.equal((await status()).data.session?.active, false);
-  console.log(JSON.stringify({ journey: 'providers-managed-retained-reply', appRevision: values['app-revision'],
-    serverId, machineId, sessionId, modelId, replyId: reply.id, requestIds: {
+  const current = await status();
+  let resumedReplyId;
+  if (resume) {
+    stage = 'signed-resume-readback';
+    assert.equal(current.data.session?.active, true);
+    assert.equal(current.data.session?.machineId, machineId);
+    assert.equal(current.data.observedControls?.model?.id, modelId);
+    assert.equal((await action('providers.binding.status', { ...session, machineId })).data.status, 'current');
+    assert.ok(after.data.items.some(row => row.semanticRole === 'user' && row.text?.trim() === resumedInput));
+    resumedReplyId = after.data.items.find(row => row.semanticRole === 'assistant' && row.text?.trim() === resumedMarker)?.id;
+    assert.ok(resumedReplyId && resumedReplyId !== reply.id, 'Expected a distinct saved reply from the mounted input');
+  } else {
+    assert.deepEqual(after.data.items.map(row => row.id), before.data.items.map(row => row.id));
+    assert.equal(current.data.session?.active, false);
+  }
+  console.log(JSON.stringify({ journey: resume ? 'providers-managed-resume' : 'providers-managed-retained-reply',
+    appRevision: values['app-revision'], serverId, machineId, sessionId, modelId, replyId: reply.id, resumedReplyId, requestIds: {
       send: send.requestId, stop: stop.requestId, before: before.requestId, after: after.requestId,
     } }));
 }
