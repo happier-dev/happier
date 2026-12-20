@@ -126,6 +126,7 @@
 | `.` | `DeploymentTemplateSecretProfileV1` | type | any |
 | `.` | `DeploymentTemplateV1` | type | any |
 | `.` | `Disposable` | type | any |
+| `.` | `ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1` | value | any |
 | `.` | `EntityDragItemV1` | type | any |
 | `.` | `EntityDragKindV1` | type | any |
 | `.` | `EntityDragScopeV1` | type | any |
@@ -134,6 +135,9 @@
 | `.` | `EntityDropOutcomeV1` | type | any |
 | `.` | `EntityDropPreviewV1` | type | any |
 | `.` | `EntityDropReasonV1` | type | any |
+| `.` | `EnvironmentHealthSampleV1ProtocolSchema` | value | any |
+| `.` | `EnvironmentSavedHealthReadActionMetadataV1` | value | any |
+| `.` | `EnvironmentSavedHealthReadInputV1ProtocolSchema` | value | any |
 | `.` | `GrowthPlacementService` | type | any |
 | `.` | `HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1` | value | any |
 | `.` | `HEALTH_CHECK_EVENT_REFS_V1` | value | any |
@@ -2269,6 +2273,7 @@
 | `./database` | `SavedDatabaseQueryV1Schema` | value | any |
 | `./database` | `TELEMETRY_ANALYTICS_SCHEMAS_V1` | value | any |
 | `./database` | `TELEMETRY_COSTS_READ_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1` | value | any |

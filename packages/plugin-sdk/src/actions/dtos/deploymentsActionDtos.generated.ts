@@ -410,6 +410,11 @@ export type DeploymentsActionInputById = {
                 steps: ActionDtoShape_9365c35e46088372[];
                 funnels?: ActionDtoShape_c87fe0fe11d398ef;
             };
+            savedHealthWatcherPin?: undefined | {
+                machineId: string;
+                installationKeyFingerprint: string;
+                installationId: string;
+            };
             previewTemplate?: null | undefined | {
                 v: 1;
                 enabled: boolean;
