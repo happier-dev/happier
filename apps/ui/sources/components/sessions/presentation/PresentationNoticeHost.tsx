@@ -23,13 +23,18 @@ import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOve
 import { useAppShellContentPane } from '@/components/navigation/shell/appShellContentPane';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useHeaderHeight } from '@/utils/platform/responsive';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
-import { useVisibleModalKind } from '@/modal/ModalProvider';
-import { useBottomFooterExtent, useCardInFront } from '@/modal/components/card/bottomFooterExtent';
+import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
+import {
+    useSessionCockpitBottomChromeHeight,
+    useSessionCockpitComposerChromeHeight,
+    useSessionCockpitComposerChromeTop,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { resolveVoicePresenceContentBottom } from '@/components/voice/presence/voicePresenceGeometry';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -43,8 +48,8 @@ import {
     subscribePresentationNotices,
 } from './presentationNotices';
 
-// Keep entry and exit travel on the content side of the chrome boundary.
-const NOTICE_MOTION = resolveOverlayMotionPreset({ kind: 'popover', direction: 'top' });
+// Docked at the bottom, it travels in from the content side, above the edge it stands on.
+const NOTICE_MOTION = resolveOverlayMotionPreset({ kind: 'popover', direction: 'bottom' });
 
 /** A notice is a floating surface (toast): the floating hairline and its rim, at the toast's radius. */
 // A floating surface: the `lg` step of the one radius base (the floating-overlay radius).
@@ -153,16 +158,16 @@ function PositionedNoticeStack(props: StackProps) {
     const column = useAppShellColumn();
     const pane = useAppShellContentPane();
     const safeArea = useChromeSafeAreaInsets();
-    const headerHeight = useHeaderHeight();
     const web = Platform.OS === 'web';
     const desktopPane = web && column.present ? pane : null;
-    // A dialog or sheet keeps its title and Close at its top edge, and the notice floats above it so an Undo or an
-    // error stays reachable: while one is in front the notice docks at the bottom of the window instead. A card a route
-    // stands on its own page (a Connect or restore sheet) is in front just as one on the modal stack is.
-    const cardInFront = useCardInFront();
-    const dialogInFront = useVisibleModalKind() !== null || cardInFront;
-    // A phone sheet or fullscreen page owns that edge and its footer carries the primary, so the dock stands above it.
+    // A notice docks at the bottom of the window in every case, so it never covers a page's identity or a dialog's title
+    // and Close, and it floats above every dialog so an Undo or an error stays reachable. It stands above whatever already
+    // owns that edge and carries actions: a phone sheet's or fullscreen page's footer, the session composer, the tab bar.
     const footerExtent = useBottomFooterExtent();
+    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    const composerChromeHeight = useSessionCockpitComposerChromeHeight();
+    const composerTopFromBottom = useSessionCockpitComposerChromeTop();
+    const keyboardHeight = useKeyboardHeight();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
 
     React.useLayoutEffect(() => {
@@ -184,13 +189,13 @@ function PositionedNoticeStack(props: StackProps) {
 
     if (desktopPane && !sheetBounds) return null;
     const horizontalGutter = theme.space.s16;
-    // At rest it stands under the band every column opens with (`useHeaderHeight`, which page headers, the session
-    // header and the stack header all take), below the shell chrome: the content sheet's top on desktop, the safe area on
-    // a phone. One rule for both, so the band's controls (the editor's view switcher, Run now) stay uncovered.
-    const restingTop = (sheetBounds && desktopPane ? sheetBounds.top : safeArea.top) + headerHeight;
-    const vertical: ViewStyle = dialogInFront
-        ? { bottom: Math.max(safeArea.bottom, footerExtent) + theme.space.s12 }
-        : { top: restingTop + theme.space.s12 };
+    // The shell's one answer for where content above the bottom chrome ends (tab bar or keyboard, composer band).
+    const chromeBottom = resolveVoicePresenceContentBottom({ safeAreaBottom: safeArea.bottom, bottomChromeHeight,
+        composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
+    // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
+    const vertical: ViewStyle = {
+        bottom: Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12),
+    };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
             ...vertical,

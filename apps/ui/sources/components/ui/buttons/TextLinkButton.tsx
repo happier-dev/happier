@@ -14,9 +14,9 @@ import { Text } from '@/components/ui/text/Text';
 const LINK_GLYPH_PX = 14;
 import { Typography } from '@/constants/Typography';
 
-/** Size and line of the existing row-meta step; the weight stays the link's own. */
-function resolveMetaMetrics() {
-  const { fontSize, lineHeight, letterSpacing } = Typography.variant('meta');
+/** Size and line of an existing type step (row meta, a button's label); the weight stays the link's own. */
+function resolveStepMetrics(role: 'meta' | 'label') {
+  const { fontSize, lineHeight, letterSpacing } = Typography.variant(role);
   return { fontSize, lineHeight, letterSpacing };
 }
 
@@ -46,9 +46,10 @@ export const TextLinkButton = React.memo(function TextLinkButton(
     tone?: 'quiet' | 'strong' | 'accent';
     /**
      * `meta` ends a compact meta or status line (the composer's status row) at the row-meta step. `body`: a quiet link
-     * on its own line among a sheet's lines, in regular body words (f-c1 "Compare plans · More platforms").
+     * on its own line among a sheet's lines, in regular body words (f-c1 "Compare plans · More platforms"). `label`: a
+     * flow's quiet way on under its actions, at the size of the flow's secondary button label (RoundButton `label`).
      */
-    size?: 'row' | 'meta' | 'body';
+    size?: 'row' | 'meta' | 'body' | 'label';
     /** A glyph before the words, drawn at 14 px in their ink. */
     icon?: IconName;
     /** A destination's leaving-the-app glyph follows its words. */
@@ -79,7 +80,7 @@ export const TextLinkButton = React.memo(function TextLinkButton(
       Text={TextLinkButtonText}
       labelStyle={{
         ...Typography.default(props.presentation === 'inline' || props.size === 'body' ? 'regular' : 'semiBold'),
-        ...(props.size === 'meta' ? resolveMetaMetrics() : happierPageTextMetrics('rowDescription')),
+        ...(props.size === 'meta' || props.size === 'label' ? resolveStepMetrics(props.size) : happierPageTextMetrics('rowDescription')),
         color: ink,
       }}
       hoverColor={accent ?? theme.colors.text.primary}

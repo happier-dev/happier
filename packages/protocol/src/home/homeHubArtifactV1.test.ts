@@ -214,10 +214,11 @@ describe('Home Account Artifact semantic edits', () => {
         const port = createHomeHubArtifactPortV1(b.transport, { accountId, readWidgets: () => [shown, triage] });
         const projected = await port.describe(await port.read());
         // The first-run showcase (owner 10-31): Capacity beside New in PRs & Issues, then the smalls row
-        // (Machines, Local services, then Latest runs last); another shown plugin default joins after the preset's own slots.
-        expect(projected.sections.map(section => section.id)).toEqual(['start', 'attention', 'setup',
+        // (Machines, Local services, then Latest runs); another shown plugin default joins after the preset's own slots, and
+        // Get set up follows the widgets (owner 12-19).
+        expect(projected.sections.map(section => section.id)).toEqual(['start', 'attention', 'reviews',
             'default:builtin:usage_capacity', homeHubDefaultWidgetInstanceId(triage.key), 'default:builtin:machine_fleet',
-            'default:builtin:local_services_app', homeHubDefaultWidgetInstanceId(shown.key), 'automations']);
+            'default:builtin:local_services_app', homeHubDefaultWidgetInstanceId(shown.key), 'automations', 'setup']);
         expect(projected.sections.filter(section => section.kind === 'widget').map(section => section.size)).toEqual(['medium', 'medium', 'small', 'small', 'medium']);
         expect(b.rows.size).toBe(0);
         const first = (await port.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true })).layout;

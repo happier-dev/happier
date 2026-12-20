@@ -902,7 +902,7 @@ describe('HomeHub', () => {
         screen.pressByTestId('home-layout.reset');
         await flushHookEffects({ cycles: 2 });
         expect(artifact.layout()).toEqual(getHomeHubDefaultLayoutV1());
-        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'automations', 'setup']);
 
         // The header button closes it again.
         screen.pressByTestId('home-hub.customize');

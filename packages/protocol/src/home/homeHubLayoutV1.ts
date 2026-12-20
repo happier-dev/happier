@@ -86,11 +86,14 @@ export function getHomeHubDefaultLayoutV1(): HomeHubLayoutValue {
     return defaultLayout ??= {
         v: 1, hidden: [],
         // The first-run showcase (owner 10-31): Capacity beside Triage's "New in PRs & Issues" (its plugin
-        // declares it shown), then the row of three smalls: Machines, Local services and Latest runs (`automations`, last).
+        // declares it shown), then the row of three smalls: Machines, Local services and Latest runs (`automations`).
         // The preset names the Triage slot so Machines follows it; without Triage the slot stays unresolved.
-        order: [...HOME_HUB_BUILTIN_DEFINITIONS.filter(section => !section.afterWidgets).map(section => section.id),
+        // Get set up follows them (owner 12-19): a new Account's first fold is the composer and its widgets. Only this
+        // preset places it there; a saved order keeps Get set up where the person put it.
+        order: [...HOME_HUB_BUILTIN_DEFINITIONS.filter(section => !section.afterWidgets && section.id !== 'setup').map(section => section.id),
             homeHubDefaultWidgetInstanceId('builtin:usage_capacity'), homeHubDefaultWidgetInstanceId('happier.triage/latest'),
-            homeHubDefaultWidgetInstanceId('builtin:machine_fleet'), homeHubDefaultWidgetInstanceId('builtin:local_services_app')],
+            homeHubDefaultWidgetInstanceId('builtin:machine_fleet'), homeHubDefaultWidgetInstanceId('builtin:local_services_app'),
+            'automations', 'setup'],
         items: [defaultBuiltinWidget('usage_capacity', 'medium'), defaultBuiltinWidget('machine_fleet', 'small'),
             defaultBuiltinWidget('local_services_app', 'small')],
     };

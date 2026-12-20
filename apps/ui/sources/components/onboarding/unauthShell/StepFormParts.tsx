@@ -114,12 +114,12 @@ export function StepWaysRow(props: Readonly<{ children: React.ReactNode; label?:
 
 /**
  * A step's quiet way on under its actions ("Lost your key?", "Back to sign in"): the shared text action, centred on
- * the column like the primary above it (lab direction A `.r3-quiet`).
+ * the column like the primary above it (lab direction A `.r3-quiet`), at the flow secondary's label size (ruling 12-19 S3).
  */
 export function StepQuietAction(props: Readonly<{ label: string; onPress: () => void; testID?: string; disabled?: boolean }>) {
     return (
         <View style={styles.quiet}>
-            <TextLinkButton testID={props.testID} label={props.label} onPress={props.onPress} disabled={props.disabled} />
+            <TextLinkButton testID={props.testID} label={props.label} size="label" onPress={props.onPress} disabled={props.disabled} />
         </View>
     );
 }

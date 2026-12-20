@@ -17,6 +17,7 @@ import {
     setHomeSetupStepHidden,
     resolveHomeHubLayout,
     setHomeHubSectionHidden,
+    HOME_HUB_BUILTIN_DEFINITIONS,
     type HomeHubBuiltinDefinition,
     type HomeHubLayoutValue,
     type HomeHubWidgetInput,
@@ -408,5 +409,25 @@ describe('home hub layout', () => {
             .toEqual(['start', 'attention', 'setup', 'machines', SHOWN_ID, 'usage']);
         // An available widget the person never added is not written into the layout by a move.
         expect(moved.order).not.toContain(AVAILABLE_ID);
+    });
+});
+
+describe('the default Home order', () => {
+    // A new Account's first fold is the composer and its widgets (owner 12-19, `final-1212/home`): Get set up keeps its
+    // cards but follows the widgets, after the row of three smalls that ends with Latest runs.
+    it('puts the composer and widgets first and Get set up after them', () => {
+        const ids = resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections.map(section => section.id);
+        const widgets = ids.filter(id => id.startsWith('default:'));
+        expect(widgets.length).toBeGreaterThan(0);
+        expect(ids.slice(0, 3)).toEqual(['start', 'attention', 'reviews']);
+        expect(ids.slice(-2)).toEqual(['automations', 'setup']);
+        expect(ids.indexOf('setup')).toBeGreaterThan(Math.max(...widgets.map(id => ids.indexOf(id))));
+    });
+
+    it('keeps a saved order that places Get set up before the widgets', () => {
+        const saved: HomeHubLayoutValue = { ...getHomeHubDefaultLayoutV1(),
+            order: ['start', 'setup', 'attention', 'reviews', homeHubDefaultWidgetInstanceId('builtin:usage_capacity'), 'automations'] };
+        const ids = resolveHomeHubLayout(saved, HOME_HUB_BUILTIN_DEFINITIONS, []).sections.map(section => section.id);
+        expect(ids.slice(0, 2)).toEqual(['start', 'setup']);
     });
 });

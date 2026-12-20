@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { t } from '@/text';
 import { buildSessionListFilterEditorLabels } from './SessionListFilterControl';
@@ -66,6 +67,24 @@ it('keeps every kind word whole in the desktop column, scrolling sideways rather
         const all = layout.rect('session-list-kinds:all');
         expect(all.width).toBeGreaterThan(0);
         expect(layout.rect('session-list-kinds:all').left).toBeLessThan(layout.rect('session-list-kinds:sessions').left);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+// FO-VISUAL-E E2: in the default 1440 column "Reviews" ran under the edge as "R", so a person could not see the fifth Kind.
+it('stands all five kinds in the default desktop column at once', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    // The default column less its rows' 8 px inset on each side (the nav rows span 8 to 312 in the 1440 frame).
+    const width = HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX - 16;
+    try {
+        await act(async () => root.render(<View style={{ width }}><KindsBand /></View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 200 }, settle: replay => act(replay) });
+        const all = layout.rect('session-list-kinds:all');
+        expect(layout.rect('session-list-kinds:reviews').right - all.left).toBeLessThanOrEqual(width);
     } finally {
         await act(async () => root.unmount());
         host.remove();

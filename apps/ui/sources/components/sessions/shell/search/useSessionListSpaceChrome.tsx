@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { SESSION_LIST_KINDS_V1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import type { View } from 'react-native';
 import {
   type CollectionConditionValueCountRequest,
@@ -243,15 +244,18 @@ export function useSessionListSpaceChrome(
     }));
   }, [allKinds, controller.updateFilters]);
   const showKinds = (availableKinds?.length ?? 0) > 1;
+  // The desktop column's Kinds are its compact filter words, so all five stand in it (lab `.kinds`); a phone's keep the
+  // page tabs' size and scroll.
+  const compactKinds = usePhoneTabNavRow() === null;
   const selectedKind = allKinds.every(kind => controller.filters.show.includes(kind))
     ? 'all' : controller.filters.show.length === 1 ? controller.filters.show[0] : null;
   // The words and the editor write the same in-memory draft for this space. Words on the column's plane with the ink
   // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name: a band wider than the column scrolls.
   const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 ? null : <>
-    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain"
+    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain" plainDensity={compactKinds ? 'compact' : 'default'}
       overflow="scroll" testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
     {filter.activeCount === 0 ? null : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />}
-  </>, [filter.activeCount, filter.build, kinds, selectKind, selectedKind, showKinds]);
+  </>, [compactKinds, filter.activeCount, filter.build, kinds, selectKind, selectedKind, showKinds]);
 
   const selectedIndex = controller.spaces.findIndex((space) => space.id === controller.selectedSpaceId);
   const spaceCount = controller.spaces.length;

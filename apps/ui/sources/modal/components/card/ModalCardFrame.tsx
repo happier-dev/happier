@@ -20,7 +20,7 @@ import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFoo
 import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
-import { useBottomFooterReport, useCardPresenceReport } from './bottomFooterExtent';
+import { useBottomFooterReport } from './bottomFooterExtent';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -390,8 +390,6 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const onFooterLayout = useBottomFooterReport(framed && props.footer != null
         ? sheet ? props.sheetBottomInset ?? 0 : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null
         : null);
-    // A presented card is in front whichever host stands it (the modal stack or a route page): it reports itself once.
-    useCardPresenceReport(framed);
     const dragLayout = dismiss ? drag.onLayout : null;
     const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {
