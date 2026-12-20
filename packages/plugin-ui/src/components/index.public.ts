@@ -56,6 +56,7 @@ export {
   type CollectionProps, type CollectionLoadingRowsProps,
   type CollectionTableCell, type CollectionTableColumnResize,
 } from './Collection.js';
+export { readCollectionCardMarks } from './CollectionCards.js';
 export type { CollectionColumnsBinding } from './collectionColumnChoice.js';
 export {
   CaptureList, CaptureMoreButton, CaptureQueries, CaptureQueryDetail, CaptureTimeMeta,

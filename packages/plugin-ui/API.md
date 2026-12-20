@@ -1858,6 +1858,7 @@ Declaration: `dist/index.d.ts`
 - value `projectUsageRiverWeekRange` from `dist/index.d.ts`
 - value `projectWidgetGroupCellContent` from `dist/index.d.ts`
 - value `rankHappierQueryMatches` from `dist/index.d.ts`
+- value `readCollectionCardMarks` from `dist/index.d.ts`
 - value `readHappierActionInputPath` from `dist/index.d.ts`
 - value `readHappierPageOperation` from `dist/index.d.ts`
 - value `readHappierPointerModifiers` from `dist/index.d.ts`
@@ -3931,6 +3932,7 @@ Declaration: `dist/components/index.d.ts`
 - value `projectUsageRiverWeekRange` from `dist/components/index.d.ts`
 - value `projectWidgetGroupCellContent` from `dist/components/index.d.ts`
 - value `rankHappierQueryMatches` from `dist/components/index.d.ts`
+- value `readCollectionCardMarks` from `dist/components/index.d.ts`
 - value `readHappierActionInputPath` from `dist/components/index.d.ts`
 - value `readHappierPageOperation` from `dist/components/index.d.ts`
 - value `readHappierPointerModifiers` from `dist/components/index.d.ts`

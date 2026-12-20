@@ -74,4 +74,26 @@ describe('ConnectedServiceCatalogBlock web activation', () => {
             container.remove();
         }
     });
+
+    it.each(['card', 'row'] as const)('draws at most four agent marks on a %s tile, then "+N"', async (layout) => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const agents = ['gemini', 'claude', 'codex', 'opencode', 'cursor', 'kimi', 'qwen'];
+        try {
+            await act(async () => { root.render(<ConnectedServiceCatalogBlock
+                entry={{ ...entry, usedBy: agents, usedByAgentIds: agents }} layout={layout} showCount={false} onConnect={vi.fn()}
+            />); });
+            const strip = container.querySelector<HTMLElement>(`[data-testid="connected-service-setup:agents:${entry.serviceKey}"]`);
+            expect(strip).not.toBeNull();
+            // Four marks, then the "+3" count: one strip child each.
+            expect(strip!.children).toHaveLength(5);
+            expect(strip!.textContent).toBe('+3');
+            // The strip's accessible name still names every agent.
+            expect(strip!.getAttribute('aria-label')).toBe(agents.join(', '));
+        } finally {
+            await act(async () => { root.unmount(); });
+            container.remove();
+        }
+    });
 });
