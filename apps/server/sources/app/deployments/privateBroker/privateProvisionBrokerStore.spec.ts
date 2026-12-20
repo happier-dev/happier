@@ -154,4 +154,48 @@ describe('private provision broker store', () => {
             await storage.close();
         }
     });
+
+    it('shreds on Account close every arm whose operations can no longer hold a provider resource', async () => {
+        const storage = await createBrokerTestDatabase();
+        const pool = new Pool({ connectionString: storage.url });
+        const { connectPrivateProvisionBrokerStore } = await import('./privateProvisionBrokerStore');
+        const store = await connectPrivateProvisionBrokerStore(pool);
+        const brokerId = 'private-broker';
+        const homeId = `srv_${'c'.repeat(32)}`;
+        const accountId = 'account-c';
+        const reservation = { providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'standard_2vcpu_4gb', rateMicrosPerHour: 400_000,
+            maxLeaseSeconds: 3_600, reservedCredits: 1_000, maxSpendMicros: 400_000 } as const;
+        const admit = async (name: string) => {
+            const selector = { brokerId, homeId, accountId, fundingGrantId: `funding-${name}`, armId: randomUUID(),
+                automationId: `automation-${name}`, templateVersion: 1, triggerId: `trigger-${name}` } as const;
+            await store.pinVerifiedEnrollment({ ...selector, wrappingKeyId: 'private-provision-key',
+                wrappingPublicKey: 'broker-wrapping-key', accountSigningPublicKey: 'account-signing-key' });
+            await store.pinOperatorFundingGrant({ ...selector, billingAdjustmentKey: `operator-grant-${name}`, ...reservation });
+            await store.pinVerifiedArm({ ...selector, serializedArm: JSON.stringify({ armId: selector.armId, private: `sealed-${name}` }) });
+            const operationId = randomUUID();
+            await expect(store.consumeProvision({ ...selector, scheduledFor: Date.UTC(2027, 0, 1), operationId, digest: name,
+                leaseExpiresAt: Date.UTC(2027, 0, 1, 0, 5), reservation })).resolves.toMatchObject({ kind: 'consumed' });
+            return { selector, operationId };
+        };
+        try {
+            // The provider refused the create: nothing was allocated, and Home records the Machine confirmed-absent.
+            const refused = await admit('refused');
+            await store.recordNativeProvisionResult(refused.operationId, { kind: 'rejected', code: 'credential_unavailable' });
+            // The create outcome is unconfirmed: a sandbox may exist, so the exact cleanup owner keeps the arm.
+            const uncertain = await admit('uncertain');
+            await store.recordNativeProvisionResult(uncertain.operationId, { kind: 'unknown',
+                recovery: { reference: 'sandbox-uncertain', reason: 'e2b_acquisition_unconfirmed' } });
+
+            await store.closeAccountArms(homeId, accountId);
+
+            const refusedArm = await store.readPinnedArm(refused.selector);
+            expect.soft(refusedArm?.withdrawn, 'a provider-refused arm admits nothing after Account close').toBe(true);
+            expect.soft(refusedArm?.arm.serializedArm, 'a provider-refused arm keeps no sealed content after Account close').toBe('');
+            const uncertainArm = await store.readPinnedArm(uncertain.selector);
+            expect(uncertainArm?.arm.serializedArm, 'an arm whose allocation may exist stays for its exact cleanup').toContain('sealed-uncertain');
+        } finally {
+            await pool.end();
+            await storage.close();
+        }
+    });
 });

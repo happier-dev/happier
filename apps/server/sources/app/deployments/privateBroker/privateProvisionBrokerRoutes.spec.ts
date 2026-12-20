@@ -346,6 +346,68 @@ describe('private provision broker arm route', () => {
         }
     });
 
+    it('answers Account-erasure cleanup of a provider-refused create from its record after Account close', async () => {
+        const storage = await createBrokerTestDatabase();
+        const pool = new Pool({ connectionString: storage.url });
+        const brokerKey = await createXWingDraft11Recipient(random(32));
+        const brokerId = 'private-broker';
+        const homeId = `srv_${'s'.repeat(32)}`;
+        const accountId = 'account-refused';
+        const fundingGrantId = 'funding-refused';
+        const recoverySecret = random(32);
+        const reservation = { providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'large_4vcpu_8gb',
+            rateMicrosPerHour: 400_000, maxLeaseSeconds: 300, reservedCredits: 1_000, maxSpendMicros: 400_000 } as const;
+        // Nothing exists at the provider, so answering this cleanup must not reach it.
+        const providerFetch = vi.fn<typeof fetch>(async () => { throw new Error('provider must not be called'); });
+        const app = fastify();
+        try {
+            const store = await connectPrivateProvisionBrokerStore(pool);
+            const { arm, accountSigningPublicKey } = await createSignedArm({
+                brokerId, homeId, accountId, fundingGrantId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
+                privateKey: brokerKey.secretKey, recoverySecret, scheduledAt: Date.now() - 1_000,
+            });
+            await store.pinVerifiedEnrollment({ brokerId, homeId, accountId, fundingGrantId, wrappingKeyId: 'private-provision-key',
+                wrappingPublicKey: encodeBase64(brokerKey.publicKey, 'base64url'), accountSigningPublicKey });
+            await store.pinOperatorFundingGrant({ brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-refused', ...reservation });
+            await store.pinProviderCredential({ brokerId, providerId: 'e2b', envelope: await sealPrivateBrokerCredentialV1(
+                { keyId: 'private-provision-key', publicKey: brokerKey.publicKey },
+                privateProvisionBrokerE2bPoolCredentialBinding(brokerId), 'synthetic-e2b-pool-token', random,
+            ) });
+            registerPrivateProvisionBrokerRoutes(app, {
+                brokerId, key: { keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey },
+                store, authenticatedHome: request => request.headers['x-private-home'] === homeId ? homeId : undefined,
+                fetchProvider: providerFetch,
+            });
+            const armed = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
+                headers: { 'x-private-home': homeId }, payload: { arm } });
+            expect(armed.statusCode, armed.body).toBe(200);
+            const selector = { brokerId, homeId, accountId, fundingGrantId, armId: arm.armId, automationId: arm.automationId,
+                templateVersion: arm.templateVersion, triggerId: arm.triggerId } as const;
+            await expect(store.consumeProvision({ ...selector, scheduledFor: arm.trigger.schedule.scheduledAt, operationId: arm.operationId,
+                digest: 'refused-create', leaseExpiresAt: Date.now() + 300_000, reservation })).resolves.toMatchObject({ kind: 'consumed' });
+            await store.recordNativeProvisionResult(arm.operationId, { kind: 'rejected', code: 'credential_unavailable' });
+
+            await store.closeAccountArms(homeId, accountId);
+
+            const cleanup = (erasureAccountId: string) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                headers: { 'x-private-home': homeId }, payload: { v: 1, operation: 'managed.lifecycle', brokerId, armId: arm.armId,
+                    operationId: arm.operationId, runId: arm.runId, managedId: arm.managedId, intent: 'cleanup', erasureAccountId } });
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const answered = await cleanup(accountId);
+                expect(answered.statusCode, answered.body).toBe(200);
+                expect(answered.json()).toEqual({ state: 'cleaned' });
+            }
+            expect((await cleanup('account-other')).statusCode).toBe(403);
+            expect(providerFetch).not.toHaveBeenCalled();
+            expect((await store.readPinnedArm(arm))?.arm.serializedArm).toBe('');
+        } finally {
+            recoverySecret.fill(0);
+            await app.close();
+            await pool.end();
+            await storage.close();
+        }
+    });
+
     it.each(['success', 'failed bootstrap', 'lost create response', 'canceled by caller',
         'withdrawn arm', 'erasure before allocation', 'erasure during Broker outage', 'erasure across Broker removal', 'expired allocation never found',
         'expired allocation with provider error',

@@ -37,7 +37,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
-import { privateProvisionErasureCleanupOutcomeSchema, type PrivateProvisionArm } from './privateProvisionBrokerStore';
+import { isProviderRefusedProvisionResult, privateProvisionErasureCleanupOutcomeSchema, type PrivateProvisionArm } from './privateProvisionBrokerStore';
 import {
     completePrivateProvisionBrokerOperation,
     provisionPrivateProvisionBrokerOperation,
@@ -348,6 +348,12 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
                         || persisted.arm.armId !== current.arm.armId || cleaned.data.runId !== operation.runId
                         || cleaned.data.managedId !== operation.managedId) return reply.code(403).send(brokerUnavailable());
+                    return { state: 'cleaned' };
+                }
+                if (persisted && isProviderRefusedProvisionResult(persisted.result)) {
+                    if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
+                        || persisted.arm.armId !== current.arm.armId) return reply.code(403).send(brokerUnavailable());
+                    // The provider refused this create, so nothing exists to clean, and Account close may have shredded the arm.
                     return { state: 'cleaned' };
                 }
                 if (!persisted && current.withdrawn && current.arm.serializedArm === '') {

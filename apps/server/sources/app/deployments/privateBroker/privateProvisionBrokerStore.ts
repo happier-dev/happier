@@ -179,6 +179,11 @@ export const privateProvisionErasureCleanupOutcomeSchema = z.strictObject({
 });
 type PrivateProvisionErasureCleanupOutcome = z.output<typeof privateProvisionErasureCleanupOutcomeSchema>;
 
+/** The provider refused the create, so this operation never held a resource. Matches `operationKeepsArm` below. */
+export function isProviderRefusedProvisionResult(result: unknown): boolean {
+    return typeof result === 'object' && result !== null && (result as { kind?: unknown }).kind === 'rejected';
+}
+
 type EnrollmentRow = {
     broker_id: string; home_id: string; account_id: string; funding_grant_id: string;
     wrapping_key_id: string; wrapping_public_key: string; account_signing_public_key: string;
@@ -208,6 +213,15 @@ type ProvisionAdmissionRow = ArmRow & {
     funding: FundingRow | null;
     credential: ProviderCredentialRow | null;
 };
+
+/**
+ * An admitted operation keeps its sealed arm only while a provider resource may exist for it: until the exact
+ * erasure cleanup is recorded. A provider-refused create never held one (`isProviderRefusedProvisionResult`). Both shred paths use this.
+ */
+const operationKeepsArm = `EXISTS (SELECT 1 FROM broker_provision_operation operation
+    WHERE operation.broker_id = arm.broker_id AND operation.arm_id = arm.arm_id
+        AND operation.result ->> 'state' IS DISTINCT FROM 'cleaned'
+        AND operation.result ->> 'kind' IS DISTINCT FROM 'rejected')`;
 
 const fundedGrantRows = `SELECT f.broker_id, f.home_id, f.account_id, f.funding_grant_id,
     f.billing_adjustment_key, f.provider_id, p.e2b_template_id, f.resource_tier,
@@ -488,8 +502,9 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             return current !== undefined && !current.withdrawn && sameArm(armFromRow(current), arm);
         },
         /**
-         * Account erasure clears sealed arms that were never admitted. It takes the arm row lock that allocation
-         * admission takes before inserting its operation; any operation receipt keeps the arm for its cleanup owner.
+         * Account erasure clears sealed arms that no operation keeps: never admitted, or refused by the provider. It
+         * takes the arm row lock that allocation admission takes before inserting its operation; an operation whose
+         * allocation may exist keeps the arm for its exact cleanup.
          */
         async closeAccountArms(homeId: string, accountId: string): Promise<void> {
             const client = await pool.connect();
@@ -499,8 +514,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                     [homeId, accountId]);
                 await client.query(`UPDATE broker_provision_arm arm SET withdrawn = true, serialized_arm = ''
                     WHERE arm.home_id = $1 AND arm.account_id = $2 AND arm.serialized_arm <> ''
-                        AND NOT EXISTS (SELECT 1 FROM broker_provision_operation operation
-                            WHERE operation.broker_id = arm.broker_id AND operation.arm_id = arm.arm_id)`, [homeId, accountId]);
+                        AND NOT ${operationKeepsArm}`, [homeId, accountId]);
                 await client.query('COMMIT');
             } catch (error) {
                 await client.query('ROLLBACK').catch(() => undefined);
@@ -632,11 +646,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                     return false;
                 }
                 await client.query(`UPDATE broker_provision_arm arm SET withdrawn = true,
-                    serialized_arm = CASE WHEN EXISTS (
-                        SELECT 1 FROM broker_provision_operation operation
-                        WHERE operation.broker_id = arm.broker_id AND operation.arm_id = arm.arm_id
-                            AND operation.result ->> 'state' IS DISTINCT FROM 'cleaned'
-                    ) THEN arm.serialized_arm ELSE '' END
+                    serialized_arm = CASE WHEN ${operationKeepsArm} THEN arm.serialized_arm ELSE '' END
                     WHERE arm.broker_id = $1 AND arm.home_id = $2 AND arm.account_id = $3 AND arm.arm_id = $4`, scope);
                 await client.query('COMMIT');
                 return true;
