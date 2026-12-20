@@ -79,8 +79,8 @@ describe('stopDaemonFromHomeDir', () => {
     }
   });
 
-  it.each(['tsx', 'node'] as const)('hard-kills a source-snapshot daemon when ps reports a %s entrypoint command', async (runner) => {
-    if (process.platform === 'win32') {
+  it.each(['tsx', 'node'] as const)('hard-kills an unreachable source-snapshot daemon using its %s command line', async (runner) => {
+    if (process.platform === 'win32' && runner === 'tsx') {
       return;
     }
 

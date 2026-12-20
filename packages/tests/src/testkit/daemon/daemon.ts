@@ -22,7 +22,7 @@ import {
   shouldUseCliSourceEntrypoint,
   type CliTestLaunchSpec,
 } from '../process/cliLaunchSpec';
-import { terminateProcessTreeByPid } from '../process/processTree';
+import { inspectWindowsProcessCommand, terminateProcessTreeByPid } from '../process/processTree';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { sanitizeDaemonSpawnEnv } from '@happier-dev/cli-common/process';
 
@@ -330,7 +330,7 @@ export async function waitForDaemonState(
 
 type ProcessInspectionResult =
   | { ok: true; command: string; looksLikeDaemon: boolean }
-  | { ok: false; reason: 'ps_missing' | 'inspect_failed' };
+  | { ok: false; reason: 'not_found' | 'ps_missing' | 'inspect_failed' };
 
 function looksLikeDaemonCommand(command: string): boolean {
   const normalized = command.replaceAll('\\', '/');
@@ -363,6 +363,12 @@ function looksLikeTestDaemonLeaseCommand(command: string): boolean {
 }
 
 function inspectProcess(pid: number): ProcessInspectionResult {
+  if (process.platform === 'win32') {
+    const inspected = inspectWindowsProcessCommand(pid);
+    if (!inspected.ok) return inspected;
+    return { ...inspected, looksLikeDaemon: looksLikeDaemonCommand(inspected.command) };
+  }
+
   try {
     // Use wide output to avoid truncating long monorepo entrypoint paths. Truncation can cause
     // false negatives (and then we refuse to hard-kill a leaked daemon).
@@ -741,6 +747,7 @@ async function hardKillDaemonPid(params: {
 }): Promise<void> {
   const inspected = params.inspector(params.state.pid);
   if (!inspected.ok) {
+    if (inspected.reason === 'not_found') return;
     if (inspected.reason === 'ps_missing') {
       throwHardKillError({
         phase: params.phase,
