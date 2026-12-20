@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, createUsageWidgetPresets, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
@@ -795,26 +796,42 @@ it('resolves widget Refresh from a warm Usage layout without a second Artifact r
     } finally { await hook.unmount(); }
 });
 
-it('retains an admitted core-page area through a transient Artifact HTTP failure and admits recovery', async () => {
+it('keeps an admitted core-page area still during header arrivals and shows layout recovery', async () => {
     const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: [
         { id: 'overview', name: 'Overview', items: [{ kind: 'widget' as const, instance: {
             v: 1 as const, id: 'displayed', definition: { kind: 'builtin' as const, id: 'project_about' }, bindings: {},
         } }] },
     ] };
     let current!: { binding: ReturnType<typeof useCorePageWidgetAreaBinding>; layout: ReturnType<typeof useWidgetAreaLayout> };
-    function Composition() {
+    const dashboard = { addLabel: 'Add widget', emptyTitle: 'No widgets' };
+    function Composition({ header }: Readonly<{ header: number }>) {
         const binding = useCorePageWidgetAreaBinding(input);
         const layout = useWidgetAreaLayout(binding.port!, input.context);
         current = { binding, layout };
-        return <WidgetArea port={binding.port} context={input.context} layout={layout} geometry="grid"
-            title="Overview" surfaceName="Overview" dashboard={{ addLabel: 'Add widget', emptyTitle: 'No widgets' }} testID="core.area" />;
+        return <>
+            <header>{header}</header>
+            <WidgetArea port={binding.port} context={input.context} layout={layout} geometry="grid"
+                title="Overview" surfaceName="Overview" dashboard={dashboard} testID="core.area" />
+        </>;
     }
-    const screen = await renderScreen(<Composition />);
+    const counts = createCommittedFiberRenderCounter();
+    let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+    function renderArrival(header: number) {
+        return <React.Profiler id="core-page" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+            <Composition header={header} />
+        </React.Profiler>;
+    }
+    const screen = await renderScreen(renderArrival(0));
+    readRoot = readTestRendererRoot(screen.tree.root);
     try {
         await vi.waitFor(() => expect(current.layout.state).toMatchObject({ status: 'ready', placements: [{ instance: { id: 'displayed' } }] }));
         const admitted = current.layout.state;
         const body = screen.findByTestId('core.area.widget.displayed.body');
         expect(body).not.toBeNull();
+        counts.start();
+        for (let arrival = 1; arrival <= 3; arrival += 1) await screen.update(renderArrival(arrival));
+        counts.stop();
+        expect(counts.read().renders.get('WidgetAreaWithLayout') ?? 0).toBe(0);
         artifactReadFails = true;
         await act(async () => {
             expect(await current.layout.reload()).toMatchObject({ status: 'unavailable', reasonCode: 'widget_area_unavailable' });

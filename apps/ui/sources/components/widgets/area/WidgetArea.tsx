@@ -75,6 +75,7 @@ import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameCaptio
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { PluginSurfaceFocusEligibilityProvider, usePluginSurfaceCurrentUiContextEligibility, usePluginSurfaceFocusEligibility, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -212,7 +213,9 @@ function WidgetAreaUncontrolled(props: WidgetAreaProps & Readonly<{ port: Widget
     return <WidgetAreaWithLayout {...props} layout={layout} />;
 }
 
-function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAreaPort; layout: WidgetAreaLayout<WidgetSurfaceContext> }>): React.ReactElement {
+// A page header can publish progress while the same admitted layout stays on screen.
+const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAreaPort; layout: WidgetAreaLayout<WidgetSurfaceContext> }>): React.ReactElement {
+    usePreferredLanguage();
     const { layout } = props;
     const loadingFrame = useWidgetAreaFrame(GEOMETRY_PLACEMENT[props.geometry]).style;
     const addAnchorRef = React.useRef<View | null>(null);
@@ -432,7 +435,7 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
             ) : null}
         </View>
     );
-}
+});
 
 /**
  * A dashboard area draws no sheet: its cards, empty line and Add line start on the area's own edge.
