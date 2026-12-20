@@ -1109,9 +1109,10 @@ The writer logs the recovery command before moving the checked-out ref and
 reconciles the checkout and shared index after publication. Send dependency
 reconciliation conflicts to the dependency refresh owner.
 
-The writer applies mixed additions and deletions when the live file still has
-the exact parent bytes and the shared index carries the landed entry. It keeps
-ordinary deletion-only reversals for owner review. A landed commit with held
+After publication the private-index writer applies landed changes, including
+deletions, when the live file still has the exact parent bytes and the shared
+index carries the landed entry. It leaves differing drafts and staged changes
+untouched, even if a three-way merge would succeed. A landed commit with held
 paths emits a `checkout-reconciliation` publication segment with verdict
 `landed-with-checkout-holds` and the path and reason for each hold. The writer also
 directs follow-up to the landing lane with `HSTACK_COMMITTED_CHECKOUT_REVIEW`

@@ -26,7 +26,7 @@ function hunkDiff(git, name, ...trees) {
   return git('diff', ...diffOptions, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0', ...trees, '--', name);
 }
 
-async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPaths } = {}) {
+async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
   // Load projection rules after the publication wait. A rolling compiler
   // that landed during the wait can depend on newly exported rules.
   const { isSdkActionDtoOutput, SDK_ROOT } = await import('../workspaces/actionDtoCommitInputs.mjs');
@@ -63,6 +63,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
     const warn = (reason, detail, hunks = missingHunks, { genuineMissingAddition = false } = {}) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
       for (const affected of affectedPaths) {
+        if (exactTree && !genuineMissingAddition) review.add(affected);
         unresolved.push({ name: affected, reason, count: hunks.length,
           genuineMissingAddition: genuineMissingAddition && additions.includes(affected), before });
         console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
@@ -134,11 +135,10 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
         const held = !exactTree && pending.find(item => {
           const landed = diff(parent, commit, item);
           return /^deleted file mode /m.test(landed)
-            || (!renderedPaths?.has(item) && textHunks(landed).some(hunk => !hunk.newCount));
+            || textHunks(landed).some(hunk => !hunk.newCount);
         });
         if (held) {
           warn('unproven-deletion', `Held SDK Action DTO projection at deletion in ${held}`);
-          if (patchPaths?.has(held)) review.add(held);
           continue;
         }
         additions = git('diff', ...diffOptions, '--name-only', '--diff-filter=A', '-z', parent, commit, '--', ...pending).split('\0').filter(Boolean);
@@ -151,13 +151,17 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       if (exactTree) {
         dirty = diff(parent, before, name);
         if (dirty || staged()) {
-          warn('unproven-preimage', 'Checkout or staged content belongs to another change');
+          const hunks = textHunks(landed);
+          const checkoutHunks = textHunks(checkout);
+          const deletion = dirty && hunks.some(hunk => !hunk.newCount && checkoutHunks.some(edit => coversDeletion(edit, hunk)));
+          warn(deletion ? 'unproven-deletion' : 'unproven-preimage', 'Checkout or staged content belongs to another change', hunks);
           continue;
         }
         if (/^new file mode /m.test(landed)) additions.push(name);
         applyProvenUpdate(patch(parent, commit, name), commit);
         continue;
       }
+      // Only explicit legacy --reconcile-commit recovery merges hunks into drafts.
       const landedHunks = textHunks(landed);
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
@@ -166,7 +170,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit => coversDeletion(edit, hunk)));
       // An exact parent can advance a mixed edit with a missing positive hunk.
       // A packet's deletion-only reversal still requires its owner's judgment.
-      if (remainingDeletions.length && (additions.length > 0 || renderedPaths?.has(name)) && !nonTextChange.test(landed)
+      if (remainingDeletions.length && additions.length > 0 && !nonTextChange.test(landed)
         && !diff(parent, before, name) && !staged()) {
         applyProvenUpdate(patch(parent, commit, name), commit);
         continue;
@@ -176,17 +180,6 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
         warn('unproven-deletion', 'The checkout still has content at a landed deletion',
           [...new Set([...missingHunks, ...remainingDeletions])]);
-        // A separate draft can hide the same missing addition as a clean
-        // parent. Ask the patch owner without authorizing any checkout write.
-        if (patchPaths?.has(name) && additions.length && !nonTextChange.test(landed)) {
-          try {
-            if (!staged() && fs.lstatSync(file).isFile() && matchesRawCheckout(name)) {
-              review.add(name);
-            }
-          } catch (error) {
-            console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
-          }
-        }
         continue;
       }
       missing = missingHunk(landed, checkout);
@@ -224,9 +217,6 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       }
       applyProvenUpdate(update, merged);
     } catch (error) {
-      // A three-way conflict leaves the patch unapplied. Include it in the
-      // author's existing notice while preserving the competing draft.
-      if (dirty && additions.length && patchPaths?.has(name)) review.add(name);
       const isGenuineAddition = !dirty && additions.length > 0;
       warn(isGenuineAddition ? 'missing-addition' : 'unproven-preimage',
         [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '),
@@ -243,7 +233,7 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
     commit, verdict: 'landed-with-checkout-holds', paths: unresolved.map(({ name, reason }) => ({ path: name, reason })),
   });
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
-  const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
+  const localOnly = unresolved.filter(item => !item.genuineMissingAddition && !review.has(item.name));
   try {
     // Indexed declarations pack independent edits into one line. Report a
     // held database contract to the landing lane even on a dirty preimage.
@@ -267,7 +257,7 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
     if (!urgent.length && !review.size) return;
     const lane = commitLane(args => runGit(cwd, env, args), commit);
     const held = lane && review.size
-      ? `${lane}, reconcile held changes in ${JSON.stringify([...review])}. Preserve local edits and verify held database declarations before restart.`
+      ? `${lane}, reconcile held changes in ${JSON.stringify([...review])}. Preserve local edits when layering the landed changes.`
       : '';
     if (!urgent.length) {
       if (held) console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW ${commit} ${held}`);
@@ -433,11 +423,7 @@ export async function commitFromPrivateIndex({
     if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
-    await reconcilePublishedCheckout(cwd, env, commit, {
-      exactTree: partial && process.env.P03_CP_EXACT_PREIMAGE === '1',
-      patchPaths: patchFile ? new Set(committed) : undefined,
-      renderedPaths: result.renderedPaths,
-    }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
+    await reconcilePublishedCheckout(cwd, env, commit, { exactTree: true }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
     try {
       if (partial && process.env.P03_COMMIT_KICK?.trim()) {
