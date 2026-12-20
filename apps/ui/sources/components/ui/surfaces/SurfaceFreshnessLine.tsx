@@ -13,6 +13,7 @@ import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
 
 import { useDeviceType } from '@/utils/platform/responsive';
+import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import type { SurfaceStateAction } from './SurfaceStateCard';
 
 /** A recovery on the line; `primary` marks the one forward step when the line offers more than one. */
@@ -20,6 +21,7 @@ export type SurfaceFreshnessAction = SurfaceStateAction & Readonly<{ emphasis?: 
 
 export type SurfaceMachineUnreachable = Readonly<{
     name?: string | null;
+    lastSeenAt?: number | null;
     announced?: boolean;
     retry?: SurfaceFreshnessAction['onPress'];
     retryTestID?: string;
@@ -91,6 +93,9 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const outageCause = outage && !outage.announced
         ? outage.name ? t('projects.checkouts.outOfReach', { machine: outage.name }) : t('terminalEmbedded.errors.machineUnreachable')
         : undefined;
+    const lastSeen = outage && !outage.announced && outage.lastSeenAt != null
+        ? t('projects.checkouts.lastSeen', { when: formatLastSeen(outage.lastSeenAt) })
+        : undefined;
     const action: SurfaceFreshnessAction | undefined = outage
         ? !outage.announced && outage.retry ? { label: t('common.retry'), onPress: outage.retry, testID: outage.retryTestID } : undefined
         : props.action;
@@ -99,7 +104,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     const parts = resolveHappierFreshnessText({
         asOf: props.asOf,
-        reason: joinHappierFacts(outageCause, props.reason),
+        reason: joinHappierFacts(outageCause, lastSeen, props.reason),
         formatAsOf: (time) => t('surfaceState.asOf', { time }),
         locale: getPreferredLanguage(),
         parts: true,

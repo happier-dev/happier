@@ -16,7 +16,7 @@ const home = createHomeGovernanceHarness();
 const serverId = 'srv_checkout_reachability';
 installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { CheckoutUnreachableState, useCheckoutReachability } = await import('./checkoutReachability');
+const { CheckoutReachabilityLine, CheckoutUnreachableState, useCheckoutReachability } = await import('./checkoutReachability');
 const { checkoutMachineScopeOfProject } = await import('./checkoutReachabilityModel');
 const { t } = await import('@/text');
 const { formatLastSeen } = await import('@/utils/sessions/sessionUtils');
@@ -33,6 +33,21 @@ afterEach(async () => {
 });
 
 describe('checkout reachability', () => {
+    it('shows the Machine’s last heartbeat in the same Project line as its recovery', async () => {
+        const lastSeenAt = Date.now() - 3 * 60 * 60 * 1000;
+        const machine = createMachineFixture({ id: 'editor-host', activeAt: lastSeenAt });
+        storage.getState().applyMachines([{ ...machine, active: false,
+            metadata: { ...machine.metadata!, displayName: 'Build box' } }], true, { sourceServerId: serverId });
+        const screen = await renderScreen(<CheckoutReachabilityLine scope={{ serverId, machineId: machine.id }} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain(t('projects.checkouts.outOfReach', { machine: 'Build box' })));
+            expect(screen.getTextContent()).toContain(t('projects.checkouts.lastSeen', { when: formatLastSeen(lastSeenAt) }));
+            expect(screen.getTextContent()).toContain(t('common.retry'));
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('keeps mounted page and later Files pane ages current from the same offline heartbeat', async () => {
         const { useCheckoutReachabilityPresentation } = await import('./checkoutReachabilityModel');

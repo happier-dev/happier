@@ -1,7 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
@@ -28,8 +26,6 @@ import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccount
 import { useProjectSurfaceActions } from '@/components/projects/detail/useProjectSurfaceActions';
 import { useProjectSurfaceController } from '@/components/projects/detail/useProjectSurfaceController';
 import { useProjectRouteSurfaceSync } from '@/components/projects/detail/useProjectRouteSurfaceSync';
-import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachability';
-import { checkoutMachineScopeOfProject } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import type { ProjectMobileSurface, ProjectAttachedDashboardSelection, ProjectPageSelection } from './projectCockpitState';
 import { PluginProjectPageBody } from '@/components/projects/detail/PluginProjectPageBody';
 import { projectPageActionsKey } from '@/components/projects/shell/ProjectShellHeader';
@@ -51,40 +47,20 @@ type ProjectCockpitShellProps = Readonly<{
 }>;
 
 /**
- * The Project's page under its header. When the checkout's machine isn't answering, the page says so
- * once here, above every page; the surfaces below inherit it (see `checkoutReachability`). The page also
+ * The Project's page under its header. The Project screen owns checkout announcements. The cockpit
  * resolves its Home's credential once and lends it to every reader below, as a Session's destination
  * scope does: a page that returns from hiding (Code) keeps that resolution instead of reading it again.
  */
 export const ProjectCockpitShell = React.memo(function ProjectCockpitShell(props: ProjectCockpitShellProps) {
-    const checkout = checkoutMachineScopeOfProject(props.workspaceRef);
-    const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(checkout.serverId, checkout.machineId);
     if (props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface)) {
         return <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}><PluginProjectPageBody selection={props.selection} /></PageActionsLendScope>;
     }
-    const announceCheckout = !parentAnnouncesMachine && props.surface !== 'context' && props.surface !== 'memory'
-        && props.surface !== 'deployments' && props.surface !== 'defaults';
     return <ProjectCredentialScope serverId={props.workspaceRef.serverId}>
-        <CheckoutReachabilityScope scope={announceCheckout ? checkout : undefined}>
-            <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-                {announceCheckout ? <ProjectReachabilityLine workspaceRef={props.workspaceRef} /> : null}
-                <ProjectCockpitSurface {...props} />
-            </View>
-        </CheckoutReachabilityScope>
+        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+            <ProjectCockpitSurface {...props} />
+        </View>
     </ProjectCredentialScope>;
 });
-
-// Above the page, the line stands on the page's content edges: the page column (centred, capped as the page's frame is)
-// and its sheet inset, not a list's box edge. The line keeps its own list-box margin, so the slot adds the rest.
-const REACHABILITY_LINE_EDGES = { width: '100%', alignSelf: 'center',
-    paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx - HAPPIER_COLLECTION_LIST_METRICS.toolsInset } as const;
-
-function ProjectReachabilityLine(props: Readonly<{ workspaceRef: WorkspaceRefV1 }>) {
-    const column = useLayoutMaxWidthStyle();
-    return <View style={[REACHABILITY_LINE_EDGES, column]}>
-        <CheckoutReachabilityLine scope={checkoutMachineScopeOfProject(props.workspaceRef)} testID="project-checkout-reachability" />
-    </View>;
-}
 
 function ProjectCredentialScope(props: React.PropsWithChildren<Readonly<{ serverId: string }>>) {
     const credentialScope = useServerCredentialAccountScopeBinding(props.serverId);

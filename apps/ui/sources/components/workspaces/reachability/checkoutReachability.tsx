@@ -67,7 +67,7 @@ export function CheckoutReachabilityLineView(
             : shown.runtime.nextAction === 'retry' && !shown.reachedThrough ? ''
             : shown.runtime.label}
           machineUnreachable={shown.runtime.nextAction === 'retry' && !shown.reachedThrough
-            ? { name: shown.machineName, retry: retryMachineReachability } : undefined}
+            ? { name: shown.machineName, lastSeenAt: shown.runtime.lastSeenAt, retry: retryMachineReachability } : undefined}
         />
       ) : null}
     </ExpandableItem>
