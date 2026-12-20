@@ -15,6 +15,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
 import {
     ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1,
     ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
@@ -1011,10 +1012,12 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 expect(refused.json()).toEqual({ error: "api_token_child_invalid" });
             }
 
-            const call = async (actionId: string, credential = bearer) => {
-                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+            const sendCall = (actionId: string, credential: string) =>
+                app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
                     headers: { authorization: `Bearer ${credential}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                     payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "action_execute", arguments: { actionId, input: {} } } } }));
+            const call = async (actionId: string, credential = bearer) => {
+                const response = await sendCall(actionId, credential);
                 expect(response.statusCode, response.body).toBe(200);
                 const { result, error } = response.json();
                 expect(error, response.body).toBeUndefined();
@@ -1029,6 +1032,11 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(await call(ACCOUNT_PLAN_GET_ACTION_ID, child.json().token)).toMatchObject({
                 isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
             });
+            const revoked = await app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${bearer}` }, payload: { tokenId: child.json().apiToken.tokenId } });
+            expect(revoked.statusCode, revoked.body).toBe(200);
+            expect(revoked.json()).toEqual({ revoked: true });
+            expect((await sendCall(ACCOUNT_PLAN_GET_ACTION_ID, child.json().token)).statusCode).toBe(401);
             expect(dispatch).not.toHaveBeenCalled();
         } finally {
             await app.close();

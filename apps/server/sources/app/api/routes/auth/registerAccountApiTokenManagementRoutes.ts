@@ -346,7 +346,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
     });
 
     app.post(ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, {
-        config: { allowApiToken: true, allowScopedApiToken: true,
+        config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: AccountApiTokenChildRevokeRequestV1Schema, response: {
