@@ -35,8 +35,9 @@ export async function createTestTerminalAuth<T extends TestSigningAuth>(
 /** Obtain an unbound, present-user credential for an existing test Account. */
 export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
   baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
+  requestJson?: typeof fetchJson,
 ): Promise<T> {
-  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite);
+  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite, requestJson);
 }
 
 /** Enroll an E2EE journey Account through the production recovery path. */
@@ -69,9 +70,10 @@ export async function createPqEnrolledTestAccount(baseUrl: string, homeId: strin
 async function signInTestRecoveryKey<T extends TestSigningAuth>(
   baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
   proofSuite: KeyChallengeProofSuite = 'ed25519',
+  requestJson = fetchJson,
 ): Promise<T> {
   const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
-  const issue = await fetchJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
+  const issue = await requestJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   });
   if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
@@ -88,7 +90,7 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   } finally {
     signing.secretKey.fill(0);
   }
-  const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
+  const response = await requestJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ proofSuite, challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
       signature: privacyKit.encodeBase64(signature), ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
