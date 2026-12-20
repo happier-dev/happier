@@ -40,6 +40,10 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 }
 
+export function describeWidgetPublicProfileRefusal(code: unknown): string | null {
+    return code === 'widget_public_profile_presentation_unavailable' ? t('widgetAdd.refusals.publicPresentationUnavailable') : null;
+}
+
 /**
  * Why the Home refused a widget's inputs, from the refusal's own field reasons: the first field that names a
  * cause the person can act on decides, so a locked Session, a choice that is gone and choices that could not
@@ -50,6 +54,8 @@ function readWidgetInputsInvalidMessage(details: unknown): string {
     for (const field of Array.isArray(fields) ? fields : []) {
         const record = asRecord(field);
         if (!record) continue;
+        const publicRefusal = describeWidgetPublicProfileRefusal(record.reasonCode);
+        if (publicRefusal) return publicRefusal;
         if (record.status === 'denied') return t('widgetAdd.refusals.inputsAccessDenied');
         if (record.status === 'unavailable') return t('widgetAdd.refusals.inputsChoicesUnavailable');
         if (record.reasonCode === 'input_type_option_invalid' || record.reasonCode === 'widget_input_option_unavailable') return t('widgetAdd.refusals.inputsChoiceGone');
@@ -79,7 +85,8 @@ function readWidgetRefusalMessage(code: unknown, details?: unknown): string | nu
         default:
             // A write whose acknowledgement never came back (`widget_add_unknown`, `widget_write_ack_unknown`, …) may or may
             // not have landed: say the Home did not confirm it, never that it simply failed.
-            return typeof code === 'string' && /^widget_[a-z_]+_unknown$/.test(code) ? t('widgetAdd.refusals.writeUnconfirmed') : null;
+            return describeWidgetPublicProfileRefusal(code) ??
+                (typeof code === 'string' && /^widget_[a-z_]+_unknown$/.test(code) ? t('widgetAdd.refusals.writeUnconfirmed') : null);
     }
 }
 

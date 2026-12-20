@@ -106,7 +106,7 @@ describe('widget setup model', () => {
         const lost: WidgetBindingResolutionV1 = { status: 'denied', fields: [{ path: 'session', status: 'denied', reasonCode: 'session_access_denied' }] };
         expect(describeWidgetSetupRow({ entry: sessionFollows, draft, resolution: lost, options: [] }))
             .toMatchObject({ kind: 'invalid', label: 'happier-dev/relay', issue: { status: 'denied' } });
-        expect(describeWidgetSetupBlocker([sessionFollows], lost)).toEqual({ path: 'session', title: 'Session', status: 'denied' });
+        expect(describeWidgetSetupBlocker([sessionFollows], lost)).toEqual({ path: 'session', title: 'Session', status: 'denied', reasonCode: 'session_access_denied' });
     });
 
     it('names what is still needed by its field title', () => {

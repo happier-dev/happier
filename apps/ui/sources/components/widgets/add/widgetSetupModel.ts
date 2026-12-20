@@ -270,17 +270,17 @@ export function describeWidgetSetupBlocker(
     fields: readonly WidgetSetupField[],
     resolution: WidgetBindingResolutionV1,
     decidingPath?: string,
-): Readonly<{ path: string; title: string; status: WidgetInputIssueV1['status'] }> | null {
+): WidgetInputIssueV1 & Readonly<{ title: string }> | null {
     const blocking = widgetSetupBlockingIssues(fields, resolution);
     if (blocking.length === 0) return null;
     const deciding = blocking.find(issue => issue.path === decidingPath);
-    if (deciding) return { path: deciding.path, title: fields.find(entry => entry.field.path === deciding.path)?.field.title ?? deciding.path, status: deciding.status };
+    if (deciding) return { ...deciding, title: fields.find(entry => entry.field.path === deciding.path)?.field.title ?? deciding.path };
     for (const entry of fields) {
         const issue = blocking.find((candidate) => candidate.path === entry.field.path);
-        if (issue) return { path: issue.path, title: entry.field.title, status: issue.status };
+        if (issue) return { ...issue, title: entry.field.title };
     }
     const first = blocking[0]!;
-    return { path: first.path, title: first.path, status: first.status };
+    return { ...first, title: first.path };
 }
 
 /** Edits one input of a draft: a follow or a pin. */

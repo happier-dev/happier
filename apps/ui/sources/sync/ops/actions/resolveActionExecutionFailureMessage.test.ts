@@ -657,6 +657,17 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage({ kind: 'refused', errorCode: 'something_else' }, 'Couldn’t add it.')).toBe('Couldn’t add it.');
     });
 
+    it('explains an unsupported public widget in both placement and field refusals', () => {
+        const reasonCode = 'widget_public_profile_presentation_unavailable';
+        const copy = t('widgetAdd.refusals.publicPresentationUnavailable');
+        const placement = { ok: false, errorCode: reasonCode, error: reasonCode };
+        const input = { ok: false, errorCode: 'widget_inputs_invalid', error: 'widget_inputs_invalid',
+            details: { status: 'denied', fields: [{ path: 'input', status: 'denied', reasonCode }] } };
+
+        expect(resolveActionExecutionFailureMessage(placement, 'Fallback')).toBe(copy);
+        expect(resolveActionExecutionFailureMessage(input, 'Fallback')).toBe(copy);
+    });
+
     it('says what is wrong with a widget input the Home refused, from the refusal\'s own reason', () => {
         const refusal = (status: string, reasonCode: string) => ({ kind: 'refused', errorCode: 'widget_inputs_invalid',
             details: { status, fields: [{ path: 'session', status, reasonCode }] } });

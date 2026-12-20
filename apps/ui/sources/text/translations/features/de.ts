@@ -21060,6 +21060,7 @@ const widgetAddTranslations = { de: {
             inputsAccessDenied: "Du kannst diese Sitzung nicht lesen, daher kann das Widget sie nicht anzeigen.",
             inputsChoiceGone: "Diese Auswahl ist nicht mehr verfügbar. Wähle eine andere.",
             inputsChoicesUnavailable: "Die Auswahl für dieses Widget konnte nicht geladen werden. Versuche es gleich noch einmal.",
+            publicPresentationUnavailable: "Dieses Widget kann nicht in einem öffentlichen Profil angezeigt werden.",
             inputsInvalid: "Einige Eingaben sind ungültig. Prüfe sie und versuche es erneut.",
             typeUnavailable: "Dieses Widget ist nicht mehr verfügbar. Wähle ein anderes.",
             sizeUnsupported: "Diese Größe ist für dieses Widget nicht verfügbar. Wähle eine andere Größe.",

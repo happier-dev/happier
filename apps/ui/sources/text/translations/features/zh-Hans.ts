@@ -21424,6 +21424,7 @@ const widgetAddTranslations = { 'zh-Hans': {
             inputsAccessDenied: "你无法读取该会话，因此小组件无法显示它。",
             inputsChoiceGone: "该选项已不可用。请选择其他选项。",
             inputsChoicesUnavailable: "无法加载此小组件的选项。请稍后重试。",
+            publicPresentationUnavailable: "此小组件无法显示在公开个人资料中。",
             inputsInvalid: "部分输入无效。请检查后重试。",
             typeUnavailable: "此小组件已不可用。请选择其他小组件。",
             sizeUnsupported: "此小组件不支持该尺寸。请选择其他尺寸。",

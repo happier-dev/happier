@@ -21562,6 +21562,7 @@ const widgetAddTranslations = { ca: {
             inputsAccessDenied: "No pots llegir aquesta sessió, així que el widget no la pot mostrar.",
             inputsChoiceGone: "Aquesta opció ja no està disponible. Tria’n una altra.",
             inputsChoicesUnavailable: "No s’han pogut carregar les opcions d’aquest widget. Torna-ho a provar d’aquí a un moment.",
+            publicPresentationUnavailable: "Aquest giny no es pot mostrar en un perfil públic.",
             inputsInvalid: "Algunes entrades no són vàlides. Revisa-les i torna-ho a provar.",
             typeUnavailable: "Aquest widget ja no està disponible. Tria’n un altre.",
             sizeUnsupported: "Aquesta mida no està disponible per a aquest widget. Tria’n una altra.",

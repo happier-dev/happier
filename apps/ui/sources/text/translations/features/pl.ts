@@ -21576,6 +21576,7 @@ const widgetAddTranslations = { pl: {
             inputsAccessDenied: "Nie możesz odczytać tej sesji, więc widżet nie może jej pokazać.",
             inputsChoiceGone: "Ten wybór nie jest już dostępny. Wybierz inny.",
             inputsChoicesUnavailable: "Nie udało się wczytać opcji tego widżetu. Spróbuj ponownie za chwilę.",
+            publicPresentationUnavailable: "Tego widżetu nie można wyświetlić w profilu publicznym.",
             inputsInvalid: "Niektóre dane wejściowe są nieprawidłowe. Sprawdź je i spróbuj ponownie.",
             typeUnavailable: "Ten widżet nie jest już dostępny. Wybierz inny.",
             sizeUnsupported: "Ten rozmiar nie jest dostępny dla tego widżetu. Wybierz inny rozmiar.",

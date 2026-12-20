@@ -21444,6 +21444,7 @@ const widgetAddTranslations = { 'zh-Hant': {
             inputsAccessDenied: "你無法讀取該工作階段，因此小工具無法顯示它。",
             inputsChoiceGone: "該選項已不可用。請選擇其他選項。",
             inputsChoicesUnavailable: "無法載入此小工具的選項。請稍後再試。",
+            publicPresentationUnavailable: "此小工具無法顯示在公開個人資料中。",
             inputsInvalid: "部分輸入無效。請檢查後重試。",
             typeUnavailable: "此小工具已無法使用。請選擇其他小工具。",
             sizeUnsupported: "此小工具不支援該尺寸。請選擇其他尺寸。",

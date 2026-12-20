@@ -172,6 +172,32 @@ const candidate: WidgetCandidate = { key: 'acme.options/checks', title: 'Checks'
     ] } };
 
 describe('WidgetSetupStep discovery', () => {
+    it('explains why public profiles cannot add private widgets', async () => {
+        const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
+        const entries = buildAccountWidgetAddSections({
+            candidates: selectBuiltinWidgetCandidates({}),
+            instances: [],
+            scope: { ...scope, owner: { kind: 'corePage', pageId: 'public-profile', area: 'main' } },
+            labels: { count: value => `${value} here`, submit: 'Add' },
+            addInstance: async () => {},
+            renderSetupPreview: () => <View />,
+        }).flatMap(section => section.entries);
+        const setup = (id: string) => entries.find(entry => entry.id === `plugin-builtin:${id}`)!.setup!();
+        const screen = await renderScreen(<>
+            <WidgetSetupStep setup={setup('usage_score')} onDone={() => {}} testID="public-score" />
+            <WidgetSetupStep setup={setup('usage_human_loop')} onDone={() => {}} testID="public-steering" />
+            <WidgetSetupStep setup={setup('usage_run_length')} onDone={() => {}} testID="public-run-length" />
+        </>);
+
+        expect(screen.findByTestId('public-score.submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('public-steering.submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('public-run-length.submit')?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).toContain('widgetAdd.refusals.publicPresentationUnavailable');
+        expect(screen.getTextContent()).not.toContain('widgetAdd.stillNeeded');
+        expect(screen.findByTestId('public-score.previewWaiting')).toBeNull();
+        expect(screen.findByTestId('public-steering.previewWaiting')).toBeNull();
+    });
+
     it.each([false, true, 'session'] as const)('offers each contributed picker from its own producer in a mixed-plugin group (inherited port: %s)', async inherited => {
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');

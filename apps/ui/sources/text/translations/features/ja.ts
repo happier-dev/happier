@@ -21484,6 +21484,7 @@ const widgetAddTranslations = { ja: {
             inputsAccessDenied: "このセッションは読み取れないため、ウィジェットに表示できません。",
             inputsChoiceGone: "この選択肢はもう利用できません。別のものを選んでください。",
             inputsChoicesUnavailable: "このウィジェットの選択肢を読み込めませんでした。しばらくしてからもう一度お試しください。",
+            publicPresentationUnavailable: "このウィジェットは公開プロフィールに表示できません。",
             inputsInvalid: "無効な入力があります。内容を確認して、もう一度お試しください。",
             typeUnavailable: "このウィジェットは利用できなくなりました。別のものを選んでください。",
             sizeUnsupported: "このウィジェットではそのサイズを利用できません。別のサイズを選んでください。",
