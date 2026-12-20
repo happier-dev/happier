@@ -702,7 +702,7 @@ export const folderArrivalEvents = {
             title: { key: 'machineServices.events.folderFileArrived.title', fallback: 'File arrived in folder' },
             description: {
                 key: 'machineServices.events.folderFileArrived.description',
-                fallback: 'A newly written file settled in a watched folder on this Machine.',
+                fallback: 'A watched folder received a file that finished writing.',
             },
             payloadSchema: FolderFileArrivedPayloadV1Schema.jsonSchema,
             automation: {

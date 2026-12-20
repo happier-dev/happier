@@ -327,6 +327,8 @@ export type DropdownMenuProps = Readonly<{
     categoryTitles?: Readonly<Record<string, string>>;
     /** Draw a hairline between untitled categories (choices, then operations). */
     separateCategories?: boolean;
+    /** Hide the scroll-edge carets when they compete with menu group titles. Fades remain visible. */
+    showEdgeIndicators?: boolean;
     /** Per titled category (keyed by its title): an identity mark beside the title and one quiet note under its rows. */
     categoryDecorations?: SelectableMenuCategoryDecorations;
     /** Extra bottom padding under the results list (defaults to 0; uses menu padding when `search` is enabled). */
@@ -1194,7 +1196,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
             maxHeight={maxHeight}
             edgeFades={{ top: true, bottom: true }}
-            edgeIndicators={{ size: 14, opacity: 0.35 }}
+            edgeIndicators={props.showEdgeIndicators === false ? false : { size: 14, opacity: 0.35 }}
             arrow={overlayArrowCfg ? { placement, size: overlayArrowCfg.size } : false}
             surfaceChrome="theme"
             solidSurface={props.solidOverlay}

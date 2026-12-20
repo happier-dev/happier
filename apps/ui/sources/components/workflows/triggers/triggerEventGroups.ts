@@ -1,3 +1,4 @@
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { IconName } from '@/components/ui/icons/Icon';
 
 import { formatTriggerSummary, readSessionLifecycleKind, type SessionLifecycleKind, type TriggerSummarySource } from './formatTriggerSummary';
@@ -15,22 +16,26 @@ export type TriggerEventGroup = Readonly<{
 
 /** I4-W §Handoff glyphs: turn end, session start and archive; the attention event uses the hand. */
 export const TRIGGER_LIFECYCLE_GLYPHS = {
-    turnStarts: 'play',
+    turnStarts: 'play-circle',
     turnEnds: 'arrows-clockwise',
     needsYou: 'hand',
-    sessionStarts: 'play',
+    sessionStarts: 'chat-circle',
     sessionArchived: 'archive',
-    contextNearLimit: 'lightning',
-    usageLimitOrAuthFailed: 'hand',
-    sessionIdle: 'clock',
-    costThresholdReached: 'lightning',
+    contextNearLimit: 'speedometer',
+    usageLimitOrAuthFailed: 'warning-circle',
+    sessionIdle: 'hourglass',
+    costThresholdReached: 'currency-dollar',
     sessionPrUpdated: 'git-pull-request',
-    turnTestsFailed: 'lightning',
-    planProposed: 'hand',
+    turnTestsFailed: 'warning',
+    planProposed: 'list-checks',
 } as const satisfies Record<SessionLifecycleKind, IconName>;
 
 /** The relation glyph of an Action trigger: before (into the Action) and after (out of it); every trigger list draws it. */
 export const ACTION_PHASE_GLYPHS = { before: 'sign-in', after: 'sign-out' } as const satisfies Record<'before' | 'after', IconName>;
+
+export function resolvePluginTriggerGlyph(eventRef: Readonly<{ pluginId: string; localId: string }>, fallback: IconName = 'puzzle-piece'): IconName {
+    return isFolderFileArrivedEventRefV1(eventRef) ? 'folder-open' : fallback;
+}
 
 export function resolveTriggerEventGroup(trigger: TriggerSummarySource, title = formatTriggerSummary(trigger)): TriggerEventGroup {
     switch (trigger.kind) {
@@ -45,7 +50,7 @@ export function resolveTriggerEventGroup(trigger: TriggerSummarySource, title = 
         case 'schedule':
             return { id: `schedule:${title}`, glyph: 'clock', title };
         case 'pluginEvent':
-            return { id: `event:${trigger.eventRef.localId}:${title}`, glyph: 'lightning', title };
+            return { id: `event:${trigger.eventRef.localId}:${title}`, glyph: resolvePluginTriggerGlyph(trigger.eventRef), title };
         case 'runLifecycle':
             return { id: `run:${trigger.condition}`, glyph: trigger.condition === 'needs_attention' ? 'hand' : 'arrows-clockwise', title };
         case 'prComment':

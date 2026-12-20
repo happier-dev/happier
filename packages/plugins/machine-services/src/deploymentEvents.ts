@@ -50,17 +50,17 @@ const outcomes = {
     [changedEvent]: { completesActionIds: undefined, state: null, operation: null, schema: changedSchema, key: 'deploymentReceiptChanged',
         setupTitle: 'Watch deployment and domain changes', title: 'Deployment or domain changed', description: 'The deployment or its serving domain changed.' },
     [DEPLOYMENT_FAILED_EVENT]: { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'failed', operation: null, schema: failedSchema, key: 'deploymentFailed',
-        setupTitle: 'Watch for deployment failures', title: 'Deployment failed', description: 'A deployment receipt settled as failed, with its recorded failure phase.' },
+        setupTitle: 'Watch for deployment failures', title: 'Deployment failed', description: 'A deployment stopped before it could finish.' },
     [ROLLBACK_COMPLETED_EVENT]: { completesActionIds: [DEPLOYMENT_ROLLBACK_ACTION_ID_V1], state: 'succeeded', operation: 'rollback', schema: rollbackSchema, key: 'rollbackCompleted',
-        setupTitle: 'Watch for completed rollbacks', title: 'Rollback completed', description: 'A rollback receipt settled successfully.' },
+        setupTitle: 'Watch for completed rollbacks', title: 'Rollback completed', description: 'A previous deployment was restored.' },
     [DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId]: { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'succeeded', operation: null, schema: outcomeSchema, key: 'deploymentSucceeded',
-        setupTitle: 'Watch for successful deployments', title: 'Deployment succeeded', description: 'A deployment receipt settled successfully.' },
+        setupTitle: 'Watch for successful deployments', title: 'Deployment succeeded', description: 'A deployment finished successfully.' },
     'promotion-completed': { completesActionIds: [DEPLOYMENT_PROMOTE_ACTION_ID_V1], state: 'succeeded', operation: 'promote', schema: outcomeSchema, key: 'promotionCompleted',
-        setupTitle: 'Watch for completed promotions', title: 'Promotion completed', description: 'A promotion receipt settled successfully.' },
+        setupTitle: 'Watch for completed promotions', title: 'Promotion completed', description: 'A deployment reached its promotion target.' },
     'deployment-cancelled': { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'cancelled', operation: null, schema: outcomeSchema, key: 'deploymentCancelled',
-        setupTitle: 'Watch for deployment cancellations', title: 'Deployment canceled', description: 'A deployment receipt settled as cancelled.' },
+        setupTitle: 'Watch for deployment cancellations', title: 'Deployment canceled', description: 'A deployment was canceled before it finished.' },
     'deployment-outcome-unknown': { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'outcome_unknown', operation: null, schema: outcomeSchema, key: 'deploymentOutcomeUnknown',
-        setupTitle: 'Watch for unconfirmed deployments', title: 'Deployment outcome unknown', description: 'A deployment receipt recorded an unknown outcome.' },
+        setupTitle: 'Watch for unconfirmed deployments', title: 'Deployment outcome unknown', description: 'Happier could not confirm whether the deployment finished.' },
 } as const;
 type EventId = keyof typeof outcomes;
 const isEventId = (id: string): id is EventId => Object.hasOwn(outcomes, id);

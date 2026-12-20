@@ -167,6 +167,22 @@ describe('PluginEventAutomationComposerContent currentness', () => {
         standardCleanup();
     });
 
+    it('sets up the chosen Folder event through its watcher, folder and filter controls', async () => {
+        const configured = createModel({ eventAvailable: true });
+        const model: PluginEventAutomationComposerModel = {
+            ...configured, sourceStatus: 'idle', sourceDisplayLabel: null, sourceInstanceId: null,
+        };
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={model} folderSetup />);
+
+        expect(screen.findByTestId('automation-event-picker')).toBeNull();
+        expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
+        expect(screen.findByTestId('automation-event-filter-add-clause')).not.toBeNull();
+        const folder = screen.findByTestId('automation-event-configure-source');
+        expect(folder?.props.accessibilityLabel).toBe('workflows.events.folder');
+        await React.act(async () => folder?.props.onPress());
+        expect(model.configureSource).toHaveBeenCalledOnce();
+    });
+
     it('keeps a retained selection pending while its catalog and watcher candidates load', async () => {
         const current = createModel({ eventAvailable: true });
         const model: PluginEventAutomationComposerModel = { ...current, eventCatalogStatus: 'loading', watcherCandidates: [],

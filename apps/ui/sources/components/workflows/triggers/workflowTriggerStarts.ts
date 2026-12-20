@@ -19,7 +19,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { buildTriggerDefinition, createDefaultWhen, isSessionLifecycleWhen, SESSION_LIFECYCLE_AUTHORING_KINDS, SESSION_TRIGGER_WHEN_KINDS, type TriggerWhenValue } from './sessionTriggerForm';
-import { ACTION_PHASE_GLYPHS, resolveTriggerEventGroup, TRIGGER_LIFECYCLE_GLYPHS } from './triggerEventGroups';
+import { ACTION_PHASE_GLYPHS, resolvePluginTriggerGlyph, resolveTriggerEventGroup, TRIGGER_LIFECYCLE_GLYPHS } from './triggerEventGroups';
 import { isDeployFinishedTrigger } from './formatTriggerSummary';
 export { isDeployFinishedTrigger } from './formatTriggerSummary';
 import { buildSavedHealthTransitionSetupInput } from './subjectTriggerStarters';
@@ -180,6 +180,13 @@ const NATIVE_EVENT_GROUPS = [
     'groupDeployments', 'groupHealthChecks', 'groupMachines', 'groupDatabasesAndBackups',
 ] as const;
 
+const NATIVE_EVENT_GLYPHS = {
+    groupDeployments: 'rocket-launch',
+    groupHealthChecks: 'pulse',
+    groupMachines: 'laptop',
+    groupDatabasesAndBackups: 'database',
+} as const satisfies Record<(typeof NATIVE_EVENT_GROUPS)[number], IconName>;
+
 function readNativeEventGroup(event: WorkflowTriggerEventOption): (typeof NATIVE_EVENT_GROUPS)[number] | undefined {
     const kinds = readAutomationEventSubjectKindsV1(event.automation);
     if (kinds.includes('healthCheck')) return 'groupHealthChecks';
@@ -225,14 +232,15 @@ export function buildWorkflowTriggerStartOptions(
     context?: WorkflowTriggerStartContext,
 ): readonly WorkflowTriggerStartOption[] {
     const options: WorkflowTriggerStartOption[] = [
-        { id: SCHEDULE_ID, group: t('workflows.triggers.card.groupTime'), section: 'builtin', title: t('workflows.triggers.card.schedule'), glyph: 'clock' },
+        { id: SCHEDULE_ID, group: t('workflows.triggers.card.groupTime'), section: 'builtin', title: t('workflows.triggers.card.schedule'), description: t('workflows.triggers.card.scheduleDescription'), glyph: 'clock' },
         { id: actionStartId('before'), group: t('workflows.triggers.card.groupActions'), section: 'builtin',
-            title: t('workflows.triggers.card.actionBefore'), glyph: ACTION_PHASE_GLYPHS.before },
+            title: t('workflows.triggers.card.actionBefore'), description: t('workflows.triggers.card.actionBeforeDescription'), glyph: ACTION_PHASE_GLYPHS.before },
         { id: actionStartId('after'), group: t('workflows.triggers.card.groupActions'), section: 'builtin',
-            title: t('workflows.triggers.card.actionAfter'), glyph: ACTION_PHASE_GLYPHS.after },
+            title: t('workflows.triggers.card.actionAfter'), description: t('workflows.triggers.card.actionAfterDescription'), glyph: ACTION_PHASE_GLYPHS.after },
         ...WORKFLOW_SESSION_EVENT_KINDS.map((kind): WorkflowTriggerStartOption => ({
             id: sessionId(kind), group: t('workflows.triggers.card.groupSessions'), section: 'builtin',
-            title: t(`workflows.triggers.card.sessionStart.${kind}`), glyph: TRIGGER_LIFECYCLE_GLYPHS[kind],
+            title: t(`workflows.triggers.card.sessionStart.${kind}`),
+            description: t(`workflows.triggers.kindDescription.${kind}`), glyph: TRIGGER_LIFECYCLE_GLYPHS[kind],
         })),
         ...(context?.session === undefined ? [] : SESSION_TRIGGER_WHEN_KINDS.flatMap((kind): WorkflowTriggerStartOption[] =>
             kind === 'prComment' || kind === 'ciFailed' ? [{
@@ -240,21 +248,22 @@ export function buildWorkflowTriggerStartOptions(
                 ...resolveTriggerEventGroup({ kind }), id: `session:${kind}` }] : [])),
     ];
     let offeredDeploy = false;
-    const append = (event: WorkflowTriggerEventOption, group: string, section: WorkflowTriggerStartOption['section']) => {
+    const append = (event: WorkflowTriggerEventOption, group: string, section: WorkflowTriggerStartOption['section'], glyph: IconName) => {
         if (eventId(event.eventRef) === eventId(DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1)) return;
         if (isDeployTerminalEvent(event)) {
             if (!offeredDeploy) {
                 options.push({ id: DEPLOY_FINISHED_START_ID, group, section,
-                    title: t('workflows.triggers.card.deployFinished'), glyph: 'lightning' });
+                    title: t('workflows.triggers.card.deployFinished'), glyph: NATIVE_EVENT_GLYPHS.groupDeployments });
                 offeredDeploy = true;
             }
             return;
         }
-        options.push({ id: eventId(event.eventRef), group, section, title: event.title, sentenceTitle: event.sentenceTitle, description: event.description, glyph: 'lightning' });
+        options.push({ id: eventId(event.eventRef), group, section, title: event.title, sentenceTitle: event.sentenceTitle, description: event.description, glyph });
     };
     const grouped = events.map(event => ({ event, group: readNativeEventGroup(event) }));
     for (const group of NATIVE_EVENT_GROUPS) {
-        for (const row of grouped) if (row.group === group) append(row.event, t(`workflows.triggers.card.${group}`), 'builtin');
+        for (const row of grouped) if (row.group === group) append(row.event, t(`workflows.triggers.card.${group}`), 'builtin',
+            resolvePluginTriggerGlyph(row.event.eventRef, NATIVE_EVENT_GLYPHS[group]));
     }
     const pluginEvents = grouped.flatMap(row => row.group === undefined ? [row.event] : []);
     // Remaining plugins keep their declaration order within each named plugin group.
@@ -264,13 +273,16 @@ export function buildWorkflowTriggerStartOptions(
             return right === null ? -1 : left.localeCompare(right);
         });
     for (const [pluginId, pluginName] of plugins) {
-        for (const event of pluginEvents) if (event.eventRef.pluginId === pluginId) append(event, pluginName ?? '', 'plugins');
+        for (const event of pluginEvents) if (event.eventRef.pluginId === pluginId) append(event, pluginName ?? '', 'plugins', resolvePluginTriggerGlyph(event.eventRef));
     }
     const currentId = current ? readWorkflowTriggerStartId(current.when) : null;
     if (current && !isSessionLifecycleWhen(current.when) && currentId !== null
         && !options.some((option) => option.id === currentId)) {
+        const eventRef = current.when.kind === 'pluginEvent' ? current.when.value?.eventRef ?? current.when.eventRef : undefined;
         options.push({ id: currentId, group: '', section: 'plugins',
-            title: currentId === DEPLOY_FINISHED_START_ID ? t('workflows.triggers.card.deployFinished') : current.title, glyph: 'lightning' });
+            title: currentId === DEPLOY_FINISHED_START_ID ? t('workflows.triggers.card.deployFinished') : current.title,
+            glyph: currentId === DEPLOY_FINISHED_START_ID ? NATIVE_EVENT_GLYPHS.groupDeployments
+                : eventRef ? resolvePluginTriggerGlyph(eventRef) : 'lightning' });
     }
     const resource = context?.resource;
     if (resource === undefined) return options;

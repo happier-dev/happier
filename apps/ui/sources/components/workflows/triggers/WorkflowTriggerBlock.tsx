@@ -212,6 +212,8 @@ export function WorkflowTriggerBlock(
     initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
+    /** A new Folder Watch starts with the shared source controls visible in its draft. */
+    folderSetup?: boolean;
     onEditSeedApplied?: React.ComponentProps<
       typeof TriggerPluginEventRows
     >['onEditSeedApplied'];
@@ -222,8 +224,8 @@ export function WorkflowTriggerBlock(
   // The Event's setup is its own step and replaces this block: in a popover that offers it (the sentence's chip), the
   // popover holds the step; otherwise (the Steps card) the block holds it and the setup stands in flow.
   const hostedStep = React.useContext(TriggerEventStepContext);
-  const [stepping, setStepping] = React.useState(false);
-  const eventStep: TriggerEventStep = hostedStep ?? { editing: stepping, onEditingChange: setStepping };
+  const [stepping, setStepping] = React.useState<boolean | null>(null);
+  const eventStep: TriggerEventStep = hostedStep ?? { editing: stepping ?? (props.folderSetup === true), onEditingChange: setStepping };
   const [namedSubject, setNamedSubject] = React.useState<Readonly<{ key: string; label: string }> | null>(null);
   const title = when?.kind === 'action' && isDeployFinishedTrigger(when)
     ? formatTriggerSummary(when, { subjectTitle: subject => namedSubject?.key === automationSubjectKeyV1(subject) ? namedSubject.label : undefined })
@@ -285,7 +287,8 @@ export function WorkflowTriggerBlock(
       editing={eventStep.editing}
       onEditingChange={eventStep.onEditingChange}
       editorMaxHeight={eventStep.maxHeight}
-      editorPresentation={hostedStep ? 'floating' : 'inFlow'}
+      editorPresentation={hostedStep && !props.folderSetup ? 'floating' : 'inFlow'}
+      folderSetup={props.folderSetup}
       renderEntry={(entry) => (
         <TrackRow
           label={t('workflows.triggers.card.source')}
@@ -295,7 +298,7 @@ export function WorkflowTriggerBlock(
             <FieldButton
               testID={`${props.testID}-configure-event`}
               label={t('workflows.triggers.card.source')}
-              value={entry.detail ?? t('workflows.triggers.card.setUp')}
+              value={entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
               onPress={entry.onPress}
             />
           </View>
@@ -323,7 +326,9 @@ export function WorkflowTriggerBlock(
     </View>
   );
   // The setup step stands alone: the When select above it would repeat the Event it sets up.
-  if (eventStep.editing && eventRows) return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
+  if (eventStep.editing && eventRows && (hostedStep || !props.folderSetup)) {
+    return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
+  }
   return (
     <View testID={props.testID} style={styles.block}>
       {/* The Step I/O surface already names the trigger in its head: its switch and actions are one more row there. */}

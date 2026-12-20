@@ -52,6 +52,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     onEditingChange?: (editing: boolean) => void;
     editorMaxHeight?: number;
     editorPresentation?: PluginEventEditorPresentation;
+    folderSetup?: boolean;
     initialEventSeed?: PluginEventAutomationSetupSeed;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
     onEditSeedApplied?: React.ComponentProps<typeof PluginEventAutomationEditor>['onEditSeedApplied'];
@@ -122,6 +123,7 @@ export function TriggerPluginEventRows(props: Readonly<{
                 observationOnly={props.when.observationOnly}
                 maxHeight={props.editorMaxHeight}
                 presentation={props.editorPresentation}
+                folderSetup={props.folderSetup}
                 onComplete={(value, intent) => { props.onChange({ kind: 'pluginEvent', value, ...intent }); setEditing(false); }}
                 onCancel={() => setEditing(false)} /> : props.renderEntry ? props.renderEntry({
                     detail: sourceLabel ?? (configured ? t('automations.form.trigger.sourceConfigured') : undefined), configured,

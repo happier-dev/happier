@@ -448,7 +448,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             : item.when.kind !== 'pluginEvent' ? null
                 : selected?.failure ? resolvePluginEventSourceFailureCopy(selected.failure) ?? t('automations.form.trigger.sourceUnavailable')
                     : catalog.status === 'ready' && selected !== null ? null : catalogReason;
-        return { item, reason, unsaved: eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef),
+        const folderWatch = eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef);
+        return { item, reason, unsaved: folderWatch,
+            folderSetup: folderWatch && native === undefined && item.eventEditSeed === undefined,
             title: native !== undefined ? formatWorkflowMachineEventTitle(native, name)
                 : startTitle(item.when) || (environment !== undefined ? t('workflows.triggers.guided.starter.deploymentFailed')
                     : item.when.kind === 'pluginEvent' ? t('automations.form.trigger.chooseEvent') : ''),
@@ -530,9 +532,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 />
             );
         }),
-        ...pendingRows.map(({ item, title, nativeSourceName, incomplete, unsaved }) => (
+        ...pendingRows.map(({ item, title, nativeSourceName, incomplete, unsaved, folderSetup }) => (
             <WorkflowTriggerBlock key={`new:${item.clientId}`} testID={`${props.testIDPrefix}-trigger:new:${item.clientId}`}
-                title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete} unsaved={unsaved}
+                title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete} unsaved={unsaved} folderSetup={folderSetup}
                 startOptions={buildWorkflowTriggerStartOptions(catalog.events, { when: item.when, title }, props.startContext)}
                 initialEventSeed={item.eventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
                 {...(incomplete ? {} : { onToggleEnabled: () => setPending(current => current.map(candidate =>
@@ -649,11 +651,11 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
                         </> : blocks[index] };
             }),
-            ...pendingRows.map(({ item, title, nativeSourceName, incomplete }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
+            ...pendingRows.map(({ item, title, nativeSourceName, incomplete, folderSetup }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId, title),
-                payloadless: hasNoBrowsableEventPayload(item.when),
+                payloadless: hasNoBrowsableEventPayload(item.when), folderSetup,
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
         ];
@@ -716,6 +718,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             icon: <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />,
                         }))}
                         showCategoryTitles
+                        showEdgeIndicators={false}
                         footer={addFooter}
                         search
                         searchPlaceholder={t('workflows.triggers.card.searchTriggers')}

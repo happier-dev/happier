@@ -6,6 +6,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
   DropdownMenu,
@@ -29,6 +30,7 @@ import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/stepIo/WorkflowStepIoPane';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
+import { TRIGGER_POPOVER_WIDTH, TriggerAnchoredPopoverShell } from './TriggerPopover';
 import type { TriggerEditorHref } from './triggerEditorDestination';
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
 import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
@@ -56,6 +58,7 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   /** The trigger's own rows from the When card (`WorkflowTriggerBlock`), opened from its detail chip. */
   renderRows: () => React.ReactNode;
   payloadless?: boolean;
+  folderSetup?: boolean;
   readInputSchema?: () => PluginJsonSchemaV2 | null;
   renderOutput?: () => React.ReactNode;
   historyHref?: TriggerEditorHref;
@@ -220,6 +223,7 @@ export function WorkflowTriggerSentenceLines(
                 onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
                 compact={rows}
                 payloadless={line.payloadless}
+                folderSetup={line.folderSetup}
                 readInputSchema={line.readInputSchema}
                 renderOutput={line.renderOutput}
               />
@@ -285,6 +289,7 @@ function WorkflowSentenceStartMenu(
       {...(props.selectedId === undefined ? {} : { selectedId: props.selectedId })}
       items={props.items}
       showCategoryTitles
+      showEdgeIndicators={false}
       search
       searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
       emptyLabel={t('workflows.triggers.card.noTriggersFound')}
@@ -328,6 +333,7 @@ function WorkflowSentenceRowsChip(
     onOpenChange: (open: boolean) => void;
     compact: boolean;
     payloadless?: boolean;
+    folderSetup?: boolean;
     readInputSchema?: () => PluginJsonSchemaV2 | null;
     renderOutput?: () => React.ReactNode;
   }>,
@@ -346,7 +352,7 @@ function WorkflowSentenceRowsChip(
   const portal = nearestPortal ?? layerPortal;
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
   const fields = open && !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
-  const overlay = open ? (
+  const overlay = open && !props.folderSetup ? (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
       label={stepping ? t('workflows.triggers.popover.configureEvent') : props.sentence ?? props.title}
@@ -377,7 +383,7 @@ function WorkflowSentenceRowsChip(
       </ScrollView>}
     />
   ) : null;
-  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: open, content: overlay });
+  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: open && !props.folderSetup, content: overlay });
   return (
     <>
       <WorkflowSentenceChip
@@ -397,9 +403,30 @@ function WorkflowSentenceRowsChip(
         }}
         testID={props.testID}
       />
-      {portal === null ? overlay : null}
+      {open && props.folderSetup ? <FolderWatchDraftPopover {...props} anchorRef={anchorRef} onClose={close} />
+        : portal === null ? overlay : null}
     </>
   );
+}
+
+function FolderWatchDraftPopover(props: Pick<WorkflowTriggerSentenceLine, 'renderRows'> & Readonly<{
+  testID: string;
+  title: string;
+  anchorRef: React.RefObject<View | null>;
+  onClose: () => void;
+}>) {
+  return <TriggerAnchoredPopoverShell anchorRef={props.anchorRef} onRequestClose={props.onClose}
+      open autoFocusOnOpen phonePresentation="sheet" accessibilityLabel={props.title}
+      maxWidthCap={TRIGGER_POPOVER_WIDTH} maxHeightCap={640}>
+      {({ maxHeight, presentation }) => <FloatingOverlay surfaceChrome="theme" maxHeight={maxHeight}>
+        <View testID={`${props.testID}-folder-setup`} style={styles.settings}>
+          {presentation === 'sheet' ? null : <WorkflowStepIoPaneHeading title={props.title} />}
+          <TriggerEventStepProvider editing onEditingChange={(editing) => { if (!editing) props.onClose(); }}>
+            {props.renderRows()}
+          </TriggerEventStepProvider>
+        </View>
+      </FloatingOverlay>}
+    </TriggerAnchoredPopoverShell>;
 }
 
 /** What the trigger passes to the steps after it, one row per declared field. */

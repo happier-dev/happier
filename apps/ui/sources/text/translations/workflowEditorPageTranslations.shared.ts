@@ -61,7 +61,7 @@ export const en = {
         paletteSearch: 'Search steps, Actions, workflows',
         insertHint: 'Insert',
         libraryGroup: 'Your workflows',
-        noAgentTurn: 'Notify, review, post — no agent turn',
+        noAgentTurn: 'Notify, review, post · no agent turn',
         agentSub: 'A prompt for an agent',
         codeTitle: 'Code',
         codeSub: 'Runs JavaScript on your machine · no agent turn',
