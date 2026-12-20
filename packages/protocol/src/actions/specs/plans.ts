@@ -41,7 +41,7 @@ import {
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SUPPORTER_ASK_CLOSE_PATH_V1, SUPPORTER_RING_PATH_V1, SupporterAskCloseInputV1Schema, SupporterAskCloseResultV1Schema,
-  SupporterCodeV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
+  SupporterCodeV1Schema, SupporterCreditsResultV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema } from '../../retention/sessionLeavingV1.js';
@@ -593,7 +593,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     bindings: { mcpToolName: 'supporter_credits_list' },
     cli: { acceptsServerId: true, commands: [{ path: ['supporter', 'credits', 'list'], visibility: 'canonical' }] },
-    outputSchema: z.object({ supporters: z.array(z.object({ name: nonEmpty, link: z.optional(z.url()) })) }),
+    outputSchema: SupporterCreditsResultV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'List supporter credits', fields: [] },
   },

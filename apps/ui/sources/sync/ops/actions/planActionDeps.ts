@@ -3,6 +3,7 @@ import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, MACHINE_REPAIR_B
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { projectSupporterCreditsResult } from '@happier-dev/protocol/plans/supporterV1';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
@@ -82,10 +83,7 @@ function deviceIconActions(readEntitlement: (refresh: boolean) => Promise<Readon
 }
 
 const publicActions = {
-    // The public names only: a supporter who chose none is on the wall by number, not in a list of names.
-    'supporter.credits.list': async ({ context }) => ({
-        supporters: (await fetchSupportersWall(context.signal)).entries.flatMap(({ number, name }) => (name ? [{ number, name }] : [])),
-    }),
+    'supporter.credits.list': async ({ context }) => projectSupporterCreditsResult(await fetchSupportersWall(context.signal)),
 } satisfies PlanActions;
 
 export function createPlanActionDeps(account: LazyActionAccountContext | undefined): PlanActions {

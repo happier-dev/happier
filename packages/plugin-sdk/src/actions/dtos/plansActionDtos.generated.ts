@@ -486,6 +486,15 @@ export type PlansActionResultById = {
         supporters: {
             name: string;
             link?: string | undefined;
+            number?: number | undefined;
+        }[];
+        schemaVersion?: number | undefined;
+        generatedAt?: number | string | undefined;
+        total?: number | undefined;
+        entries?: undefined | {
+            number: number;
+            name?: null | string | undefined;
+            since?: number | string | undefined;
         }[];
     };
     readonly "supporter.ring.set": {

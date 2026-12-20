@@ -625,6 +625,15 @@ to read back a pending restore without reopening the store. These Action
 results ship with their strict readers. The signed HTTP refresh route and
 the stored Supporter record keep their existing formats.
 
+The `supporter.credits.list` Action keeps its named `supporters` array with
+required `name` and optional `link`. Current App peers also return a public
+`number` on those rows and the complete wall as `schemaVersion`, `generatedAt`,
+`total` and `entries`. Entries include people listed by number alone. An older
+0.3 reader drops the added fields, and a current reader accepts an older 0.3
+named-only result with the new fields absent. A released 0.2 wall-only reply
+supplies those wall fields and is projected into the current named view as
+well. Both CLI and MCP settle through the same Action output schema.
+
 The optional Team Seats `billingActions` projection is the source of truth for
 owner controls. A client connected to an older server hides those controls
 when the projection is absent. Older 0.3 development clients use a strict
