@@ -5,6 +5,7 @@ import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
+import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 
 export const SourceRefSchema = preservedBoundedNfcString(256, 'Source references');
 export const SourceRevisionOrEpochSchema = preservedBoundedNfcString(128, 'Source revisions');
@@ -30,6 +31,7 @@ export const SessionInputCausalPermissionAuthorityV1Schema = lazyZodSchema(() =>
   kind: z.literal('admittedSessionInputV1'),
   admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
   sourceAuthority: z.optional(SessionPermissionSourceAuthorityV1Schema),
+  reviewVerification: z.optional(ReviewVerificationScopeV1Schema),
 }).check(z.superRefine((value, context) => {
   if (
     value.sourceAuthority

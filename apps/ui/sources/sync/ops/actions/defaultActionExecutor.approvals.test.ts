@@ -2568,7 +2568,7 @@ describe('createDefaultActionExecutor approvals', () => {
     it('requires an exact Home scope before creating a surfaced UI approval', async () => {
         await homes.requireUiApproval(homeId, 'review.start');
         const signedOutHome = await homes.addHome({ name: 'Signed out', serverUrl: 'https://signed-out-approval.test', accountId: null, active: false });
-        await expect(executor.execute('review.start', { sessionId: 's1', engineIds: ['codex'], instructions: 'Needs approval' }, {
+        await expect(executor.execute('review.start', { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Needs approval' }, {
             surface: 'ui', serverId: signedOutHome,
         })).resolves.toMatchObject({ ok: false, errorCode: 'action_home_signed_out' });
         expect(homes.artifacts(signedOutHome).list()).toEqual([]);

@@ -194,6 +194,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Already materialized first-launch values; never persisted or used on resume. */
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
@@ -622,6 +623,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.causalPermissionAuthority
                     ? { causalPermissionAuthority: opts.causalPermissionAuthority }
                     : {}),
+                ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
                 ...(boundedOpenInputs
                     ? { configuration: boundedOpenInputs.configuration }
                     : {}),
@@ -800,6 +802,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -906,6 +909,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.causalPermissionAuthority
                 ? { causalPermissionAuthority: opts.causalPermissionAuthority }
                 : {}),
+            ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             permissionMode: opts.permissionMode,
             workspaceWrites: opts.workspaceWrites,
             accountSettings,

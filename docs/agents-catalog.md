@@ -52,8 +52,8 @@ Native Review runtimes read per-invocation options through
 development source. Profile admission uses the same Review input owner. The
 selected reviewer's `options` take precedence; retained engine maps use that
 reviewer's exact engine id. Direct Runs without a single engine reviewer retain
-their explicit engine-map key, and the existing legacy decoder handles pre-roster
-`engineIds` inputs.
+their explicit engine-map key. Live Review starts use `reviewers`. The legacy
+decoder reads 0.2 `engineIds` in stored launcher choices and imported Action drafts.
 
 For unnamed Voice Session creation in 0.3 development source, the inventory's
 `defaultTargetKey` comes from the shared backend preference owner using the

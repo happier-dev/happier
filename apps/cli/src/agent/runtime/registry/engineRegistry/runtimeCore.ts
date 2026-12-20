@@ -592,9 +592,10 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                     isCurrent: async () => input.isOccurrenceCurrent() && await captured.isCurrent() });
                                 projectInvocations.add(invocation);
                                 try { return await baseCreateRunInvocationServices({ ...workflowInput,
-                                    ...(captured.ingress ? { approvalContext: buildActionExecutorContextForRpc({
-                                        ...captured.ingress, signal: input.signal,
-                                    }) } : {}),
+                                    ...(captured.ingress ? { approvalContext: {
+                                        ...buildActionExecutorContextForRpc({ ...captured.ingress, signal: input.signal }),
+                                        ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
+                                    } } : {}),
                                     ...(nativeOperation ? { nativeOperation } : {}), prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch }); }
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
@@ -1116,6 +1117,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 permissionMode: options.permissionMode,
                                 workspaceWrites: options.workspaceWrites,
                                 start: options.start ?? {},
+                                ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
                                 ...(options.getPermissionRequestStore
                                     ? { getPermissionRequestStore: options.getPermissionRequestStore }
                                     : {}),

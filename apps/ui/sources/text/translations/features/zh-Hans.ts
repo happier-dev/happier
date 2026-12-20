@@ -15124,6 +15124,11 @@ const zhHans: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: en.detail.glancePartialNoFindings,
+        doubleCheck: '复核',
+        suggestionGuidance: '这些是建议，由你决定。',
+        unnamedVerifier: '一位审查者',
+        suggestsFix: ({ name, time }) => `${name} 建议修复 · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} 建议忽略 · ${time}`,
         tabFindings: '发现',
         tabChanges: '更改',
         tabRuns: '运行',

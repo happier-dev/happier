@@ -416,7 +416,7 @@ describe('registerSessionHandlers session controls', () => {
     });
 
     const reviewRequest = {
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'Check correctness.',
       runLocation: 'current_session',
       changeType: 'uncommitted',

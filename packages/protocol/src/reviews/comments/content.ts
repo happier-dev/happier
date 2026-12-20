@@ -135,6 +135,7 @@ export type ReviewCommentResourceCryptoV1 = Readonly<{
 
 export const ReviewCommentSensitiveContentV1Schema = lazyZodSchema(() => z.strictObject({
   scopeAttribution: ReviewCommentV1Schema.shape.scopeAttribution,
+  dispositionNotes: ReviewCommentV1Schema.shape.dispositionNotes,
   extensions: ReviewCommentV1Schema.shape.extensions,
   finding: ReviewCommentV1Schema.shape.finding,
   anchor: ReviewCommentAnchorV1Schema,
@@ -348,6 +349,7 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       body: comment.body,
       edits: comment.edits,
       evidence: comment.evidence,
+      dispositionNotes: comment.dispositionNotes,
       transitions: comment.transitions,
       tombstone: comment.tombstone,
       fingerprint: comment.fingerprint,
@@ -407,6 +409,7 @@ function reconstructComment(
     ...(structural.reviewTriageStatus === undefined ? {} : { reviewTriageStatus: structural.reviewTriageStatus }),
     flags: structural.flags,
     dispositions: structural.dispositions,
+    ...(sensitive.dispositionNotes === undefined ? {} : { dispositionNotes: sensitive.dispositionNotes }),
     ...(structural.parentCommentId === undefined ? {} : { parentCommentId: structural.parentCommentId }),
     threadId: structural.threadId,
     ...(sensitive.evidence === undefined ? {} : { evidence: sensitive.evidence }),

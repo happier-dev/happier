@@ -284,6 +284,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     workspaceWrites?: 'allow' | 'deny';
     /** Host-only active-turn authority; never a public backend request field. */
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     accountSettings?: AccountSettings | null;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;

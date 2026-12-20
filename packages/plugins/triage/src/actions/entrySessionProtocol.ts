@@ -116,11 +116,6 @@ const triageIdentifier = defineProtocolString({
     pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
 });
 
-const reviewEngineId = defineProtocolString({
-    minLength: 1,
-    pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
-});
-
 /** How the canonical creator settled one start: created, rejoined, or already there. */
 export const TriageEntrySessionDispositionV1Schema = defineProtocolUnion([
     defineProtocolLiteral('created'),
@@ -563,21 +558,14 @@ export const TriagePreparePullRequestReviewResultV1Schema = defineProtocolUnion(
 ]);
 export type TriagePreparePullRequestReviewResultV1 = ReturnType<typeof TriagePreparePullRequestReviewResultV1Schema.parse>;
 
-/**
- * Explicit engine choices for configured callers. The mounted chooser instead
- * relays the shared Review composition through the reviewInput arm below.
- */
-export const TRIAGE_PULL_REQUEST_REVIEW_CHOICE_MEMBERS_V1 = {
-    engineIds: defineProtocolArray(reviewEngineId, { minItems: 1 }),
-    outputs: defineProtocolArray(defineProtocolLiteral('walkthrough'), { minItems: 1 }).optional(),
+const TriagePullRequestReviewChoiceMembersV1 = {
+    /** The canonical Review owner admits this composition before any effects. */
+    reviewInput: defineProtocolJsonValue(),
+    comparisonId: triageIdentifier.optional(),
     comparisonSource: ScmComparisonSourceProtocolSchema.optional(),
-    /** Untrusted relay; canonical ReviewStartInputSchema admits and normalizes it before effects. */
-    narrator: defineProtocolJsonValue().optional(),
-    /** Transient host launch choice; no credential values or readiness authority. */
-    launchSelection: defineProtocolJsonValue().optional(),
 } as const;
 export const TriagePullRequestReviewChoiceV1Schema = defineProtocolObject(
-    TRIAGE_PULL_REQUEST_REVIEW_CHOICE_MEMBERS_V1, { policy: 'closed' },
+    TriagePullRequestReviewChoiceMembersV1, { policy: 'closed' },
 );
 export type TriagePullRequestReviewChoiceV1 = ReturnType<typeof TriagePullRequestReviewChoiceV1Schema.parse>;
 
@@ -587,47 +575,23 @@ const TriageSelectedPullRequestReviewInputMembersV1 = {
     review: TriageStartEntrySessionReviewContextV1Schema,
 } as const;
 
-export const TriageStartPullRequestReviewInputV1Schema = defineProtocolUnion([defineProtocolObject({
+export const TriageStartPullRequestReviewInputV1Schema = defineProtocolObject({
     ...TriageSelectedPullRequestReviewInputMembersV1,
-    instructions: triagePromptBody,
-    ...TRIAGE_PULL_REQUEST_REVIEW_CHOICE_MEMBERS_V1,
-}, { policy: 'closed' }), defineProtocolObject({
-    ...TriageSelectedPullRequestReviewInputMembersV1,
-    /** The canonical review.start owner admits the complete editable composition. */
-    reviewInput: defineProtocolJsonValue(),
-    comparisonId: triageIdentifier.optional(),
-    comparisonSource: ScmComparisonSourceProtocolSchema.optional(),
-}, { policy: 'closed' })]);
+    ...TriagePullRequestReviewChoiceMembersV1,
+}, { policy: 'closed' });
 export type TriageStartPullRequestReviewInputV1 = ReturnType<
     typeof TriageStartPullRequestReviewInputV1Schema.parse
 >;
 
-/**
- * What became of each engine the reader chose.
- *
- * The canonical `review.start` fan-out answers one keyed outcome per requested
- * engine INSIDE an outer success, so "the Action succeeded" and "a review is
- * running" are different facts. Both halves travel: a partial start must be
- * able to say which engines are running without offering to start them twice,
- * and a fan-out that started nothing at all is a refusal rather than a Session
- * opened as a review with no runs.
- */
 export const TriageStartPullRequestReviewResultV1Schema = defineProtocolUnion([
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         status: defineProtocolLiteral('accepted'),
         /** Canonical Review admission receipt, including a workflow-backed composition. */
         reviewResult: defineProtocolJsonValue(),
+        partial: defineProtocolLiteral(true).optional(),
         review: TriageAdmittedReviewV1Schema.optional(),
         /** The Review is admitted even when recording its entry relation failed. */
-        failure: TriageNewSessionFailureV1Schema.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        status: defineProtocolLiteral('started'),
-        startedEngineIds: defineProtocolArray(reviewEngineId, { minItems: 1 }),
-        failedEngineIds: defineProtocolArray(reviewEngineId),
-        review: TriageAdmittedReviewV1Schema.optional(),
         failure: TriageNewSessionFailureV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
@@ -641,8 +605,6 @@ export const TriageStartPullRequestReviewResultV1Schema = defineProtocolUnion([
             defineProtocolLiteral('workspaceMismatch'),
             defineProtocolLiteral('scopeRefused'),
             defineProtocolLiteral('reviewRejected'),
-            /** The fan-out ran and every chosen engine refused to start. */
-            defineProtocolLiteral('noEngineStarted'),
         ]),
     }, { policy: 'closed' }),
 ]);

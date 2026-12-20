@@ -749,7 +749,7 @@ describe('core e2e: provider account usage canonical flow', () => {
           ioMode: 'request_response',
           intentInput: {
             engineId: 'codex',
-            engineIds: ['codex'],
+            reviewers: [{ kind: 'engine', engineId: 'codex' }],
             instructions: 'Trigger Codex app-server account usage recording.',
             changeType: 'committed',
             base: { kind: 'none' },

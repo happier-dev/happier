@@ -5,6 +5,7 @@ import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type Acti
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { readProjectSetupConsentHoldV1 as readWorkflowProjectSetupConsentHold } from '@happier-dev/protocol/actions/projectActionFamily';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import {
@@ -266,6 +267,7 @@ export type WorkflowSessionInputAdmissionOutcomeV2 = SessionInputAdmissionResult
  */
 export async function enqueueWorkflowSessionInput(params: Readonly<{
   credentials: StoredCredentials;
+  reviewVerification?: ReviewVerificationScopeV1;
   sessionId: string;
   workflow: SessionInputWorkflowV2;
   /** Accepted Workflow depth supplied by the host, not portable authored input. */
@@ -317,6 +319,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
     {
       replyIntent: { mode: 'wait' },
       ...(params.discussionAddressing ? { discussionAddressing: params.discussionAddressing } : {}),
+      ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
       ...(requestedPermissionCeiling ? { requestedPermissionCeiling } : {}),
       ...(params.sourceAuthority ? { sourceAuthority: params.sourceAuthority } : {}),
       ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),

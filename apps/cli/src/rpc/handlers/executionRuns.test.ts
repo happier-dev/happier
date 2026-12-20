@@ -3590,7 +3590,7 @@ describe('executionRuns session RPC handlers', () => {
       runClass: 'bounded',
       ioMode: 'streaming',
       intentInput: {
-        engineIds: [providerSpecificReviewBackendId],
+        reviewers: [{ kind: 'engine', engineId: providerSpecificReviewBackendId }],
         instructions: 'Review.',
         changeType: 'committed',
         base: { kind: 'none' },

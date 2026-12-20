@@ -3,17 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { resolveReviewExecutionRunIntentInput } from './resolveReviewExecutionRunIntentInput';
 
 describe('resolveReviewExecutionRunIntentInput', () => {
-  it('reads predecessor engineIds intent as canonical reviewers with engine options', () => {
-    // Observed ../0.2 reviewStart.ts and intent resolver at 26ad40e86bafea7b2230939b2f2f409e9d4cf1d7.
-    const resolved = resolveReviewExecutionRunIntentInput({
+  it('refuses a predecessor engineIds intent on a new Run even with profile defaults', () => {
+    expect(resolveReviewExecutionRunIntentInput({
       engineIds: ['coderabbit'], instructions: 'Review.', engines: { coderabbit: { focus: 'security' } },
-    });
-
-    expect(resolved).toMatchObject({
-      kind: 'review_start', input: { reviewers: [{ kind: 'engine', engineId: 'coderabbit', options: { focus: 'security' } }] },
-    });
-    if (resolved.kind !== 'review_start') throw new Error('Expected historical review start');
-    expect(resolved.input).not.toHaveProperty('engineIds');
+    }, { engineId: 'deepsec', instructions: 'Review.' })).toEqual({ kind: 'invalid' });
   });
 
   it('fills partial run intent defaults while preserving selected comparison and transcript', () => {

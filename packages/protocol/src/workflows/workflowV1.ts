@@ -456,6 +456,8 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   inputMode: z.optional(z.literal('none')),
   /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
   decisionMode: z.optional(WorkflowDecisionModeV1Schema),
+  /** Prepared round producer for a compiled Review verification leaf. */
+  reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   execution: z.optional(WorkflowStepSelectionV1Schema),
   input: z._default(z.array(WorkflowValueReferenceSchema), []),
   /** Publish this leaf as a reply to the exact producer's committed Discussion result. */
@@ -505,6 +507,7 @@ function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input:
 }
 export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('action'),
+  reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
   actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')

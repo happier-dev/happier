@@ -14,6 +14,11 @@ const pending: TriagePendingPullRequestReviewV1 = { actionId: reviewAction.actio
     instance: testkitConfiguredInstance(), entryRef: testkitEntryRef(), lastKnownLocator: TESTKIT_LINK_DISPLAY.locator,
     observed: TESTKIT_OBSERVED_REVISION, workspace: TESTKIT_SELECTED_WORKSPACE, repositoryPath: '/repo', pullRequest: { number: 17 },
 } };
+const configuredChoice = { reviewInput: {
+    reviewers: [{ kind: 'engine', engineId: 'engine-a' }, { kind: 'engine', engineId: 'engine-b' }],
+    instructions: pending.instructions,
+    secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 1 } } },
+} };
 it('keeps the shared composer mixed roster and steps in the selected-PR Action input', async () => {
     const reviewers = [{ kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'requested-person' }, required: true },
         { kind: 'session' as const, session: { serverId: 'server-a', sessionId: 'reviewer-session' } }];
@@ -34,20 +39,13 @@ it('keeps the shared composer mixed roster and steps in the selected-PR Action i
         sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
         draft: { instructions: pending.instructions } }]);
 });
-it('seeds the host Review selector with the canonical ordered reviewer roster', async () => {
+it('preserves the configured roster and launch choice in the selected-PR operand', async () => {
     const selectActionInput = vi.fn(async () => ({ kind: 'cancelled' } as const));
-    const host = { executeAction: async () => null, selectActionInput };
-    await expect(prepareTriagePullRequestReviewContinuationV1(host, pending, { engineIds: ['engine-a', 'engine-b'] }))
-        .resolves.toEqual({ kind: 'cancelled' });
-    expect(selectActionInput).toHaveBeenCalledWith({
-        hostAction: { action: 'review.start', projection: 'executionRunLaunch' },
-        sessionId: pending.sessionId,
-        serverId: pending.review.workspace.serverId,
-        draft: {
-            reviewers: [{ kind: 'engine', engineId: 'engine-a' }, { kind: 'engine', engineId: 'engine-b' }],
-            instructions: pending.instructions,
-        },
-    }, undefined);
+    const host = { executeAction: async () => ({ v: 1, availability: 'absent', revision: 'absent', actions: [reviewAction] }),
+        selectActionInput };
+    await expect(prepareTriagePullRequestReviewContinuationV1(host, pending, configuredChoice))
+        .resolves.toEqual({ kind: 'ready', input: { v: 1, sessionId: pending.sessionId, review: pending.review, ...configuredChoice } });
+    expect(selectActionInput).not.toHaveBeenCalled();
 });
 it('projects optional native draft members before crossing the host selection boundary', async () => {
     const selections: unknown[] = [];
@@ -70,11 +68,11 @@ it('projects optional native draft members before crossing the host selection bo
 it('retains selection refusal diagnostics and keeps cancellation quiet', async () => {
     const error = new PluginError({ code: 'unavailable', details: { requestId: 'review-select-17' } });
     const host = { executeAction: async () => null, selectActionInput: async (): Promise<never> => { throw error; } };
-    expect(await prepareTriagePullRequestReviewContinuationV1(host, pending, { engineIds: ['engine-a'] }))
+    expect(await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined))
         .toEqual({ kind: 'unavailable', failure: { codes: ['unavailable'], requestId: 'review-select-17' } });
     const controller = new AbortController();
     controller.abort();
-    expect(await prepareTriagePullRequestReviewContinuationV1(host, pending, { engineIds: ['engine-a'] }, { signal: controller.signal }))
+    expect(await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined, { signal: controller.signal }))
         .toEqual({ kind: 'cancelled' });
 });
 it('retains the dispatch refusal while preserving an unknown Review outcome', async () => {
@@ -83,18 +81,18 @@ it('retains the dispatch refusal while preserving an unknown Review outcome', as
         if (typeof id === 'object') return { v: 1, availability: 'absent', revision: 'absent', actions: [reviewAction] };
         throw error;
     }, selectActionInput: async (): Promise<never> => { throw new Error('already selected'); } };
-    expect(await continueTriagePullRequestReviewV1(host, pending, { engineIds: ['engine-a'], launchSelection: {} }))
+    expect(await continueTriagePullRequestReviewV1(host, pending, configuredChoice))
         .toMatchObject({ kind: 'unknown', failure: { codes: ['transport_unavailable'], requestId: 'review-run-17' } });
 });
 
-it.each(['engines', 'composition'] as const)('retains a catalog refusal and its authored draft without dispatching a Review (%s)', async mode => {
+it.each(['configured', 'composition'] as const)('retains a catalog refusal and its authored draft without dispatching a Review (%s)', async mode => {
     const error = new PluginError({ code: 'catalog_unavailable', details: { requestId: 'review-catalog-17' } });
     const draft = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'person',
         principal: { kind: 'account', accountId: 'requested-person' }, required: true }], instructions: pending.instructions });
     const host = { executeAction: async (): Promise<never> => { throw error; },
         selectActionInput: async () => ({ kind: 'reviewComposition' as const, input: draft }) };
     await expect(prepareTriagePullRequestReviewContinuationV1(host, pending,
-        mode === 'engines' ? { engineIds: ['engine-a'], launchSelection: {} } : undefined))
+        mode === 'configured' ? configuredChoice : undefined))
         .resolves.toEqual({ kind: 'unavailable', ...(mode === 'composition' ? { draft } : {}),
             failure: { codes: ['catalog_unavailable'], requestId: 'review-catalog-17' } });
 });

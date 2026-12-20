@@ -65,8 +65,8 @@ export default {
         ],
         shot: { lab: 'reviews/detail-running', size: [2880, 1880], crop: '810,280,1300,660', alt: 'A Review in progress: Claude done with 4 findings, Codex running since 14:02, the verifier waiting for both, and the findings so far.' },
         cap: 'A Review mid-run: one reviewer done, one still reading.' },
-      { id: 'verify', label: 'Double-check', icon: 'check', title: 'Every finding is double-checked',
-        say: 'A double-check step has the agents reproduce each finding before it reaches you. Here 4 of 6 hold up, 2 of them blockers, and the Review says CodeRabbit hit its rate limit.',
+      { id: 'verify', label: 'Double-check', icon: 'check', title: 'See what each reviewer suggests',
+        say: 'Double-check saves each reviewer’s suggestion to fix or ignore the finding, along with their reason. The findings still wait for your decision.',
         focus: ['review', 'claude', 'codex'],
         flows: [
           { link: 'lc', dir: 1, kind: 'probe', at: 0.2, label: 'reproduce it' }, { link: 'lx', dir: 1, kind: 'probe', at: 0.5 },
@@ -75,8 +75,8 @@ export default {
         states: [{ at: 0.2, actor: 'claude', set: { chip: 'Checking' } }, { at: 0.4, actor: 'codex', set: { chip: 'Checking' } }, { at: 2.9, actor: 'review', set: { chip: '2 blockers' } }, { at: 2.9, actor: 'claude', set: { chip: '' } }, { at: 2.9, actor: 'codex', set: { chip: '' } }],
         shot: { lab: 'reviews/detail-findings', size: [2880, 4004], crop: '880,1690,1200,760', alt: 'A blocker, Settings modal remounts on every tab switch, found by Claude and Codex and verified: why it matters, the line with the suggested fix, and how it was reproduced with a new test.' },
         cap: 'A verified blocker: where it is, the suggested fix and how it was reproduced.' },
-      { id: 'decide', label: 'Fixes', icon: 'chat', title: 'Verified fixes go back on their own',
-        say: 'Then is set to Fix in this session, so the verified blockers go straight back to the session that wrote the code. You read what it sent afterwards.',
+      { id: 'decide', label: 'Fixes', icon: 'chat', title: 'Send the fixes you choose',
+        say: 'Choose Implement fix on the findings you want to send to the session that wrote the code. Open a finding later to see the fix and its commit.',
         focus: ['review', 'sess', 'you'],
         flows: [
           { link: 'ls', dir: -1, kind: 'fix', at: 0.3, dur: 1.4, label: '2 fixes' },
@@ -121,7 +121,7 @@ export default {
         cap: 'Round 2: two findings not found again, one new.' },
     ],
   },
-  recap: 'In one breath: a Review puts several reviewers on one change and double-checks what they find. <span>The verified fixes go back to the session on their own or wait for your pick, and a new round checks them before anything merges.</span>',
+  recap: 'In one breath: a Review puts several reviewers on one change and double-checks what they find. <span>Reviewers explain their suggestions, you choose the fixes, and a new round checks the updated code.</span>',
 
   /* Act 2 · watch it happen once */
   story: {
@@ -135,8 +135,8 @@ export default {
       { time: '14:05', station: 'Reviewers', title: 'Two reviewers on one sheet.',
         line: 'You pick Claude and Codex, each with its own model and machine, and add a double-check step. They read; they never edit.',
         desk: f('start-sheet', 1440, 1820, [425, 490, 590, 340], [440, 640, 565, 180], 'Claude and Codex'), phone: p('start-sheet', [0, 100, 390, 520], [12, 393, 366, 152], 'Claude and Codex') },
-      { time: '14:12', station: 'Findings', title: 'Six findings, four verified.',
-        line: 'Both reviewers found the remount and reproduced it with a new test. CodeRabbit hit its rate limit, and the Review says so.',
+      { time: '14:12', station: 'Findings', title: 'Six findings to decide.',
+        line: 'Two reviewers recommend fixing the remount and explain how they reproduced it. CodeRabbit hit its rate limit, and the Review says so.',
         desk: f('detail-findings', 1440, 2002, [405, 800, 950, 440], [440, 846, 430, 42], 'Verified by both'), phone: p('detail-findings', [0, 90, 390, 330], [254, 200, 120, 80], 'Verified 4 of 6') },
       { time: '14:18', station: 'Fixes', title: 'You send two fixes.',
         line: 'You mark Implement fix on the two blockers and Ignore the nit. The session fixes each one and marks it with its commit.',
@@ -183,7 +183,7 @@ export default {
         { t: 'Hunts', d: 'Slice review across a whole repository, with reproductions and test gaps.', icon: 'search', lights: ['rabbit', 'review'] },
       ] },
       { title: 'Deciding', proof: { pic: { cap: 'review.detail', crop: '1026,774,1134,396', alt: 'A session reading the header hunk under review, and two line notes sent back into the loop.' } }, items: [
-        { t: 'Findings you can trust', d: 'Where it is, the suggested fix, how it was verified and who found it.', icon: 'review', lights: ['review', 'claude', 'codex'] },
+        { t: 'Findings you can trust', d: 'Where it is, who found it, and each Double-check suggestion and reason.', icon: 'review', lights: ['review', 'claude', 'codex'] },
         { t: 'Questions from reviewers', d: 'Answer a reviewer’s question and the review carries on.', icon: 'chat', lights: ['review', 'codex', 'you'] },
         { t: 'Your decision', d: 'Implement fix, Ignore or Decide later, on each finding.', icon: 'check', lights: ['you', 'review'] },
         { t: 'Notes on the lines', d: 'Mark lines in a diff, even on your phone, and send the notes to the session.', icon: 'file', lights: ['you', 'sess'] },
@@ -207,7 +207,7 @@ export default {
   related: ['issues', 'workflows', 'files'],
   cta: {
     title: 'Put a second pair of eyes on your next&nbsp;change.',
-    text: 'Install Happier and start a Review on the last change your agent made. Add two reviewers, read what they verified, and send the fixes.',
+    text: 'Install Happier and start a Review on the last change your agent made. Add two reviewers, read their suggestions, and send the fixes you choose.',
     gather: ['review', 'claude', 'codex', 'sess', 'you', 'rabbit'],
   },
 };

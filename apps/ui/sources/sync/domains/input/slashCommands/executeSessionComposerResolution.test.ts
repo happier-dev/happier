@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewStartInputSchema } from '@happier-dev/protocol';
+
 const createSessionActionDraft = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
@@ -263,9 +266,14 @@ describe('executeSessionComposerResolution', () => {
     expect(draftArgs?.input?.engines ?? {}).not.toHaveProperty('coderabbit');
   });
 
-  it('executes review.start via the action executor with a safe review permission mode', async () => {
+  it('sends an admitted Review Start roster and safe permission mode from the composer', async () => {
     const executeSessionComposerResolution = await loadSubject();
-    const actionExecutor = { execute: vi.fn(async () => ({ ok: true as const, result: { runId: 'r1' } })) };
+    const actionExecutor = {
+      execute: vi.fn(async (_actionId: ActionId, input: unknown) => {
+        ReviewStartInputSchema.parse(input);
+        return { ok: true as const, result: { runId: 'r1' } };
+      }),
+    };
     const clearDraft = vi.fn();
     const trackMessageSent = vi.fn();
     const setMessage = vi.fn();
@@ -293,7 +301,7 @@ describe('executeSessionComposerResolution', () => {
       'review.start',
       expect.objectContaining({
         sessionId: 's1',
-        engineIds: ['claude'],
+        reviewers: [{ kind: 'engine', engineId: 'claude' }],
         instructions: 'Review this.',
         permissionMode: 'read_only',
         changeType: 'uncommitted',

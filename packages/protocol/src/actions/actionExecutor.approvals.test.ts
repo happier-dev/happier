@@ -3735,7 +3735,7 @@ describe('createActionExecutor (approvals)', () => {
 
     const res = await executor.execute(
       'review.start' as any,
-      { sessionId: 's1', engineIds: ['x'], instructions: 'y' },
+      { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], instructions: 'y' },
       { surface: 'cli' },
     );
 
@@ -4630,7 +4630,7 @@ describe('createActionExecutor (approvals)', () => {
 
     const res = await executor.execute('approval.request.create' as any, {
       actionId: 'review.start',
-      actionArgs: { sessionId: 's1', engineIds: ['x'], instructions: 'y' },
+      actionArgs: { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], instructions: 'y' },
       summary: 'Run review',
       createdBy: { surface: 'system' },
     });
@@ -4639,7 +4639,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         actionId: 'review.start',
-        actionArgs: expect.objectContaining({ sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], instructions: 'y' }),
+        actionArgs: expect.objectContaining({ sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], engines: {}, instructions: 'y' }),
       }),
     }));
   });

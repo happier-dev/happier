@@ -105,7 +105,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const workflowScope = workflowCaller ? workflowSessionScope : ctx.executionRunWorkflowScope;
           ctx.signal?.throwIfAborted();
           const { workflowScope: _suppliedScope, ...principal } = reviewCommentPrincipal ?? {};
-          reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId },
+          const executionRunId = detachedWorkflowRunId && ctx.reviewVerification?.verify ? ctx.runtimeRunId : undefined;
+          reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId,
+            ...(executionRunId ? { executionRunId } : {}) },
             ...(workflowScope ? { workflowScope } : {}) };
         } else if (ctx.surface === 'agent' || ctx.surface === 'mcp') {
           const actor = reviewCommentPrincipal?.actor;
@@ -798,6 +800,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               },
               {
                 ...reviewLaunchOptions,
+                ...(ctx.reviewVerification ? { reviewVerification: ctx.reviewVerification } : {}),
                 ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
               }, ctx,
             );

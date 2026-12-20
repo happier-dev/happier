@@ -253,7 +253,7 @@ function mountBuild(sec) {
    ReviewSubmitPanel, ReviewActivityFeed) and its copy (reviewWalkthrough + runPage review strings): the header with its
    facts and Submit review, one glance sentence, the round's steps where agents, engines and people each say what they did,
    the plain tabs, decision pills with the only counts, severity sections of finding rows, and the opened finding's
-   Where / How it was verified / Conversation. A teammate is a reviewer like any agent: her line comment is a finding in the
+   Where / Double-check / Conversation. A teammate is a reviewer like any agent: her line comment is a finding in the
    same round, she is asked again on round 2, and her verdict is a real verdict. */
 const SV = (d, w = 1.7) => `<svg class="rp-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const RI = {
@@ -296,36 +296,36 @@ const SEV_GROUP = { Blocker: 'Blockers', High: 'Should fix', Medium: 'Should fix
 
 /* Round 1 of one Review: three agents, a double-check, and the people step with a teammate's line comment. */
 const RD_FIND = [
-  { t: 'Settings modal remounts on every tab switch', sev: 'Blocker', loc: 'SettingsModal.tsx:142', by: ['claude', 'codex'], ver: 'Verified', d: 'accept',
+  { t: 'Settings modal remounts on every tab switch', sev: 'Blocker', loc: 'SettingsModal.tsx:142', by: ['claude', 'codex'], d: 'accept',
     sum: ['Switching tabs throws away the scroll position and any unsaved edits.', 'The sheet’s key includes the active tab, so React unmounts the whole sheet on every tab change.'],
     file: 'components/settings/SettingsModal.tsx', code: [[140, ' ', '<RetainedModalFrame placement={placement}>'], [141, ' ', '  <SettingsSheet'], [142, '-', '    key={`${route}-${activeTab}`}'], [142, '+', '    key={route}'], [143, ' ', '    tab={activeTab}']],
-    how: 'The double-check read line 142: the key changes with the active tab, so React throws the sheet away on every switch.',
+    how: 'Codex suggests fixing this. The key on line 142 changes with the active tab, so React throws the sheet away on every switch.',
     found: [['claude', 'Claude found it'], ['codex', 'Codex agrees']], thread: [['codex', '14:09', 'The phone sheet presentation has the same key, so it remounts there too.']],
     ask: 'Would memoizing the sheet fix this instead?', ansBy: 'claude', ans: 'No. The remount comes from the key on line 142, not from re-rendering. A memo keeps the props, but React still discards the tree when the key changes.' },
-  { t: 'Unsaved draft is lost when the modal closes during save', sev: 'Blocker', loc: 'useSettingsDraft.ts:58', by: ['claude'], ver: 'Verified', d: 'pending',
+  { t: 'Unsaved draft is lost when the modal closes during save', sev: 'Blocker', loc: 'useSettingsDraft.ts:58', by: ['claude'], d: 'pending',
     sum: ['Closing the modal while it saves loses what you typed.', 'The close handler clears the draft before the save resolves.'],
     file: 'components/settings/useSettingsDraft.ts', code: [[57, ' ', 'if (closing) {'], [58, '-', '  setDraft(null);'], [58, '+', '  await pendingSave; setDraft(null);'], [59, ' ', '}']],
-    how: 'The double-check followed close() from line 58: it clears the draft before the pending save resolves.',
+    how: 'Claude Code suggests fixing this. The close handler clears the draft before the pending save resolves.',
     found: [['claude', 'Claude found it']], thread: [], ask: 'Does this happen on the phone too?', ansBy: 'claude', ans: 'Yes. The phone sheet calls the same close(), so it clears the draft there too.' },
-  { t: 'Effect re-subscribes to the settings store on every render', sev: 'High', loc: 'SettingsTabs.tsx:31', by: ['codex'], ver: 'Couldn’t confirm', d: 'pending',
+  { t: 'Effect re-subscribes to the settings store on every render', sev: 'High', loc: 'SettingsTabs.tsx:31', by: ['codex'], d: 'pending',
     sum: ['The store subscription may be torn down and rebuilt on every render.', 'The effect has no dependency list, so it runs after each render.'],
     file: 'components/settings/SettingsTabs.tsx', code: [[30, ' ', 'const onChange = useSettingsChange();'], [31, '-', 'useEffect(() => store.subscribe(onChange));'], [31, '+', 'useEffect(() => store.subscribe(onChange), [onChange]);']],
-    how: 'The double-check couldn’t confirm it: onChange looks stable in this file, so the effect may not re-subscribe.',
+    how: 'Claude Code suggests ignoring this. onChange looks stable in this file, so the effect may not re-subscribe.',
     found: [['codex', 'Codex found it']], thread: [], ask: 'Where does onChange come from?', ansBy: 'codex', ans: 'From a useCallback in SettingsSheet with no dependencies, so it is stable. Decide later is reasonable.' },
-  { t: 'Keep the tab id stable so focus doesn’t jump', sev: 'Medium', loc: 'SettingsTabs.tsx:44', by: ['maya'], person: 'maya', ver: 'Line comment', d: 'pending',
+  { t: 'Keep the tab id stable so focus doesn’t jump', sev: 'Medium', loc: 'SettingsTabs.tsx:44', by: ['maya'], person: 'maya', d: 'pending',
     sum: ['The focus ring jumps back to the first tab after every switch.', 'A teammate’s line comment, anchored to line 44. It sits in the same round as the agents’ findings.'],
     file: 'components/settings/SettingsTabs.tsx', code: [[43, ' ', '{TABS.map((tab) => ('], [44, '-', '  <Tab id={`tab-${activeTab}`} value={tab}>'], [44, '+', '  <Tab id={`tab-${tab}`} value={tab}>']],
     note: { after: 43, who: 'maya', text: 'This id follows the active tab, so focus jumps back to the first tab after every switch. Can we key it by the tab itself?' },
     how: 'Maya reviewed the change in Happier and left this comment on line 44. It stays anchored when lines shift, and her verdict counts like any reviewer’s.',
     found: [['maya', 'Maya Reyes · Required reviewer']], thread: [], ask: 'Agreed, I’ll fold it into the same fix.', ansBy: 'maya', ans: 'Thanks. I’ll look again when round 2 asks me.', reply: true },
-  { t: 'Prefer a named export for SettingsModal', sev: 'Nit', loc: 'SettingsModal.tsx:1', by: ['codex'], ver: '', d: 'ignore', mine: true,
+  { t: 'Prefer a named export for SettingsModal', sev: 'Nit', loc: 'SettingsModal.tsx:1', by: ['codex'], d: 'ignore', mine: true,
     sum: ['A style note.', 'Named exports keep imports greppable; nothing to verify.'],
     file: 'components/settings/SettingsModal.tsx', code: [[1, '-', 'export default function SettingsModal() {'], [1, '+', 'export function SettingsModal() {']],
-    how: 'A style note; there is nothing to verify.', found: [['codex', 'Codex found it']], thread: [] },
+    found: [['codex', 'Codex found it']], thread: [] },
 ];
 const RD_STEPS = [
   { st: 'done', t: 'Agents and engines review', q: 'in parallel', aside: '4 findings', parts: [{ id: 'claude', s: [['2 findings']] }, { id: 'codex', s: [['2 findings']] }, { id: 'antigravity', s: [['Agrees on 1']] }] },
-  { st: 'done', t: 'Agents double-check findings', q: 'read-only', aside: 'Verified 2 of 3', parts: [{ id: 'claude', s: [['Verified 2']] }, { id: 'codex', s: [['Couldn’t confirm 1']] }] },
+  { st: 'done', t: 'Agents double-check findings', q: 'read-only', aside: '3 suggestions', parts: [{ id: 'claude', s: [['2 suggestions']] }, { id: 'codex', s: [['1 suggestion']] }] },
   { st: 'wait', t: 'People review', q: 'required people decide', aside: 'Waiting for you', tone: 'warn', parts: [{ id: 'maya', s: [['Required'], ['Changes requested', 'warn'], ['1 line comment']] }, { id: 'you', s: [['Required'], ['Waiting for you', 'warn']] }, { id: 'ari', s: [['Optional'], ['Not yet']] }] },
 ];
 const RD_DEST = [['this', 'Fix in this session'], ['other', 'Fix in another session'], ['draft', 'Open a new session draft']];
@@ -368,12 +368,12 @@ const RD_SAYS = [RD_SAY_START, RD_SAY_FIXED, RD_SAY_EXPLAIN, RD_SAY_VERDICT, ...
   ...Object.values(PEOPLE).map((p) => `Your reply went to ${p.short}. People and agents share one thread per finding.`)];
 const RD_START = RD_FIND.map((f) => ({ ...f, state: f.d }));
 const rdRow = (f, i) => `<li class="rp-f" data-f="${i}" data-sev="${f.sev}" data-state="${RD_START[i].state}">
-    <div class="rp-f__row"><button type="button" class="rp-f__head" aria-expanded="${i === 0}" aria-controls="rd-b${i}"><span class="rp-f__gl" data-rd-gl>${RI[DEC_ICON[RD_START[i].state]]}</span><span class="rp-f__tx"><b>${esc(f.t)}</b><span class="rp-f__meta"><span>${f.sev}</span><code>${esc(f.loc)}</code><span class="rp-by">${rpBy(f.by)}${esc(f.person ? `${PEOPLE[f.person].name} · line comment` : rpWho(f.by))}</span>${f.ver && !f.person ? `<span${f.ver === 'Verified' ? '' : ' data-tone="warn"'}>${f.ver === 'Verified' ? '✓ ' : ''}${esc(f.ver)}</span>` : ''}</span></span></button>
+    <div class="rp-f__row"><button type="button" class="rp-f__head" aria-expanded="${i === 0}" aria-controls="rd-b${i}"><span class="rp-f__gl" data-rd-gl>${RI[DEC_ICON[RD_START[i].state]]}</span><span class="rp-f__tx"><b>${esc(f.t)}</b><span class="rp-f__meta"><span>${f.sev}</span><code>${esc(f.loc)}</code><span class="rp-by">${rpBy(f.by)}${esc(f.person ? `${PEOPLE[f.person].name} · line comment` : rpWho(f.by))}</span></span></span></button>
       <div class="rp-f__dec" data-rd-dec data-tone="${rdDecTone(RD_START[i])}">${rdDecHTML(RD_START[i], i, 0)}</div></div>
     <div class="rp-f__body" id="rd-b${i}"${i === 0 ? '' : ' hidden'}>
       <p class="rp-f__sum"><b>${esc(f.sum[0])}</b>${esc(f.sum[1])}</p>
       <h6>Where</h6>${rpCode(f.file, f.code, { note: f.note || null })}
-      <h6>${f.person ? 'Who left it' : 'How it was verified'}</h6><p class="rp-f__ver">${f.person ? RI.chat : RI.flask}<span>${esc(f.how)}</span></p>
+      ${f.how ? `<h6>${f.person ? 'Who left it' : 'Double-check'}</h6><p class="rp-f__ver">${f.person ? RI.chat : RI.flask}<span>${esc(f.how)}</span></p>` : ''}
       <h6>Conversation</h6><p class="rp-f__who">${f.found.map(([m, t]) => `<span>${rpMark(m, 13)}${esc(t)}</span>`).join('')}</p>
       <div data-rd-thread>${rdThreadHTML(f)}</div>
       ${f.ask ? `<form class="rp-ask" data-rd-ask>${RI.chat}<input type="text" aria-label="${f.reply ? `Reply to ${PEOPLE[f.person].short}` : 'Ask for clarification'}" placeholder="${f.reply ? `Reply to ${PEOPLE[f.person].short}…` : 'Ask for clarification…'}"><button type="submit" aria-label="Send" disabled>${RI.up}</button></form>
@@ -401,7 +401,7 @@ const decideHTML = () => `<div class="rv rp" data-rd>
               <div class="rp-q__opts" role="radiogroup" aria-label="Your answer">${RD_Q.map(([k, l, s], i) => `<button type="button" role="radio" class="rp-q__opt" aria-checked="${i === 0}" data-rd-qa="${k}"><i aria-hidden="true"></i><b>${l}</b><small>${s}</small></button>`).join('')}</div>
               <div class="rp-q__foot"><span>Answering continues the review.</span><button type="button" class="rp-btn" data-rd-answer>Answer</button></div></div></div></div>
           <div data-rd-groups>${['Blockers', 'Should fix', 'Nits'].map((g) => { const n = RD_FIND.filter((f) => SEV_GROUP[f.sev] === g).length; return `<section data-rd-group="${g}"${n ? '' : ' hidden'}><h5 class="rp-gt">${g} <small data-rd-gn>${n}</small></h5><ul class="rp-sheet">${RD_FIND.map((f, i) => (SEV_GROUP[f.sev] === g ? rdRow(f, i) : '')).join('')}</ul></section>`; }).join('')}</div>
-          <div class="rp-dock" data-rd-dock${RD_START.some((f) => f.state === 'accept') ? '' : ' hidden'}><p class="rp-dock__t"><b data-rd-dock-n>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[0]}</b><small>Each is verified first, then fixed</small></p>
+          <div class="rp-dock" data-rd-dock${RD_START.some((f) => f.state === 'accept') ? '' : ' hidden'}><p class="rp-dock__t"><b data-rd-dock-n>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[0]}</b><small>Only the findings you select are sent</small></p>
             <div class="rp-menu"><button type="button" class="rp-btn" data-rd-dest-btn aria-haspopup="menu" aria-expanded="false"><span data-rd-dest-l>Fix in this session</span>${RI.chev}</button><div class="rp-pop rp-pop--up" role="menu" data-rd-dest-pop hidden>${RD_DEST.map(([k, l], i) => `<button type="button" role="menuitemradio" aria-checked="${i === 0}" data-rd-dest="${k}">${l}</button>`).join('')}</div></div>
             <button type="button" class="rp-btn" data-rd-copy>Copy fix prompt</button><button type="button" class="rp-primary" data-rd-impl>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[1]}</button></div>
         </div>
@@ -495,7 +495,7 @@ function mountDecide(sec) {
     }
     idx.forEach((i) => { F[i].state = 'fixing'; paintRow(i); });
     notice.innerHTML = `${RI.chat}<span>Sent ${word} to <b>Fix settings modal remount</b> at 14:18. The session checks each fix against its finding and marks it Fixed with the commit. <button type="button" class="rp-link" data-rd-open>Open session</button></span>`;
-    say(`Sent ${word} to this session. Each one is verified first, then fixed.`); paintList();
+    say(`Sent ${word} to this session. Your other findings stay in the Review.`); paintList();
     idx.forEach((i, k) => later(1500 + k * 900, () => {
       F[i].state = 'fixed'; F[i].sha = ['a5c09e2', 'c71d0b4', '9e3f2a1'][k] || 'a5c09e2'; paintRow(i); paintList();
       if (k === idx.length - 1) say(RD_SAY_FIXED);
@@ -558,11 +558,11 @@ const RR_ROWS = [
 const RR_MARK = { gone: ['Not found in round 2', ''], still: ['Still there · round 2', ''], new: ['New in round 2', 'warn'] };
 const rrSteps = (round, S) => round === 1 ? [
   { st: 'done', t: 'Agents and engines review', q: 'in parallel', aside: S.retried ? '5 of 5 finished' : '4 of 5 finished', tone: S.retried ? '' : 'warn', parts: [{ id: 'claude', s: [['2 findings']] }, { id: 'codex', s: [['2 findings']] }, { id: 'antigravity', s: [['Agrees on 1']] }, { id: 'coderabbit', s: [S.retried ? ['Finished on retry'] : ['Hit its rate limit', 'bad']] }] },
-  { st: 'done', t: 'Agents double-check findings', q: 'read-only', aside: 'Verified 3 of 4', parts: [{ id: 'claude', s: [['Verified 3']] }, { id: 'codex', s: [['Couldn’t confirm 1']] }] },
+  { st: 'done', t: 'Agents double-check findings', q: 'read-only', aside: '4 suggestions', parts: [{ id: 'claude', s: [['3 suggestions']] }, { id: 'codex', s: [['1 suggestion']] }] },
   { st: 'done', t: 'People review', q: 'required people decide', aside: 'Changes requested', tone: 'warn', parts: [{ id: 'maya', s: [['Required'], ['Changes requested', 'warn'], ['1 line comment']] }, { id: 'you', s: [['Required'], ['Commented']] }, { id: 'ari', s: [['Optional'], ['Commented']] }] },
 ] : [
   { st: 'done', t: 'Agents and engines review', q: 'same reviewers, updated code', aside: '5 of 5 finished', parts: [{ id: 'claude', s: [['Continued its session'], ['1 finding']] }, { id: 'codex', s: [['Continued its session']] }, { id: 'antigravity', s: [['Continued its session']] }, { id: 'coderabbit', s: [['Started fresh']] }] },
-  { st: 'done', t: 'Agents double-check findings', q: 'read-only', aside: 'Verified 1 of 1', parts: [{ id: 'claude', s: [['Verified 1']] }] },
+  { st: 'done', t: 'Agents double-check findings', q: 'read-only', aside: '1 suggestion', parts: [{ id: 'claude', s: [['1 suggestion']] }] },
   { st: S.maya && S.verdict ? 'done' : 'wait', t: 'People review', q: 'required people decide', aside: S.maya && S.verdict ? 'Approved' : S.maya ? 'Waiting for you' : 'Waiting for 2 people', tone: S.maya && S.verdict ? '' : 'warn',
     parts: [{ id: 'maya', s: S.maya ? [['Required'], ['Approved', 'ok']] : [['Required'], ['Asked again', 'warn'], ['Round 1: Changes requested']] }, { id: 'you', s: S.verdict ? [['Required'], [S.verdict, S.verdict === 'Approved' ? 'ok' : 'warn']] : [['Required'], ['Asked again', 'warn'], ['Round 1: Commented']] }, { id: 'ari', s: [['Optional'], ['Round 1: Commented']] }] },
 ];
@@ -939,9 +939,9 @@ export default {
           pic: { ...START, crop: REVIEWERS, alt: 'Start a review: Claude and Codex as new read-only sessions, an existing session, a Bot, a teammate and CodeRabbit, then a Step 2 Double-check.' },
         },
         {
-          time: '14:12', station: 'Verified',
-          title: 'Six claims in, four verified, two blockers.',
-          text: 'Double-check re-checks every finding read-only and drops what doesn’t hold. A rate-limited engine is named, with Retry.',
+          time: '14:12', station: 'Double-check',
+          title: 'See what each reviewer suggests.',
+          text: 'Double-check adds a reasoned suggestion to each finding. A finding stays open until you decide. A rate-limited engine is named, with Retry.',
           pic: { ...FINDINGS, crop: SUMMARY_TIGHT, mcrop: FINDING_PHONE, alt: 'The review summary: 2 blockers, 4 of 6 verified by the double-check, CodeRabbit’s rate limit reported with a retry, and Codex asking a question mid-run.' },
         },
         {

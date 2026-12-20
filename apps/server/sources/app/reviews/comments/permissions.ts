@@ -79,6 +79,12 @@ export function assertReviewCommentUserOrOriginalAuthor(params: Readonly<{
     );
 }
 
+export function assertReviewCommentEditAccess(reviewAccess?: ReviewAccessCapability): void {
+    if (reviewAccess && !hasResourceAccessLevelV1(reviewAccess.level, 'edit')) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to decide findings");
+    }
+}
+
 export function assertReviewCommentTransitionActorAllowed(params: Readonly<{
     actor: ReviewCommentActorRefV1;
     reviewAccess?: ReviewAccessCapability;
@@ -90,7 +96,7 @@ export function assertReviewCommentTransitionActorAllowed(params: Readonly<{
     ledSubtreeSessionIds?: readonly string[];
 }>): void {
     if (params.reviewAccess) {
-        if (!hasResourceAccessLevelV1(params.reviewAccess.level, 'edit')) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to decide findings");
+        assertReviewCommentEditAccess(params.reviewAccess);
         return;
     }
     if (params.actor.kind === "user") return;

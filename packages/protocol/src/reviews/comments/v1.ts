@@ -69,7 +69,11 @@ export const ReviewCommentActorRefV1Schema = lazyZodSchema(() => z.union([
     agentId: z.string().check(z.minLength(1)),
     sessionId: z.string().check(z.minLength(1)),
   }),
-  z.strictObject({ kind: z.literal('workflow'), runId: z.string().check(z.minLength(1)) }),
+  z.strictObject({
+    kind: z.literal('workflow'),
+    runId: z.string().check(z.minLength(1)),
+    executionRunId: z.optional(z.string().check(z.minLength(1))),
+  }),
   z.strictObject({
     kind: z.literal('executionRun'),
     agentId: z.string().check(z.minLength(1)),
@@ -265,8 +269,48 @@ export const ReviewCommentFingerprintV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type ReviewCommentFingerprintV1 = z.infer<typeof ReviewCommentFingerprintV1Schema>;
 
-export const ReviewCommentDispositionV1Schema = lazyZodSchema(() => z.enum(['working', 'satisfied', 'blocking']));
+const REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1 = ['suggest_fix', 'suggest_ignore'] as const;
+export type ReviewCommentSuggestionDispositionV1 = typeof REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1[number];
+
+export function isReviewCommentSuggestionDispositionV1(value: unknown): value is ReviewCommentSuggestionDispositionV1 {
+  return REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1.some(disposition => disposition === value);
+}
+
+export const ReviewCommentDispositionV1Schema = lazyZodSchema(() => z.enum([
+  'working', 'satisfied', 'blocking', ...REVIEW_COMMENT_SUGGESTION_DISPOSITIONS_V1,
+]));
 export type ReviewCommentDispositionV1 = z.infer<typeof ReviewCommentDispositionV1Schema>;
+
+export function formatReviewCommentActorDispositionKey(actor: ReviewCommentActorRefV1): string {
+  if (actor.kind === 'plugin') return `plugin:${actor.pluginId}`;
+  if (actor.kind === 'agent') return `agent:${actor.agentId}:${actor.sessionId}`;
+  if (actor.kind === 'workflow') return actor.executionRunId
+    ? `workflow:${actor.runId}:executionRun:${actor.executionRunId}`
+    : `workflow:${actor.runId}`;
+  if (actor.kind === 'executionRun') return `executionRun:${actor.agentId}:${actor.runId}`;
+  return `user:${actor.userId}`;
+}
+
+const ReviewCommentDispositionNoteV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.string().check(z.minLength(1)),
+  by: ReviewCommentActorRefV1Schema,
+  at: z.number().check(z.int(), z.nonnegative()),
+}));
+
+function validateReviewCommentDispositionNotesV1(
+  value: { dispositions: Record<string, ReviewCommentDispositionV1>; dispositionNotes?: Record<string, z.infer<typeof ReviewCommentDispositionNoteV1Schema>> },
+  ctx: z.core.$RefinementCtx,
+): void {
+  const notes = Object.entries(value.dispositionNotes ?? {});
+  const suggestions = Object.values(value.dispositions).filter(isReviewCommentSuggestionDispositionV1);
+  if (notes.length !== suggestions.length || notes.some(([key, note]) =>
+    !Object.hasOwn(value.dispositions, key)
+    || !isReviewCommentSuggestionDispositionV1(value.dispositions[key])
+    || formatReviewCommentActorDispositionKey(note.by) !== key
+  )) {
+    ctx.addIssue({ code: 'custom', path: ['dispositionNotes'], message: 'Each suggestion must have one note from its actor' });
+  }
+}
 
 export const ReviewCommentTransitionV1Schema = lazyZodSchema(() => z.strictObject({
   transitionId: z.string().check(z.minLength(1)),
@@ -444,6 +488,7 @@ export const ReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
     disputed: z.optional(z.boolean()),
   }),
   dispositions: z.record(z.string().check(z.minLength(1)), ReviewCommentDispositionV1Schema),
+  dispositionNotes: z.optional(z.record(z.string().check(z.minLength(1)), ReviewCommentDispositionNoteV1Schema)),
   parentCommentId: z.optional(z.string().check(z.minLength(1))),
   threadId: z.string().check(z.minLength(1)),
   evidence: z.optional(z.array(ReviewCommentEvidenceV1Schema)),
@@ -456,7 +501,8 @@ export const ReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
   updatedAt: z.number().check(z.int(), z.nonnegative()),
   serverRevision: z.number().check(z.int(), z.positive()),
   metadata: z.optional(ReviewCommentMetadataV1Schema),
-}).check(z.superRefine(validateThreadIdentity), z.superRefine(validateReviewCommentScopeV1)));
+}).check(z.superRefine(validateThreadIdentity), z.superRefine(validateReviewCommentScopeV1),
+  z.superRefine(validateReviewCommentDispositionNotesV1)));
 export type ReviewCommentV1 = z.infer<typeof ReviewCommentV1Schema>;
 
 export const ReviewCommentCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -562,11 +608,16 @@ export const ReviewCommentSetDispositionRequestV1Schema = lazyZodSchema(() => z.
   ...ReviewCommentScopeV1Schema.shape,
   expectedServerRevision: z.number().check(z.int(), z.positive()),
   disposition: ReviewCommentDispositionV1Schema,
+  reason: z.optional(ReviewCommentDispositionNoteV1Schema.shape.reason),
   clientMutationId: z.string().check(z.minLength(1)),
   authorDeviceId: z.optional(z.string().check(z.minLength(1))),
   clientLamport: z.optional(z.number().check(z.int(), z.nonnegative())),
   eventEnvelope: z.optional(StoredJsonContentEnvelopeSchema),
-}).check(z.superRefine(validateReviewCommentScopeV1)));
+}).check(z.superRefine(validateReviewCommentScopeV1), z.superRefine((value, ctx) => {
+  if (isReviewCommentSuggestionDispositionV1(value.disposition) !== (value.reason !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason is required exactly for review suggestions' });
+  }
+})));
 export type ReviewCommentSetDispositionRequestV1 = z.infer<typeof ReviewCommentSetDispositionRequestV1Schema>;
 
 export const ReviewCommentAttachEvidenceRequestV1Schema = lazyZodSchema(() => z.strictObject({

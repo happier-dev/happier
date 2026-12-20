@@ -1127,8 +1127,9 @@ describe('workflow Run Actions', () => {
           { kind: 'step', id: 'choose', document: { text: 'Choose the next engine', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
           { kind: 'action', id: 'fanout', actionId, input: {
             instructions: { kind: 'literal', value: 'Examine the change' },
-            [actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys']: { kind: 'list', items: [
-              { kind: 'literal', value: 'agent:forbidden.agent/agent' },
+            [actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys']: { kind: 'list', items: [
+              { kind: 'literal', value: actionId === 'review.start'
+                ? { kind: 'engine', engineId: 'agent:forbidden.agent/agent' } : 'agent:forbidden.agent/agent' },
               { kind: 'result', producer: { blockId: 'choose', scope: { kind: 'current' } }, path: [] },
             ] },
           } },

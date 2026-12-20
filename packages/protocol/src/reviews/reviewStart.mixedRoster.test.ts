@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ReviewStartInputSchema, reviewReviewerIdentitiesForStartV1 } from './reviewStart.js';
+import { decodeLegacyReviewStartInput, ReviewStartInputSchema, reviewReviewerIdentitiesForStartV1 } from './reviewStart.js';
 
 describe('ordered Review reviewer admission', () => {
   it('uses the admitted catalog name for a reviewer with an explicitly selected engine model', () => {
@@ -52,11 +52,20 @@ describe('ordered Review reviewer admission', () => {
     const ordered = { reviewers: [{ kind: 'engine', engineId: 'codex', options }], instructions: 'Review.' };
     const historical = { engineIds: ['codex'], engines: { codex: options }, instructions: 'Review.' };
     expect(ReviewStartInputSchema.parse(ordered).reviewers?.[0]).toEqual(ordered.reviewers[0]);
-    expect(ReviewStartInputSchema.parse(historical).engines).toEqual(historical.engines);
+    expect(ReviewStartInputSchema.safeParse(historical).success).toBe(false);
     for (const invalid of [{ callback: () => undefined }, { nested: { value: undefined } }, { value: Number.NaN }]) {
       expect(ReviewStartInputSchema.safeParse({ ...ordered, reviewers: [{ ...ordered.reviewers[0], options: invalid }] }).success).toBe(false);
       expect(ReviewStartInputSchema.safeParse({ ...historical, engines: { codex: invalid } }).success).toBe(false);
     }
+  });
+
+  it('decodes Review inputs retained in the 0.2.27 Run transcript without admitting them as a new start', () => {
+    const stored = { engineIds: ['coderabbit'], instructions: 'Review the commit.',
+      engines: { coderabbit: { gate: 'major' } }, permissionMode: 'read_only' };
+    expect(ReviewStartInputSchema.safeParse(stored).success).toBe(false);
+    expect(ReviewStartInputSchema.parse(decodeLegacyReviewStartInput(stored)).reviewers).toEqual([
+      { kind: 'engine', engineId: 'coderabbit', options: { gate: 'major' } },
+    ]);
   });
 
   it('retains independent selections when the same engine reviews twice beside a Session and person', () => {

@@ -86,7 +86,7 @@ describe('executionRunRegistry', () => {
       runId: 'prior-review', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       profileId: 'acme.review/finite', profileSourceCustody: custody('@acme/review'),
-      instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
       runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
       launch: { cwd: happyHomeDir, projectSourceRef: { serverId: 'home', sourceId: 'review-project' } },
       intentInput: { scope: 'repository', reviewRound: { reviewId: 'review', roundOrdinal: 1 }, reviewReviewerId: 'reviewer-slot' },
@@ -103,6 +103,8 @@ describe('executionRunRegistry', () => {
     if (process.platform !== 'win32') expect(statSync(registryDir).mode & 0o777).toBe(0o700);
     writeFileSync(join(original.directory, 'progress.json'), 'saved progress');
     await original.markPrepared();
+    await executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
 
     const next = {
       ...previous, runId: 'retry-review',

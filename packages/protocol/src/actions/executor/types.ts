@@ -4,6 +4,7 @@ import type {
   AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema, RevokeLegacyAccountSignInsInputSchema,
 } from '../../auth/accountSignIns.js';
 import type { ReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.js';
+import type { ReviewVerificationScopeV1 } from '../../reviews/reviewRoundBindingV1.js';
 import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership.js';
 import type { SessionAgentReadinessActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '../../sessions/control/sessionRunnerRestartV2.js';
@@ -1204,6 +1205,7 @@ export type ActionExecutorContext = Readonly<{
   workflowSessionInput?: SessionInputWorkflowV2;
   /** Host-private accepted scope paired with the current Workflow Action invocation. */
   executionRunWorkflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
+  reviewVerification?: ReviewVerificationScopeV1;
   /** Accepted host-private work observation; never Action input or execution authority. */
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Host-stamped exact input/turn cause, distinct from process ownership and never authority. */
@@ -1510,6 +1512,7 @@ type ExecutionRunActionOptions = Readonly<{
   reviewedChildActionContext?: ActionExecutorContext;
   /** Existing host Workflow admission, retained for native requester placement. */
   admittedHostWorkflowRequester?: ActionExecutorContext['admittedHostWorkflowRequester'];
+  reviewVerification?: ReviewVerificationScopeV1;
   signExternalActionApprovalInput?: ActionExecutorContext['signExternalActionApprovalInput'];
   externalActionTarget?: ActionExecutorContext['externalActionTarget'];
   defaultSessionMachineId?: string;

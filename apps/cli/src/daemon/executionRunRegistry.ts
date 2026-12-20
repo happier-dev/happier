@@ -1532,7 +1532,8 @@ export async function gcExecutionRunMarkers(params: Readonly<{
     await serializeRetainedStateWrite(run.runId, async () => {
       const current = await readRetainedExecutionRunRecordWithStorage(run.runId, getStorage);
       if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
-        && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs) {
+        && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs
+        && !readRetryableSavedReviewWorkCwd(current.state)) {
         await removeProtectedLocalStateFile(retainedStatePath(run.runId));
         for (const listener of retainedRunExpiryListeners) {
           try { listener(current.state); } catch { /* An observer cannot interrupt retention. */ }

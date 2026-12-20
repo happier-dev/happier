@@ -129,7 +129,7 @@ describe('ScmPullRequestReviewScopeV1Schema', () => {
 describe('resolveScmPullRequestReviewScope', () => {
   it('fails closed with scope_absent when SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY is not present', () => {
     expect(resolveScmPullRequestReviewScope({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       [REVIEW_SCM_SCOPE_INPUT_KEY]: WORKTREE_SCOPE,
     })).toEqual({ status: 'scope_absent' });

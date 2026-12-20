@@ -31,6 +31,7 @@ export type { ReviewCommentPublicationVerdictResultV1 } from './comments.js';
 export type { ReviewFinding } from './projections.js';
 export {
     REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1,
+    /** Instructions for a read-only Double-check that saves reasoned suggestions for the person. */
     REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1,
     renderReviewFindingsForVerifyV1,
     ReviewFindingsApplyInputV1Schema,

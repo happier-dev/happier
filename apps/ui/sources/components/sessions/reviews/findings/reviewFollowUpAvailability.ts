@@ -1,5 +1,6 @@
 import type { ExecutionRunStructuredRunRef} from '@happier-dev/protocol/messages/structured/executionRunStructuredRunRef';
 import type { ReviewFollowUpFailureCode } from '@happier-dev/protocol/execution/runs/index';
+import type { ExecutionRunLifecycleV1 } from '@happier-dev/protocol/execution/runs/executionRunLifecycleV1';
 
 import { t } from '@/text';
 
@@ -8,12 +9,14 @@ export type ReviewFollowUpAvailability =
     | Readonly<{ available: false; reason: string }>;
 
 /**
- * Advisory projection of the result's runRef retention. It cannot prove current lifecycle or
- * retained-session availability; runtime admission decides those and its refusal is shown below.
+ * Project the Run lifecycle when available. Older responses and sealed summaries
+ * only provide the retention policy. The runtime admits each follow-up.
  */
 export function resolveReviewFollowUpAvailability(runRef: ExecutionRunStructuredRunRef,
-    context?: Readonly<{ sessionId: string | null }>): ReviewFollowUpAvailability {
-    if (context && !context.sessionId) return { available: false, reason: t('runPage.review.followUpUnavailable.resumeUnavailable') };
+    context?: Readonly<{ sessionId: string | null; lifecycle?: ExecutionRunLifecycleV1 }>): ReviewFollowUpAvailability {
+    if (context && (!context.sessionId || context.lifecycle?.state === 'unavailable')) {
+        return { available: false, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') };
+    }
     if (runRef.retentionPolicy === 'resumable') return { available: true };
     return { available: false, reason: t('runPage.review.followUpUnavailable.notResumable') };
 }

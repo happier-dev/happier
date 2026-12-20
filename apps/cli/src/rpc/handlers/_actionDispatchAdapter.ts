@@ -254,6 +254,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.executionRunWorkflowScope
             ? { executionRunWorkflowScope: localActionContext.executionRunWorkflowScope }
             : {}),
+        ...(localActionContext?.reviewVerification ? { reviewVerification: localActionContext.reviewVerification } : {}),
         ...(localActionContext?.executionRunWorkflowOriginSessionId
             ? { executionRunWorkflowOriginSessionId: localActionContext.executionRunWorkflowOriginSessionId }
             : {}),

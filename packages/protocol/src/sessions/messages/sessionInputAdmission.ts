@@ -13,6 +13,7 @@ import { isRunFollowOriginalV1, SessionFollowInputV1Schema, SessionFollowReceipt
 import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
 import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
 import { NextTurnFileReviewNoteV1Schema } from '../../messages/structured/fileReviewNoteV1.js';
+import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 
 import {
   assertNonEscalatingPermissionMode,
@@ -669,6 +670,7 @@ const SessionInputProtectedCommonV2Schema = lazyZodSchema(() => z.strictObject({
   replyIntent: z.optional(SessionInputReplyIntentV1Schema),
   discussionAddressing: z.optional(DiscussionAddressingV1Schema),
   workflow: SessionInputWorkflowV2Schema,
+  reviewVerification: z.optional(ReviewVerificationScopeV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** Admitted ApprovalProfileV1 choice from the Workflow/source admission boundary (including explicit null opt-out). */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
@@ -1312,12 +1314,14 @@ export function materializeSessionInputCausalPermissionAuthorityV1(
   const parsed = SessionInputCausalPermissionAuthorityV1Schema.safeParse(value);
   if (!parsed.success) return null;
   const sourceAuthority = parsed.data.sourceAuthority;
+  const reviewVerification = parsed.data.reviewVerification;
   return Object.freeze({
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: parsed.data.admittedPermissionCeiling,
     ...(sourceAuthority
       ? { sourceAuthority: Object.freeze(sourceAuthority) }
       : {}),
+    ...(reviewVerification ? { reviewVerification: Object.freeze(reviewVerification) } : {}),
   });
 }
 
@@ -1398,6 +1402,7 @@ export function readSessionPermissionSourceAuthorityV1(
 export function readSessionInputCausalPermissionAuthorityV1(
   meta: unknown,
   mode: 'input' | 'stored' = 'input',
+  receipt?: SessionInputAdmissionReceiptV1,
 ): SessionInputCausalPermissionAuthorityV1 | null {
   const authority = readSessionInputAuthority(meta, mode);
   if (!authority) return null;
@@ -1406,6 +1411,8 @@ export function readSessionInputCausalPermissionAuthorityV1(
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,
     ...(sourceAuthority ? { sourceAuthority } : {}),
+    ...(receipt?.issuer === 'authenticatedMachine' && authority.v === 2 && authority.reviewVerification
+      ? { reviewVerification: authority.reviewVerification } : {}),
   });
   return parsed.success ? parsed.data : null;
 }

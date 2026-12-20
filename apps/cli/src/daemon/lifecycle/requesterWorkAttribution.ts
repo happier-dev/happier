@@ -8,6 +8,7 @@ import { readRequesterAccountActionTransportContext } from '../sessionEncryption
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { RequesterWorkAttributionV1Schema, RequesterWorkAttributionStoredReadV1Schema,
   type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 
@@ -156,11 +157,25 @@ export function hasOriginalRuntimeAccountAuthorities(
   return true;
 }
 
+/** Select the same claimed Workflow requester the coordinator uses for its own Review. */
+export function readWorkflowReviewVerifierRequester(
+  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'requesterSessionBootstrap' | 'sessionActionOrigin'>) | undefined,
+) {
+  const bootstrap = context?.requesterSessionBootstrap;
+  const admission = context?.machineAdmission;
+  if (!context?.reviewVerification || !context.executionRunWorkflowRunId || context.sessionActionOrigin || !admission
+    || !bootstrap || bootstrap.attribution.accountId !== admission.actorAccountId
+    || bootstrap.attribution.machineId !== admission.machineId
+    || bootstrap.attribution.installationId !== admission.installationId) return undefined;
+  return bootstrap;
+}
+
 /** Review ports consume own-Account custody from the admitted Session or Workflow. */
 export async function canUseLocalRuntimeReviewAccount(
   context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap' | 'sessionActionOrigin'>) | undefined,
   localAccountId: string | null,
   serverId?: string,
+  action?: Readonly<{ id: string; input: unknown }>,
 ): Promise<boolean> {
   if (context?.rpcSessionAuthorization?.authority === 'sessionOwner' && !context.sessionActionOrigin) {
     const { rpcSessionAuthorization: _owner, ...ownerContext } = context;
@@ -175,7 +190,10 @@ export async function canUseLocalRuntimeReviewAccount(
   if (!context?.sessionActionOrigin) {
     const bootstrap = context?.requesterSessionBootstrap;
     if (context?.executionRunWorkflowRunId && context.machineAdmission) {
-      if (bootstrap?.allowNativeAccountCredentials && bootstrap.attribution.accountId === localAccountId) {
+      if (bootstrap?.attribution.accountId === localAccountId
+        && (bootstrap.allowNativeAccountCredentials || (action
+          && matchesAdmittedReviewVerificationSuggestion(context.reviewVerification, action.id, action.input)
+          && readWorkflowReviewVerifierRequester(context)))) {
         // The claimed Workflow carries the receiver's own-Account custody in its
         // bootstrap. Its Machine custodian can be another Account.
         const { requesterSessionBootstrap: _admittedWorkflowRequester, ...workflowContext } = context;

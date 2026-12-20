@@ -1814,7 +1814,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...rpc,
       reviewEnginesList: async () => ({ items: await buildReviewEngineInventoryItems({}) }),
     });
-    const input = ReviewStartInputSchema.parse({ sessionId: 'session-1', engineIds: ['claude'], instructions: 'Review these changes.',
+    const input = ReviewStartInputSchema.parse({ sessionId: 'session-1', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review these changes.',
       comparisonId: captured.comparison.id,
       ...(modelId ? { modelId } : {}), ...(walkthrough ? { outputs: ['walkthrough'] } : {}),
     });

@@ -1,4 +1,6 @@
-import { ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from './actionIds.js';
+import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
+import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
@@ -642,10 +644,16 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   };
   // The person's exact completed review answers Ask, including a saved preference.
   // The executor withholds this admission when a new child consequence needs review.
+  const verifierScope = args.actionId === REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1
+    ? args.context?.reviewVerification
+      ?? SessionInputCausalPermissionAuthorityV1Schema.safeParse(args.context?.causalPermissionAuthority).data?.reviewVerification
+    : undefined;
+  const admittedVerificationSuggestion = matchesAdmittedReviewVerificationSuggestion(verifierScope, args.actionId, args.input);
   const requiredByPolicy = args.reviewAdmitted === true || directReviewInvocation
     ? false
-    : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true : computerConsent
-    ? explicitComputerApproval
+    : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true
+    : admittedVerificationSuggestion ? false
+    : computerConsent ? explicitComputerApproval
     : args.defaultConfirmation === true
     ? readSettingsApproval(settings)
     : args.externalRequesterPolicy?.approvalRequired === true ? true

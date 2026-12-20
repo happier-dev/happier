@@ -50,8 +50,7 @@ Read results with session.transcript.get or the worker's publish. A depth refusa
 Example goal: drive every sub-session to merged.`, { kind: 'session' }, 'deny'), canDelegateToOtherRoles: true },
   planner: role('Planner', 'Produce a plan document explaining why, risks, and open questions. Propose a workflow only if it is valid.', { kind: 'background_run', intent: 'plan' }, 'deny'),
   builder: role('Builder', `Implement the brief in the workspace and verify before claiming done.
-Before opening a pull request, run the Open a pull request workflow (builtin:open-a-pull-request); it asks a second opinion first.
-In a verify step, record each finding's verdict under CAS: dismiss through reviews.comments.transition; uphold through reviews.comments.setDisposition with blocking.`, { kind: 'session' }, 'allow'),
+Before opening a pull request, run the Open a pull request workflow (builtin:open-a-pull-request); it asks a second opinion first.`, { kind: 'session' }, 'allow'),
   reviewer: role('Reviewer', 'Review the supplied scope and fingerprint only. Give file:line, severity, evidence, and a suggested fix. Flag uncertain attribution. Dedupe against supplied prior-round findings. Do not edit.', { kind: 'background_run', intent: 'review' }, 'deny'),
   judge: role('Judge', `For disputes, decide each disputed finding from code evidence. Return {findingId, verdict: uphold|dismiss, reason}; introduce no new findings.
 For a goal check, return progress | no_progress | done. Return done only with evidence. FIN counts strikes deterministically from loop history (prefilled default 3) and applies the budget.

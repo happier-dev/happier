@@ -10,7 +10,7 @@ import {
     type TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { projectNativeJsonValueForTransport, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { readReviewStartActionResultV1, reviewReviewerIdsForStartV1, reviewReviewersForEngineIdsV1, ReviewStartInputSchema } from '@happier-dev/plugin-sdk/reviews';
+import { readReviewStartActionResultV1, ReviewStartInputSchema } from '@happier-dev/plugin-sdk/reviews';
 import { readSessionAcceptedMachineWorkspace, SessionIdSchema, SessionStatusActionResultV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
@@ -362,40 +362,23 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
     TriageStartPullRequestReviewResultV1
 > {
     return async (input, context: PluginInvocationContext) => {
-        const composition = 'reviewInput' in input;
-        const compositionInput = composition && isJsonRecord(input.reviewInput) ? input.reviewInput : undefined;
-        if (composition && compositionInput === undefined) {
+        const compositionInput = input.reviewInput;
+        if (!isJsonRecord(compositionInput)) {
             return { v: 1, status: 'refused', reason: 'reviewRejected' };
         }
-        if (!composition && (new Set(input.engineIds).size !== input.engineIds.length
-            || (input.launchSelection !== undefined && !isJsonRecord(input.launchSelection)))) {
-            return { v: 1, status: 'refused', reason: 'reviewRejected' };
-        }
-        const launchSelection = !composition && input.launchSelection !== undefined && isJsonRecord(input.launchSelection)
-            ? input.launchSelection : {};
         const rulePaths = input.review.selectedPaths;
-        const requestedPaths = [compositionInput?.selectedPaths, compositionInput?.selectedFiles].flatMap(value =>
+        const requestedPaths = [compositionInput.selectedPaths, compositionInput.selectedFiles].flatMap(value =>
             Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
         const selectedPaths = rulePaths && requestedPaths.length > 0
             ? rulePaths.filter(path => requestedPaths.includes(path)) : rulePaths;
         if (selectedPaths?.length === 0) return { v: 1, status: 'refused', reason: 'reviewRejected' };
-        // The public Review owner admits every composition. The selected PR owns
-        // the Session and comparison; transient host choice only relays credentials.
+        // The selected PR owns the Session, checkout, and comparison.
         const admission = ReviewStartInputSchema.safeParse({
-            ...(composition ? compositionInput : {
-                reviewers: reviewReviewersForEngineIdsV1(input.engineIds), instructions: input.instructions,
-                ...(input.outputs === undefined ? {} : { outputs: input.outputs }),
-                ...(input.narrator === undefined ? {} : { narrator: input.narrator }),
-                secretReferenceOverlay: launchSelection.secretReferenceOverlay,
-                teamCredentialModel: launchSelection.teamCredentialModel,
-                teamCredentialSessionBindingConsent: launchSelection.teamCredentialSessionBindingConsent,
-            }),
-            ...(composition ? {
-                cwd: input.review.repositoryPath, scope: 'changes',
-                comparisonId: input.comparisonId, scmReviewScope: undefined, scmPullRequestReviewScope: undefined,
-                ...(selectedPaths === undefined ? {} : { selectedPaths, selectedFiles: undefined }),
-                ...(input.review.inlineThreshold === undefined ? {} : { inlineThreshold: input.review.inlineThreshold }),
-            } : {}),
+            ...compositionInput,
+            cwd: input.review.repositoryPath, scope: 'changes',
+            comparisonId: input.comparisonId, scmReviewScope: undefined, scmPullRequestReviewScope: undefined,
+            ...(selectedPaths === undefined ? {} : { selectedPaths, selectedFiles: undefined }),
+            ...(input.review.inlineThreshold === undefined ? {} : { inlineThreshold: input.review.inlineThreshold }),
             sessionId: input.sessionId,
             source: input.comparisonSource,
             changeType: 'committed',
@@ -404,7 +387,7 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
         if (!admission.success) return { v: 1, status: 'refused', reason: 'reviewRejected' };
         const verified = await verifyTriagePullRequestReviewWorkspace(input, context,
             (input.comparisonSource !== undefined || admission.data.outputs?.includes('walkthrough') === true)
-                && (!composition || input.comparisonId === undefined));
+                && input.comparisonId === undefined);
         if (verified.status !== 'verified') {
             const { sourceResult: _sourceResult, ...refusal } = verified;
             return refusal;
@@ -437,7 +420,7 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
                 relationFailure = projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] };
             }
         }
-        if (composition && parsed.kind === 'native' && parsed.runs.length === 0) {
+        if (parsed.kind === 'native' && parsed.runs.length === 0) {
             const [firstRefusal, ...otherRefusals] = parsed.failed;
             // A person-only Review has no executable reviewers and can still be admitted.
             if (firstRefusal !== undefined) {
@@ -450,48 +433,22 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
                 });
             }
         }
-        if (parsed.kind !== 'outcome_unknown' && (composition || parsed.kind === 'workflow')) {
+        if (parsed.kind !== 'outcome_unknown') {
             return { v: 1, status: 'accepted', reviewResult: projectNativeJsonValueForTransport(fanout),
+                ...(parsed.kind === 'native' && parsed.failed.length > 0 ? { partial: true } : {}),
                 ...(relationFailure === undefined ? {} : { failure: relationFailure }),
                 ...(parsed.reviewRound === undefined ? {} : { review: parsed.reviewRound }) };
         }
-        if (parsed.kind !== 'native' || !('engineIds' in input)) {
-            // The write happened and its per-engine effect is unknown. Failing
-            // loudly reaches the caller's existing outcome-unknown state, which
-            // offers only the idempotent Session open — never a blind second
-            // review start.
-            const answer = projectNativeJsonValueForTransport(fanout);
-            const items = isJsonRecord(answer) && Array.isArray(answer.results) ? answer.results : [];
-            throw new PluginError({
-                code: 'action_outcome_unknown',
-                details: answer,
-                diagnostics: items.flatMap(item => typeof item === 'object' && item !== null
-                    && !Array.isArray(item) && item.ok === false && typeof item.errorCode === 'string'
-                    ? [{ code: item.errorCode, severity: 'error' as const }] : []),
-            });
-        }
-        const reviewerIds = reviewReviewerIdsForStartV1(admission.data);
-        const engineIdForReviewerId = (reviewerId: string): string | undefined => {
-            const index = reviewerIds.indexOf(reviewerId);
-            return index === -1 ? undefined : input.engineIds[index];
-        };
-        const started = parsed.runs
-            .map(run => engineIdForReviewerId(run.key))
-            .filter((engineId): engineId is string => engineId !== undefined);
-        const failed = parsed.failed
-            .map(run => engineIdForReviewerId(run.key))
-            .filter((engineId): engineId is string => engineId !== undefined);
-        if (started.length === 0) {
-            return { v: 1, status: 'refused', reason: 'noEngineStarted' };
-        }
-        return {
-            v: 1,
-            status: 'started',
-            startedEngineIds: started,
-            failedEngineIds: failed,
-            ...(relationFailure === undefined ? {} : { failure: relationFailure }),
-            ...(parsed.reviewRound === undefined ? {} : { review: parsed.reviewRound }),
-        };
+        // The caller can still open the existing Session after an uncertain start.
+        const answer = projectNativeJsonValueForTransport(fanout);
+        const items = isJsonRecord(answer) && Array.isArray(answer.results) ? answer.results : [];
+        throw new PluginError({
+            code: 'action_outcome_unknown',
+            details: answer,
+            diagnostics: items.flatMap(item => typeof item === 'object' && item !== null
+                && !Array.isArray(item) && item.ok === false && typeof item.errorCode === 'string'
+                ? [{ code: item.errorCode, severity: 'error' as const }] : []),
+        });
     };
 }
 

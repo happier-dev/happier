@@ -143,7 +143,7 @@ describe('core e2e: execution runs (review) supports triage updates', () => {
         // execution-run substrate stays generic, while the review domain can interpret intentInput.
         intentInput: {
           engineId: 'claude',
-          engineIds: ['claude'],
+          reviewers: [{ kind: 'engine', engineId: 'claude' }],
           instructions: 'Review this repository.',
           changeType: 'committed',
           base: { kind: 'none' },

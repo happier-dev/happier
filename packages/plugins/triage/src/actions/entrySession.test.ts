@@ -229,7 +229,7 @@ function declaredAction(localId: string) {
     return action;
 }
 
-function formalReviewInput() {
+function formalReviewInput(reviewChoices: Record<string, JsonValue> = {}) {
     return {
         v: 1 as const,
         sessionId: 'session-a',
@@ -242,10 +242,20 @@ function formalReviewInput() {
             repositoryPath: '/workspaces/example-review',
             pullRequest: { number: 17 },
         },
-        engineIds: ['engine-a', 'engine-b'],
-        instructions: 'Review the selected pull request.',
+        reviewInput: {
+            reviewers: reviewReviewersForEngineIdsV1(['engine-a', 'engine-b']),
+            instructions: 'Review the selected pull request.',
+            ...reviewChoices,
+        },
     };
 }
+
+it('rejects engine-only operands at the live selected-PR Review boundary', () => {
+    const { review, sessionId, v } = formalReviewInput();
+    expect(TriageStartPullRequestReviewInputV1Schema.safeParse({
+        review, sessionId, v, engineIds: ['engine-a'], instructions: 'Review the selected pull request.',
+    }).success).toBe(false);
+});
 
 /**
  * The real keyed shape `review.start` answers with.
@@ -378,7 +388,7 @@ function createFormalReviewContext(input: Readonly<{
                         sessionId: 'session-a',
                         reviewers: reviewReviewersForEngineIdsV1(input.expectedEngineIds ?? ['engine-a', 'engine-b']),
                         instructions: 'Review the selected pull request.',
-                        changeType: 'committed',
+                        changeType: 'committed', cwd: review.repositoryPath,
                         base: {
                             kind: 'commit',
                             baseCommit: TESTKIT_OBSERVED_REVISION.baseSha,
@@ -1299,7 +1309,7 @@ describe('the registered formal Review transition', () => {
         if (prepared.status !== 'prepared') throw new Error('Expected prepared PR');
         const answer = await h.invoke(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, {
             v: 1, sessionId: 'session-a', review: prepared.review,
-            ...(mode === 'chooser' ? { engineIds: ['engine-a', 'engine-b'], instructions: 'Review the pinned PR' }
+            ...(mode === 'chooser' ? { reviewInput: { reviewers: reviewReviewersForEngineIdsV1(['engine-a', 'engine-b']), instructions: 'Review the pinned PR' } }
                 : { comparisonId: prepared.comparisonId, reviewInput: { reviewers: [{ kind: 'engine', engineId: 'engine-a' }],
                 instructions: 'Review the pinned PR',
                 steps: [{ kind: 'review', reviewers: [{ kind: 'engine', engineId: 'engine-a' }], instructions: 'Review the pinned PR' }] } }),
@@ -1331,7 +1341,7 @@ describe('the registered formal Review transition', () => {
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
         await expect(handler({ ...input, review }, createFormalReviewContext({
             expectedReview: review, verifyResult: { kind: 'verified', pullRequest: { number: 17 } }, events: [],
-        }))).resolves.toMatchObject({ status: 'started' });
+        }))).resolves.toMatchObject({ status: 'accepted' });
     });
 
     it('relays a selected Saved Secret reference without letting host selection replace the PR review intent', async () => {
@@ -1340,17 +1350,13 @@ describe('the registered formal Review transition', () => {
             v: 1, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7 } },
         };
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
-        await expect(handler({
-            ...formalReviewInput(),
-            launchSelection: {
-                secretReferenceOverlay, sessionId: 'other-session', engineIds: ['other-engine'],
-                instructions: 'Wrong instructions', changeType: 'all', base: { kind: 'none' },
-                comparisonId: 'unselected-comparison', scmPullRequestReviewScope: { pullRequest: { number: 18 } },
-            },
-        }, createFormalReviewContext({
+        await expect(handler(formalReviewInput({
+            secretReferenceOverlay, sessionId: 'other-session', changeType: 'all', base: { kind: 'none' },
+            comparisonId: 'unselected-comparison', scmPullRequestReviewScope: { pullRequest: { number: 18 } },
+        }), createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
             expectedReviewInputs: { secretReferenceOverlay }, events,
-        }))).resolves.toMatchObject({ status: 'started' });
+        }))).resolves.toMatchObject({ status: 'accepted' });
         expect(events).not.toContain('scm.diffSummary.capture');
     });
 
@@ -1364,26 +1370,25 @@ describe('the registered formal Review transition', () => {
             v: 1, sessionId: 'session-a', teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 4,
         };
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
-        await expect(handler({
-            ...formalReviewInput(), engineIds: ['codex'],
-            launchSelection: { teamCredentialModel, teamCredentialSessionBindingConsent },
-        }, createFormalReviewContext({
+        await expect(handler(formalReviewInput({ reviewers: reviewReviewersForEngineIdsV1(['codex']),
+            teamCredentialModel, teamCredentialSessionBindingConsent,
+        }), createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } }, events,
             expectedEngineIds: ['codex'], expectedReviewInputs: { teamCredentialModel, teamCredentialSessionBindingConsent },
             reviewStartResult: reviewStartFanout({ codex: 'started' }),
-        }))).resolves.toEqual({ v: 1, status: 'started', startedEngineIds: ['codex'], failedEngineIds: [] });
+        }))).resolves.toEqual({ v: 1, status: 'accepted', reviewResult: reviewStartFanout({ codex: 'started' }) });
     });
 
     it('rejects malformed launch selection, a credential value, or invalid Team consent before capture', async () => {
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
-        for (const launchSelection of [
+        for (const reviewInput of [
             null, 'not-a-selection', [],
-            { secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7, value: 'untrusted-value' } } } },
-            { teamCredentialSessionBindingConsent: { v: 1, sessionId: 'session-a', teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 4 } },
+            formalReviewInput({ secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7, value: 'untrusted-value' } } } }).reviewInput,
+            formalReviewInput({ teamCredentialSessionBindingConsent: { v: 1, sessionId: 'session-a', teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 4 } }).reviewInput,
         ]) {
             const events: string[] = [];
             await expect(handler({
-                ...formalReviewInput(), outputs: ['walkthrough'], comparisonSource: REVIEW_COMPARISON_SOURCE, launchSelection,
+                ...formalReviewInput(), comparisonSource: REVIEW_COMPARISON_SOURCE, reviewInput,
             }, createFormalReviewContext({
                 verifyResult: { kind: 'verified', pullRequest: { number: 17 } }, events,
                 captureResult: { success: true, comparison: REVIEW_COMPARISON },
@@ -1397,8 +1402,7 @@ describe('the registered formal Review transition', () => {
         const events: string[] = [];
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
         await expect(handler({
-            ...formalReviewInput(), outputs: ['walkthrough'],
-            narrator: { engineId: 'engine-a', hiddenModel: 'unselected-model' },
+            ...formalReviewInput({ outputs: ['walkthrough'], narrator: { engineId: 'engine-a', hiddenModel: 'unselected-model' } }),
             comparisonSource: REVIEW_COMPARISON_SOURCE,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } }, events,
@@ -1411,7 +1415,7 @@ describe('the registered formal Review transition', () => {
         const comparisonSource = { ...REVIEW_COMPARISON_SOURCE, locator: { ...REVIEW_COMPARISON_SOURCE.locator, number: 18 } };
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
         await expect(handler({
-            ...formalReviewInput(), ...(walkthrough ? { outputs: ['walkthrough'] } : {}),
+            ...formalReviewInput(walkthrough ? { outputs: ['walkthrough'] } : {}),
             comparisonSource,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
@@ -1428,14 +1432,14 @@ describe('the registered formal Review transition', () => {
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
         const narrator = { engineId: 'engine-a' };
         await expect(handler({
-            ...formalReviewInput(), outputs: ['walkthrough'], narrator,
+            ...formalReviewInput({ outputs: ['walkthrough'], narrator }),
             comparisonSource: REVIEW_COMPARISON_SOURCE,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
             captureResult: { success: true, comparison: REVIEW_COMPARISON },
             expectedReviewInputs: { outputs: ['walkthrough'], narrator, comparisonId: REVIEW_COMPARISON.id, source: REVIEW_COMPARISON_SOURCE },
             events,
-        }))).resolves.toMatchObject({ status: 'started' });
+        }))).resolves.toMatchObject({ status: 'accepted' });
         expect(events).toEqual([
             'source.readCurrent', 'source.dispose', 'source.verifyReviewWorkspace',
             'scm.diffSummary.capture', 'review.start',
@@ -1446,7 +1450,7 @@ describe('the registered formal Review transition', () => {
         const events: string[] = [];
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
         await expect(handler({
-            ...formalReviewInput(), outputs: ['walkthrough'],
+            ...formalReviewInput({ outputs: ['walkthrough'] }),
             comparisonSource: REVIEW_COMPARISON_SOURCE,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
@@ -1462,7 +1466,7 @@ describe('the registered formal Review transition', () => {
         const events: string[] = [];
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
         await expect(handler({
-            ...formalReviewInput(), outputs: ['walkthrough'], comparisonSource: REVIEW_COMPARISON_SOURCE,
+            ...formalReviewInput({ outputs: ['walkthrough'] }), comparisonSource: REVIEW_COMPARISON_SOURCE,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
             captureResult: { success: true, comparison: { ...REVIEW_COMPARISON, pullRequest: { baseOid: 'd'.repeat(40) } } }, events,
@@ -1495,9 +1499,8 @@ describe('the registered formal Review transition', () => {
             events,
         }))).resolves.toEqual({
             v: 1,
-            status: 'started',
-            startedEngineIds: ['engine-a', 'engine-b'],
-            failedEngineIds: [],
+            status: 'accepted',
+            reviewResult: reviewStartFanout({ 'engine-a': 'started', 'engine-b': 'started' }),
         });
 
         expect(events).toEqual([
@@ -1517,7 +1520,7 @@ describe('the registered formal Review transition', () => {
             reviewStartResult: reviewStartFanout({ 'engine-a': 'started', 'engine-b': 'started' }, review),
             events: [],
         }))).resolves.toEqual({
-            v: 1, status: 'started', startedEngineIds: ['engine-a', 'engine-b'], failedEngineIds: [], review,
+            v: 1, status: 'accepted', reviewResult: reviewStartFanout({ 'engine-a': 'started', 'engine-b': 'started' }, review), review,
         });
     });
 
@@ -1556,7 +1559,7 @@ describe('the registered formal Review transition', () => {
             createFormalReviewContext({ collections: failingCollections, events,
                 verifyResult: { kind: 'verified', pullRequest: { number: 17 } }, reviewStartResult: receipt }));
         expect(TriageStartPullRequestReviewResultV1Schema.parse(answer)).toMatchObject({
-            status: 'started', review: { reviewId: 'review-admitted', roundOrdinal: 2 },
+            status: 'accepted', review: { reviewId: 'review-admitted', roundOrdinal: 2 },
             failure: { codes: [mode === 'exception' ? 'unavailable' : 'conflict'] },
         });
         expect(await readAdmittedReview({ collections, entryRef: formalReviewInput().review.entryRef })).toBeNull();
@@ -1589,7 +1592,7 @@ describe('the registered formal Review transition', () => {
                 reviewInput: { reviewers, instructions: 'Review the pinned PR' },
             }, h.context);
             if (partial) {
-                await expect(answer).resolves.toEqual({ v: 1, status: 'accepted', reviewResult: receipt, review });
+                await expect(answer).resolves.toEqual({ v: 1, status: 'accepted', reviewResult: receipt, review, partial: true });
             } else {
                 await expect(answer).rejects.toMatchObject({
                     code: errorCodes[0],
@@ -1621,7 +1624,7 @@ describe('the registered formal Review transition', () => {
                 'engine-b': 'unavailable',
             }),
             events,
-        }))).resolves.toEqual({ v: 1, status: 'refused', reason: 'noEngineStarted' });
+        }))).rejects.toMatchObject({ code: 'review_engine_unavailable' });
     });
 
     /** Partial success keeps both halves: the started runs and the refused engine. */
@@ -1638,9 +1641,8 @@ describe('the registered formal Review transition', () => {
             events,
         }))).resolves.toEqual({
             v: 1,
-            status: 'started',
-            startedEngineIds: ['engine-a'],
-            failedEngineIds: ['engine-b'],
+            status: 'accepted', partial: true,
+            reviewResult: reviewStartFanout({ 'engine-a': 'started', 'engine-b': 'unavailable' }),
         });
     });
 
@@ -1693,14 +1695,11 @@ describe('the registered formal Review transition', () => {
         expect(events).not.toContain('review.start');
     });
 
-    it('rejects duplicate selected engines before a provider read or outward write', async () => {
+    it('rejects an empty selected roster before a provider read or outward write', async () => {
         const events: string[] = [];
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
 
-        await expect(handler({
-            ...formalReviewInput(),
-            engineIds: ['engine-a', 'engine-a'],
-        }, createFormalReviewContext({
+        await expect(handler(formalReviewInput({ reviewers: [] }), createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
             events,
         }))).resolves.toEqual({ v: 1, status: 'refused', reason: 'reviewRejected' });
@@ -1881,24 +1880,11 @@ describe('the Session-start wire', () => {
     it('admits and preserves every selected review engine beyond the former local cap', () => {
         const engineIds = Array.from({ length: 17 }, (_, index) => `review-engine-${index + 1}`);
 
-        const parsed = TriageStartPullRequestReviewInputV1Schema.safeParse({
-            v: 1,
-            sessionId: 'session-a',
-            review: {
-                instance: testkitConfiguredInstance(),
-                entryRef: START_INPUT_BASE.entryRef,
-                lastKnownLocator: START_INPUT_BASE.display.locator,
-                observed: TESTKIT_OBSERVED_REVISION,
-                workspace: TESTKIT_SELECTED_WORKSPACE,
-                repositoryPath: '/workspaces/example-review',
-                pullRequest: { number: 17 },
-            },
-            engineIds,
-            instructions: 'Review the selected pull request.',
-        });
+        const reviewers = reviewReviewersForEngineIdsV1(engineIds);
+        const parsed = TriageStartPullRequestReviewInputV1Schema.safeParse(formalReviewInput({ reviewers }));
 
         expect(parsed.success).toBe(true);
-        if (parsed.success) expect(parsed.data.engineIds).toEqual(engineIds);
+        if (parsed.success) expect(ReviewStartInputSchema.parse(parsed.data.reviewInput).reviewers).toEqual(reviewers);
     });
 
     it('admits the selected prepare-operation payload only as a transient carrier relay', () => {

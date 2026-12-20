@@ -194,9 +194,8 @@ export function decodeLegacyReviewStartInput(value: unknown): unknown {
 export function readReviewEngineOptionsV1(input: Pick<ReviewStartInput, 'reviewers' | 'engines'>, fallbackEngineId?: string): ReviewEngineInput | undefined;
 export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: string): unknown;
 export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: string): unknown {
-  const decoded = decodeLegacyReviewStartInput(input);
-  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return undefined;
-  const record = decoded as Record<string, unknown>;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const record = input as Record<string, unknown>;
   const selected: unknown = Array.isArray(record.reviewers) && record.reviewers.length === 1 ? record.reviewers[0] : undefined;
   const selection = selected && typeof selected === 'object' && !Array.isArray(selected)
     ? selected as Record<string, unknown> : undefined;
@@ -206,11 +205,6 @@ export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: str
   const engines = record.engines;
   return engineId !== undefined && engines && typeof engines === 'object' && !Array.isArray(engines)
     ? (engines as Record<string, unknown>)[engineId] : undefined;
-}
-
-/** Static Workflow validation has no value yet for a historical bound engines field. */
-export function reviewStartDeferredFieldsV1(fields: ReadonlySet<string>): ReadonlySet<string> {
-  return fields.has('engineIds') ? new Set([...fields, 'reviewers']) : fields;
 }
 
 /** Shared by public start validation and direct execution-run scope admission. */
@@ -271,6 +265,9 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     teamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
     teamCredentialSessionBindingConsent: zMini.optional(ExecutionRunTeamCredentialSessionBindingConsentV1Schema),
   }).check(z.superRefine((value, ctx) => {
+    if ('engineIds' in value) {
+      ctx.addIssue({ code: 'custom', path: ['engineIds'], message: 'Choose the review roster through reviewers' });
+    }
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });
     }
@@ -315,13 +312,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
   // Intentionally no engine-specific requirements here: this is a generalized,
   // cross-surface intent input. Engines may interpret optional `engines.*` blocks.
   ;
-/** All start boundaries, including historical accepted graphs, spend this one decoder. */
-export const ReviewStartInputSchema = lazyZodSchema(() => z.pipe(
-  // Public authoring stays canonical; historical runtime values are decoded
-  // before the same fields schema validates them.
-  z.transform<z.input<typeof ReviewStartInputFieldsSchema>, unknown>(decodeLegacyReviewStartInput),
-  ReviewStartInputFieldsSchema,
-));
+export const ReviewStartInputSchema = ReviewStartInputFieldsSchema;
 export type ReviewStartInput = z.infer<typeof ReviewStartInputSchema>;
 
 const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
@@ -331,7 +322,7 @@ const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
 
 /** Read the Session corpus consumed by the selected roster, including its opted-in transcript. */
 export function readReviewSessionScopeAddressesV1(value: unknown): z.infer<typeof ActionSessionAddressV1Schema>[] | null {
-  const parsed = ReviewSessionRosterV1Schema.safeParse(decodeLegacyReviewStartInput(value));
+  const parsed = ReviewSessionRosterV1Schema.safeParse(value);
   if (!parsed.success) return null;
   const reviewers = (parsed.data.steps ?? [{ reviewers: parsed.data.reviewers }]).flatMap(step => step.reviewers);
   return [...reviewers.flatMap(reviewer => reviewer.kind === 'session' ? [reviewer.session] : []),

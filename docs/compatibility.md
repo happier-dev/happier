@@ -2219,13 +2219,11 @@ source for the added fields. The inspected 0.2 frontier
 this unpublished 0.3 direct cut adds no wire epoch, migration or compatibility
 adapter.
 
-Current Review start writers emit ordered `reviewers` selections rather than
-`engineIds`. The canonical Review input owner translates the observed retained
-engine-list shape into engine selections, preserving its engine options and
-launch settings before normal validation. Draft hydration and runtime readers
-consume that same translator. Existing accepted Workflow graphs retain their
-original structure and semantics; their historical leaf inputs reach this owner.
-This reader does not preserve the retired shape as a second live start contract.
+Current Review start writers emit ordered `reviewers` selections. The canonical
+Review input decoder translates the released `engineIds` roster during launcher
+draft hydration and Session Action draft import. It preserves engine options and
+launch settings. Workflow graph preparation and fresh start
+requests use the current roster.
 
 Native starts retain `execution_runs`, with their existing terminal outcomes and
 optional round binding. The canonical Action completion owner also supports
@@ -13904,14 +13902,59 @@ The server's activity projection keeps its existing schema.
 Unreleased 0.3 settled Review rounds retain optional `reviewerQuestionSummaries`
 in the existing Artifact body. Native terminal publication and Workflow completion
 receipts supply each reviewer's narrative, questions, assumptions and run provenance to the
-record settlement owner. Findings reads this projection without contacting a
-Machine; running rounds and older settled rounds without it retain live reads.
+record settlement owner. Findings displays this projection directly. For a settled
+reviewer with an actionable open question, Findings reads that reviewer's existing
+structured Run result and refreshes it on the parent Run's activity. The Protocol
+follow-up join determines whether a matching successful reply answered a question.
+If the Run cannot be read, Findings keeps the sealed summary and hides Answer.
+A question answered after settlement can still appear open in that summary until
+the Run becomes readable. Running rounds and older settled rounds without a summary retain live reads.
 The optional `overviewMarkdown` retains reviewer coverage and omission explanations.
 Earlier stored summaries without it remain readable but have no retained narrative;
-they do not trigger a Machine read or claim that coverage was checked again.
+the missing narrative itself does not trigger a read or a new coverage claim.
 An empty array means settlement retained no questions. No envelope, Account-mode,
 server metadata, migration or wire epoch changes; strict development readers need
 matching Protocol and UI sources.
+
+Unreleased 0.3 Double-check runs read-only. Its host-admitted scope covers
+`reviews.comments.setDisposition` with `suggest_fix` or `suggest_ignore` and a
+reason in the bound Review. Detached Runs carry the scope in local admission.
+Sessions carry it in Machine-admitted input for that turn. Review Edit access
+and requester custody govern the write. A saved suggestion leaves the finding
+open for the person's own decision, and Apply still requires their acceptance.
+The bound suggestion writes directly, including under an Ask preference,
+without creating an approval or Inbox item. Start does not authorize an agent
+to dismiss a finding. Saved Judge graphs retain their ordinary dispositions and
+transitions. An authored or retained Workflow acting for a requester can save
+a suggestion on its bound Review when the requester has Edit access, with
+that requester’s attribution.
+
+The Review comment keeps the suggestion value in the existing disposition map.
+Home can read the value, actor and time. The reason is in the sensitive
+content envelope and is sealed on encrypted Reviews. Redaction clears the
+current note. Earlier event payloads follow the same retention as ordinary
+comment bodies.
+For Sessions the note credits the Session's Agent, and a later verification
+by that Session replaces it. Older comments and Session inputs remain
+readable. Reading and writing reasoned suggestions requires matching 0.3
+Protocol, SDK, app and daemon sources. No database migration is needed.
+
+In unreleased 0.3, a detached Double-check verifier's signed Review comment
+actor carries its leaf `executionRunId` alongside the parent Workflow's `runId`.
+The assigned installation and Review Edit access still govern the write.
+The leaf ID also distinguishes persisted dispositions from different Runs in the
+same verifier panel. Existing Workflow actors and their disposition keys remain
+readable. Old strict 0.3 development readers need matching Protocol builds
+before they can read an actor carrying the leaf field.
+
+Unreleased 0.3 Review starts and Triage's selected pull request continuation
+admit a `reviewers` roster. The CLI's `--engines` option builds this roster at
+authoring time. Released 0.2.27 wrote `engineIds` to Review Run transcript input
+and launcher drafts. Launcher draft hydration and Session Action draft import
+decode the old roster. Fresh Review starts and Workflow graph inputs require
+`reviewers`. Triage's closed continuation
+operand and receipt require matching Protocol, host and bundled Triage sources
+on the 0.3 direct cut.
 
 Unreleased 0.3 Claude Session dispatch renders admitted upload paths against the
 opened workspace. The shared prompt renderer accounts for those paths before

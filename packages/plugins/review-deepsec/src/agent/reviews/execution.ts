@@ -94,8 +94,7 @@ function normalizeReviewStartInput(params: Readonly<{
   const instructions = (readString(rawIntent.instructions) ?? params.fallbackInstructions.trim()) || 'Run DeepSec review.';
   return ReviewStartInputSchema.parse({
     ...rawIntent,
-    ...((rawIntent.reviewers === undefined || Array.isArray(rawIntent.reviewers) && rawIntent.reviewers.length === 0)
-      && rawIntent.engineIds === undefined
+    ...(rawIntent.reviewers === undefined || Array.isArray(rawIntent.reviewers) && rawIntent.reviewers.length === 0
       ? { reviewers: [{ kind: 'engine', engineId: 'deepsec' }] } : {}),
     instructions,
   }) as Record<string, unknown>;

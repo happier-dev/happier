@@ -107,6 +107,9 @@ describe("review comment operations", () => {
         await expect(operations.transition({ ...viewer, input: { reviewId: "review-1", projectId: "project-1", commentId: created.id,
             expectedState: "open", toState: "dismissed", expectedServerRevision: created.serverRevision,
             clientMutationId: "view-decide" } })).rejects.toMatchObject({ code: "review_comment_permission_denied" });
+        await expect(operations.setDisposition({ ...viewer, input: { reviewId: "review-1", projectId: "project-1", commentId: created.id,
+            disposition: "blocking", expectedServerRevision: created.serverRevision,
+            clientMutationId: "view-disposition" } })).rejects.toMatchObject({ code: "review_comment_permission_denied" });
         await expect(operations.redact({ ...viewer, input: { reviewId: "review-1", projectId: "project-1", commentId: created.id,
             expectedServerRevision: created.serverRevision, clientMutationId: "view-redact" } })).rejects.toMatchObject({ code: "review_comment_permission_denied" });
         await expect(operations.attachEvidence({ ...viewer, input: { reviewId: "review-1", projectId: "project-1", commentId: created.id,

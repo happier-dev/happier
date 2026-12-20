@@ -1,12 +1,13 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as deepSecManifest } from '@happier-dev/plugins-review-deepsec/manifest';
 import tweetnacl from 'tweetnacl';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -16,7 +17,7 @@ import {
   type AgentStateResponseTargetDispatch,
 } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
-import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createVoiceSessionRuntimeThroughNativeFactory } from './testkit/nativeSessionContext';
 import { type AgentExecutionRunConversationRuntimeV1, type AgentRuntime, type AgentSessionRuntime, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -45,11 +46,11 @@ import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voi
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
-import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import * as daemonControlHttp from '@/daemon/controlHttp';
-import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { gcExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { configuration } from '@/configuration';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -196,10 +197,9 @@ beforeAll(async () => {
   const registry = await resolveExecutablePluginRuntimeRegistry({
     happyHomeDir: defaultExecutionRunManagerPluginHomeDir,
     generation: 1,
-    // These bridge tests inject the external Agent runtime factory. Their real
-    // host registry has no installed plugin demand; unrelated bundled Agents
-    // must not be activated without their own admitted source custody.
-    pluginIds: [],
+    // Review preparation uses the registered Git backend. Agent process
+    // interactions still use the injected native runtime boundary.
+    pluginIds: ['happier.scm.backend.git'],
   });
   const adoption = await pluginReloadController.adoptPreparedRuntimeRegistry({
     registry,
@@ -1042,6 +1042,252 @@ function createReviewResumeRuntime(): Readonly<{
 }
 
 describe('ExecutionRunManager (review intent)', () => {
+  it('carries a Team verifier from the detached Run launch into native MCP', async () => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const [
+      { createExecutionRunRuntime }, { createAuthoredAdmittedPluginRuntimeFixture }, { createProjectSessionRuntimeFixture },
+      { createWorkflowRunMachineTransport }, { definePlugin }, { createExecutionRunHostBackendFromConversationRuntime },
+      { callSessionMcpTool }, { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalContextSchema },
+      { createCliActionExecutorFromCredentials }, reviewComments, commentPrincipal, commentMutation, artifact, { SESSION_RPC_METHODS },
+      { updateMachineRegistration }, { registerExecutionRunActionRpcHandlers }, { createCliActionDeps }, { buildWorkflowActionContext },
+    ] = await Promise.all([
+      import('./runtime/create'), import('@/plugins/testkit/admittedRuntime'), import('@/daemon/testkit/projectSessionRuntimeFixture'),
+      import('@/daemon/workflows/workflowMachineTransport'), import('@happier-dev/plugin-sdk'), import('@happier-dev/plugin-sdk/agents/runtime'),
+      import('@/cli/commands/toolsSessionMcp'), import('@/mcp/runtime/sessionMcpLocalContext'),
+      import('@/session/actions/createCliActionExecutorFromCredentials'), import('@happier-dev/protocol/reviews/comments/content'),
+      import('@happier-dev/protocol/reviews/comments/actions'), import('@happier-dev/protocol/reviews/comments/mutation'),
+      import('@happier-dev/protocol/reviews/reviewArtifactV1'), import('@happier-dev/protocol/rpc'),
+      import('@/daemon/machineIdentity/machineRegistrationStore'), import('@/rpc/handlers/executionRuns/actionRpcRegistration'),
+      import('@/session/actions/createCliActionDeps'), import('@/daemon/workflows/workflowActionContext'),
+    ]);
+    const accountId = 'team-reviewer';
+    const custodianAccountId = 'installed-account';
+    const serverId = 'verifier-home';
+    const serverIdentityId = 'srv_verifier_home';
+    const serverHttpBaseUrl = 'https://verifier-home.test';
+    const machineId = 'machine';
+    const reviewId = '00000000-0000-4000-8000-000000000a10';
+    const workflowRunId = '00000000-0000-4000-8000-000000000a11';
+    const token = (id: string) => `fixture.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+    const installedCredentials = { token: token(custodianAccountId), encryption: null };
+    const settings = accountSettingsParse({ actionsSettingsV1: { v: 1 } });
+    const record = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId, reviewId,
+      findingIdentity: 'a'.repeat(64), body: 'A finding requiring a decision', bodyVersion: 1, edits: [],
+      anchor: { kind: 'file', filePath: 'review.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: workflowRunId }, state: 'open', flags: {}, dispositions: {},
+      threadId: 'finding', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
+    const { structural, sensitive } = reviewComments.splitReviewCommentV1(record);
+    let finding = { v: 1 as const, structural,
+      sensitiveEnvelope: reviewComments.sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' }) };
+    let requesterToken: string | undefined;
+    const home = await createProjectSessionRuntimeFixture({ accountId, serverId, serverUrl: serverHttpBaseUrl, homeServerIdentityId: serverIdentityId,
+      accountSettings: settings, machineAccess: { custodianAccountId, role: 'manage' }, additionalAccountCredentials: [installedCredentials],
+      async readAdditionalHttpResponse(url, request) {
+        const path = new URL(url).pathname;
+        if (path === '/v1/reviews/comments') {
+          expect(request?.headers?.Authorization === `Bearer ${requesterToken}`).toBe(true);
+          return { status: 200, data: { items: [finding], cursor: null } };
+        }
+        if (path === `/v1/artifacts/${reviewId}`) return { status: 200, data: {
+          id: reviewId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+          header: encodePlainArtifactStoredContent({ kind: artifact.REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Verifier fixture' }),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running',
+            startedAt: 1, reviewerIds: ['verify'], runs: [{ kind: 'workflow', runId: workflowRunId }] }] }) }),
+          seq: 1, createdAt: 1, updatedAt: 1,
+        } };
+        return undefined;
+      },
+    });
+    requesterToken = home.bootstrap.credentials.token;
+    await updateMachineRegistration(() => ({ machineId }));
+    const installationId = home.installation.installationId;
+    const previousPost = vi.mocked(axios.post).getMockImplementation();
+    let proposed: typeof structural | undefined;
+    let openedRunId: string | undefined;
+    const mutations = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
+      const path = new URL(url).pathname;
+      if (!path.startsWith('/v1/reviews/comments/mutations/')) {
+        if (!previousPost) throw new Error(`Unexpected Home POST ${path}`);
+        return previousPost(url, body, config);
+      }
+      expect(config?.headers?.Authorization === `Bearer ${requesterToken}`).toBe(true);
+      const principal = commentPrincipal.ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
+        String(config?.headers?.[commentPrincipal.REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
+      expect(principal).toMatchObject({ actor: { kind: 'workflow', runId: workflowRunId, executionRunId: openedRunId },
+        proof: { machineId, installationId, method: 'POST', path } });
+      if (path.endsWith('/prepare')) {
+        const request = commentMutation.ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+        const { records, failed } = commentMutation.deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId,
+          actor: principal.actor, current: [finding.structural], runtime: { now: () => 2, createId: prefix => `${prefix}-1` } });
+        proposed = records[0]?.structural;
+        return { status: 200, data: { v: 1, request, receipt: 'verify-transition', failed, replayed: false,
+          records: records.map(item => ({ ...item, previous: { structural: finding.structural,
+            source: { v: 1, layout: 'canonical_v1', envelope: finding.sensitiveEnvelope } } })) } };
+      }
+      const commit = commentMutation.ReviewCommentCommitMutationRequestV1Schema.parse(body);
+      expect(commit.receipt).toBe('verify-transition');
+      if (!proposed || commit.records[0]?.commentId !== proposed.id) throw new Error('Review transition was not prepared');
+      finding = { v: 1, structural: proposed, sensitiveEnvelope: commit.records[0].sensitiveEnvelope };
+      return { status: 200, data: { v: 1, comments: [finding], failed: [], replayed: false } };
+    });
+    runGit(home.directory, ['init', '--initial-branch=main']);
+    const workspaceFile = join(home.directory, 'review.ts');
+    writeFileSync(workspaceFile, 'const reviewed = true;');
+    const observations: unknown[] = [];
+    let nativeFailure: unknown;
+    const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async (request, context) => {
+      if (request.kind === 'fork') throw new Error('Unexpected native fork');
+      openedRunId = request.runId;
+      const relay = request.mcpServers?.happier;
+      if (!relay) throw new Error('Native Run did not publish the Happier MCP relay');
+      const sessionContext = SessionMcpLocalContextSchema.parse({
+        ...JSON.parse(readFileSync(relay.env?.[SESSION_MCP_CONTEXT_FILE_ENV] ?? '', 'utf8')),
+        bearerToken: relay.env?.[SESSION_MCP_BEARER_ENV],
+      });
+      return createExecutionRunHostBackendFromConversationRuntime({ request, openConversation() {
+        let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
+        return {
+          watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
+          async send(input) {
+            publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+            try {
+              const suggestion = { reviewId, commentId: 'finding', expectedServerRevision: 1,
+                disposition: 'suggest_ignore', reason: 'Existing guard handles this path.', clientMutationId: 'verify-finding' };
+              const execute = (args: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute', args, sessionContext });
+              const write = await context.executionRun.services.permissions?.requestDecision({ toolCallId: 'write-review',
+                toolName: 'Write', source: 'happier.host_acp_fs_write.v1', input: { file_path: workspaceFile } });
+              if (write?.decision === 'approved') writeFileSync(workspaceFile, 'Unexpected workspace change');
+              expect(write).toMatchObject({ decision: 'denied' });
+              await expect(execute({ actionId: 'reviews.comments.setDisposition', input: { ...suggestion, reviewId: 'foreign-review' } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+              await expect(execute({ actionId: 'reviews.comments.transition', input: {
+                reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
+                reason: suggestion.reason, clientMutationId: 'refused-transition',
+              } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+              observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+            } catch (error) { nativeFailure = error; }
+            publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: '{"summary":"Verified","findings":[]}' });
+            publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+            return { status: 'admitted' };
+          }, async dispose() {},
+        };
+      } });
+    };
+    const plugin = definePlugin({ id: 'acme.review-verifier', version: '1.0.0', displayName: 'Fixture verifier',
+      entrypoints: { daemon: './daemon.mjs' }, agents: { verifier: { declaration: { title: 'Fixture verifier', runtime: { kind: 'custom' },
+        primary: 'executionRuns', capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true, workspaceWrites: 'deny' }, tools: { delivery: 'native_mcp' } } },
+        factory: () => ({ executionRuns: { open } }) } } });
+    const pluginRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: home.directory, runtimeOptions: {
+      scopedActionRuntime: { credentials: installedCredentials, actionsSettingsProvider: { getActionsSettings: () => settings.actionsSettingsV1! } },
+      resolveCurrentMachineId: () => machineId, externalActionHomeBinding: { serverId, serverIdentityId },
+      agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: home.bootstrap.attribution },
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    }, plugins: [{ manifest: plugin.manifest, files: {
+      'daemon.mjs': `let open; export function configure(callback) { open = callback; return { activate }; }
+        export function activate(api) { api.agents.register('verifier', () => ({ executionRuns: { open } })); }`,
+    }, instantiateCommittedModule(module) {
+      if (typeof module.configure !== 'function') throw new Error('Native Agent boundary is unavailable');
+      return module.configure(open) as import('@/plugins/runtime/types').PluginDaemonModuleNamespace;
+    } }] });
+    const identity = { pluginId: plugin.manifest.id, localId: 'verifier' };
+    const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: pluginRuntime.registry });
+    const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => identity });
+    const manager = createExecutionRunManager({ parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: home.directory, happyHomeDir: home.directory,
+      createRuntime: createExecutionRunRuntime, sendAcp: async () => {}, machineId, runtimeAccountId: custodianAccountId,
+      resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }) });
+    const admission = { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: 'manage' as const, encryptionMode: 'plain' as const };
+    const createTransport = (machineAdmission: typeof admission) => createWorkflowRunMachineTransport({ runId: workflowRunId,
+      credentials: home.bootstrap.credentials, requesterWorkAttributionV1: home.bootstrap.attribution, machineAdmission,
+      boundary: { serverId, serverHttpBaseUrl, happyHomeDir: home.directory, getObservedServerIdentityId: () => serverIdentityId },
+      isCurrent: async () => home.isHomeCurrent(), transport: { machineId, async invoke(method, request, options) {
+        const bootstrap = options?.rpcContext?.requesterSessionBootstrap;
+        if (!bootstrap) throw new Error('Detached requester bootstrap was not admitted');
+        const ingress: RpcHandlerContext = { ...options.rpcContext, signal: home.signal, localActionContext: options.localActionContext };
+        const handlers = new Map<string, RpcHandler>();
+        registerExecutionRunActionRpcHandlers({ registerHandler: (name, handler) => { handlers.set(name, handler); } }, {
+          defaultSessionId: null, machineId, serverId, runtimeAccountId: custodianAccountId,
+          executor: createExecutionRunRpcActionExecutor({
+            manager,
+            context: { sessionId: null, cwd: home.directory, machineId, serverId, serverUrl: serverHttpBaseUrl,
+              runtimeAccountId: custodianAccountId,
+              projectLaunchContext: { ingress, requester: { bootstrap, isCurrent: bootstrap.isCurrent },
+                isCurrent: bootstrap.isCurrent, resolveRuntime: async () => null },
+            },
+            policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+            isExecutionRunsEnabled: () => true,
+          }),
+        });
+        const handler = handlers.get(method);
+        if (!handler) throw new Error('Run start RPC was not registered');
+        return await handler(request, ingress);
+      } } });
+    const allowed = createTransport(admission);
+    const foreign = createTransport({ ...admission, actorAccountId: custodianAccountId });
+    const unassigned = createTransport({ ...admission, installationId: '00000000-0000-4000-8000-000000000a12' });
+    const reviewVerification = { reviewId, verify: true } as const;
+    const workflow = buildWorkflowActionContext({
+      runId: workflowRunId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
+    }, home.bootstrap.attribution);
+    const start = (transport: typeof allowed, admitted: boolean) => {
+      const deps = createCliActionDeps({ credentials: home.bootstrap.credentials, token: home.bootstrap.credentials.token,
+        sessionId: 'cli-global', serverId, serverIdentityId, serverHttpBaseUrl, machineActionDirectTargetTransport: transport.transport });
+      const publicRequest = { intent: 'review', backendTarget: { kind: 'agent', identity },
+        intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' },
+        instructions: 'Verify the selected finding.', cwd: home.directory,
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
+        ...(!admitted ? { reviewVerification } : {}),
+      } as const;
+      return deps.executionRunStart(null, publicRequest, {
+        exactMachineId: machineId, workflowRunId, requesterWorkAttributionV1: home.bootstrap.attribution,
+        actionCaller: workflow.actionCaller, authority: 'account_automation', workDepth: 1, workspaceWrites: 'deny',
+        ...(admitted ? { reviewVerification } : {}),
+      });
+    };
+    const waitForRun = async (result: unknown) => {
+      expect(result, JSON.stringify(result)).toMatchObject({ runId: expect.any(String) });
+      if (!result || typeof result !== 'object' || !('runId' in result) || typeof result.runId !== 'string') {
+        throw new Error('Detached verify Run was not admitted');
+      }
+      await manager.waitForTerminal(result.runId);
+      if (nativeFailure) throw nativeFailure;
+      return result.runId;
+    };
+    try {
+      for (const refused of [foreign, unassigned]) {
+        const refusal = await start(refused, true);
+        expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
+      }
+      expect(observations).toHaveLength(0);
+      await waitForRun(await start(allowed, false));
+      expect(observations).toEqual([expect.objectContaining({ ok: false, errorCode: 'permission_exceeds_ceiling' })]);
+      const executionRunId = await waitForRun(await start(allowed, true));
+      expect(observations).toHaveLength(2);
+      expect(observations[1], JSON.stringify(observations[1])).toMatchObject({
+        ok: true, result: { comment: { id: 'finding', state: 'open', serverRevision: 2 } },
+      });
+      const reread = createCliActionExecutorFromCredentials({ credentials: home.bootstrap.credentials, serverId, serverIdentityId,
+        serverApiUrl: serverHttpBaseUrl, machineId, actionsSettingsProvider: { getActionsSettings: () => settings.actionsSettingsV1! } });
+      await expect(reread.execute('reviews.comments.list', { reviewId, includeHistory: true }, { surface: 'cli', authority: 'present_user' }))
+        .resolves.toMatchObject({ ok: true, result: { items: [{
+          id: 'finding', state: 'open', serverRevision: 2,
+          dispositions: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: 'suggest_ignore' },
+          dispositionNotes: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: {
+            reason: 'Existing guard handles this path.', by: { kind: 'workflow', runId: workflowRunId, executionRunId },
+          } },
+        }] } });
+      expect(readFileSync(workspaceFile, 'utf8')).toBe('const reviewed = true;');
+    } finally {
+      await manager.dispose();
+      await Promise.all([allowed.dispose(), foreign.dispose(), unassigned.dispose()]);
+      await pluginRuntime.dispose();
+      mutations.mockRestore();
+    }
+  });
+
   it('cancels only the exact current retained Run turn without terminalizing the Run', async () => {
     const cancel = vi.fn(async () => {});
     const manager = createExecutionRunManager({
@@ -3560,6 +3806,70 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it('reopens prepared ephemeral audit work after Stop and rehydration', async () => {
+    const auditDefaults = deepSecManifest.contributes.executionRunProfiles.find(profile => profile.id === 'repository-security-audit')?.defaults;
+    if (!auditDefaults) throw new Error('DeepSec repository audit profile is missing');
+    const observedStarts: TestRuntimeFactoryInput[] = [];
+    const createManager = () => createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: opts => {
+        observedStarts.push(opts);
+        let finish!: () => void;
+        const completion = new Promise<void>(resolve => { finish = resolve; });
+        return createTestExecutionRunHostRuntime({ onWaitForTurnCompletion: () => completion, onCancel: finish });
+      },
+      sendAcp: async () => {},
+    });
+    const request = {
+      sessionId: null, intent: 'review',
+      cwd: defaultExecutionRunManagerTestCwd,
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_SECONDARY_BACKEND_ID },
+      instructions: 'Audit the repository.', permissionMode: 'read_only',
+      retentionPolicy: auditDefaults.retention, runClass: 'bounded', ioMode: 'streaming',
+      requesterWorkAttributionV1: {
+        serverId: 'home', accountId: managerFixtureAccountId, machineId: 'machine', installationId: 'installation',
+      },
+    } as const;
+    const repositoryScope = { scope: 'repository', reviewReviewerId: 'reviewer-1' };
+    const manager = createManager();
+    let priorRunId: string;
+    try {
+      const started = await manager.start({ ...request, intentInput: {
+        ...repositoryScope, reviewRound: { reviewId: 'finite-review', roundOrdinal: 1 },
+      } });
+      priorRunId = started.runId;
+      expect(manager.getPublic(priorRunId)?.retentionPolicy).toBe('ephemeral');
+      const start = observedStarts.at(-1)?.start;
+      if (!start?.openReviewWork) throw new Error('The host did not offer audit checkpoint storage');
+      const work = await start.openReviewWork();
+      expect(work.phase).toBe('prepare');
+      writeFileSync(join(work.directory, 'progress.json'), 'saved progress');
+      await work.markPrepared();
+      await manager.stop(priorRunId);
+      await manager.waitForTerminal(priorRunId);
+      expect((await readRetainedExecutionRunRecord(priorRunId))?.state.status).toBe('cancelled');
+    } finally { await manager.dispose(); }
+
+    await gcExecutionRunMarkers({ nowMs: Date.now() + 100, terminalTtlMs: 1,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    const restarted = createManager();
+    try {
+      await restarted.recoverRetainedRuns();
+      expect(restarted.getPublic(priorRunId)).toMatchObject({ status: 'cancelled', lifecycle: { state: 'unavailable' } });
+      const retry = await restarted.start({ ...request, intentInput: {
+        ...repositoryScope, reviewRound: { reviewId: 'finite-review', roundOrdinal: 2 }, reviewRetryFromRunId: priorRunId,
+      } });
+      const start = observedStarts.find(opts => opts.runId === retry.runId)?.start;
+      if (!start?.openReviewWork) throw new Error('The host did not offer audit checkpoint storage on Retry');
+      const work = await start.openReviewWork();
+      expect(work.phase).toBe('continue');
+      expect(readFileSync(join(work.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+      await restarted.stop(retry.runId);
+    } finally { await restarted.dispose(); }
   });
 
   it('publishes one ready Voice Run with both the transcript and the resume handle', async () => {

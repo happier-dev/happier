@@ -15144,6 +15144,11 @@ const zhHant: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: en.detail.glancePartialNoFindings,
+        doubleCheck: '複查',
+        suggestionGuidance: '這些是建議，由你決定。',
+        unnamedVerifier: '一位審查者',
+        suggestsFix: ({ name, time }) => `${name} 建議修正 · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} 建議忽略 · ${time}`,
         tabFindings: '發現',
         tabChanges: '變更',
         tabRuns: '執行',

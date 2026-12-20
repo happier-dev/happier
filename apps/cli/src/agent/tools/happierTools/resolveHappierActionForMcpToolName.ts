@@ -64,6 +64,7 @@ export function resolveProviderPermissionForHappierAction(params: HappierToolCal
   permissionMode: PermissionMode;
   readCallerSession?: () => ActionSessionAddressV1;
   callerSession?: ActionSessionAddressV1;
+  reviewVerification?: Parameters<typeof resolveHappierActionPermission>[0]['reviewVerification'];
 }>): HappierActionPermissionDecision {
   const invocation = resolveHappierActionInvocation(params);
   if (!invocation) return { decision: null, actionId: null };
@@ -74,6 +75,7 @@ export function resolveProviderPermissionForHappierAction(params: HappierToolCal
       spec: getActionSpec(invocation.actionId), permissionMode: params.permissionMode,
       input: params.permissionMode === 'plan' ? normalizeActionExecuteInput(invocation.input) : invocation.input,
       callerSession, defaultSessionId: callerSession?.sessionId,
+      reviewVerification: params.reviewVerification,
     }),
     actionId: invocation.actionId,
   };

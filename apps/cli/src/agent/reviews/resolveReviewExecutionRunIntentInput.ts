@@ -32,7 +32,7 @@ export function resolveReviewExecutionRunIntentInput(
 
   if (defaults && intentInput && typeof intentInput === 'object' && !Array.isArray(intentInput)) {
     const normalized = ReviewStartInputSchema.safeParse({
-      ...(!('reviewers' in intentInput) && !('engineIds' in intentInput)
+      ...(!('reviewers' in intentInput)
         ? { reviewers: [{ kind: 'engine', engineId: defaults.engineId }] }
         : {}),
       instructions: defaults.instructions,

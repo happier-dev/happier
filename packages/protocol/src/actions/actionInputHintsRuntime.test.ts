@@ -183,7 +183,7 @@ describe('resolveEffectiveActionInputFields', () => {
     const spec = getActionSpec('review.start');
 
     const none = resolveEffectiveActionInputFields(spec, {
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'x',
       changeType: 'committed',
       base: { kind: 'none' },
@@ -192,7 +192,7 @@ describe('resolveEffectiveActionInputFields', () => {
     expect(none.map((f) => f.path)).not.toContain('base.baseCommit');
 
     const branch = resolveEffectiveActionInputFields(spec, {
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'x',
       changeType: 'committed',
       base: { kind: 'branch', baseBranch: 'main' },
@@ -202,7 +202,7 @@ describe('resolveEffectiveActionInputFields', () => {
     expect(branch.find((f) => f.path === 'base.baseBranch')?.required).toBe(true);
 
     const commit = resolveEffectiveActionInputFields(spec, {
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'x',
       changeType: 'committed',
       base: { kind: 'commit', baseCommit: 'abc123' },
@@ -215,7 +215,7 @@ describe('resolveEffectiveActionInputFields', () => {
   it('retains schema-admitted inactive draft values without converting omission and null', () => {
     const spec = getActionSpec('review.start');
     const input = {
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'x',
       changeType: 'committed',
       base: {

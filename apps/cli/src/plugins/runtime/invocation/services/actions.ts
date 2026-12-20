@@ -70,12 +70,14 @@ import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 
 export type PluginActionsServiceSeed = Readonly<{
     admittedRequesterAccountId?: PluginInvocationServicesSeed['admittedRequesterAccountId'];
     requesterAccount?: PluginInvocationServicesSeed['requesterAccount'];
     readApprovalProfileSelection?: PluginInvocationServicesSeed['readApprovalProfileSelection'];
     workflowActionContext?: import('./types').WorkflowAgentActionContext;
+    processOwner?: PluginInvocationServicesSeed['processOwner'];
     sessionListAccess?: ActionExecutorContext['sessionListAccess'];
     plugin: Readonly<{ id: string; version: string }>;
     /** The host-stamped immediate contribution that owns this invocation. */
@@ -962,6 +964,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.workspaceWrites !== undefined ? { workspaceWrites: source.workspaceWrites } : {}),
             ...(source?.sessionInputSource ? { sessionInputSource: source.sessionInputSource } : {}),
             ...(executionRunWorkflowRunId ? { executionRunWorkflowRunId } : {}),
+            ...(executionRunWorkflowRunId
+                && matchesAdmittedReviewVerificationSuggestion(source?.reviewVerification, actionId, parsedPluginInput.data)
+                ? { reviewVerification: source?.reviewVerification } : {}),
             ...(source?.executionRunWorkflowScope ? { executionRunWorkflowScope: source.executionRunWorkflowScope } : {}),
             ...(params.seed.externalActionContext ?? {}),
             ...(params.seed.sessionListAccess ? { sessionListAccess: params.seed.sessionListAccess } : {}),

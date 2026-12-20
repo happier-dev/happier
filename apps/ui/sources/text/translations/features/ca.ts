@@ -15232,6 +15232,11 @@ const ca: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: en.detail.glancePartialNoFindings,
+        doubleCheck: 'Segona revisió',
+        suggestionGuidance: 'Són suggeriments. Tu decideixes.',
+        unnamedVerifier: 'Un revisor',
+        suggestsFix: ({ name, time }) => `${name} suggereix corregir-ho · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} suggereix ignorar-ho · ${time}`,
         tabFindings: 'Troballes',
         tabChanges: 'Canvis',
         tabRuns: 'Execucions',

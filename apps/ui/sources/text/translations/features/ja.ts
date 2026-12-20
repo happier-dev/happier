@@ -15184,6 +15184,11 @@ const ja: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: en.detail.glancePartialNoFindings,
+        doubleCheck: '再確認',
+        suggestionGuidance: '提案です。最終判断はあなたが行います。',
+        unnamedVerifier: 'レビュー担当者',
+        suggestsFix: ({ name, time }) => `${name} が修正を提案 · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} が無視を提案 · ${time}`,
         tabFindings: '指摘',
         tabChanges: '変更',
         tabRuns: '実行',

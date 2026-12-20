@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { ReviewCommentActorRefV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { z } from "zod/mini";
 import { createReviewCommentPrincipalSigningInputV1, isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentGetRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -227,12 +227,16 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         || (workflow.claimedByMachineId !== null && workflow.claimedByMachineId !== proof.machineId))) {
         throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review host is unavailable");
     }
+    const mutation = params.canonicalRequest?.mutation;
+    const reviewDecision = mutation !== undefined && REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1.has(mutation.actionId)
+        && "reviewId" in mutation.input && Boolean(mutation.input.reviewId);
     // The bearer owns the Workflow and its Review access. Its active assignment
-    // supplies the signing installation for findings produced on a shared Machine.
-    const usesAssignedInstallation = currentIntent?.kind === "review_findings_materialization"
+    // supplies the signing installation for native findings and Review decisions.
+    const assignedInstallationId = workflow?.assignments[0]?.admittedMachineInstallationId;
+    const usesAssignedInstallation = (currentIntent?.kind === "review_findings_materialization" || reviewDecision)
         && workflow?.state === "running" && workflow.workflowCustodyState === "pending"
         && workflow.claimedByMachineId === proof.machineId
-        && workflow.assignments[0]?.admittedMachineInstallationId === proof.installationId;
+        && assignedInstallationId === proof.installationId;
     let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation);
     if (!machine && actor.kind === "agent" && currentIntent?.kind === "review_findings_materialization") {
         // An attached Run uses the Session owner's bearer and its admitted

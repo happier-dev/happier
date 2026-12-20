@@ -689,6 +689,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         projectSetupOperation: _callerProjectSetupOperation,
         runReportPolicy: _callerRunReportPolicy,
         personStarterAccountId: _callerPersonStarterAccountId,
+        reviewVerification: _callerReviewVerification,
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
         nativeSandbox,
@@ -723,6 +724,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...runStartRequest,
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
+        ...(caller?.reviewVerification ? { reviewVerification: caller.reviewVerification } : {}),
         ...(sessionId === null && nativeSandbox !== undefined ? { nativeSandbox } : {}),
         ...(parsed.data.intent === 'voice_agent' ? {
           actionInvocation: readAdmittedVoiceRunActionInvocation(actionOptions, actionId),

@@ -257,6 +257,7 @@ export function buildExecutionRunSessionPromptContext(params: Readonly<{
 }
 
 type ExecutionRunRuntimeCreateOptions = Readonly<{
+  reviewVerification?: ExecutionRunManagerStartParams['reviewVerification'];
   backgroundTaskDirect?: true | 'voice_auto';
   runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
   nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
@@ -1771,6 +1772,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runnerAgentTarget: opts.runnerAgentTarget,
       permissionMode: opts.permissionMode,
       workspaceWrites: opts.workspaceWrites,
+      ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
       ...(opts.causalPermissionAuthority
         ? { causalPermissionAuthority: opts.causalPermissionAuthority }
         : {}),
@@ -1808,8 +1810,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
-      start: opts.start && run?.intent === 'review' && run.runClass === 'bounded'
-        && run.retentionPolicy === 'resumable' && run.requesterWorkAttributionV1
+      start: opts.start && run?.intent === 'review' && run.runClass === 'bounded' && run.requesterWorkAttributionV1
         ? { ...opts.start, openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
           const current = this.runs.get(run.runId);
           if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
@@ -2938,6 +2939,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } : resolution, options => {
       const projectLaunchContext = bindRetainedRunProjectLaunch(params.projectLaunchContext, admittedAccount?.authorization);
       return this.createExecutionRunRuntime({ ...options, nativeSandbox,
+        ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
         resolveAccountSettingsSnapshot: admittedAccount?.read ?? accountSnapshotResolver,
         ...(params.projectSetupOperation && !projectLaunchContext?.forRunLifetime ? { projectSetupOperation: params.projectSetupOperation } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}) });

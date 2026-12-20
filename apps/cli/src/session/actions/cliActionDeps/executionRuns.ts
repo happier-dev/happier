@@ -133,7 +133,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     opts?.workDepth !== undefined || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
       || opts?.workflowObservationSink !== undefined || opts?.workflowRunId !== undefined
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
-      || opts?.effectiveCallerPermissionMode !== undefined;
+      || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
 
   const projectExecutionRunContext = (opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext => ({
       ...(opts?.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: opts.admittedHostWorkflowRequester } : {}),
@@ -228,6 +228,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           localActionContext: {
             ...localActionContext,
             // Private requester ports stay on this in-process dispatch only.
+            ...(opts?.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),
             ...(actionAutomationPort ? { actionAutomationPort } : {}),
             ...(opts?.externalActionExecutionAuthorization

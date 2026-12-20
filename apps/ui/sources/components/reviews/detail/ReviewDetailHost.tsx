@@ -73,7 +73,7 @@ import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifac
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { reviewFindingDecidedNote, reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
+import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts } from './reviewFindingFacts';
 import { projectReviewActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useReviewNewRound } from './useReviewNewRound';
@@ -268,6 +268,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   expansion: ReturnType<typeof createFindingExpansion>;
   /** Who decided it and when ("by you, 4m ago"), said once the finding is open (lab detail-finding-vB). */
   decidedNote: string | null;
+  dispositionNotes: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositionNotes'];
+  dispositions: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositions'] | undefined;
+  suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
   pendingQuestion: string | null;
   selection: ReviewFindingsRowSelection | undefined;
   onDecide: FindingRowProps['onDecide'];
@@ -290,6 +293,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
     decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={expanded ? props.decidedNote : null}
+    suggestions={expanded && props.dispositions && props.dispositionNotes ? reviewFindingSuggestions({
+      dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
+    }, props.suggestionReviewers) : undefined}
     resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
     followUp={row.followUp} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext}
@@ -564,6 +570,22 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     comments.decide(target.comment.id, decision), [comments.decide]);
   // Every reviewer the Review named across its rounds: one name per reviewer in every round, notice and Retry title.
   const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
+  // The settled round already credits each engine reviewer to its Run. Index that roster once, without
+  // loading Runs on open or repeating a round lookup for each finding.
+  const suggestionReviewers = React.useMemo(() => {
+    const indexed = new Map<string, { name: string | null; order: number }>();
+    let order = 0;
+    for (const round of record?.rounds ?? []) {
+      const outcomes = new Map(round.reviewerOutcomes?.map(outcome => [outcome.reviewerId, outcome]));
+      for (const reviewerId of round.reviewerIds) {
+        const runId = outcomes.get(reviewerId)?.runId;
+        if (!runId) continue;
+        const reviewer = reviewRoundReviewerIdentity(round, reviewerId, roster);
+        indexed.set(runId, { name: reviewer.named ? reviewer.name : null, order: order++ });
+      }
+    }
+    return indexed;
+  }, [record, roster]);
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
     roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
     comparisonCapture: round.comparisonCapture,
@@ -574,6 +596,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // The round's reviewer runs: questions on Findings, who ran and how it ended on Runs and Activity, and which
   // reviewer didn't finish on the page's notice line.
   const questionRuns = useReviewQuestionRuns({ runs: round?.runs, round, roster, accountLifetime: binding,
+    canFollowUp: canEdit,
     enabled: presented && (activeTab === 'findings' || (round?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
     includeStructured: activeTab !== 'changes' });
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
@@ -784,10 +807,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
       decidedNote={comment ? reviewFindingDecidedNote(comment, viewerAccountId) : null}
+      dispositionNotes={comment?.dispositionNotes} dispositions={comment?.dispositionNotes ? comment.dispositions : undefined}
+      suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
   }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, onAsk, onCreateTask, onDecide,
-    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, toggleFinding, viewerAccountId]);
+    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, toggleFinding, viewerAccountId]);
 
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
@@ -856,6 +881,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
               decisionNote={commentById.get(row.rowId) ? reviewFindingDecidedNote(commentById.get(row.rowId)!, scope?.accountId ?? null) : null}
+              suggestions={reviewFindingSuggestions(commentById.get(row.rowId), suggestionReviewers)}
               onDecide={findings.onDecide} followUp={row.followUp} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}
               askContext={row.askContext} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />

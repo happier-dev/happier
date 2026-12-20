@@ -31,9 +31,9 @@ describe('resolveEffectiveReviewFindingFollowUps questions', () => {
     expect(initialQuestions.map(question => question.status)).toEqual(['open', 'open']);
   });
 
-  it('preserves the current questions when a follow-up supplies no question updates', () => {
+  it('answers the parent question even when a follow-up supplies no question updates', () => {
     expect(resolveEffectiveReviewFindingFollowUps({ runRef, initialFindings: [], initialQuestions,
       followUps: [followUp({ questions: undefined })],
-    }).questions).toEqual(initialQuestions);
+    }).questions).toEqual([{ ...initialQuestions[0], status: 'answered' }, initialQuestions[1]]);
   });
 });

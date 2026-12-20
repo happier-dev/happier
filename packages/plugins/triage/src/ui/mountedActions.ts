@@ -1,6 +1,6 @@
 import { isPluginError, PluginError, readPluginErrorRequestIdV1, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiResultV1Schema, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../actions/mountedUiProtocol.js';
 import { TriageSourcePanelOperationV1Schema, triageSourcePanelIntentKeyV1, type TriageSourcePanelOperationV1 } from '@happier-dev/triage-sources/runtime';
 import type { TriageSourcePanelHandlerV1 } from '@happier-dev/triage-sources/ui';

@@ -16,8 +16,6 @@ describe('ReviewStartInputSchema', () => {
       engines: { [engineId]: options } }, 'deepsec')).toEqual(options);
     expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId, options: {} }],
       engines: { [engineId]: options } }, 'deepsec')).toEqual({});
-    expect(reviewStart.readReviewEngineOptionsV1({ engineIds: [engineId], engines: { [engineId]: options } }, 'deepsec'))
-      .toEqual(options);
     expect(reviewStart.readReviewEngineOptionsV1({ engines: { deepsec: options } }, 'deepsec')).toEqual(options);
   });
 

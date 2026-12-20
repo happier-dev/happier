@@ -263,6 +263,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     workspaceWrites?: 'allow' | 'deny';
     start: ExecutionRunBackendStartContext;
     causalPermissionAuthority?: CreateCliExecutionRunBackendParams['causalPermissionAuthority'];
+    reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     getPermissionRequestStore?: CreateCliExecutionRunBackendParams['getPermissionRequestStore'];
     capabilitySelection?: SessionCapabilitySelectionV1;
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
@@ -291,6 +292,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         ...(params.start.allowedTools !== undefined ? { allowedTools: params.start.allowedTools } : {}),
         ...(params.start.unlistedTools !== undefined ? { unlistedTools: params.start.unlistedTools } : {}),
         workspaceWrites: params.workspaceWrites,
+        ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
         backendId: params.lease.agentId,
         getMcpToolContext: () => readMcpToolContext(),
         getPermissionRequestStore: params.getPermissionRequestStore,
@@ -523,6 +525,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     readPermission: () => ({
                         mode: normalizeExecutionRunPermissionMode(params.permissionMode),
                         witness: readActiveTurnAdmissionWitness?.() ?? null,
+                        ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
                     }),
                 });
             }

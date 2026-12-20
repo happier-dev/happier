@@ -11,6 +11,23 @@ const ownSessionControls = [
 ] as const;
 
 describe('Happier Action ingress in native Plan', () => {
+  it('lets a host-admitted verifier decide only findings of its Review', async () => {
+    const admission = { reviewId: 'bound-review', verify: true as const };
+    const permission = { mode: 'read-only' as const, witness: null, reviewVerification: admission };
+    const ingress = createHappierActionIngressExecutor({
+      executor: { execute: async () => targetResult },
+      readPermission: () => permission,
+    });
+
+    for (const actionId of ['reviews.comments.transition', 'reviews.comments.setDisposition'] as const) {
+      expect(await ingress.execute(actionId, { reviewId: admission.reviewId })).toEqual(targetResult);
+      expect(await ingress.execute(actionId, { reviewId: 'other-review' }))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    }
+    expect(await ingress.execute('reviews.comments.edit', { reviewId: admission.reviewId }))
+      .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+  });
+
   it('forwards ordinary reads and only the three caller-Session controls', async () => {
     const ingress = createHappierActionIngressExecutor({
       executor: { execute: async () => targetResult },

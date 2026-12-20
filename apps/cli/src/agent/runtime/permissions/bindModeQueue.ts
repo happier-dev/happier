@@ -264,7 +264,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         reason,
       });
     };
-    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored');
+    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
+      receipt.success ? receipt.data : undefined);
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
       messagePermissionModeRaw: message.meta?.permissionMode,

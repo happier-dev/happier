@@ -12,6 +12,7 @@ import {
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredReviewCommentV1 } from './content.js';
 import { buildReviewTriageTransitionRequestV1 } from './triageTransition.js';
 import { readReviewFindingDecisionV1 } from '../reviewTriageStatus.js';
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 
 const actor = { kind: 'user' as const, userId: 'user-1' };
 const input = {
@@ -124,6 +125,67 @@ describe('canonical Review Comment structural mutations', () => {
       expect(redacted.body).toBe('');
       expect(redacted.finding).toBeUndefined();
     }
+  });
+
+  it('reopens a sealed dismissal suggestion without dismissing the finding', () => {
+    const scope = { projectId: input.projectId, reviewId: 'review-1' };
+    const createInput = { ...input, ...scope, findingId: 'finding-1' };
+    const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', createInput);
+    const created = deriveReviewCommentStructuralMutationV1({
+      mutation: create, accountId: 'account-1', actor, current: [], runtime,
+    }).records[0]!;
+    const originalContent = applyReviewCommentPreparedSensitiveMutationV1({
+      mutation: create, input: createInput, prepared: created,
+    });
+    const crypto = {
+      mode: 'e2ee' as const,
+      material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(7) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: (length: number) => new Uint8Array(length).fill(3),
+    };
+    const original = openStoredReviewCommentV1({ ...crypto, stored: { v: 1, structural: created.structural,
+      sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...crypto, structural: created.structural, sensitive: originalContent }),
+    } });
+    expect(original).toMatchObject({ status: 'available', comment: { findingId: 'finding-1', state: 'open' } });
+    if (original.status !== 'available') throw new Error('Review finding could not be opened');
+
+    const verifier = { kind: 'workflow' as const, runId: 'workflow-1', executionRunId: 'verify-run-2' };
+    const reason = 'The condition is ruled out by the caller.';
+    const dispositionKey = 'workflow:workflow-1:executionRun:verify-run-2';
+    const verdictInput = { ...scope, commentId: original.comment.id, expectedServerRevision: 1,
+      disposition: 'suggest_ignore', reason, clientMutationId: 'verifier-suggestion' };
+    const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.setDisposition', verdictInput);
+    const prepared = deriveReviewCommentStructuralMutationV1({
+      mutation, accountId: 'account-1', actor: verifier, current: [created.structural], runtime,
+    }).records[0]!;
+    expect(JSON.stringify({ mutation, prepared })).not.toContain(reason);
+    const sensitive = applyReviewCommentPreparedSensitiveMutationV1({
+      mutation, input: verdictInput, prepared, previous: original.comment,
+    });
+    const stored = { v: 1 as const, structural: prepared.structural,
+      sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...crypto, structural: prepared.structural, sensitive }),
+    };
+
+    const reopened = openStoredReviewCommentV1({ ...crypto, stored });
+    expect(reopened).toMatchObject({ status: 'available', comment: {
+      state: 'open', dispositions: { [dispositionKey]: 'suggest_ignore' },
+      dispositionNotes: { [dispositionKey]: { reason, by: verifier, at: runtime.now() } },
+    } });
+    if (reopened.status !== 'available') throw new Error('Review finding with suggestion could not be reopened');
+    expect(readReviewFindingDecisionV1(reopened.comment.reviewTriageStatus, reopened.comment.state)).toBe('undecided');
+    const redactInput = { ...scope, commentId: reopened.comment.id, expectedServerRevision: 2, clientMutationId: 'redact-verdict' };
+    const redact = projectReviewCommentStructuralMutationV1('reviews.comments.redact', redactInput);
+    const redacted = deriveReviewCommentStructuralMutationV1({
+      mutation: redact, accountId: 'account-1', actor, current: [prepared.structural], runtime,
+    }).records[0]!;
+    const redactedContent = applyReviewCommentPreparedSensitiveMutationV1({
+      mutation: redact, input: redactInput, prepared: redacted, previous: reopened.comment,
+    });
+    const reopenedRedacted = openStoredReviewCommentV1({ ...crypto, stored: { v: 1, structural: redacted.structural,
+      sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...crypto, structural: redacted.structural, sensitive: redactedContent }),
+    } });
+    expect(reopenedRedacted).toMatchObject({ status: 'available', comment: { flags: { redacted: true }, dispositions: {} } });
+    expect(JSON.stringify(reopenedRedacted)).not.toContain(reason);
   });
 
   it('requires evidence or reason for delegated and pending-review state changes', () => {

@@ -12,7 +12,7 @@
       "defaultFrom": "origin_session"
     },
     {
-      "name": "engines",
+      "name": "reviewers",
       "valueType": "json",
       "required": true,
       "optionsSourceId": "review.engines.available"
@@ -165,7 +165,7 @@
             "kind": "items",
             "items": {
               "kind": "input",
-              "name": "engines"
+              "name": "reviewers"
             },
             "execution": "parallel",
             "failurePolicy": "collect_outcomes"
@@ -184,7 +184,7 @@
                     "sessionId"
                   ]
                 },
-                "engineIds": {
+                "reviewers": {
                   "kind": "list",
                   "items": [
                     {
@@ -948,7 +948,7 @@
           "input": [
             {
               "kind": "input",
-              "name": "engines"
+              "name": "reviewers"
             },
             {
               "kind": "result",

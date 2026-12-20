@@ -32,6 +32,7 @@ describe('DeepSec review descriptor', () => {
       id: 'repository-security-audit',
       intent: 'review',
       promptAsset: 'repository-security-audit-prompt',
+      defaults: { retention: 'ephemeral', runClass: 'bounded' },
       metadata: { reviewInstructionsInput: 'unsupported' },
     });
   });

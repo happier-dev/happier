@@ -166,6 +166,11 @@ export type ReviewWalkthroughTranslations = {
         pendingFacet: string;
     };
     detail: {
+        doubleCheck: string;
+        suggestionGuidance: string;
+        unnamedVerifier: string;
+        suggestsFix: (params: Readonly<{ name: string; time: string }>) => string;
+        suggestsIgnore: (params: Readonly<{ name: string; time: string }>) => string;
         tabFindings: string;
         tabChanges: string;
         tabRuns: string;
@@ -507,6 +512,11 @@ export const en: ReviewWalkthroughTranslations = {
         pendingFacet: 'Pending',
     },
     detail: {
+        doubleCheck: 'Double-check',
+        suggestionGuidance: 'Suggestions only. You decide.',
+        unnamedVerifier: 'A reviewer',
+        suggestsFix: ({ name, time }) => `${name} suggests fixing this · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} suggests ignoring this · ${time}`,
         tabFindings: 'Findings',
         tabChanges: 'Changes',
         tabRuns: 'Runs',

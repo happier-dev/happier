@@ -66,6 +66,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   workspaceWrites?: 'allow' | 'deny';
   backendId: string;
   causalPermissionAuthority?: AcpPermissionCausalAuthority;
+  reviewVerification?: Parameters<typeof prepareRunToolPolicy>[0]['reviewVerification'];
   getMcpToolContext?: () => McpToolPolicyContext | null;
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
   publishPendingRequest?: (request: Omit<Parameters<AgentStateRequestStore['publishRequest']>[0], 'createdAt'>) => Promise<void> | void;

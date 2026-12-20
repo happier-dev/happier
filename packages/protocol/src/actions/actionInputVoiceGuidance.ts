@@ -68,7 +68,7 @@ function describePredicate(predicate: ActionInputPredicate | undefined): string 
 }
 
 const FIELD_GUIDANCE_BY_OPTIONS_SOURCE_ID: Readonly<Record<string, readonly VoiceGuidanceNote[]>> = Object.freeze({
-  'review.engines.available': [{ text: 'Use listReviewEngines to discover review engines by name before choosing engineIds internally', requiresActionIds: ['review.engines.list'] }],
+  'review.engines.available': [{ text: 'Use listReviewEngines to discover engines before adding engine selections to reviewers', requiresActionIds: ['review.engines.list'] }],
   'execution.backends.enabled': [{ text: 'Use listAgentBackends to discover provider/backend targets before choosing backendTargetKeys internally, not as parallelism capacity', requiresActionIds: ['agents.backends.list'] }],
 });
 

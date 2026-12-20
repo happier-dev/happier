@@ -140,7 +140,9 @@ import { createCredentialedWorkflowActionAdmissionReader, withWorkflowStepAdmiss
 import { readWorkflowActionPolicyAdmissionContext } from '@/daemon/workflows/workflowActionContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
@@ -783,6 +785,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       onApprovalRequested?: typeof params.onApprovalRequested;
     }>,
     requesterProviderDescribe = false,
+    verifierRequester?: ReturnType<typeof readWorkflowReviewVerifierRequester>,
   ): CliActionExecutor => {
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
@@ -804,7 +807,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       return credentials.encryptionUnavailable
         ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, serverHttpBaseUrl: approvalServerApiUrl,
             isCurrent: async () => !invocationSignal?.aborted })
-        : params.savedSecretOperationContext
+        : verifierRequester?.savedSecretOperationContext ?? params.savedSecretOperationContext
         ?? params.requesterSessionBootstrap?.savedSecretOperationContext
         ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
           ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
@@ -957,7 +960,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: params.resolveExactSessionEncryptionMaterial }
         : {}),
-      ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
+      ...(verifierRequester ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+        const snapshot = verifierRequester.savedSecretOperationContext.readSnapshot();
+        if (!snapshot) throw new Error('source_unavailable');
+        return snapshot;
+      }, verifierRequester.savedSecretOperationContext) }
+        : actionsSettingsProvider ? { actionsSettingsProvider } : {}),
       ...(params.pluginChangeService ? { pluginChangeService: params.pluginChangeService } : {}),
       ...(managedMachineAction ? { managedMachineAction } : {}),
       ...(params.machinePresetPrepare ? { machinePresetPrepare: params.machinePresetPrepare } : {}),
@@ -1022,7 +1030,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       credentials,
       ...(params.readOwnedMachine && sameStoredCredentials(credentials, params.credentials)
         ? { readOwnedMachine: params.readOwnedMachine } : {}),
-      ...(!requesterProviderDescribe && params.readCredentials ? { isCredentialCurrent: async () => {
+      ...(verifierRequester ? { isCredentialCurrent: () => verifierRequester.isCurrent(invocationSignal) }
+        : !requesterProviderDescribe && params.readCredentials ? { isCredentialCurrent: async () => {
         const current = await readCurrentCredentials();
         return credentials.encryptionUnavailable ? current?.token === credentials.token : sameStoredCredentials(credentials, current);
       } } : {}),
@@ -1436,7 +1445,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
       routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>,
-      installedCredentials = !params.readCredentials, requesterProviderDescribe = false) => {
+      installedCredentials = !params.readCredentials, requesterProviderDescribe = false,
+      verifierRequester?: ReturnType<typeof readWorkflowReviewVerifierRequester>) => {
       // A call without the Account's keys never shares an executor with one that has them.
       const usesFixedCredentials = installedCredentials && !credentials.encryptionUnavailable;
       // Resolve at the invocation boundary, not during synchronous composition.
@@ -1444,11 +1454,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const serverIdentityId = routing ? routing.serverIdentityId : params.serverIdentityId
         ?? (await enrichApprovalRoutingContext(undefined, credentials)).serverIdentityId;
       const { createCliActionExecutor } = await import('./createCliActionExecutor');
-      if (requesterProviderDescribe || routing?.prepareApprovalExecutionOriginContext) {
+      if (requesterProviderDescribe || verifierRequester || routing?.prepareApprovalExecutionOriginContext) {
         // The scoped custody or deferred Home fact belongs to this invocation.
         return createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId,
           readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials),
-          routing?.prepareApprovalExecutionOriginContext, undefined, requesterProviderDescribe);
+          routing?.prepareApprovalExecutionOriginContext, undefined, requesterProviderDescribe, verifierRequester);
       }
       if (!usesFixedCredentials || !fixedExecutor || sessionMemoryEnabled !== undefined) {
         const executor = createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
@@ -2419,14 +2429,19 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = args[0] === 'approval.request.decide'
           ? await readApprovalReplayCredentials(args[2]?.runtimeAccountId) : null;
         if (selection && !selection.ok) return { kind: 'settled' as const, result: selection };
-        const selected = selection?.ok ? selection.credentials : await readCurrentCredentials();
+        const [actionId, input, rawContext, options] = args;
+        const verificationSuggestion = matchesAdmittedReviewVerificationSuggestion(rawContext?.reviewVerification, actionId, input);
+        const verifierRequester = verificationSuggestion ? readWorkflowReviewVerifierRequester(rawContext) : undefined;
+        if (verificationSuggestion && !verifierRequester) {
+          return { kind: 'settled' as const, result: actionFailure('review_comment_account_custody_denied') };
+        }
+        const selected = verifierRequester?.credentials ?? (selection?.ok ? selection.credentials : await readCurrentCredentials());
         if (!selected) {
           return {
             kind: 'settled' as const,
             result: { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' },
           };
         }
-        const [actionId, input, rawContext, options] = args;
         const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
         const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input);
         if (credentialRefusal) return { kind: 'settled' as const, result: credentialRefusal };
@@ -2478,7 +2493,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         // principal's policy authority. Do not widen it by bootstrapping
         // ambient Account settings before execution.
         if (
-          !params.actionsSettingsProvider
+          !verifierRequester && !params.actionsSettingsProvider
           && !context?.externalActionExecutionAuthorization
           && actionId !== 'machines.managed.acquire'
         ) {
@@ -2486,7 +2501,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             () => runTracedExternalActionInnerStage('cli.account_settings',
               () => ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl())));
         }
-        const executor = await resolveExecutor(credentials, undefined, routing);
+        const executor = await resolveExecutor(credentials, undefined, routing, undefined, false, verifierRequester);
         return await executor.prepare(actionId, prepared.preparedSessionInput ?? input, context, options);
       },
       execute: async (...args) => withApprovalActionTrace(args[0], () => timeApprovalPhase<ActionExecuteResult>('approval.execute', async () => {
@@ -2500,15 +2515,19 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = actionId === 'approval.request.decide'
           ? await trace('cli.credentials', () => readApprovalReplayCredentials(rawContext?.runtimeAccountId)) : null;
         if (selection && !selection.ok) return selection;
+        const verificationSuggestion = matchesAdmittedReviewVerificationSuggestion(rawContext?.reviewVerification, actionId, input);
+        const verifierRequester = verificationSuggestion ? readWorkflowReviewVerifierRequester(rawContext) : undefined;
+        if (verificationSuggestion && !verifierRequester) return actionFailure('review_comment_account_custody_denied');
         const requesterProviderDescribe = actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1
           && readExternalActionRequesterPolicy(actionId, rawContext)?.providerDescribe !== undefined;
-        const usesInstalledAccount = !selection && (requesterProviderDescribe
+        const usesInstalledAccount = !verifierRequester && !selection && (requesterProviderDescribe
           || (params.installedAccountActionSignal !== undefined && rawContext?.signal === params.installedAccountActionSignal));
-        const current = selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
+        const current = verifierRequester || selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
         if (current?.accountChanged) {
           return { ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' };
         }
-        const selected = usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials;
+        const selected = verifierRequester?.credentials
+          ?? (usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials);
         if (!selected) {
           return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         }
@@ -2586,7 +2605,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (signal?.aborted) return actionFailure('cancelled');
         }
         if (
-          !usesInstalledAccount
+          !verifierRequester && !usesInstalledAccount
           && !params.actionsSettingsProvider
           && !context?.externalActionExecutionAuthorization
           && actionId !== 'machines.managed.acquire'
@@ -2606,7 +2625,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const executor = await timeApprovalPhase('approval.cli.credentialed_factory', () =>
             measureActionStartPhaseV1(originalContext, 'credentialed_factory',
               () => resolveExecutor(credentials, sessionMemoryEnabled, routing,
-                usesInstalledAccount || !params.readCredentials, requesterProviderDescribe)));
+                usesInstalledAccount || !params.readCredentials, requesterProviderDescribe, verifierRequester)));
           return await executor.execute(actionId, targetInput, executorContext);
         };
         const scope = params.externalActionClient && !params.pluginActionExecutionOwner && !params.actionsSettingsProvider

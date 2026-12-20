@@ -10,6 +10,7 @@ import { resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverride
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { ReviewRoundBindingV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
@@ -246,6 +247,7 @@ export type WorkflowStepExecutionResult = (
 
 export type WorkflowStepExecutor = (params: Readonly<{
   runId: string;
+  reviewVerification?: ReviewVerificationScopeV1;
   source?: WorkflowAcceptedSnapshotV1['source'];
   automationCause?: AutomationRunCause;
   workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
@@ -581,6 +583,16 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
   if (!leaf || leaf.executionTarget.kind !== 'session') return false;
   const conversation = leaf.selection.conversation;
   return conversation?.kind === 'existing_session' && conversation.sessionId === input.sessionId;
+}
+
+async function resolveWorkflowReviewVerification(
+  leaf: Pick<WorkflowStep | WorkflowActionLeafV1, 'reviewVerification'>,
+  runtime: Parameters<typeof resolveWorkflowValueReference>[1],
+): Promise<ReviewVerificationScopeV1 | undefined> {
+  if (!leaf.reviewVerification) return undefined;
+  const binding = await resolveWorkflowValueReference(leaf.reviewVerification, runtime);
+  const { reviewId } = ReviewRoundBindingV1Schema.parse(binding);
+  return { reviewId, verify: true };
 }
 
 async function readInvocationResult(
@@ -3192,6 +3204,7 @@ async function executeActionBlock(
         execution: { ...row.execution, output: approval } });
       assertWorkflowAbortSignal(context);
     };
+    const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
@@ -3202,6 +3215,7 @@ async function executeActionBlock(
       workflowDefaultApprovalProfileId: context.definition.defaults.approvalProfileId,
       ...(selected.role ? { role: selected.role } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
+      ...(reviewVerification ? { reviewVerification } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,
@@ -3210,6 +3224,8 @@ async function executeActionBlock(
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
         ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
+    // Session-scoped Actions open this exact accepted invocation during prepare.
+    if (frozen.sessionAuthorityBindings?.length) await ensurePersisted();
     let stepAdmissionWitness: WorkflowStepAdmissionWitness | undefined = context.hasApprovedOperation === false
       ? { kind: 'absent_approved_operation', runId: context.runId }
       : !persisted
@@ -4023,8 +4039,12 @@ async function executeStepBlock(
       assertWorkflowAbortSignal(context);
       await context.deps.waitForNewWorkAdmission?.(context.signal);
     }
+    const reviewVerification = !admitted.execution && !rejoining
+      ? await resolveWorkflowReviewVerification(step, createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext))
+      : undefined;
     execution = await context.deps.executeStep({
       runId: context.runId,
+      ...(reviewVerification ? { reviewVerification } : {}),
       source: context.source,
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),

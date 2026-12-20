@@ -870,6 +870,8 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                         ? { externalActionContext: seed.externalActionContext }
                         : {}),
                     ...(seed.approvalContext ? { approvalContext: seed.approvalContext } : {}),
+                    ...(seed.approvalContext?.reviewVerification && seed.processOwner?.kind === 'run'
+                        ? { processOwner: seed.processOwner } : {}),
                     admittedRequesterAccountId: seed.admittedRequesterAccountId,
                     ...(seed.requesterAccount ? { requesterAccount: seed.requesterAccount } : {}),
                     ...(seed.reviewedParent ? { reviewedParent: seed.reviewedParent } : {}),

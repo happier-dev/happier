@@ -6,14 +6,14 @@ import { ReviewCommentOperationErrorCodeV1Schema, ReviewCommentPrincipalHeaderV1
 import { buildReviewCommentEventRequestBindingV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { ReviewMetadataV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { type ReviewCommentAppearanceV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { encryptString, decryptString } from "@/modules/encrypt";
 import type { ReviewCommentStore, ReviewCommentCanonicalCommitParams, ReviewCommentCanonicalCreateParams } from "./store";
 import { ReviewCommentOperationError } from "./errors";
 import { assertReviewCommentCurrentIntent } from "./operations";
-import { assertReviewCommentSessionScope,
+import { assertReviewCommentSessionScope, assertReviewCommentEditAccess,
     assertReviewCommentRedactionActorAllowed, assertReviewCommentTransitionActorAllowed,
     assertReviewCommentUserOrOriginalAuthor,
     assertReviewCommentOrdinarySourceAdmission,
@@ -83,6 +83,9 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 case "reviews.comments.transition": case "reviews.comments.bulkTransition":
                     assertReviewCommentTransitionActorAllowed({ ...principal, comment: current, fromState: current.state, toState: mutation.input.toState });
                     if (principal.actor.kind !== "user" && current.state === "delegated" && (mutation.input.toState === "resolved" || mutation.input.toState === "pending_review") && !mutation.input.evidenceCount) throw new ReviewCommentOperationError("review_comment_invalid_transition", "Delegated completion requires typed evidence");
+                    break;
+                case REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1:
+                    assertReviewCommentEditAccess(principal.reviewAccess);
                     break;
                 case "reviews.comments.edit":
                     if (principal.actor.kind === "workflow" || current.flags.redacted) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review comment edit is not permitted");

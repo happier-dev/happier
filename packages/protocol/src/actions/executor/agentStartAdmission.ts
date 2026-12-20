@@ -42,7 +42,7 @@ import { actionInputIssueFailure } from './actionInputValidation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
-import { decodeLegacyReviewStartInput, ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveSessionControlTarget } from './sessionScope.js';
 
 /** Resolve only the placement facts the effective policy needs, through the Session owner. */
@@ -237,10 +237,7 @@ export function projectActionWorkflowSelectionInputV1(
     input: Readonly<Record<string, unknown>>,
     selected: WorkflowResolvedStepSelectionV1 | undefined,
 ): Record<string, unknown> {
-    // Historical Workflow inputs pass through this projection before the Actions front door.
-    // Decode with the Review owner before an inherited target can fill the roster.
-    const projected = { ...(actionId === 'review.start'
-        ? decodeLegacyReviewStartInput(input) as Readonly<Record<string, unknown>> : input) };
+    const projected = { ...input };
     if (!selected || !isAgentStartActionV1(actionId)) return projected;
     const targetField = readActionWorkflowTargetInputFieldV1(actionId);
     if (selected.agentTarget && targetField) {
@@ -457,6 +454,11 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         const reviewers: ReviewReviewerSelectionInputV1[] = [];
         let deferredTarget: Extract<ReturnType<typeof resolveActionAgentStartRequestsV1>, { ok: false }> | undefined;
         for (const value of roster.data) {
+            if (isUnresolvedStartFact(value)) {
+                deferredTarget = { ok: false, errorCode: 'target_unavailable',
+                    knownFacts: selectedFacts(executionRunStartFactsV1(selectedInput, unresolved, context, baseline)) };
+                continue;
+            }
             // Accepted historical loops defer their item-bound engine until execution.
             // Preserve concrete siblings for static admission, as native fan-out does.
             if (value && typeof value === 'object' && 'kind' in value && value.kind === 'engine'

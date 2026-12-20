@@ -280,7 +280,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // authorization; with one, the transport signs for the requester's own Account.
       || (isReviewRecordWriteActionIdV1(actionId) || isReviewNewRoundRunActionV1(actionId, runActionId))
         && !context?.externalActionExecutionAuthorization)
-      && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) {
+      && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId, { id: actionId, input })) {
       // The raw comment port spends this executor's Account credentials. Machine
       // placement or requester attribution cannot lend that Account to a guest.
       return { ok: false as const, errorCode: 'review_comment_account_custody_denied',

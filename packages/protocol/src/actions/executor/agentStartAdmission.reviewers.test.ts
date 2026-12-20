@@ -6,29 +6,24 @@ const engineId = 'agent:native.agent/agent';
 const baseline = { machineId: 'machine', directory: '/repo' };
 
 describe('Review roster Agent admission', () => {
-  it('retains deferred historical item targets for concrete Workflow admission', () => {
+  it('retains deferred reviewer targets for concrete Workflow admission', () => {
     expect(resolveActionAgentStartRequestsV1({ actionId: 'review.start',
-      input: { engineIds: [{ kind: 'unresolved' }, engineId] }, context: {}, baseline,
+      input: { reviewers: [{ kind: 'engine', engineId: { kind: 'unresolved' } }, { kind: 'engine', engineId }] }, context: {}, baseline,
     })).toMatchObject({ ok: false, errorCode: 'target_unavailable',
       knownFacts: { agentTarget: { kind: 'unresolved' } },
       knownRequests: [{ kind: 'execution_run', source: 'review', facts: { agentTarget } }],
     });
   });
-  it('decodes historical engine overrides before Workflow defaults without replacing an authored canonical roster', () => {
-    const historical = { engineIds: [engineId], engines: { [engineId]: { focus: 'historical-options' } },
-      modelId: 'historical-model', connectedServicesByBackendTargetKey: { [engineId]: null } };
+  it('preserves explicit reviewer selection over Workflow defaults', () => {
     const selected = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'another.agent', localId: 'other' } } };
-    const reviewers = [{ kind: 'engine', engineId, modelId: 'historical-model',
-      options: { focus: 'historical-options' }, connectedServices: null }];
-    expect(projectActionWorkflowSelectionInputV1('review.start', historical, selected)).toMatchObject({ reviewers });
-    expect(resolveActionAgentStartRequestsV1({ actionId: 'review.start', input: historical,
+    const reviewers = [{ kind: 'engine', engineId, modelId: 'explicit-model',
+      options: { focus: 'security' }, connectedServices: null }];
+    expect(projectActionWorkflowSelectionInputV1('review.start', { reviewers }, selected)).toMatchObject({ reviewers });
+    expect(resolveActionAgentStartRequestsV1({ actionId: 'review.start', input: { reviewers },
       context: {}, baseline, effectiveSelection: { selection: selected },
     })).toMatchObject({ ok: true, effectiveInput: { reviewers }, requests: [{ facts: {
-      agentTarget, modelSelection: { modelId: 'historical-model' }, connectedServices: null,
+      agentTarget, modelSelection: { modelId: 'explicit-model' }, connectedServices: null,
     } }] });
-    const canonical = [{ kind: 'engine', engineId, modelId: 'authored-model' }];
-    expect(projectActionWorkflowSelectionInputV1('review.start', { ...historical, reviewers: canonical }, selected))
-      .toMatchObject({ reviewers: canonical });
   });
 
   it('classifies human-only Reviews without requiring Agent depth or context while retaining authored executable steps', () => {

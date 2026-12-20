@@ -30,6 +30,7 @@ export type RunToolPolicyOptions = Readonly<{
   unlistedTools?: AgentSessionConfigurationSnapshotV1['unlistedTools'];
   workspaceWrites?: 'allow' | 'deny';
   causalPermissionAuthority?: AcpPermissionCausalAuthority;
+  reviewVerification?: Parameters<typeof resolveProviderPermissionForHappierAction>[0]['reviewVerification'];
   getMcpToolContext?: () => McpToolPolicyContext | null;
 }>;
 
@@ -145,6 +146,9 @@ export function resolveImmediateToolPermission(input: Readonly<{
   const action = resolveProviderPermissionForHappierAction({
     toolName, input: toolInput, permissionMode: mode,
     readCallerSession: session?.readCallerSession,
+    reviewVerification: detachedRun?.reviewVerification
+      ?? (context?.causalPermissionAuthority?.kind === 'admittedSessionInputV1'
+        ? context.causalPermissionAuthority.reviewVerification : undefined),
   });
   if (run?.permissionMode.trim().toLowerCase() === 'no_tools'
     && !(facts.effective.authority === 'admittedSessionInputV1' && action.decision === 'denied')) {

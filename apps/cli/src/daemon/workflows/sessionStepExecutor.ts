@@ -1082,6 +1082,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
+      ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
       sessionId: conversation.sessionId,
       targetMachineId: params.workspace.machineId,
       // The step's visible number travels on its provenance, so the transcript shows the number the

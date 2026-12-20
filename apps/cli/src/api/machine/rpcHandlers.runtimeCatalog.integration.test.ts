@@ -1915,7 +1915,7 @@ describe('registerMachineRpcHandlers', () => {
       executionRunStart: async (_sessionId, request) => await start(request),
     };
     const executor = createActionExecutor(transport as ActionExecutorDeps);
-    const input = { engineIds: ['claude'], instructions: 'Review the current worktree.', target: { kind: 'detached' } };
+    const input = { reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review the current worktree.', target: { kind: 'detached' } };
     const context = { surface: 'cli' as const, authority: 'present_user' as const,
       externalActionTarget: { kind: 'machine' as const, machineId: 'review-machine', project: { machineId: 'review-machine', directory } } };
     try {

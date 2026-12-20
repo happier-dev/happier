@@ -1,7 +1,7 @@
 import { REVIEW_START_ACTION_ID } from '../actions/actionIdsReview.js';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import { reviewReviewersForEngineIdsV1, type ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
+import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import type { SelectActionInputRequest, SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import {
     TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
@@ -53,19 +53,8 @@ export async function prepareTriagePullRequestReviewContinuationV1(
             operand = { reviewInput: selected.input,
                 ...(pending.comparisonSource === undefined ? {} : { comparisonSource: pending.comparisonSource }) };
         } else {
-            let launchSelection = choice.launchSelection;
-            if (launchSelection === undefined) {
-                const selected = await host.selectActionInput({
-                    hostAction: { action: REVIEW_START_ACTION_ID, projection: 'executionRunLaunch' },
-                    sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
-                    draft: { reviewers: reviewReviewersForEngineIdsV1(choice.engineIds), instructions: pending.instructions },
-                }, cancellation);
-                if (!current() || selected.kind === 'cancelled') return { kind: 'cancelled' };
-                if (selected.kind !== 'executionRunLaunch') return { kind: 'unavailable' };
-                launchSelection = selected.input;
-            }
             operand = {
-                instructions: pending.instructions, ...choice, launchSelection,
+                ...choice,
                 ...(choice.comparisonSource === undefined && pending.comparisonSource !== undefined
                     ? { comparisonSource: pending.comparisonSource } : {}),
             };

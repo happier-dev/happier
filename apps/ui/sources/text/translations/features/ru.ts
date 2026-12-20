@@ -15274,6 +15274,11 @@ const ru: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: en.detail.glancePartialNoFindings,
+        doubleCheck: 'Повторная проверка',
+        suggestionGuidance: 'Это рекомендации. Решение за вами.',
+        unnamedVerifier: 'Рецензент',
+        suggestsFix: ({ name, time }) => `${name} предлагает исправить · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} предлагает проигнорировать · ${time}`,
         tabFindings: 'Замечания',
         tabChanges: 'Изменения',
         tabRuns: 'Запуски',

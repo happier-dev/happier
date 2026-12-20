@@ -12,7 +12,7 @@ export function readEffectiveReviewFindings(
 ): ReviewFindingsV2 | null {
   if (!payload) return null;
   const runRef = { runId: run.runId, callId: run.callId, backendId: run.backendId };
-  const followUps = [...runs.values()].filter(candidate => candidate.sessionId === run.sessionId)
+  const followUps = [...runs.values()].filter(candidate => candidate.status === 'succeeded' && candidate.sessionId === run.sessionId)
     .sort((a, b) => (a.finishedAtMs ?? a.startedAtMs) - (b.finishedAtMs ?? b.startedAtMs))
     .flatMap(candidate => {
       const parsed = candidate.structuredMeta?.kind === 'review_follow_up.v1'

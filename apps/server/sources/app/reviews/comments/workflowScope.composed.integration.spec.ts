@@ -267,14 +267,33 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                         } });
                     }
                     attack = 'none';
+                    const assignment = { runId_machineId: { runId: run.runId, machineId } };
+                    const decide = { reviewId, workspace: { machineId, path: '/repo' }, commentId: stored.id, expectedState: 'proposed' as const,
+                        expectedServerRevision: 1, toState: 'dismissed' as const, reason: 'The current guard covers it.',
+                        clientMutationId: 'native-verifier-decision' };
+                    const principal = { actor: { kind: 'workflow' as const, runId: run.runId } };
+                    if (!sharedMachine) {
+                        await db.automationRunAssignment.update({ where: assignment,
+                            data: { admittedMachineInstallationId: randomUUID() } });
+                        await expect(execute('reviews.comments.transition', decide, { principal }))
+                            .resolves.toMatchObject({ comment: { id: stored.id, state: 'dismissed', serverRevision: 2 } });
+                    }
                     if (sharedMachine) {
-                        const assignment = { runId_machineId: { runId: run.runId, machineId } };
                         await db.automationRunAssignment.update({ where: assignment,
                             data: { admittedMachineInstallationId: randomUUID() } });
                         expect(await materializeSession('stale-installation')).toMatchObject({ kind: 'completed', result: {
                             commentIds: [], perEngineOutcome: [{ materialization: { kind: 'failed', errorCode: 'review_comment_permission_denied' } }],
                         } });
                         await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: installationId } });
+                        await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: randomUUID() } });
+                        await expect(execute('reviews.comments.transition', decide, { principal }))
+                            .rejects.toMatchObject({ code: 'review_comment_permission_denied' });
+                        expect(await db.reviewComment.findFirstOrThrow({ where: { reviewId } })).toEqual(stored);
+                        await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: installationId } });
+                        await expect(execute('reviews.comments.transition', decide, { principal }))
+                            .resolves.toMatchObject({ comment: { id: stored.id, state: 'dismissed', serverRevision: 2 } });
+                        await expect(execute('reviews.comments.list', { reviewId, includeHistory: true }))
+                            .resolves.toMatchObject({ items: [{ id: stored.id, accountId: account.id, state: 'dismissed', serverRevision: 2 }] });
                         const installedRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
                             createCredentialedAccountArtifactStore({ token: outsiderToken, encryption: null })));
                         const { reviewRound: privateRound } = await installedRecords.start({ reviewId: randomUUID(), title: 'Installed Account Review',
