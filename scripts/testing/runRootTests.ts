@@ -11,7 +11,7 @@ import { discoverPluginWorkspaceTestPackageReport } from './lib/pluginWorkspaceT
 
 type RootTestCommand = CommandSuiteEntry & Readonly<{
   /** Existing public file-filtering entry; the full default may also run boundary checks. */
-  focusedScript?: string;
+  focusedArgs?: readonly [script: string, ...runnerArgs: string[]];
 }>;
 
 export const ROOT_TEST_COMMANDS = {
@@ -20,9 +20,13 @@ export const ROOT_TEST_COMMANDS = {
     { id: '@happier-dev/plugin-sdk', args: ['--filter', '@happier-dev/plugin-sdk', '--silent', 'run', 'test'] },
     { id: '@happier-dev/plugin-ui', args: ['--filter', '@happier-dev/plugin-ui', '--silent', 'run', 'test'] },
     { id: '@happier-dev/sdk', args: ['--filter', '@happier-dev/sdk', '--silent', 'run', 'test'] },
-    { id: '@happier-dev/app', args: ['--filter', '@happier-dev/app', '--silent', 'run', 'test'], focusedScript: 'test:unit' },
+    { id: '@happier-dev/app', args: ['--filter', '@happier-dev/app', '--silent', 'run', 'test'], focusedArgs: ['test:unit'] },
     { id: '@happier-dev/cli', args: ['--filter', '@happier-dev/cli', '--silent', 'run', 'test:unit'] },
-    { id: 'apps/server', args: ['--dir', 'apps/server', '--silent', 'run', 'test:unit'] },
+    {
+      id: 'apps/server',
+      args: ['--dir', 'apps/server', '--silent', 'run', 'test:unit'],
+      focusedArgs: ['vitest', 'run', '--config', 'vitest.config.ts'],
+    },
     { id: 'apps/stack', args: ['--dir', 'apps/stack', '--silent', 'run', 'test:unit'] },
   ],
   integration: [
@@ -74,18 +78,17 @@ async function selectUnitFileCommands(files: readonly string[], rootDir: string)
     selected.set(owner, selection);
   }
   // Load the classifier only for a focused override: it also reads the root command inventory.
-  const classifier = commands.some(({ command, owner }) => command.focusedScript && owner && selected.has(owner))
+  const classifier = commands.some(({ command, owner }) => command.focusedArgs && owner && selected.has(owner))
     ? await import('./lib/testLaneMap.ts') : null;
   return commands.flatMap(({ command, owner }) => {
     const selection = owner ? selected.get(owner) : undefined;
     if (!selection) return [];
-    // Keep the selected workspace's build/check prerequisites in their established order.
-    const focusedScript = command.focusedScript && classifier && [...selection].every(file =>
+    const focusedArgs = command.focusedArgs && classifier && [...selection].every(file =>
       classifier.classifyTestFile(classifier.EMPTY_TEST_LANE_CONTEXT, `${owner}/${file.split(sep).join('/')}`) === 'test')
-      ? command.focusedScript : undefined;
-    const args = focusedScript ? [...command.args.slice(0, -1), focusedScript] : command.args;
-    const script = args[args.length - 1];
-    return [{ ...command, args: script.startsWith('test') ? [...args, ...selection] : args }];
+      ? command.focusedArgs : undefined;
+    if (focusedArgs) return [{ ...command, args: [...command.args.slice(0, -1), ...focusedArgs, ...selection] }];
+    const script = command.args[command.args.length - 1];
+    return [{ ...command, args: script.startsWith('test') ? [...command.args, ...selection] : command.args }];
   });
 }
 

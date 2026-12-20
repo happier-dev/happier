@@ -76,9 +76,11 @@ In 0.3 development, `pnpm --filter @happier-dev/cli run test:unit src/api/artifa
 
 The UI aggregate `test:local` rejects file arguments before starting the suite. From `apps/ui`, run `../stack/bin/hstack-exec -- pnpm exec vitest run <files>` for focused Vitest tests or `../stack/bin/hstack-exec -- node --test <files>` for native Node tests.
 
+From `apps/server`, run `../stack/bin/hstack-exec --script=vitest:local run --config vitest.config.ts <files>` for focused Server Vitest tests. This uses the Server source test preparation and forwards the file paths to Vitest. The aggregate `test:local` runs the full unit suite and its native checks. Its shell chain forwards trailing arguments to the native checks.
+
 Stack unit tests also accept explicit files: `pnpm --dir apps/stack run test:unit scripts/utils/test/test_collection.test.mjs`. Paths are relative to the Stack package, or absolute. The selection uses the normal preparation, serial Node runner and isolated Stack environment; missing files, directories and integration-test files fail rather than falling back to the full suite. With no files, the command keeps its complete unit-test collection.
 
-From the repository root, `pnpm run test:unit apps/stack/scripts/utils/test/test_collection.test.mjs` routes repository-relative or absolute files to their owning unit-test workspaces. It forwards each workspace's files to its existing test command and retains that workspace's build/check prerequisites. Unselected workspaces are skipped; duplicate paths run once. The root command rejects missing files, directories and paths outside its unit-test workspace inventory before dispatch. With no files, it retains the complete root unit-test lane.
+From the repository root, `pnpm run test:unit apps/stack/scripts/utils/test/test_collection.test.mjs` routes repository-relative or absolute files to their owning unit-test workspaces. It forwards each workspace's files to its existing test command and retains that command's build/check prerequisites. A selection of Server Vitest unit files uses the focused Server command above. Unselected workspaces are skipped and duplicate paths run once. The root command rejects missing files, directories and paths outside its unit-test workspace inventory before dispatch. With no files, it retains the complete root unit-test lane.
 
 Source-test tool requirements come from the selected package's optional
 `package.json#happierSourceTestTools` array of executable names, for both direct
