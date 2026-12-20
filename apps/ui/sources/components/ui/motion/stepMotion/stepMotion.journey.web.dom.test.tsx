@@ -138,6 +138,70 @@ function click(node: HTMLElement, id: number) {
     node.dispatchEvent(event);
 }
 
+it.each([false, true])('admits a Home control only after its containing paint is revealed (%s)', async (revealed) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    setReducedMotionPreferenceOverride(false);
+    const previousAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+        configurable: true,
+        value(this: HTMLElement, frames: Keyframe[]) {
+            const previousOpacity = this.style.opacity;
+            const previousClip = this.style.clipPath;
+            if (this.dataset.testid === 'home-hub') {
+                // jsdom does not apply Web Animation effects or hit-test painted nodes.
+                const frame = revealed ? frames.find(value => Number(value.opacity) > 0) : frames[0];
+                this.style.opacity = String(frame?.opacity);
+                this.style.clipPath = typeof frame?.clipPath === 'string' ? frame.clipPath : previousClip;
+            }
+            return { onfinish: null, cancel: () => {
+                this.style.opacity = previousOpacity;
+                this.style.clipPath = previousClip;
+            } };
+        },
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const openLook = vi.fn();
+    try {
+        await act(async () => root.render(<StepMotionStage>
+            <StepMotionLayer layerKey="home">
+                <div data-testid="home-hub" style={{ backgroundColor: 'white' }}>
+                    <textarea aria-label="Composer" />
+                    <button onClick={openLook}><span>Look</span></button>
+                </div>
+            </StepMotionLayer>
+        </StepMotionStage>));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        const composer = container.querySelector('textarea')!;
+        composer.focus();
+        await act(async () => { void playBuild({ layer: 'home', choreography: 'home', epoch: 1000 }); });
+        expect(stageMotion).toMatchObject({ kind: 'transition', durationS: stepMotionTiming.homeS });
+        const home = container.querySelector<HTMLElement>('[data-testid="home-hub"]')!;
+        expect(Number(getComputedStyle(home).opacity) > 0).toBe(revealed);
+
+        const label = home.querySelector<HTMLElement>('button span')!;
+        const hit = getComputedStyle(home).clipPath === 'inset(50%)' ? container : label;
+        await act(async () => { pointerDown(hit, 1); click(hit, 1); });
+        expect(openLook).toHaveBeenCalledTimes(revealed ? 1 : 0);
+        if (!revealed) {
+            expect(document.activeElement).toBe(composer);
+            await act(async () => { pointerDown(label, 2); click(label, 2); });
+            expect(openLook).toHaveBeenCalledOnce();
+        }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        clock.mockRestore();
+        bounds.mockRestore();
+        if (previousAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', previousAnimate);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+        setReducedMotionPreferenceOverride(null);
+        vi.unstubAllGlobals();
+    }
+});
+
 it.each([false, true])('commits the new step with reduced motion %s, ignores the previous pointer release, and settles as the next press acts', async (reduced) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     // Exercise the capture-free entrance even when an earlier journey warmed the WebGL renderer.
