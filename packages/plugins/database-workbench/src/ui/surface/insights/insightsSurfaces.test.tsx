@@ -23,6 +23,7 @@ import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import {
   DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
   type DatabaseDescriptorV1,
+  DatabaseCaptureFindingDetailV1ProtocolSchema,
   DatabaseCaptureResourceSnapshotV1Schema,
   DatabaseCaptureQueriesListInputV1Schema,
   DatabaseFindingBriefBuildInputV1Schema,
@@ -34,6 +35,7 @@ import type { PluginUiResourceReference, PluginUiResourceWatchReference } from '
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
@@ -326,7 +328,7 @@ describe('Database Insights surfaces', () => {
     const verification = {
       observationKey: 'request',
       readBefore: { action: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
-        input: { source, databaseTarget: target, traceId: selected.traceId, page: { limit: 500 } } },
+        input: { source, databaseTarget: target, traceId: selected.traceId, page: { limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows } } },
       findAfter: { action: DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input: { source, since: 9, page: { limit: 500 } } },
     };
     const finding = {
@@ -399,6 +401,8 @@ describe('Database Insights surfaces', () => {
           throw new Error(`Unexpected Capture Action ${action}`);
       }
     });
+    const captureSelection = { ...verification.readBefore.input, findingId: finding.evidenceIdentity };
+    const retainedFinding = DatabaseCaptureFindingDetailV1ProtocolSchema.parse({ ...finding, summary: { ...finding.summary, calls: '4' } });
     const nativeRead = daemon(statements);
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const projection = vi.spyOn(transport, 'projectNativeJsonValueForTransport');
@@ -435,8 +439,15 @@ describe('Database Insights surfaces', () => {
           if (resourceUnavailable) throw new PluginError({ code: 'plugin_resource_transport_unavailable' });
           return content();
         },
-        executeAction: request => typeof request.action !== 'string'
-          && request.action.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId ? capture(request) : nativeRead(request),
+        executeAction: async request => {
+          if (typeof request.action !== 'string' && request.action.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId)
+            return capture(request);
+          if (request.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1)) {
+            expect(request.input).toEqual({ captureSelection });
+            return projectNativeJsonValueForTransport({ ok: true, brief: buildDatabaseFindingBriefV1(retainedFinding) });
+          }
+          return nativeRead(request);
+        },
         replacePageLocation: async ({ subPath }) => subPath,
       },
     });
@@ -513,7 +524,20 @@ describe('Database Insights surfaces', () => {
       expect(await page.getByText('Likely N+1')).toBeTruthy();
       await act(async () => { await actionControl.press('Send brief'); });
       const selectedBrief = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
-      expect(JSON.parse(selectedBrief.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: finding, verification });
+      expect(JSON.parse(selectedBrief.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: retainedFinding, verification });
+      handoff.mockResolvedValueOnce({ ok: true, result: { v: 1, handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
+        failure: { codes: ['capture_read_expired'] } } });
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      expect(handoff.mock.lastCall?.[0].action).toEqual(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1);
+      const configured = handoff.mock.lastCall?.[0].input;
+      const parsed = TriageSessionHandoffInputV1Schema.parse(configured && typeof configured === 'object' && 'handoff' in configured
+        ? configured.handoff : undefined);
+      expect(parsed).toMatchObject({
+        configuredActionId: 'investigate', sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' },
+        delivery: 'compose', context: { kind: 'databaseFinding', workspace: target.workspace },
+        evidence: [{ kind: 'databaseFinding', source: { captureSelection } }],
+      });
+      expect(await page.queryByText('This finding has expired. Select a current finding in Insights.')).toBeTruthy();
       handoff.mockClear();
       // Said for a person, not the capture's evidence wording (DESIGN-ACCEPT-DBW-1214 round 3).
       expect(await page.queryByText('9 ms · Repeated with different parameter values')).toBeTruthy();
@@ -552,7 +576,7 @@ describe('Database Insights surfaces', () => {
       expect(composed).toMatchObject({ delivery: 'compose', sessionChoice: {
         kind: 'existing', session: { selector: 'sessions', addresses: [recipient] },
       } });
-      expect(JSON.parse(composed.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: finding, verification });
+      expect(JSON.parse(composed.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: retainedFinding, verification });
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(2);
       expect(document.querySelector('[data-testid="database.insights.header"]')).toBeFalsy();
       expect(await page.queryAllByRole('tab')).toHaveLength(0);

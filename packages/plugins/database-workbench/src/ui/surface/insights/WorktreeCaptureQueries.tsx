@@ -27,7 +27,7 @@ import { isPluginActionConfirmationDeclined, projectPluginActionControlExecution
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { WorkbenchOperationError } from '../../operationError.js';
 import { type DetailIsPageChange, useDetailIsPage } from './detailIsPage.js';
-import { CaptureFindingBrief } from './FindingBrief.js';
+import { FindingBrief } from './FindingBrief.js';
 
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
 const emptyQueries: readonly DatabaseCaptureSummaryV1[] = [];
@@ -469,7 +469,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
           selected={detailed.length > 1 ? finding.evidenceIdentity === selectedFindingId : undefined}
           onPress={detailed.length > 1 ? () => setSelectedFindingId(finding.evidenceIdentity) : undefined} />)}
       </ItemGroup>
-      {selected ? <ContentInset><CaptureFindingBrief key={selected.evidenceIdentity} finding={selected} /></ContentInset> : null}
+      {selected ? <ContentInset><FindingBrief key={selected.evidenceIdentity} captureSelection={{ ...input, findingId: selected.evidenceIdentity }} /></ContentInset> : null}
     </Stack>;
   }
   if (!findings.length) return <Text tone="secondary">
