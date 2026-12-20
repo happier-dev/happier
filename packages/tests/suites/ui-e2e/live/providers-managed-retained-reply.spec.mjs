@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { isAbsolute, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
@@ -18,6 +19,7 @@ const { values } = parseArgs({ options: {
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
   resume: { type: 'boolean' }, replay: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
+  'fx-controls': { type: 'boolean' }, 'fixture-directory': { type: 'string' },
   'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
 
@@ -57,9 +59,10 @@ async function runJourney() {
   assert.ok(!replay || (mountedFirst && resume), 'Replay requires Mounted First and Resume');
   const agentMcp = values['agent-mcp'] === true;
   const effort = values.effort === true;
-  const mountedActionCount = [resume, agentMcp, effort, cursorBilling].filter(Boolean).length;
+  const fxControls = values['fx-controls'] === true;
+  const mountedActionCount = [resume, agentMcp, effort, cursorBilling, fxControls].filter(Boolean).length;
   assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
-  assert.ok(!mountedFirst || (!agentMcp && !effort && !cursorBilling), 'Mounted First runs with retained reply or Resume');
+  assert.ok(!mountedFirst || (!agentMcp && !effort && !cursorBilling && !fxControls), 'Mounted First runs with retained reply or Resume');
   if (mountedActionCount || mountedFirst) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
@@ -99,6 +102,73 @@ async function runJourney() {
   const active = await status();
   assert.equal(active.data.session?.machineId, machineId);
   assert.equal(active.data.session?.active, true);
+  if (fxControls) {
+    // The test runner and fixture Machine share this disposable working directory.
+    const directory = values['fixture-directory'];
+    assert.ok(directory && isAbsolute(directory), 'Supply the local disposable FX Session directory');
+    const effects = [];
+    await withMountedSession(async page => {
+      for (const effect of ['allow', 'interrupt']) {
+        stage = `mounted-fx-${effect}`;
+        const marker = `QAFX${randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase()}`;
+        const file = resolve(directory, marker);
+        const localId = randomUUID();
+        const message = `Use your terminal tool to run: printf '${marker}' > ${marker}
+Wait for the person if permission is requested. Use no other tool. When the command succeeds, reply with only ${marker}.`;
+        const send = action('session.message.send', { ...session, localId, message, reply: 'wait', timeoutSeconds: 100 });
+        let settled = false;
+        send.then(() => { settled = true; }, () => { settled = true; });
+        let current;
+        let pending;
+        while (!settled && !pending) {
+          current = await status();
+          pending = current.data.pendingRequests?.find(item => item.kind === 'permission' &&
+            item.requestId && item.turnId && JSON.stringify(item.arguments ?? {}).includes(marker));
+          if (!pending && !settled) {
+            await Promise.race([send.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 2000))]);
+          }
+        }
+        try {
+          assert.equal(current?.data.observedControls?.modeId, 'ask');
+          assert.ok(pending && !settled, 'Expected a native permission held on the exact command and turn');
+          const offered = (pending.nativeChoices?.choices ?? []).filter(choice => choice.scope === 'once' && choice.response?.approved === true);
+          assert.equal(offered.length, 1, 'Expected one native Allow once choice');
+          const allow = page.getByTestId(`permission-footer.choice.${offered[0].id}`).filter({ visible: true }).last();
+          await allow.waitFor({ state: 'visible', timeout: 45_000 });
+          const control = effect === 'allow' ? allow : page.getByTestId('agent-input-abort').filter({ visible: true }).first();
+          await control.click({ timeout: 30_000 });
+          const { data: sent, requestId } = await send;
+          const after = await status();
+          assert.ok(!after.data.pendingRequests?.some(item => item.requestId === pending.requestId));
+          const receipt = await action('session.input.result.get', { ...session, localId });
+          assert.equal(receipt.data.acceptedTurnId, pending.turnId);
+          let replyId;
+          if (effect === 'allow') {
+            assert.equal(await readFile(file, 'utf8'), marker);
+            assert.equal(sent.outcome?.kind, 'answer');
+            assert.equal(receipt.data.result?.kind, 'final_text');
+            replyId = receipt.data.result?.messageRef?.messageId;
+            assert.ok(replyId && (await history()).data.items.some(row => row.id === replyId && row.text?.trim() === marker));
+            await readMountedMarker(page, marker);
+          } else {
+            assert.equal(sent.outcome?.kind, 'cancelled');
+            await assert.rejects(access(file), { code: 'ENOENT' });
+            await page.getByTestId('session-composer-send').filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 30_000 });
+          }
+          effects.push({ effect, replyId, localId, turnId: pending.turnId, permissionId: pending.requestId,
+            requestIds: { before: current.requestId, after: after.requestId, send: requestId, receipt: receipt.requestId } });
+        } catch (error) {
+          // Let the original Send settle before the paired browser and fixture close.
+          await send.catch(() => undefined);
+          throw error;
+        }
+      }
+    });
+    console.log(JSON.stringify({ journey: 'providers-managed-fx-controls', appRevision: values['app-revision'],
+      serverId, sessionId, machineId, modelId, effects }));
+    return;
+  }
+
   if (cursorBilling) {
     stage = 'signed-cursor-billing-failure';
     const issueCode = 'cursor_payment_method_required';
