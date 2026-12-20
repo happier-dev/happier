@@ -708,13 +708,19 @@ describe('MachineProcessesTab', () => {
     const current = machine();
     publishMachineActivityForTest([current]);
     await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
-    const descriptions = () => screen.root.findAll(node => typeof node.props.accessibilityLabel === 'string')
-      .map(node => node.props.accessibilityLabel as string);
-    await act(async () => { await vi.waitFor(() => expect(descriptions().some(label => label.startsWith(`${t('machineProcesses.tiles.cpu')} `) && label.includes(' / '))).toBe(true)); });
-    const cpu = descriptions().find(label => label.startsWith(`${t('machineProcesses.tiles.cpu')} `) && label.includes(' / '));
-    const memory = descriptions().find(label => label.startsWith(`${t('machineProcesses.tiles.memory')} `) && label.includes(' / '));
-    expect(cpu).toContain(value === null ? 'Unknown / ' : ', 0 / ');
-    expect(memory).toContain(value === null ? 'Unknown / ' : ', 0 / ');
+    const page = await vi.waitFor(() => {
+      const ownerPage = screen.findHostByTestId('machine-processes-owner-page');
+      expect(ownerPage).not.toBeNull();
+      return ownerPage!;
+    });
+    const descriptions = page.findAll(node => node.props.accessible === true)
+      .map(node => node.props.accessibilityLabel);
+    const cpu = t('machineProcesses.tiles.cpu');
+    const memory = t('machineProcesses.tiles.memory');
+    const unknown = t('common.unknown');
+    expect(descriptions).toEqual(expect.arrayContaining(value === null
+      ? [`${cpu} ${unknown}`, `${memory} ${unknown}`]
+      : [`${cpu} 0%`, expect.stringMatching(new RegExp(`^${memory} 0 \\S+$`, 'u'))]));
   });
 
   it.each([

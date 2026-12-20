@@ -36,17 +36,20 @@ export function OwnerMeters(props: MachineFigures | SessionFigures) {
   const { memoryBytes, cpuPercent, memoryTotal, cores } = props;
   const memoryLabel = t('machineProcesses.tiles.memory');
   const cpuLabel = t('machineProcesses.tiles.cpu');
+  const memoryPart = formatProcessMemory(memoryBytes);
+  const cpuPart = formatProcessCpu(cpuPercent);
   return (
     <ItemGroup header="none">
       <View style={styles.machine}>
-        <VitalsMeterRow label={memoryLabel} strongLabel part={formatProcessMemory(memoryBytes)}
+        <VitalsMeterRow label={memoryLabel} strongLabel part={memoryPart}
           whole={memoryTotal && memoryBytes !== null
             ? `· ${t('machineProcesses.phone.memoryOfMachine', { percent: formatVitalsPercent((memoryBytes / memoryTotal) * 100) })}` : ''}
           used={memoryBytes} capacity={memoryTotal ?? Math.max(1, memoryBytes ?? 1)} tone="calm"
-          accessibilityLabel={`${memoryLabel} ${formatProcessMemory(memoryBytes)}`} />
-        <VitalsMeterRow label={cpuLabel} strongLabel part={formatProcessCpu(cpuPercent)}
+          accessibilityLabel={`${memoryLabel} ${memoryBytes === null ? t('common.unknown') : memoryPart}`} />
+        <VitalsMeterRow label={cpuLabel} strongLabel part={cpuPart}
           whole={cores ? `· ${t('machineProcesses.phone.cpuOfCores', { cores })}` : ''}
-          used={cpuPercent} capacity={100} tone="calm" accessibilityLabel={`${cpuLabel} ${formatProcessCpu(cpuPercent)}`} />
+          used={cpuPercent} capacity={100} tone="calm"
+          accessibilityLabel={`${cpuLabel} ${cpuPercent === null ? t('common.unknown') : cpuPart}`} />
       </View>
     </ItemGroup>
   );
