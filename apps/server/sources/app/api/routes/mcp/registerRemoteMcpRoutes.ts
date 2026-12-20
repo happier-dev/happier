@@ -14,7 +14,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
     findActionSpec,
@@ -104,13 +104,15 @@ const ToolsListParamsSchema = z.looseObject({});
 let cachedRawBindingIndex: ReadonlyMap<string, ActionId> | null = null;
 const cachedEligibleActionByToolName = new Map<string, ActionId | null>();
 const cachedInputJsonSchemaByTarget = new WeakMap<object, Readonly<Record<string, unknown>>>();
-let cachedCatalog: RemoteMcpToolsListCatalog | null = null;
+const cachedCatalogs = new Map<boolean, RemoteMcpToolsListCatalog>();
 let cachedMachineSelector: unknown;
 
 function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec>): boolean {
     return (
         isSignedRootActionSpec(spec)
-        && spec.surfaces.api === true
+        // Customer referrals share the signed MCP approval ingress. PAT exposure
+        // still comes from the public Action catalog in readExternalActionRequestPrincipal.
+        && (spec.surfaces.api === true || isCustomerReferralActionId(spec.id))
         && spec.surfaces.mcp === true
         && isActionExecutableFromStandaloneMcp(spec)
     );
@@ -232,10 +234,9 @@ function buildInputJsonSchema(spec: ReturnType<typeof getActionSpec>): Readonly<
     return result;
 }
 
-function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog {
-    if (cachedCatalog !== null) {
-        return cachedCatalog;
-    }
+function getStandaloneRemoteMcpCatalog(publicOnly: boolean): RemoteMcpToolsListCatalog {
+    const cached = cachedCatalogs.get(publicOnly);
+    if (cached) return cached;
     const tools: RemoteMcpToolDescriptor[] = [{
         name: ACTION_EXECUTE_TOOL_NAME,
         description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. Put the Action arguments inside input.",
@@ -246,6 +247,7 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog {
         const actionId = resolveStandaloneRemoteMcpActionId(toolName);
         if (!actionId) continue;
         const spec = getActionSpec(actionId);
+        if (publicOnly && spec.surfaces.api !== true) continue;
         tools.push({
             name: toolName,
             description: spec.description ?? spec.title ?? spec.id,
@@ -260,8 +262,9 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog {
             },
         });
     }
-    cachedCatalog = createRemoteMcpToolsListCatalog(tools);
-    return cachedCatalog;
+    const catalog = createRemoteMcpToolsListCatalog(tools);
+    cachedCatalogs.set(publicOnly, catalog);
+    return catalog;
 }
 
 async function resolveRemoteMcpActionTarget(
@@ -465,6 +468,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 actionId,
                 actionArgs: parsedInput.data,
                 summary: spec.title || actionId,
+                ...(admission.approval.deciderRequirement ? { deciderRequirement: admission.approval.deciderRequirement } : {}),
                 executionOriginV1: {
                     v: 1,
                     authority: principal.authority,
@@ -665,7 +669,9 @@ export function registerRemoteMcpRoutes(
         const request = requestInfo && requestContext.get(requestInfo);
         const server = new Server(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
-            const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(), params);
+            const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(
+                !request || request.apiTokenPrincipal !== undefined,
+            ), params);
             if (!listed.ok) {
                 throw new ProtocolError(ProtocolErrorCode.InvalidParams, listed.message);
             }

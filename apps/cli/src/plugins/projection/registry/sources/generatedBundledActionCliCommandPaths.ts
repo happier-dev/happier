@@ -14,6 +14,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"teams.billing.checkout.open","path":["teams","billing","checkout"],"visibility":"canonical","pattern":["teams","billing","checkout"]},
   {"actionId":"account.plan.get","path":["plans","get"],"visibility":"canonical","pattern":["plans","get"]},
   {"actionId":"plans.reset.redeem","path":["plans","reset","redeem"],"visibility":"canonical","pattern":["plans","reset","redeem"]},
+  {"actionId":"plans.referral.link","path":["plans","referral","link"],"visibility":"canonical","pattern":["plans","referral","link"]},
+  {"actionId":"plans.referral.claim","path":["plans","referral","claim"],"visibility":"canonical","pattern":["plans","referral","claim"]},
   {"actionId":"billing.checkout.open","path":["billing","checkout","open"],"visibility":"canonical","pattern":["billing","checkout","open"]},
   {"actionId":"billing.plan.change","path":["billing","plan","change"],"visibility":"canonical","pattern":["billing","plan","change"]},
   {"actionId":"billing.plan.cancel","path":["billing","plan","cancel"],"visibility":"canonical","pattern":["billing","plan","cancel"]},

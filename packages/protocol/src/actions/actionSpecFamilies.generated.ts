@@ -565,6 +565,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["account_machine_drive_reach_set", "account.machineDriveReach.set"],
   ["account_plan_get", "account.plan.get"],
   ["plans_reset_redeem", "plans.reset.redeem"],
+  ["plans_referral_link", "plans.referral.link"],
+  ["plans_referral_claim", "plans.referral.claim"],
   ["billing_checkout_open", "billing.checkout.open"],
   ["billing_plan_change", "billing.plan.change"],
   ["billing_plan_cancel", "billing.plan.cancel"],

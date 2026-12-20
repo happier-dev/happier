@@ -2714,7 +2714,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "hasRootCommand": false,
     "secondWords": [
       "get",
-      "reset"
+      "reset",
+      "referral"
     ]
   },
   "plugins": {

@@ -371,6 +371,8 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "operator_community_index_reports_list",
   "paths_list_recent",
   "pet_import",
+  "plans_referral_claim",
+  "plans_referral_link",
   "plans_reset_redeem",
   "plugin_webhook_status_read",
   "plugins_account_cache_clear",

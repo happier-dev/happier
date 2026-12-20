@@ -584,9 +584,14 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     }) : undefined;
   const settings = profiled?.settings ?? args.settings;
   const credentialRequiresApproval = profiled?.credentialRequiresApproval === true;
+  const surface = args.context?.surface;
   const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
     ? undefined : args.requiresPreparedPersonDecision ? 'person'
-    : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
+    // A named required surface and a person decider together declare a
+    // separate approval even when the person starts the request on that surface.
+    : !args.explicitApprovalRequest && args.context?.authority === 'present_user'
+      ? surface != null && policy?.requiredSurfaces?.includes(surface)
+        ? policy.deciderRequirementForInput?.(args.input) : undefined
     : requiresPermissionChangePersonDecision(args, credentialRequiresApproval) ? 'person'
     : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
   const approvalProfileSource = admittedWorkflowDefault === undefined

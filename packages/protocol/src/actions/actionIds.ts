@@ -118,6 +118,9 @@ export const ACCOUNT_PLAN_GET_ACTION_ID = 'account.plan.get' as const;
 export const PLANS_RESET_REDEEM_ACTION_ID = 'plans.reset.redeem' as const;
 export const CUSTOMER_REFERRAL_LINK_ACTION_ID = 'plans.referral.link' as const;
 export const CUSTOMER_REFERRAL_CLAIM_ACTION_ID = 'plans.referral.claim' as const;
+export function isCustomerReferralActionId(actionId: string): boolean {
+  return actionId === CUSTOMER_REFERRAL_LINK_ACTION_ID || actionId === CUSTOMER_REFERRAL_CLAIM_ACTION_ID;
+}
 export const SIDE_QUESTION_PROMOTE_ACTION_ID = 'side_question.promote' as const;
 export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as const;
 export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
