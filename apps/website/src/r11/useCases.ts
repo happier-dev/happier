@@ -548,9 +548,9 @@ export const USE_CASES: UseCaseRecord[] = [
                 shot: {
                     kind: 'lab',
                     id: 'workflows/editor-F1',
-                    mcrop: [880, 80, 1420, 1400],
+                    mcrop: [730, 190, 1520, 1460],
                     size: [2880, 1880],
-                    alt: 'Happier workflow editor configuring parallel worktree stages and triggers.',
+                    alt: 'Workflow Canvas with a GitHub pull request trigger, a review step and two parallel Agent lanes.',
                 },
             },
             {

@@ -39,8 +39,8 @@ const PHONE_REVIEW = { r11: 'workflows/rsheet-R4', size: [780, 1688] };
 const WHOLE_RUN = [880, 28, 1628, 1468];
 // Activity: header, tabs and all seven timeline rows (If, repair, three changelog lanes, review), ending on empty canvas.
 const TIMELINE = [880, 28, 1628, 988];
-// Sentence view: the title row with Edit with an agent and Run now, the trigger sentence and Step 1, ~50px all round.
-const TRIGGER = [952, 140, 1624, 1036];
+// Sentence view: the GitHub trigger, two parallel lanes, and the first Agent step.
+const TRIGGER = [600, 188, 1680, 1180];
 // Steps 1 and 2 with the If between them, stopping on the gap above Step 3.
 const REPAIR = [880, 260, 1628, 872];
 // R13: the review drawer alone (Step 2 · Changelog lane, Waiting for your review, the result's Version, Summary and
@@ -872,7 +872,7 @@ export default {
       lede: 'Toggle Pause for review on any step. Independent lanes keep moving while risky actions wait for your tap.',
       gateLabel: 'Pause for review',
       stops: [
-        { id: 'trigger', label: 'Trigger', icon: 'branch', marks: [{ mark: 'github', label: 'GitHub' }], title: 'Trigger', text: 'A pull request opens and the saved version of the Workflow starts on your Machine. A schedule, a CI job or Run now starts the same Run.', pic: { ...SENTENCE, crop: TRIGGER, alt: 'A Workflow in Sentence view: When a pull request opens in northstar/happier if base is main, on MacBook Pro in ~/code/happier, find the cause then check the fix then tell me, with Edit with an agent and Run now.' } },
+        { id: 'trigger', label: 'Trigger', icon: 'branch', marks: [{ mark: 'github', label: 'GitHub' }], title: 'Trigger', text: 'A pull request opens and the saved version of the Workflow starts on your Machine. A schedule, a CI job or Run now starts the same Run.', pic: { ...SENTENCE, crop: TRIGGER, alt: 'Workflow Sentence view showing a GitHub pull request trigger, a first review step and two parallel checks.' } },
         { id: 'check', label: 'Check the build', icon: 'terminal', marks: [{ mark: 'claude', label: 'Claude Code' }], title: 'Check the build', text: 'An Agent step runs the release checks and returns a typed result: Passed, Failures and Version. Later steps read those fields, never pasted prose.' },
         { id: 'fix', label: 'If it failed: fix it', icon: 'branch', title: 'If it failed: fix it', text: 'An If step reads Check the build · Passed. When it is No, Fix the failures gets the exact list of failures and repairs them.', pic: { ...RUN, crop: REPAIR, alt: 'Check the build returns passed, failures and version; the If step reads Check the build · Passed and Fix the failures reads Check the build · Failures.' } },
         { id: 'lanes', label: 'Side by side', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Side by side', text: 'Three changelog lanes run in parallel, each with its own agent and, if you like, its own Git worktree. Roles for this run swaps the agent behind a role for one Run.', pic: { ...ACTIVITY, crop: TIMELINE, alt: 'Prepare a release Activity: Check the build, If Passed is No then ran, Fix the failures in 5 minutes 12 seconds, three Update the changelog lanes for server, mobile and desktop, and Write the release notes waiting for your review.' } },
