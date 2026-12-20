@@ -91,7 +91,7 @@ export function WebRouteModalStackView(
   );
   const prevPageStateRef = React.useRef<StackViewProps['state'] | null>(null);
   const prevPageState = prevPageStateRef.current;
-  const routes = modalRoutes.length === 0 ? state.routes : [...pageRoutes, ...preloadedRoutes];
+  const routes = pageRoutes === activeRoutes ? state.routes : [...pageRoutes, ...preloadedRoutes];
   // The web stack draws the projected routes and index. Router bookkeeping can settle during a modal pop.
   const pageState = prevPageState && prevPageState.index === pageIndex
     && arraysShallowEqual(prevPageState.routes, routes) ? prevPageState : { routes, index: pageIndex };

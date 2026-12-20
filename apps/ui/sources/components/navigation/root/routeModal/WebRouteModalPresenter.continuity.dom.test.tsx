@@ -195,6 +195,33 @@ describe('web route-modal continuity', () => {
         expect(pageStackBoundary.render).toHaveBeenCalledTimes(pageRenderCount);
     });
 
+    it('shows the regular page pushed above a buried modal and restores the modal on Back', async () => {
+        const context = getMockContext({
+            _layout: () => <WebRouteModalStack initialRouteName="home">
+                <Stack.Screen name="home" options={{ headerShown: false }} />
+                <Stack.Screen name="picker" options={{ presentation: 'modal', title: 'Select machine' }} />
+                <Stack.Screen name="settings" options={{ headerShown: false }} />
+            </WebRouteModalStack>,
+            home: () => <div data-testid="home-page">Home</div>,
+            picker: () => <div data-testid="modal-page">Modal</div>,
+            settings: () => <div data-testid="settings-page">Settings</div>,
+        });
+        await act(async () => {
+            root.render(<ExpoRoot context={context} location={new URL(window.location.href)} />);
+        });
+        await vi.waitFor(() => { expect(document.querySelector('[data-testid="home-page"]')).not.toBeNull(); });
+        await act(async () => { router.push('/picker' as Href); });
+        expect(document.querySelector('[role="dialog"] [data-testid="modal-page"]')).not.toBeNull();
+
+        await act(async () => { router.push('/settings' as Href); });
+        expect(document.querySelector('[data-testid="page-stack"] [data-testid="settings-page"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="modal-page"]')).toBeNull();
+
+        await act(async () => { router.back(); });
+        expect(document.querySelector('[role="dialog"] [data-testid="modal-page"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="page-stack"] [data-testid="home-page"]')).not.toBeNull();
+    });
+
     it('keeps new nested page parameters when a root modal closes', async () => {
         type HomeRoutes = { index: { selection?: string } };
         let homeNavigation: NativeStackNavigationProp<HomeRoutes> | undefined;
