@@ -27,6 +27,7 @@ import {
   CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1,
 
   ConversationBindingIdV1Schema,
+  RetainedSessionPullRequestRelationV1Schema,
   ConversationDeliveryContentV1JsonSchema,
   ConversationOutboundTextLimitV1JsonSchema,
   ConversationDeliveryNewThreadV1JsonSchema,
@@ -1317,6 +1318,10 @@ export function isCanonicalChannelStateRecordIdentity(input: Readonly<{
       && input.rowId === input.bindingId
       && ConversationBindingIdV1Schema.safeParse(input.rowId).success;
   }
+  if (input.recordKind === CHANNEL_STATE_RECORD_KIND.pullRequestRelation) {
+    return input.rowId === input.bindingId && input.rowId.startsWith('binding-pr-account-')
+      && ConversationBindingIdV1Schema.safeParse(input.rowId).success;
+  }
   if (input.recordKind === CHANNEL_STATE_RECORD_KIND.sessionRotation) {
     return input.bindingId !== undefined
       && ConversationBindingIdV1Schema.safeParse(input.bindingId).success
@@ -1352,6 +1357,12 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
       CHANNEL_STATE_FIELD.bindingId,
     ],
     rowConsistency: DELETE_FINALIZATION_ROW_CONSISTENCY_SCHEMA,
+  },
+  {
+    kind: CHANNEL_STATE_RECORD_KIND.pullRequestRelation,
+    payload: RetainedSessionPullRequestRelationV1Schema.jsonSchema,
+    rowIdSchema: BINDING_ID_SCHEMA,
+    requiredProjectionFields: [CHANNEL_STATE_FIELD.bindingId, CHANNEL_STATE_FIELD.sessionId, CHANNEL_STATE_FIELD.prBinding],
   },
   {
     kind: CHANNEL_STATE_RECORD_KIND.connectionIdentityKey,
@@ -1416,8 +1427,8 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
  */
 export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   id: CHANNEL_STATE_COLLECTION_ID,
-  schemaVersion: 35,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34],
+  schemaVersion: 36,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35],
   // V21 publishes the V20 document with its reused subschemas under `$defs`
   // (same validation, a fraction of the size every reader compiles).
   // V22 admits due unclassified PR captures so interrupted batching can resume.
@@ -1505,7 +1516,7 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
     }],
   }),
   rowIdField: CHANNEL_STATE_FIELD.id,
-  identityFields: [],
+  identityFields: [CHANNEL_STATE_FIELD.id],
   serverReadable: [
     CHANNEL_STATE_FIELD.recordKind,
     CHANNEL_STATE_FIELD.version,

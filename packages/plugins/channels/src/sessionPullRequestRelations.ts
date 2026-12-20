@@ -8,7 +8,7 @@ import { formatConversationPullRequestUrlV1, SessionPullRequestBindingInputV1Sch
 import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
 import { readConversationConnectionUpdateRow, type ChannelStateRow as StateRow } from './accountLocalBindingPolicy.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { readSessionPullRequestBindingRows, sessionPullRequestBindingSelection } from './sessionPullRequestBindings.js';
+import { readSessionPullRequestMembership, sessionPullRequestBindingSelection } from './sessionPullRequestBindings.js';
 import { readSessionPullRequestProvider } from './providerContributions.js';
 
 export { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
@@ -44,8 +44,10 @@ export async function selectSessionPullRequestRelations(
   const selection = relationSelection(input);
   // The exact membership selector shares Collection paging across the admitted set.
   // Short-circuit before resolving the PR provider snapshot when no bindings exist.
-  const bindingRows = await readSessionPullRequestBindingRows({ collection, ...selection, signal: context.signal });
-  if (bindingRows.length === 0) {
+  const { bindings: bindingRows, accountRelations } = await readSessionPullRequestMembership({
+    collection, ...selection, includeAccountRelations: true, signal: context.signal,
+  });
+  if (bindingRows.length === 0 && accountRelations.length === 0) {
     context.signal.throwIfAborted();
     return { result: { kind: 'relations' as const, links: [] }, connectionIds };
   }
@@ -112,6 +114,11 @@ export async function selectSessionPullRequestRelations(
     failures.set(sessionId, { sessionId, code, ...(requestId === undefined ? {} : { requestId }) });
   };
   const links: Array<Extract<SessionPullRequestBindingResultV1, { kind: 'relations' }>['links'][number]> = [];
+  for (const { row, relation } of accountRelations) {
+    if (pullRequestFilter !== undefined && (pullRequestFilter.repositoryId !== relation.repositoryId
+      || pullRequestFilter.number !== relation.pullRequest.number)) continue;
+    links.push({ ...relation, bindingId: row.rowId, revision: row.revision, url: formatConversationPullRequestUrlV1(native, relation.pullRequest) });
+  }
   for (const { row, binding } of bindingRows) {
     connectionIds.add(binding.connectionId);
     const sessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
@@ -203,7 +210,7 @@ async function observeSessionPullRequestSelection(
       } finally { refreshing = undefined; }
     })();
   }
-  const membership = collection.watch(sessionPullRequestBindingSelection(relationSelection(request)), () => {
+  const membership = collection.watch(sessionPullRequestBindingSelection({ ...relationSelection(request), includeAccountRelations: true }), () => {
       notify();
       if (request.kind === 'readRelations') void refresh().catch(() => {
         // The next read reports the typed storage/identity failure, not stale membership.

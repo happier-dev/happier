@@ -4,6 +4,7 @@ import { isPluginActionApprovalRequestCreated, type PluginActionReadObserver } f
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { SessionPullRequestBindingResultV1Schema, SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
   SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1,
+  SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1,
   type SessionPullRequestBindingInputV1, type SessionPullRequestBindingResultV1, type SessionPullRequestRelationsInputV1 } from '@happier-dev/channels-protocol/v1';
 import { readTriageSessionSetEnvelopeV1, TriageSourceCredentialInputsV1, TriageSourceCredentialBindingV1Schema,
   type TriageConfiguredSourceInstanceV1,
@@ -15,12 +16,14 @@ import { readGithubRepositoryIdFromCollisionScope, buildGithubEntryLocalRef } fr
 import { buildGithubEntryLocator, parseGithubRoutingToken } from './locator.js';
 import { toTriageLocator } from './mapping/protocol.js';
 import { resolveGithubTriageInstance, openGithubTriageClient } from './operations.js';
-import { decodeGithubRepositoryMetadata } from './repositories.js';
+import { createGithubRepositoryReader, decodeGithubRepositoryMetadata } from './repositories.js';
+import { readGithubPullRequest } from './get.js';
 import { classifyGithubResponseFailure } from './errors.js';
 import type { GithubTriageInvocationContext, GithubTriageObservationContext } from './invocation.js';
 
 const bindingAction = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 };
 const accountRelationsAction = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1 };
+const accountRelationWriteAction = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1 };
 const nativeRelationsAction = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1 };
 const unavailable = { kind: 'failed', failure: { class: 'unknown', code: 'github_session_relations_unavailable' } } as const;
 
@@ -189,8 +192,37 @@ async function readSessionLinks(input: unknown, signal: AbortSignal, execute: Re
   }
 }
 
-/** One acknowledged local binding write is the source's canonical link fact. */
-export async function linkGithubTriageSession(input: unknown, context: PluginInvocationContext): Promise<TriageSourceLinkSessionResultV1> {
+export function linkGithubTriageSession(input: unknown, context: PluginInvocationContext): Promise<TriageSourceLinkSessionResultV1> {
+  return linkSession(input, context, (request, credentialRef) => executeBinding(request, context, credentialRef));
+}
+
+export function linkAccountGithubTriageSession(input: unknown, context: GithubTriageInvocationContext): Promise<TriageSourceLinkSessionResultV1> {
+  return linkSession(input, context, async request => {
+    let result: unknown;
+    if (request.kind === 'readRelations' && request.pullRequest !== undefined) {
+      result = await context.services.actions.execute(accountRelationsAction, {
+        kind: 'readRelations', pullRequest: request.pullRequest, credentialRef: request.credentialRef,
+      }, { signal: context.signal });
+      const current = SessionPullRequestBindingResultV1Schema.parse(result);
+      return current.kind === 'relations'
+        ? { ...current, links: current.links.filter(link => link.sessionId === request.sessionId) }
+        : current;
+    }
+    if (request.kind === 'unlink' && 'bindingId' in request) {
+      const { sessionId, bindingId, expectedRevision } = request;
+      request = { kind: 'unlink', sessionId, bindings: [{ bindingId, expectedRevision }] };
+    }
+    result = await context.services.actions.execute(accountRelationWriteAction, request, { signal: context.signal });
+    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'github_session_relations_not_applied', message: 'The relationship operation was not applied.' });
+    return SessionPullRequestBindingResultV1Schema.parse(result);
+  }, 'account');
+}
+
+/** One acknowledged Channels relationship write is the source's canonical link fact. */
+async function linkSession(input: unknown, context: GithubTriageInvocationContext,
+  execute: (request: SessionPullRequestBindingInputV1, credentialRef: ConnectedAccountRef | null) => Promise<SessionPullRequestBindingResultV1>,
+  role?: 'account',
+): Promise<TriageSourceLinkSessionResultV1> {
   const parsed = TriageSourceCredentialInputsV1.linkSession.safeParse(input);
   if (!parsed.success) return { status: 'failed' };
   const request = parsed.data;
@@ -202,21 +234,21 @@ export async function linkGithubTriageSession(input: unknown, context: PluginInv
   };
   try {
     if (!request.linked) {
-      const current = await executeBinding({ kind: 'readRelations', credentialRef: admitted.credentialRef,
-        sessionId: request.sessionId, pullRequest }, context, admitted.credentialRef);
+      const current = await execute({ kind: 'readRelations', credentialRef: admitted.credentialRef,
+        sessionId: request.sessionId, pullRequest }, admitted.credentialRef);
       if (current.kind !== 'relations' || current.links.some(link => link.sessionId !== request.sessionId
         || link.repositoryId !== pullRequest.repositoryId || link.pullRequest.number !== pullRequest.number)) return refuse('github_session_relations_invalid', 'read_relations');
       if (current.links.length === 1) {
         const link = current.links[0]!;
-        const removed = await executeBinding({ kind: 'unlink', sessionId: request.sessionId,
-          bindingId: link.bindingId, expectedRevision: link.revision }, context, admitted.credentialRef);
+        const removed = await execute({ kind: 'unlink', sessionId: request.sessionId,
+          bindingId: link.bindingId, expectedRevision: link.revision }, admitted.credentialRef);
         if (removed.kind !== 'removed') return refuse('github_session_relation_unlink_not_applied', 'unlink');
       } else if (current.links.length > 1) {
-        const removed = await executeBinding({
+        const removed = await execute({
           kind: 'unlink',
           sessionId: request.sessionId,
           bindings: current.links.map((link) => ({ bindingId: link.bindingId, expectedRevision: link.revision })),
-        }, context, admitted.credentialRef);
+        }, admitted.credentialRef);
         if (removed.kind !== 'removed') return refuse('github_session_relation_unlink_not_applied', 'unlink');
       }
       return { status: 'unlinked' };
@@ -238,8 +270,20 @@ export async function linkGithubTriageSession(input: unknown, context: PluginInv
     if (selection.kind === 'selected' && !selection.unitIds.includes(repository.repositoryKey)) {
       return refuse('github_session_relation_repository_not_selected', 'repository_selection');
     }
-    const linked = await executeBinding({ kind: 'attach', sessionId: request.sessionId, credentialRef: admitted.credentialRef,
-      pullRequest: { repository: repository.repositoryKey, number: pullRequest.number }, expectedRepositoryId: pullRequest.repositoryId }, context, admitted.credentialRef);
+    if (role === 'account') {
+      const localRef = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: pullRequest.repositoryId, nativeItemId: pullRequest.number });
+      if (localRef === null || admitted.credentialRef === null) return refuse('github_session_relation_repository_invalid', 'repository_decode');
+      const dependencies = { client: opened.client, now: () => context.invokedAtMs, signal: context.signal };
+      const { observation } = await readGithubPullRequest(localRef, null, createGithubRepositoryReader(dependencies), dependencies,
+        `https://api.github.com/repositories/${pullRequest.repositoryId}/pulls/${pullRequest.number}`);
+      if (observation.kind !== 'present') {
+        const failure = observation.kind === 'unresolved' ? observation.failure : undefined;
+        return refuse(failure?.code ?? 'github_session_relation_repository_invalid', 'pull_request_read',
+          failure?.class === 'transient' || failure?.class === 'rateLimit', failure?.requestId ?? context.requestId);
+      }
+    }
+    const linked = await execute({ kind: 'attach', sessionId: request.sessionId, credentialRef: admitted.credentialRef,
+      pullRequest: { repository: repository.repositoryKey, number: pullRequest.number }, expectedRepositoryId: pullRequest.repositoryId }, admitted.credentialRef);
     if (linked.kind !== 'attached') return refuse('github_session_relation_attach_not_applied', 'attach');
     return { status: 'linked' };
   } catch (error) {

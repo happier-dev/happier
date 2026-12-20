@@ -1,3 +1,4 @@
+import { defineGithubAccountHttpActions } from './accountHttpActions.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { ActionConfirmationInputField, PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
@@ -34,7 +35,12 @@ export function binding<K extends ForgeCiOperationIdV1>(operation: K, title: str
   };
 }
 
-export const GITHUB_CI_ACTION_BINDINGS_V1 = {
+function downloadBinding(operation: 'downloadArtifact' | 'downloadJobLog', title: string, description: string) {
+  return { ...binding(operation, title, description, 'writesLocal'), operation: { version: 1, visibility: 'activity',
+    progress: 'indeterminate', presentation: { onStart: 'activity' } } } as const;
+}
+
+const githubCiActions = {
   [GITHUB_CI_ACTION_IDS_V1.listWorkflows]: binding('listWorkflows', 'Read GitHub workflows', 'Reads one requested workflow metadata page without fetching YAML.'),
   [GITHUB_CI_ACTION_IDS_V1.readWorkflow]: binding('readWorkflow', 'Read a GitHub workflow', 'Reads exact workflow metadata; selected-ref inputs use the trigger Action.'),
   [GITHUB_CI_ACTION_IDS_V1.listRuns]: binding('listRuns', 'Read GitHub workflow runs', 'Reads one filtered page of runs, newest first, with explicit coverage: `pageSize` runs'
@@ -47,8 +53,8 @@ export const GITHUB_CI_ACTION_BINDINGS_V1 = {
   [GITHUB_CI_ACTION_IDS_V1.listAnnotations]: binding('listAnnotations', 'Read GitHub job annotations', 'Reads one requested annotations page after verifying the selected job and Check Run relation.'),
   [GITHUB_CI_ACTION_IDS_V1.readTrigger]: binding('readTrigger', 'Read GitHub workflow inputs', 'Reads the actual selected-ref workflow definition through the immutable commit-SHA owner.'),
   [GITHUB_CI_ACTION_IDS_V1.listEnvironments]: binding('listEnvironments', 'Read GitHub environments', 'Reads one requested environment-options page.'),
-  [GITHUB_CI_ACTION_IDS_V1.downloadArtifact]: binding('downloadArtifact', 'Download a GitHub artifact', 'Delivers one exact private artifact through the canonical file transfer and destination approval.', 'writesLocal'),
-  [GITHUB_CI_ACTION_IDS_V1.downloadJobLog]: binding('downloadJobLog', 'Download a GitHub job log', 'Delivers one exact completed job log through the canonical file transfer and destination approval.', 'writesLocal'),
+  [GITHUB_CI_ACTION_IDS_V1.downloadArtifact]: downloadBinding('downloadArtifact', 'Download a GitHub artifact', 'Delivers one exact private artifact through the canonical file transfer and destination approval.'),
+  [GITHUB_CI_ACTION_IDS_V1.downloadJobLog]: downloadBinding('downloadJobLog', 'Download a GitHub job log', 'Delivers one exact completed job log through the canonical file transfer and destination approval.'),
   [GITHUB_CI_ACTION_IDS_V1.dispatchWorkflow]: binding('dispatchWorkflow', 'Run a GitHub workflow', 'Validates current selected-ref inputs and dispatches once, returning only the exact native run receipt.', 'writesRemote'),
   [GITHUB_CI_ACTION_IDS_V1.enableWorkflow]: binding('enableWorkflow', 'Enable a GitHub workflow', 'Enables this exact workflow on GitHub.', 'writesRemote'),
   [GITHUB_CI_ACTION_IDS_V1.disableWorkflow]: binding('disableWorkflow', 'Disable a GitHub workflow', 'Disables this exact workflow on GitHub.', 'writesRemote'),
@@ -72,4 +78,20 @@ export const GITHUB_CI_ACTION_BINDINGS_V1 = {
     ],
   }),
   [GITHUB_CI_ACTION_IDS_V1.readFailureContext]: binding('readFailureContext', 'Read GitHub failure evidence', 'Returns typed selected-job evidence for the shared configured handoff. It cannot send to or start a Session.'),
+};
+
+const {
+  [GITHUB_CI_ACTION_IDS_V1.downloadArtifact]: downloadArtifact,
+  [GITHUB_CI_ACTION_IDS_V1.downloadJobLog]: downloadJobLog,
+  ...ciHttpActions
+} = githubCiActions;
+const ciRoles = defineGithubAccountHttpActions(ciHttpActions, 'inheritPurpose');
+
+export const GITHUB_ACCOUNT_CI_ACTIONS_V1 = ciRoles.account;
+export const GITHUB_NATIVE_CI_ACTIONS_V1 = ciRoles.native;
+export const GITHUB_CI_ACTION_BINDINGS_V1 = {
+  ...GITHUB_ACCOUNT_CI_ACTIONS_V1,
+  ...GITHUB_NATIVE_CI_ACTIONS_V1,
+  [GITHUB_CI_ACTION_IDS_V1.downloadArtifact]: downloadArtifact,
+  [GITHUB_CI_ACTION_IDS_V1.downloadJobLog]: downloadJobLog,
 };

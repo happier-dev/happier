@@ -31,6 +31,7 @@ export const CHANNEL_STATE_FIELD = {
 export const CHANNEL_STATE_RECORD_KIND = {
   connection: 'connection',
   binding: 'binding',
+  pullRequestRelation: 'pull-request-relation',
   connectionIdentityKey: 'connection-identity-key',
   connectionReservation: 'connection-reservation',
   ingressObligation: 'ingress-obligation',
@@ -499,6 +500,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
         payload: { ...payload, deletionState: 'finalizingDelete' },
       });
     },
+  }, {
+    id: 'channel-state-v35-to-v36',
+    fromSchemaVersion: 35,
+    toSchemaVersion: 36,
+    // Account-only PR links add one row kind to the existing relation index.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

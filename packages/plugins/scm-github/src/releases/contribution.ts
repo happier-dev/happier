@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/triage-protocol/releases/v1';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } from './contracts.js';
+import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
 export { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } from './contracts.js';
 function operation<K extends ForgeReleaseOperationIdV1>(id: K, title: string, description: string) {
     return {
@@ -20,7 +21,7 @@ function operation<K extends ForgeReleaseOperationIdV1>(id: K, title: string, de
     };
 }
 const saveConfirmation = { title: 'Save this GitHub draft?', body: 'Save these release notes as an unpublished draft on GitHub.', confirmLabel: 'Save draft' };
-export const GITHUB_RELEASE_ACTIONS_V1 = {
+const releaseActions = {
     [GITHUB_RELEASE_ACTION_IDS_V1.listReleases]: operation('listReleases', 'List repository releases',
         'Read a page of releases from the selected GitHub repository, preserving continuation and incomplete coverage.'),
     [GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease]: operation('readLatestRelease', 'Read the provider latest release',
@@ -90,4 +91,21 @@ export const GITHUB_RELEASE_ACTIONS_V1 = {
         execution: { target: 'client', client: { artifactId: 'github-forge-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] } as const,
         inputSchema: ForgeReleaseMountedIntentInputV1Schema.jsonSchema, resultSchema: ForgeReleaseMountedIntentResultV1Schema.jsonSchema,
     },
+};
+
+const {
+    [GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset]: downloadAsset,
+    [GITHUB_RELEASE_MOUNTED_ACTION_ID_V1]: mountedEditor,
+    ...httpActions
+} = releaseActions;
+
+const releaseRoles = defineGithubAccountHttpActions(httpActions, 'inheritPurpose');
+
+export const GITHUB_ACCOUNT_RELEASE_ACTIONS_V1 = releaseRoles.account;
+export const GITHUB_NATIVE_RELEASE_ACTIONS_V1 = releaseRoles.native;
+export const GITHUB_RELEASE_ACTIONS_V1 = {
+    ...GITHUB_ACCOUNT_RELEASE_ACTIONS_V1,
+    ...GITHUB_NATIVE_RELEASE_ACTIONS_V1,
+    [GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset]: downloadAsset,
+    [GITHUB_RELEASE_MOUNTED_ACTION_ID_V1]: mountedEditor,
 };

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionsService, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import { SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1,
+  SessionPullRequestBindingResultV1Schema, SessionPullRequestWatchResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { encodeGithubTriageConfiguration } from './configuration.js';
 import { GITHUB_REPOSITORY_RESPONSE } from './__fixtures__/githubResponses.js';
@@ -183,6 +185,45 @@ describe('GitHub PR source relationship adapter', () => {
     await expect(readGithubTriageSessionLinks({ v: 1, instance: state.instance, sessionIds: ['session-1'] },
       { ...state.context, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
     expect(state.calls).toHaveLength(1);
+  });
+
+  it('links an Account GitHub pull request with zero Machines and reads the retained relationship', async () => {
+    const journey = await createGithubSessionRelationTestkit({ sessionWorkspace: 'none' });
+    const input = { v: 1, instance: journey.instance, localRef: journey.localRef };
+    try {
+      await expect(journey.source.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.linkSession,
+        { ...input, sessionId: 'session-1', linked: true }, { surface: 'plugin' })).resolves.toEqual({ status: 'linked' });
+      await expect(journey.source.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks, input, { surface: 'plugin' }))
+        .resolves.toMatchObject({ kind: 'complete', links: [{ localRef: journey.localRef, sessionId: 'session-1', linkedAtMs: expect.any(Number) }] });
+      expect([...journey.state.rows.values()].filter(row => !row.deleted && row.value['record-kind'] === 'connection')).toEqual([]);
+      const membership = SessionPullRequestBindingResultV1Schema.parse(await journey.invokeBinding(
+        SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, { kind: 'readRelations', sessionId: 'session-1', credentialRef: GITHUB_TEST_ACCOUNT },
+      ));
+      if (membership.kind !== 'relations' || !membership.links[0]) throw new Error('Expected the retained relationship in the compatibility reader');
+      const { bindingId, revision } = membership.links[0];
+      await expect(journey.invokeBinding(SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, {
+        kind: 'unlink', sessionId: 'session-1', bindingId, expectedRevision: revision,
+      })).resolves.toEqual({ kind: 'removed' });
+      await expect(journey.source.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks, input, { surface: 'plugin' }))
+        .resolves.toEqual({ kind: 'complete', links: [] });
+    } finally { await journey.dispose(); }
+  });
+
+  it('preserves the typed Machine-required refusal when starting Watch with zero Machines', async () => {
+    const journey = await createGithubSessionRelationTestkit({ sessionWorkspace: 'none' });
+    try {
+      await expect(journey.source.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.linkSession, {
+        v: 1, instance: journey.instance, localRef: journey.localRef, sessionId: 'session-1', linked: true,
+      }, { surface: 'plugin' })).resolves.toEqual({ status: 'linked' });
+      const metadata = await journey.invokeBinding(SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, { kind: 'get', sessionId: 'session-1' });
+      expect(metadata).toMatchObject({ kind: 'ready', bindings: [{ watch: { policy: { mode: 'off' }, watchingMachine: null } }] });
+      const verified = SessionPullRequestWatchResultV1Schema.parse(metadata);
+      if (verified.kind !== 'ready' || !('bindings' in verified)) throw new Error('Expected retained Watch metadata');
+      const { bindingId, revision } = verified.bindings[0]!;
+      await expect(journey.invokeBinding(SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, {
+        kind: 'configure', sessionId: 'session-1', bindingId, expectedRevision: revision, policy: { mode: 'notify', archiveAfterMerge: false },
+      })).rejects.toMatchObject({ code: 'plugin_action_machine_required', retryable: false });
+    } finally { await journey.dispose(); }
   });
 
   it('attaches through registered GitHub and Channels writers and reads the persisted exact relationship', async () => {

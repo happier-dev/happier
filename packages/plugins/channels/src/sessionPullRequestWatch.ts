@@ -2,16 +2,16 @@ import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import { SessionIdSchema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
-import { SessionPullRequestWatchInputV1Schema, SessionPullRequestWatchReadResultV1Schema,
+import { formatConversationPullRequestUrlV1, SessionPullRequestWatchInputV1Schema, SessionPullRequestWatchReadResultV1Schema,
     SessionPullRequestWatchListResultV1Schema, resolveSessionPullRequestLinksV1,
     type ConversationBindingV1, type SessionPullRequestWatchReadResultV1, type SessionPullRequestWatchResultV1,
 } from '@happier-dev/channels-protocol/v1';
-import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
+import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
 import { isChannelStateJsonRecord, readConversationBindingUpdateRow, readConversationConnectionUpdateRow,
     updateConversationBindingPolicyInAccountCollection, type ChannelStateRow } from './accountLocalBindingPolicy.js';
-import { readSessionPullRequestBindingRows } from './sessionPullRequestBindings.js';
+import { readAccountSessionPullRequestRelation, readSessionPullRequestBindingRows, readSessionPullRequestMembership } from './sessionPullRequestBindings.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS, continueSessionPullRequestFixProgress, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
+import { SESSION_PULL_REQUEST_OFF_POLICY, SESSION_PULL_REQUEST_WATCH_SETTINGS, continueSessionPullRequestFixProgress, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
 import { readSessionPullRequestLatestUpdateForBinding } from './sessionPullRequestLatestUpdate.js';
 import { observeConversationSessionCollections } from './sessionCollectionObservation.js';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
@@ -109,13 +109,29 @@ export async function readSessionPullRequestWatchForSession(sessionId: string, c
     fixAttemptLimit?: number | null): Promise<SessionPullRequestWatchReadResultV1> {
     if (!await resolveSessionAddress(sessionId, context)) return { kind: 'unavailable', sessionId, reason: 'sessionUnavailable' };
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-    const rows = await readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal });
-    if (rows.length === 0) return { kind: 'ready', sessionId, bindings: [] };
+    const { bindings: rows, accountRelations } = await readSessionPullRequestMembership({
+        collection, sessionId, signal: context.signal, includeAccountRelations: true,
+    });
+    if (rows.length === 0 && accountRelations.length === 0) return { kind: 'ready', sessionId, bindings: [] };
     const [facts, currentLimit] = await Promise.all([
         readSessionPullRequestWatchFacts(collection, new Set(rows.map(({ binding }) => binding.connectionId)), context),
         fixAttemptLimit === undefined ? readSessionPullRequestFixAttemptLimit(context) : fixAttemptLimit,
     ]);
-    return assembleSessionPullRequestWatchWithLatestUpdates({ sessionId, admitted: rows, fixAttemptLimit: currentLimit, ...facts }, context);
+    const metadata = await assembleSessionPullRequestWatchWithLatestUpdates({ sessionId, admitted: rows, fixAttemptLimit: currentLimit, ...facts }, context);
+    const nativeLinks = new Set(rows.flatMap(({ binding }) => binding.endpoint.kind === 'githubPullRequest'
+        ? [JSON.stringify([binding.endpoint.parentId, binding.endpoint.pullRequest?.number])] : []));
+    for (const { row, relation } of accountRelations) {
+        if (nativeLinks.has(JSON.stringify([relation.repositoryId, relation.pullRequest.number]))) continue;
+        metadata.bindings.push({
+            bindingId: row.rowId, revision: row.revision,
+            link: { provider: facts.provider.repositoryKind, ...relation.pullRequest,
+                url: formatConversationPullRequestUrlV1(facts.provider, relation.pullRequest) },
+            watch: { policy: SESSION_PULL_REQUEST_OFF_POLICY, reason: null, fixAttemptLimit: currentLimit,
+                roundsStarted: 0, watchingMachine: null },
+            latestUpdate: null,
+        });
+    }
+    return metadata;
 }
 
 export async function manageSessionPullRequestWatchForInvocation(input: JsonValue, context: SessionPullRequestWatchContext): Promise<SessionPullRequestWatchResultV1> {
@@ -192,6 +208,16 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
     if (request.kind === 'deliverConfiguredFix') return deliverSessionPullRequestConfiguredFix({ ...request, sessionId }, context);
     const row = await collection.get(request.bindingId, { signal: context.signal });
     if (!row || row.revision !== request.expectedRevision) throw new PluginError({ code: 'channels_pr_watch_conflict', message: 'The PR watch binding changed. Refresh before changing it.', retryable: true });
+    if (isChannelStateJsonRecord(row.value) && row.value[CHANNEL_STATE_FIELD.recordKind] === CHANNEL_STATE_RECORD_KIND.pullRequestRelation) {
+        const relation = readAccountSessionPullRequestRelation(row);
+        if (relation.sessionId !== sessionId || row.value[CHANNEL_STATE_FIELD.prBinding] !== true) {
+            throw new PluginError({ code: 'channels_pr_watch_scope_mismatch', message: 'The binding does not own this Session pull request.' });
+        }
+        if (request.kind === 'configure' && request.policy.mode === 'off') {
+            return { kind: 'updated', bindingId: request.bindingId, revision: row.revision };
+        }
+        throw new PluginError({ code: 'plugin_action_machine_required', message: 'This Action requires a selected online Machine', retryable: false });
+    }
     const { binding } = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
     if (binding.target.kind !== 'session' || binding.target.sessionId !== sessionId || !binding.target.pullRequestLink || binding.deletionState !== 'none') {
         throw new PluginError({ code: 'channels_pr_watch_scope_mismatch', message: 'The binding does not own this Session pull request.' });

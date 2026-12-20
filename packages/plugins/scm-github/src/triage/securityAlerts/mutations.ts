@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from '../invocation.js';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { admitGithubDetailInvocation } from '../admission.js';
@@ -17,7 +17,7 @@ type Dispatch = Readonly<{ kind: 'accepted' }> | Readonly<{ kind: 'failed'; fail
 function failed(failure: TriageSourceFailureV1): GithubSecurityAlertMutationResultV1 { return { kind: 'failed', failure }; }
 
 /** One native state owner for both families; reasons are admitted by distinct Action schemas. */
-async function transitionGithubSecurityAlert(request: MutationRequest, targetState: 'open' | 'dismissed', context: PluginInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
+async function transitionGithubSecurityAlert(request: MutationRequest, targetState: 'open' | 'dismissed', context: GithubTriageInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
   const kindId = request.localRef.kindId;
   const admitted = await admitGithubDetailInvocation({ ...request, admissibleKinds: [kindId] }, context);
   if (!admitted.ok) return failed(admitted.failure);
@@ -61,19 +61,19 @@ async function transitionGithubSecurityAlert(request: MutationRequest, targetSta
   return settlement;
 }
 
-export async function dismissGithubDependabotAlert(input: unknown, context: PluginInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
+export async function dismissGithubDependabotAlert(input: unknown, context: GithubTriageInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
   const parsed = GithubDependabotDismissInputV1Schema.safeParse(input);
   return parsed.success ? transitionGithubSecurityAlert(parsed.data, 'dismissed', context) : failed(GITHUB_SECURITY_ALERT_INPUT_FAILURE);
 }
-export async function reopenGithubDependabotAlert(input: unknown, context: PluginInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
+export async function reopenGithubDependabotAlert(input: unknown, context: GithubTriageInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
   const parsed = GithubDependabotReopenInputV1Schema.safeParse(input);
   return parsed.success ? transitionGithubSecurityAlert(parsed.data, 'open', context) : failed(GITHUB_SECURITY_ALERT_INPUT_FAILURE);
 }
-export async function dismissGithubCodeScanningAlert(input: unknown, context: PluginInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
+export async function dismissGithubCodeScanningAlert(input: unknown, context: GithubTriageInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
   const parsed = GithubCodeScanningDismissInputV1Schema.safeParse(input);
   return parsed.success ? transitionGithubSecurityAlert(parsed.data, 'dismissed', context) : failed(GITHUB_SECURITY_ALERT_INPUT_FAILURE);
 }
-export async function reopenGithubCodeScanningAlert(input: unknown, context: PluginInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
+export async function reopenGithubCodeScanningAlert(input: unknown, context: GithubTriageInvocationContext): Promise<GithubSecurityAlertMutationResultV1> {
   const parsed = GithubCodeScanningReopenInputV1Schema.safeParse(input);
   return parsed.success ? transitionGithubSecurityAlert(parsed.data, 'open', context) : failed(GITHUB_SECURITY_ALERT_INPUT_FAILURE);
 }

@@ -1,3 +1,4 @@
+import { githubNativeActionId } from '../actions/actionIds.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1, GithubFileViewedReadInputV1Schema, ScmFileViewedReadResultV1Schema } from './fileViewedContracts.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from './contribution.js';
@@ -7,7 +8,7 @@ import { resolveTriageSourceSessionLinkSlicesV1, TriageSourceCredentialInputsV1,
 import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionHandler, PluginAccountActionContext, PluginAccountActionHandler, PluginActionDeclaration, PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
-import { readInputPath } from '@happier-dev/plugin-sdk/actions';
+import { selectGithubHttpCredentialSource } from '../observations/githubHttpInvocation.js';
 import type { GithubTriageInvocationContext, GithubTriageObservationContext } from './invocation.js';
 import { GithubPreviewInputV1Schema, GithubPreviewResultV1Schema } from './detail/contracts.js';
 import { GithubIssueFactsInputV1Schema, GithubIssueFactsResultV1Schema } from './detail/contracts.js';
@@ -302,15 +303,11 @@ const definitions = {
     },
 } satisfies Readonly<Record<string, ReadDefinition>>;
 
-export function githubNativeReadActionId(id: string): string { return id + '-native'; }
+export { githubNativeActionId as githubNativeReadActionId };
 
-/** Select once from the same declared credential leaves the host already admitted. */
 async function nativeReadRole(id: string, definition: ReadDefinition, input: JsonValue, context: PluginAccountActionContext) {
-  const native = id === GITHUB_TRIAGE_ACTION_IDS_V1.listInstances
-    ? await context.services.connectedAccounts.getBinding(GITHUB_CONNECTED_ACCOUNT_PURPOSE, { signal: context.signal }) === null
-    : definition.connectedAccountPurposeBindings?.some(binding => binding.nativeServicePath !== undefined
-      && readInputPath(input, binding.nativeServicePath) !== undefined) === true;
-  return native ? { pluginId: GITHUB_PLUGIN_ID, localId: githubNativeReadActionId(id) } : null;
+  const source = await selectGithubHttpCredentialSource(definition, input, context, id === GITHUB_TRIAGE_ACTION_IDS_V1.listInstances);
+  return source.kind === 'native' ? { pluginId: GITHUB_PLUGIN_ID, localId: githubNativeActionId(id) } : null;
 }
 
 type AccountReadDefinition = AccountReadDeclaration & Readonly<{
@@ -355,7 +352,7 @@ export const GITHUB_ACCOUNT_READ_ACTIONS = Object.fromEntries(
 export const GITHUB_NATIVE_READ_ACTIONS: Readonly<Record<string, NativeReadDefinition>> = Object.fromEntries(
   Object.entries<ReadDefinition>(definitions).map(([id, definition]) => {
     const { nativePresentation, nativeRun, nativeObserveRead, ...declaration } = definition;
-    return [githubNativeReadActionId(id), {
+    return [githubNativeActionId(id), {
       returnsContent: 'none', ...declaration, ...nativePresentation, ...(nativeRun === undefined ? {} : { run: nativeRun }),
       ...(nativeObserveRead === undefined ? {} : { observeRead: nativeObserveRead }),
       execution: { target: 'daemon' }, surfaces: ['plugin'], placementBindings: [],

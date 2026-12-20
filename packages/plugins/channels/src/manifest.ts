@@ -39,11 +39,13 @@ import {
   SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
   SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1,
   SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1,
+  SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1,
   SessionPullRequestBindingInputV1Schema,
   SessionPullRequestBindingResultV1Schema,
   SessionPullRequestLinksInputV1Schema,
   SessionPullRequestLinksResultV1Schema,
   SessionPullRequestRelationsInputV1Schema,
+  SessionPullRequestRelationWriteInputV1Schema,
   SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1,
   SessionPullRequestWatchInputV1Schema,
   SessionPullRequestWatchResultV1Schema,
@@ -140,6 +142,7 @@ import { manageSessionPullRequestWatchForInvocation, observeSessionPullRequestWa
 import { observeSessionPullRequestLinks, readSessionPullRequestLinksForInvocation } from './sessionPullRequestBindings.js';
 import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
   observeSessionPullRequestRelationsAction, readSessionPullRequestRelationsForInvocation } from './sessionPullRequestRelations.js';
+import { writeSessionPullRequestRelationForInvocation } from './sessionPullRequestRelationWrite.js';
 import { SESSION_PULL_REQUEST_NOTIFICATION_CATEGORY_ID } from './sessionPullRequestNotifications.js';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 import { CHANNEL_FILE_ATTACHMENT } from './channelAttachment.js';
@@ -346,6 +349,7 @@ type ChannelsActionSchemas = {
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionCreate;
   readonly [DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof DiscussionReplyDestinationInputV1Schema; readonly resultSchema: typeof DiscussionReplyDestinationResultV1Schema; };
   readonly [SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1]: typeof sessionPullRequestRelationsRead;
+  readonly [SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestRelationWriteInputV1Schema; readonly resultSchema: typeof SessionPullRequestBindingResultV1Schema; };
   readonly [SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1]: typeof sessionPullRequestRelationsRead;
   readonly [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestBindingInputV1Schema; readonly resultSchema: typeof SessionPullRequestBindingResultV1Schema; };
   readonly [SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestWatchInputV1Schema; readonly resultSchema: typeof SessionPullRequestWatchResultV1Schema; };
@@ -779,6 +783,18 @@ function createChannelsPlugin(): ChannelsPlugin {
         ...sessionPullRequestRelationsRead,
         execution: SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
         surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
+      },
+      [SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1]: {
+        title: 'Update a Session pull request relationship',
+        execution: SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
+        inputSchema: SessionPullRequestRelationWriteInputV1Schema,
+        resultSchema: SessionPullRequestBindingResultV1Schema,
+        surfaces: ['plugin'],
+        placementBindings: [],
+        dangerLevel: 'writesLocal',
+        sessionTarget: { field: 'sessionId', cardinality: 'one' },
+        hostAccess: ['account-storage'],
+        run: writeSessionPullRequestRelationForInvocation,
       },
       [SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1]: {
         ...sessionPullRequestRelationsRead,

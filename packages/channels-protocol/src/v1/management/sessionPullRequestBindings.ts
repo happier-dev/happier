@@ -27,6 +27,7 @@ export {
 export const SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 = 'session-pull-request-binding-v1';
 export const SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1 = 'session-pull-request-links-v1';
 export const SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1 = 'session-pull-request-relations-v1';
+export const SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1 = 'session-pull-request-relation-write-v1';
 export const SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1 = 'session-pull-request-relations-native-v1';
 export const ConversationPullRequestV1JsonSchema = /* @__PURE__ */ (() => ConversationPullRequestV1Schema.jsonSchema)();
 
@@ -77,9 +78,32 @@ const sessionPullRequestRelationFieldsV1 = {
   kind: defineProtocolLiteral('readRelations'),
   credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
 };
+const repositoryIdV1 = defineProtocolString({ pattern: '^[1-9][0-9]*$' });
 const exactPullRequestV1 = defineProtocolObject({
-  repositoryId: defineProtocolString({ pattern: '^[1-9][0-9]*$' }),
+  repositoryId: repositoryIdV1,
   number: ConversationPullRequestV1Fields.number,
+}, { policy: 'closed' });
+const sessionPullRequestUnlinkOperandV1 = {
+  bindingId: ConversationBindingIdV1ProtocolSchema,
+  expectedRevision: ConversationCollectionRowRevisionV1ProtocolSchema,
+};
+const accountSessionPullRequestAttachV1 = defineProtocolObject({
+  ...sessionPullRequestBulkAttachFieldsV1,
+  credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema,
+  expectedRepositoryId: repositoryIdV1,
+  pullRequest: ConversationPullRequestV1Schema,
+}, { policy: 'closed' });
+const accountSessionPullRequestUnlinkV1 = defineProtocolObject({
+  kind: defineProtocolLiteral('unlink'), sessionId: SessionTargetV1Schema,
+  bindings: defineProtocolArray(defineProtocolObject(sessionPullRequestUnlinkOperandV1, { policy: 'closed' }), { minItems: 1 }),
+}, { policy: 'closed' });
+export const SessionPullRequestRelationWriteInputV1Schema = defineProtocolUnion([
+  accountSessionPullRequestAttachV1,
+  accountSessionPullRequestUnlinkV1,
+]);
+export const RetainedSessionPullRequestRelationV1Schema = defineProtocolObject({
+  sessionId: SessionIdSchema, repositoryId: repositoryIdV1, pullRequest: ConversationPullRequestV1Schema,
+  linkedAtMs: defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 }, { policy: 'closed' });
 export const SessionPullRequestRelationsInputV1Schema = defineProtocolUnion([
   defineProtocolObject({ ...sessionPullRequestRelationFieldsV1, pullRequest: exactPullRequestV1 }, { policy: 'closed' }),
@@ -108,15 +132,9 @@ export const SessionPullRequestBindingInputV1Schema = defineProtocolUnion([
     pullRequest: exactPullRequestV1.optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('unlink'), sessionId: SessionTargetV1Schema,
-    bindingId: ConversationBindingIdV1ProtocolSchema,
-    expectedRevision: ConversationCollectionRowRevisionV1ProtocolSchema,
+    ...sessionPullRequestUnlinkOperandV1,
   }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('unlink'), sessionId: SessionTargetV1Schema,
-    bindings: defineProtocolArray(defineProtocolObject({
-      bindingId: ConversationBindingIdV1ProtocolSchema,
-      expectedRevision: ConversationCollectionRowRevisionV1ProtocolSchema,
-    }, { policy: 'closed' }), { minItems: 1 }),
-  }, { policy: 'closed' }),
+  accountSessionPullRequestUnlinkV1,
   defineProtocolObject({ kind: defineProtocolLiteral('unlink'), sessionId: SessionTargetV1Schema,
     states: defineProtocolArray(ConversationPullRequestStateV1Fields.state, { minItems: 1 }),
   }, { policy: 'closed' }),

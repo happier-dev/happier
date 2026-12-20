@@ -140,7 +140,7 @@ export async function observeConversationSessionCollections(invalidate: () => vo
     }
   }
   const membership = state.watch(input.scope === 'pullRequestWatch'
-    ? sessionPullRequestBindingSelection({ sessionId: input.sessionId })
+    ? sessionPullRequestBindingSelection({ sessionId: input.sessionId, includeAccountRelations: true })
     : conversationSessionBindingSelection(input.sessionId), () => {
     if (input.watchPullRequestSettings) {
       // Attach Settings before invalidating the first read that can consume them.

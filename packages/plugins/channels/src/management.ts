@@ -8,13 +8,15 @@ import {
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { readSessionAcceptedMachineWorkspace, SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
 import { persistConversationBindingCreation } from './bindingCreation.js';
 import { selectSessionPullRequestRelations } from './sessionPullRequestRelations.js';
+import { applyAccountSessionPullRequestUnlinks, prepareAccountSessionPullRequestUnlink,
+  readPullRequestSessionCheckout } from './sessionPullRequestRelationWrite.js';
 export { observeSessionPullRequestBindingAction } from './sessionPullRequestRelations.js';
 import { parseSessionPullRequestUrl, sessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
 import { archiveSessionPullRequestWatchAfterMerge } from './sessionPullRequestWatchLifecycle.js';
@@ -4715,6 +4717,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
       const relationKey = (binding: ConversationBindingV1) => JSON.stringify([binding.connectionId, pullRequestOf(binding)]);
       const selectedRelations = new Set<string>();
+      const accountUnlinks = new Map<string, ChannelStateBatchMutation>();
       if ('states' in request) {
         if (bindings.length === 0) return { kind: 'removed' };
         if (providerResult.status === 'rejected') throw providerResult.reason;
@@ -4744,6 +4747,13 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           if (selected === undefined) {
             const row = missingRows.get(operand.bindingId) ?? null;
             if (row !== null) {
+              const accountUnlink = prepareAccountSessionPullRequestUnlink({
+                row, sessionId, expectedRevision: operand.expectedRevision, now: context.invokedAtMs,
+              });
+              if (accountUnlink !== undefined) {
+                if (accountUnlink !== null) accountUnlinks.set(operand.bindingId, accountUnlink);
+                continue;
+              }
               const { binding } = readConversationBindingUpdateRow({ row, bindingId: operand.bindingId });
               const targetSessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
               if (targetSessionId !== request.sessionId || binding.deletionState === 'none') throw pluginError('channels_pr_link_binding_not_verified', 'The binding does not identify this Session’s retained PR link.');
@@ -4859,6 +4869,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           }
         }));
       }
+      await applyAccountSessionPullRequestUnlinks(collection, [...accountUnlinks.values()], context.signal);
       return { kind: 'removed' };
     }
     const session = await readSession();
@@ -4895,23 +4906,17 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   verifySession(sessionResult.value);
   if (selectedResult.status === 'rejected') throw selectedResult.reason;
   const selected = selectedResult.value;
-  const status = await context.services.actions.execute('session.status.get', {
-    sessionId, includeAcceptedWorkspace: true,
-  }, { signal: context.signal });
+  const acceptedWorkspace = await readPullRequestSessionCheckout(sessionId, context.services.actions, context.signal);
   const providerSelection = selected.selection;
   const provider = providerFromSelectedContribution(selected.contribution);
   const native = selected.contribution.descriptor.pullRequests!;
   const requestedRepository = normalizeScmHostingRepositoryIdentity({
     kind: native.repositoryKind, deployment: native.deployment, repository: request.pullRequest.repository,
   });
-  // The optional host read projection is external to this plugin. Admit its
-  // closed authority shape before using it, including with an older host.
-  const acceptedWorkspace = !isPluginActionApprovalRequestCreated(status) && 'session' in status && status.session.id === request.sessionId
-    ? readSessionAcceptedMachineWorkspace(status.acceptedWorkspace) : null;
-  if (acceptedWorkspace?.kind === 'workspace_managed_target_required') {
+  if (acceptedWorkspace.kind === 'workspace_managed_target_required') {
     throw pluginError(acceptedWorkspace.kind, 'Linking a pull request requires a Machine checkout.');
   }
-  if (acceptedWorkspace?.kind !== 'machine'
+  if (acceptedWorkspace.kind !== 'machine'
     || request.pullRequests.some(pr => !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity(acceptedWorkspace.workspace.repository),
       normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository: pr.repository })))) {
     throw pluginError('channels_pr_link_checkout_not_verified', 'The pull request repository does not match the Session’s accepted checkout.');
