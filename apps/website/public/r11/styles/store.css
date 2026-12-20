@@ -292,8 +292,8 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 
 /* media: the real mark over live dot art */
 .lp__stage { position: relative; margin-top: var(--s-7); height: clamp(260px, 30vw, 400px); border-radius: var(--r-4); overflow: hidden; isolation: isolate;
-  display: grid; place-items: center; }
-.lp__float { position: relative; z-index: 1; display: grid; place-items: center; margin-top: -6%; filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.32)); }
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.lp__float { position: relative; z-index: 1; display: grid; place-self: center; place-items: center; margin-top: -6%; filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.32)); }
 .mark--xl { width: 104px; height: 104px; }
 .mark--xl img { width: 96px; height: 96px; border-radius: 18px; }
 .mark--xl i { width: 88px; height: 88px; }
@@ -400,9 +400,10 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 /* ── Round 5: the full listing in the overlay. Same glass (very transparent, strong blur, small radius); nothing inside it is opaque. ── */
 .sheet__steps { display: inline-flex; gap: 2px; margin-right: 4px; }
 .sheet__scroll { padding: 2px 28px 36px; }
-.ls__stage { position: relative; height: 188px; border-radius: 10px; overflow: hidden; isolation: isolate; display: grid; place-items: center; box-shadow: 0 0 0 1px var(--line) inset; }
+.ls__stage { position: relative; height: 188px; border-radius: 10px; overflow: hidden; isolation: isolate; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); box-shadow: 0 0 0 1px var(--line) inset; }
 .ls__stage > canvas { z-index: -1; }
 .ls__stage .lp__float { margin-top: 0; }
+:is(.lp__stage, .ls__stage):has(> .design-preview) { height: min(60dvh, 400px); }
 .ls__id { margin-top: 20px; }
 .ls__id .id__kicker { margin-top: 0; }
 .ls__lede { margin: 12px 0 0; max-width: 62ch; font-size: 17px; line-height: 1.5; color: var(--fg); text-wrap: pretty; }
@@ -423,6 +424,8 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 .ls .lp__meta { top: 8px; padding: 2px 14px; }
 .ls .lp__related { margin-top: 32px; }
 .ls .rel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ls__gallery { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; }
+.ls__gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border-radius: var(--r-2); background: var(--fill); }
 .ls__tags { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .ls__tags li { padding: 4px 9px; border-radius: 6px; font-size: 13px; color: var(--fg-2); background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; }
 .ls__envs { margin-top: 10px; background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; border-radius: var(--r-2); padding: 2px 12px; }

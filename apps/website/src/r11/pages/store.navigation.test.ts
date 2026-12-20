@@ -54,6 +54,12 @@ it('opens an exact listing while browse is pending and restores Discover with th
     };
     const listingUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    const firstGalleryKey = '1'.repeat(64);
+    const coverGalleryKey = '2'.repeat(64);
+    const expectedGallery = [firstGalleryKey, coverGalleryKey].map(key =>
+        new URL(`${listingUrl.pathname}/assets/${key}`, listingUrl).href);
+    const galleryUrls = (surface: Element) => Array.from(
+        surface.querySelectorAll<HTMLImageElement>('img[data-listing-media]'), image => image.src);
     const versionUrl = communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
     const payload = freezeRegistryWorkflowV1({
         version: summary.version,
@@ -84,7 +90,9 @@ it('opens an exact listing while browse is pending and restores Discover with th
             return Response.json({
                 status: 'live',
                 summary: { ...summary, publisher: { name: 'Creator profile' } },
-                markdownDescription: 'Release checklist', galleryKeys: [], cover: null, creatorAccountId: 'creator-account',
+                markdownDescription: 'Release checklist',
+                galleryKeys: [firstGalleryKey, 'older-metadata-only-key', coverGalleryKey],
+                cover: coverGalleryKey, creatorAccountId: 'creator-account',
                 creatorProfile: { profileUrl: 'https://profiles.example.test/@creator_profile' },
                 versions: [{ version: '2', changelog: null, createdAt: 1 }],
             });
@@ -132,11 +140,13 @@ it('opens an exact listing while browse is pending and restores Discover with th
         const sheetStage = sheet.querySelector('[data-sheet-stage]');
         await vi.waitFor(() => expect(sheetStage?.textContent).toContain('Confirm release'));
         expect(sheetStage?.closest('[aria-hidden="true"]')).toBeNull();
+        expect(galleryUrls(sheet)).toEqual(expectedGallery);
 
         const fullPageLink = sheet.querySelector<HTMLAnchorElement>('[data-open-page]');
         expect(`${fullPageLink?.pathname}${fullPageLink?.hash}`).toBe('/store#page-community-starlight');
         navigateTo(fullPageLink!.hash);
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
+        expect(galleryUrls(document.querySelector('[data-page]')!)).toEqual(expectedGallery);
     } finally {
         Reflect.deleteProperty(document, 'startViewTransition');
         finishInitialCatalog(catalog([]));

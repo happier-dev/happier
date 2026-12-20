@@ -632,8 +632,12 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
   const aboutHtml = isCommunity
     ? [desc ? `<p>${esc(desc)}</p>` : '', more ? renderCommunityListingMarkdown(more) : ''].filter(Boolean).join('')
     : [desc, more].filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join('');
+  const gallery = it.galleryImageUrls?.length ? `<section><h2>Gallery</h2><ul class="ls__gallery" role="list">${
+    it.galleryImageUrls.map((url, index) => `<li><img data-listing-media src="${esc(url)}" alt="Gallery image ${index + 1}" loading="lazy" decoding="async"></li>`).join('')
+  }</ul></section>` : '';
   return `<div class="lp__body">
       <div class="lp__main-col">
+        ${gallery}
         ${aboutHtml ? `<section><h2>About</h2>${aboutHtml}</section>` : ''}
         ${it.covers?.length ? `<section><h2>What it covers</h2><ul class="ls__tags">${it.covers.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></section>` : ''}
         ${runs}

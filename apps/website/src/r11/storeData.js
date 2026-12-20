@@ -1,10 +1,12 @@
 import {
+  CommunityIndexGalleryKeyV1Schema,
   CommunityIndexListingReadV1Schema,
   CommunityIndexNotFoundV1Schema,
   CommunityIndexRestrictedV1Schema,
   HAPPIER_COMMUNITY_CATALOG_URL,
   HAPPIER_COMMUNITY_SOURCE_ID,
   RegistryItemV1Schema,
+  communityIndexListingMediaHttpPathV1,
   communityIndexListingUrlV1,
   communityIndexVersionUrlV1,
   parseHappierCatalogV1,
@@ -81,12 +83,15 @@ export function createStoreData(fetchFile = fetch) {
     if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
     if (!response.ok) throw new Error(`Community listing ${response.status}`);
 
-    const { summary, markdownDescription, creatorProfile } = CommunityIndexListingReadV1Schema.parse(body);
+    const { summary, markdownDescription, creatorProfile, galleryKeys } = CommunityIndexListingReadV1Schema.parse(body);
     if (summary.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID || summary.itemId !== itemId) {
       throw new Error('Community listing identity does not match the request');
     }
+    const galleryImageUrls = galleryKeys.filter(key => CommunityIndexGalleryKeyV1Schema.safeParse(key).success)
+      .map(key => new URL(communityIndexListingMediaHttpPathV1(itemId, key), url).href);
     return projectCommunitySummary(summary, {
       about: markdownDescription,
+      ...(galleryImageUrls.length ? { galleryImageUrls } : {}),
       ...(creatorProfile ? { creatorProfile } : {}),
     });
   }
