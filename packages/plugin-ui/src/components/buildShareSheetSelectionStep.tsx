@@ -207,7 +207,9 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     };
     // A directory says it is loading once: on its Browse row when it has one, otherwise in its own section.
     const sourceSection = (source: ShareDirectorySectionModel, browseSaysLoading: boolean): SelectionListSectionDescriptor => buildDirectorySelectionSection({
-        ...(browseSaysLoading ? {} : { loadingLabel: host.text('common.loading') }), source, id: `directory:${source.kind}`, title: input.directoryKind
+        ...(browseSaysLoading ? {} : { loadingLabel: host.text('common.loading') }),
+        incompleteLabel: host.text('shareSheet.searchIncomplete'),
+        source, id: `directory:${source.kind}`, title: input.directoryKind
             ? source.title : host.suggestions(source.title),
         resolverKey: JSON.stringify([source.resolverKey ?? source.kind, [...excluded], source.resolveCandidates ? undefined : model.revision]),
         // A directory step is the section, so its first load shows a skeleton row. On the root, suggestions
@@ -276,7 +278,8 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // else. A fixed people list already shown as suggestions needs Browse only for its next page.
         const browsable = !refusal && (source.resolveCandidates !== undefined || source.hasMore
             || (source.candidates.length > 0 && !(kind === 'account' && suggestionsShown)));
-        const browseRow = !input.directoryKind && !input.tabbed && browsable;
+        const teamSearchCanContinue = searching && kind === 'team' && source.hasMore;
+        const browseRow = !input.directoryKind && (!input.tabbed || teamSearchCanContinue) && browsable;
         if (suggestionsShown && !refusal) suggestionSections.push(sourceSection(source, browseRow));
         const controls: SelectionListOption[] = [];
         const failure = source.status === 'error' && source.error

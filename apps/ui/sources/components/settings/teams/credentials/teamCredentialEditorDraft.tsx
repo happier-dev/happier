@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
@@ -451,8 +452,9 @@ export function teamCredentialBrokerPlacementDraftLabel(input: Readonly<{
  *
  * A Pool that the live catalog cannot list is still offered as a disabled row
  * when it is the saved or the drafted placement — a configuration nobody can
- * see is a configuration nobody can repair — and a chosen Pool can always be
- * cleared, which the Machine selector's own clear row cannot do.
+ * see is a configuration nobody can repair — and a chosen Pool can be cleared
+ * wherever the caller can do without a broker, which the Machine selector's own
+ * clear row cannot do.
  */
 export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCredentialBrokerPlacementSection(props: Readonly<{
     scope: ServerAccountScope;
@@ -472,6 +474,8 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
      * (a Team's row in the Share sheet). A page's own section otherwise.
      */
     presentation?: 'section' | 'field';
+    /** The caller always needs a broker, so its choice can be changed but never cleared. */
+    required?: boolean;
 }>) {
     const {
         brokerPresentation,
@@ -549,6 +553,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
 
     const machineLabel = props.title ?? t('teams.credentials.detail.brokerLabel');
     const field = props.presentation === 'field';
+    const poolSemantics = poolChoicesVisible ? t('machinePools.connectionSemantics') : undefined;
     const machineSelector = (
             <MachineAdministrationTargetSelector
                 selection={machineSelection.selection}
@@ -556,6 +561,10 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                 {...(field ? { presentation: 'field' as const, chipLabel: machineLabel } : {})}
                 groupTitle={machineLabel}
                 unselectedTitle={t('teams.credentials.detail.brokerNone')}
+                // With a Pool chosen, the location is that Pool: the Machine line names it rather than asking again.
+                chosenTitle={draftPoolPlacement === null ? undefined : teamCredentialBrokerPlacementDraftLabel({
+                    serverId: scope.serverId, placement: draftPoolPlacement, brokerPresentation, pickerRows, poolDisplayNames,
+                })}
                 missingTargetTitle={t('teams.credentials.detail.brokerUnnamedMachine')}
                 missingTargetSubtitle={null}
                 disabled={disabled}
@@ -575,15 +584,16 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
             />
     );
 
-    return (
-        <>
-            {field ? <HappierField label={machineLabel} theme={pluginTheme}>{machineSelector}</HappierField> : machineSelector}
-            {/* A section with nothing to choose, load or clear is not shown. */}
-            {poolChoicesVisible || draftPoolPlacement !== null ? <ItemGroup
-                title={t('machinePools.myTitle')}
-                description={poolChoicesVisible ? t('machinePools.connectionSemantics') : undefined}
+    const poolGroup = poolChoicesVisible || draftPoolPlacement !== null ? (
+            <ItemGroup
+                {...(field ? { header: 'none' as const } : {
+                    title: t('machinePools.myTitle'),
+                    description: poolSemantics,
+                })}
                 accessibilityRole="radiogroup"
                 accessibilityLabel={t('machinePools.myTitle')}
+                // The Machine above is the other choice, so a lone Pool still shows whether it is the chosen one.
+                selectableItemCountOverride={Math.max(2, poolRows.length)}
             >
                 {poolProjectionPending || poolProjectionFailed ? (
                     <Item
@@ -659,7 +669,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                 })}
                 {/* The Machine selector's own clear row only appears for a Machine
                     target, so without this a chosen Pool would be a one-way door. */}
-                {draftPoolPlacement !== null ? (
+                {draftPoolPlacement !== null && !props.required ? (
                     <Item
                         testID={`${testIDPrefix}:clear`}
                         title={t('settingsPlugins.targetSelection.clear')}
@@ -668,7 +678,18 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                         showChevron={false}
                     />
                 ) : null}
-            </ItemGroup> : null}
+            </ItemGroup>
+    ) : null;
+
+    return (
+        <>
+            {field ? <HappierField label={machineLabel} theme={pluginTheme}>{machineSelector}</HappierField> : machineSelector}
+            {/* A section with nothing to choose, load or clear is not shown. */}
+            {field && poolGroup ? (
+                <HappierField label={t('machinePools.myTitle')} hint={poolSemantics} theme={pluginTheme}>
+                    <ListPresentationProvider value="grouped" pageInsets="contained">{poolGroup}</ListPresentationProvider>
+                </HappierField>
+            ) : poolGroup}
         </>
     );
 });

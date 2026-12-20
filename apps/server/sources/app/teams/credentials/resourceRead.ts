@@ -1679,6 +1679,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
         return {
             resource: TeamCredentialSourceResourceAdministrationV1Schema.parse({
                 id: resource.id,
+                team: isQualifiedTeamMember && actor !== null ? { id: row.teamId, name: actor.team.name } : null,
                 displayName: resource.displayName,
                 enabled: resource.enabled,
                 revision: resource.revision,

@@ -13335,6 +13335,13 @@ omission and continues to offer Setup and a fresh readiness check. Older strict
 Action readers need the matching Protocol and SDK for responses with this field.
 Machine inventory, retained records and the Action wire epoch keep their shapes.
 
+In unreleased 0.3, rows of the `teams.credentials.sourceResources.list` Action
+carry a nullable `team` (id and name) while the source owner can still view the
+Team the offer went to. The new reader treats a missing field as null, so an
+older Home's list still opens and those offers stay on Shared with Teams. Older
+strict Action readers refuse a newer Home's list and need the matching Protocol
+and SDK. Stored resources keep their shape.
+
 In unreleased 0.3, the Local History sessions-list Action can return an
 optional `unavailableSources` array alongside sessions from available Agent
 sources. A closed row carries the Machine source key, its display label, the

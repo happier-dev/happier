@@ -1252,6 +1252,8 @@ export const english = {
                 sourceChoose: 'Choose a source',
                 sourceEmpty: 'Nothing here can be shared yet.',
                 sourceUnsupported: 'Connected accounts and provider connections cannot be shared from this Home yet.',
+                sharingTerms: 'By sharing, you confirm the provider’s terms allow it.',
+                sharingTermsLink: 'Terms',
                 alreadyShared: 'Already shared with this Team',
                 poolAccounts: ({ count }: { count: number }) => `${count} ${count === 1 ? "account" : "accounts"}`,
                 notAllowed: 'This Team does not let you offer one of your own credentials.',

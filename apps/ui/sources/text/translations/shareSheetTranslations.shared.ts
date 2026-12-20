@@ -30,6 +30,7 @@ export type ShareSheetTranslations = Readonly<{
     browseGroups: string;
     membersOnlyLink: string;
     allLoaded: string;
+    searchIncomplete: string;
     noConnectedPeople: string;
     noMatchingPeople: (params: Readonly<{ query: string }>) => string;
     copyLink: string;
@@ -174,6 +175,7 @@ export const shareSheetTranslationsEnglish = { en: {
         browseGroups: 'Browse all Team Groups',
         membersOnlyLink: 'Copy link is for people who already have access.',
         allLoaded: 'All results loaded',
+        searchIncomplete: 'Search results may be incomplete',
         noConnectedPeople: 'Only people you’re connected with appear here.',
         noMatchingPeople: ({ query }) => `No friend or teammate matches “${query}”. Connect first to share.`,
         copyLink: 'Copy link',

@@ -22,10 +22,15 @@ export type HappierShareChoiceProps = Readonly<{
   disabled?: boolean;
 }>;
 
+/** An action that ends a row's sentence ("Disabled · Open"). */
+export type HappierShareLinkProps = Readonly<{ label: string; onPress: () => unknown; testID?: string; accessibilityLabel?: string }>;
+
 export type HappierShareHost = Readonly<{
   Text: ComponentType<HappierShareTextProps>;
   /** The host's segmented value control; plugin surfaces draw the shared segmented choice. */
   Choice?: ComponentType<HappierShareChoiceProps>;
+  /** The host's text link for an action that ends a sentence; a quiet row action without it. */
+  Link?: ComponentType<HappierShareLinkProps>;
   focusColor: string;
   borderColor: string;
   noteColor: string;
@@ -136,6 +141,8 @@ export type HappierShareGrantRowProps = Readonly<{
   levelsAccessibilityLabel?: string;
   busy?: boolean;
   lockedReason?: string;
+  /** The one way out of a locked level, ending its reason's line. */
+  lockedAction?: HappierShareAction;
   details?: ReactNode;
   error?: string;
   retry?: HappierShareAction;
@@ -148,25 +155,29 @@ export function HappierShareGrantRow(props: HappierShareGrantRowProps) {
   const host = useHappierShareHost(props.host);
   const { Text } = host;
   const Choice = host.Choice ?? DefaultChoice;
+  const Link = host.Link;
   const removal = props.removal;
-  const action = (value: HappierShareAction, busy = false, startsRow = false) => <HappierShareRowAction {...value}
-    disabled={busy || value.disabled} host={host} startsRow={startsRow} />;
+  const action = (value: HappierShareAction, busy = false, startsRow = false, endsRow = false) => <HappierShareRowAction {...value}
+    disabled={busy || value.disabled} host={host} startsRow={startsRow} endsRow={endsRow} />;
   // One choice is not a choice: the row's level control already states it.
   const levels = props.levels && props.levels.length > 1 ? props.levels : undefined;
   // Choosing a level applies it at once, so what each offered level allows is said beside the choice, not behind Details.
   const meanings = levels?.flatMap(level => level.help ? [{ label: level.label, text: level.help }] : []) ?? [];
   const request = removal?.kind === 'allowed' ? removal.request : undefined;
-  // One column on the row's text edge: a level to choose (with the way out at its end), then what this grant
+  // One column on the row's text edge: a level to choose (with the way out at its end, or on that edge when it wraps), then what this grant
   // still needs (the caller's details) with why its level is held under it, and removal last.
   return <View style={{ gap: 8 }}>
-    {levels ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+    {levels ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 16, rowGap: 8 }}>
       <Choice accessibilityLabel={props.levelsAccessibilityLabel ?? ''} disabled={props.busy}
         choices={levels.map(level => ({ ...level, disabled: props.busy || level.disabled }))} />
-      {request ? action({ tone: 'destructive', ...request }, props.busy) : null}
+      {request ? action({ tone: 'destructive', ...request }, props.busy, true, true) : null}
     </View> : null}
     {meanings.length ? <HappierShareLevelMeanings host={host} levels={meanings} variant="meta" /> : null}
     {props.details}
-    {props.lockedReason ? <Text tone="secondary">{props.lockedReason}</Text> : null}
+    {props.lockedReason && props.lockedAction ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
+      <Text tone="secondary">{`${props.lockedReason} · `}</Text>
+      {Link ? <Link {...props.lockedAction} /> : action(props.lockedAction, false, true)}
+    </View> : props.lockedReason ? <Text tone="secondary">{props.lockedReason}</Text> : null}
     {props.error ? <Text accessibilityLiveRegion="polite" tone="secondary">{props.error}</Text> : null}
     {props.retry ? action(props.retry, false, true) : null}
     {request && !levels ? action({ tone: 'destructive', ...request }, props.busy, true) : null}

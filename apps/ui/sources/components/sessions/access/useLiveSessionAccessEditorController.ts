@@ -667,8 +667,8 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             addition: { kind: 'blocked' as const, reason: unavailablePolicyReason },
         })) : section.candidates,
         resolverKey: `${section.resolverKey ?? section.kind}:${current.snapshot?.primaryTeamId ?? 'private'}:${contextPolicyReason?.code ?? 'ready'}`,
-        resolveCandidates: async (query: string, signal: AbortSignal) => resolveCandidateAvailability(
-            section.resolveCandidates ? await section.resolveCandidates(query, signal) : section.candidates, signal),
+        resolveCandidates: async (query: string, signal: AbortSignal, reportIncomplete?: () => void) => resolveCandidateAvailability(
+            section.resolveCandidates ? await section.resolveCandidates(query, signal, reportIncomplete) : section.candidates, signal),
     })), [contextPolicyReason?.code, contextPolicyReason?.message, current.snapshot?.primaryTeamId, directory.sections, resolveCandidateAvailability]);
     const directoryTeamsRef = React.useRef(directory.teamContexts);
     directoryTeamsRef.current = directory.teamContexts;

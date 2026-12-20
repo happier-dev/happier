@@ -488,7 +488,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         revision, editable: canWrite, stale: state.phase === 'error',
         owner: response ? { principal: principal({ kind: 'account', accountId: response.custodian.accountId }, response.custodian.displayName) } : null,
         grants, directory: { query, sections: directory.sections.map(section => ({ ...section,
-            resolveCandidates: section.resolveCandidates ? async (search, signal) => (await section.resolveCandidates!(search, signal)).map(candidate => {
+            resolveCandidates: section.resolveCandidates ? async (...args) => (await section.resolveCandidates!(...args)).map(candidate => {
                 names.current.set(candidate.principal.key, candidate.principal.displayName);
                 const operation = state.operations[candidate.principal.key];
                 return operation?.kind === 'error' && !operation.error.retryable ? { ...candidate, addition: { kind: 'blocked' as const, reason: operation.error } } : candidate;

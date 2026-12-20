@@ -367,6 +367,16 @@ describe('Team logo admission contract', () => {
   });
 });
 
+describe('Team directory lookup bound', () => {
+  it('accepts a lookup at the Team name maximum and refuses one character more', () => {
+    const base = { v: 1, scope: 'member', archived: 'active' } as const;
+    expect(TeamsListInputV1Schema.safeParse({ ...base, query: 'a'.repeat(TEAM_NAME_MAX_LENGTH_V1) }).success).toBe(true);
+    const refused = TeamsListInputV1Schema.safeParse({ ...base, query: 'a'.repeat(TEAM_NAME_MAX_LENGTH_V1 + 1) });
+    expect(refused.success).toBe(false);
+    expect(refused.error?.issues[0]).toMatchObject({ code: 'too_big', path: ['query'] });
+  });
+});
+
 describe('Team directory cursor codec', () => {
   const activeMemberScope = TeamsListInputV1Schema.parse({ v: 1, scope: 'member', archived: 'active' });
   const archivedMemberScope = TeamsListInputV1Schema.parse({ v: 1, scope: 'member', archived: 'archived' });
@@ -421,7 +431,7 @@ describe('Team directory cursor codec', () => {
     expect(TeamsListInputV1Schema.safeParse({ v: 1, scope: 'member', archived: 'active', limit: 5000 }).success)
       .toBe(false);
     expect(TeamsListInputV1Schema.safeParse({ v: 1, scope: 'everyone', archived: 'active' }).success).toBe(false);
-    expect(TeamsListInputV1Schema.safeParse({ v: 1, scope: 'member', archived: 'active', query: 'x' }).success)
+    expect(TeamsListInputV1Schema.safeParse({ v: 1, scope: 'member', archived: 'active', filter: 'x' }).success)
       .toBe(false);
   });
 });

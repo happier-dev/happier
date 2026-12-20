@@ -69,7 +69,8 @@ export type ShareDirectorySectionModel = Readonly<{
     hasMore: boolean;
     loadingMore: boolean;
     resolverKey?: string;
-    resolveCandidates?: (query: string, signal: AbortSignal) => Promise<readonly ShareCandidateRowModel[]>;
+    /** Return the available matches. Report an incomplete answer when an action needs a unique match. */
+    resolveCandidates?: (query: string, signal: AbortSignal, reportIncomplete?: () => void) => Promise<readonly ShareCandidateRowModel[]>;
 }>;
 export type ShareDirectoryModel = Readonly<{ query: string; sections: readonly ShareDirectorySectionModel[] }>;
 

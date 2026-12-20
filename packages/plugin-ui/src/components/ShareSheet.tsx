@@ -40,19 +40,23 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
  * Searchable directories answer the words themselves; fixed lists match the name.
  */
 async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetModel<TRow>, query: string,
-    signal: AbortSignal): Promise<readonly ShareCandidateRowModel[]> {
+    signal: AbortSignal): Promise<readonly ShareCandidateRowModel[] | null> {
     const present = new Set(model.grants.map(row => row.principal.key));
     if (model.owner) present.add(model.owner.principal.key);
     const needle = query.toLocaleLowerCase();
     const names = (row: ShareCandidateRowModel) => [row.principal.displayName, row.principal.secondaryLabel, row.principal.handle]
         .flatMap(name => name ? [name.toLocaleLowerCase()] : []);
     const found = new Map<string, ShareCandidateRowModel>();
+    let incomplete = false;
+    const reportIncomplete = () => { incomplete = true; };
     for (const kind of SHARE_DIRECTORY_KINDS) {
         const source = model.directory.sections.find(section => section.kind === kind);
         if (!source) continue;
-        const rows = source.resolveCandidates ? await source.resolveCandidates(query, signal).catch(() => [])
-            : source.candidates.filter(row => names(row).some(name => name.includes(needle)));
-        if (signal.aborted) return [];
+        const rows = source.resolveCandidates ? await source.resolveCandidates(query, signal, reportIncomplete).catch(() => {
+            if (kind === 'team') reportIncomplete();
+            return [];
+        }) : source.candidates.filter(row => names(row).some(name => name.includes(needle)));
+        if (signal.aborted || incomplete) return null;
         for (const row of rows) if (row.addition.kind !== 'blocked' && !present.has(row.principal.key)) found.set(row.principal.key, row);
     }
     const matches = [...found.values()];
@@ -166,6 +170,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         setInviting(true);
         void findInvitees(model, query, request.signal).then((matches) => {
             if (request.signal.aborted) return;
+            if (matches === null) { setAddingStarted(true); return; }
             const [match] = matches;
             if (match && matches.length === 1) { actions.addPrincipal(match.principal.ref); actions.setQuery(''); }
             else if (match) setAddingStarted(true);
@@ -181,7 +186,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         onActiveStepChange={(step) => {
             setDirectoryKind(model.directory.sections.find((section) => step.id === shareSheetStepId(adapter.namespace, section.kind))?.kind);
         }}
-        inputValue={model.directory.query} onChangeInputValue={actions.setQuery}
+        inputValue={model.directory.query} onChangeInputValue={(query) => {
+            inviteRequest.current?.abort();
+            actions.setQuery(query);
+        }}
         onInputFocus={() => setAddingStarted(true)}
         selectedOptionId={expanded} onSelect={noop} onRequestClose={onRequestClose ?? noop}
         optionsHostInlineControls

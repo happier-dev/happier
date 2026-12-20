@@ -84,6 +84,8 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
     chipLabel?: string;
     /** Contextual copy for an unselected machine scope. */
     unselectedTitle?: string;
+    /** The name of a choice that is not a Machine (a Machine Pool), drawn as chosen while no Machine is selected. */
+    chosenTitle?: string;
     /** Domain-owned availability layered over the canonical Machine row. */
     resolveCandidateAvailability?: (candidate: MachineAdministrationCandidateV1) => Readonly<{
         detail: string;
@@ -371,7 +373,7 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
     const compact = props.presentation === 'context';
     const current = presentCurrentTarget(
         props.selection.state,
-        props.unselectedTitle,
+        props.chosenTitle ?? props.unselectedTitle,
         props.missingTargetTitle,
         props.missingTargetSubtitle,
         props.resolveCandidatePresentation,
@@ -462,7 +464,7 @@ export function useMachineAdministrationTargetFilter(
     const groupTitle = namedByPage ? t('sessionsList.filtersMachine') : props.groupTitle ?? t('settingsProviders.detail.targetMachine');
     const current = presentCurrentTarget(
         props.selection.state,
-        props.unselectedTitle,
+        props.chosenTitle ?? props.unselectedTitle,
         props.missingTargetTitle,
         props.missingTargetSubtitle,
         props.resolveCandidatePresentation,
@@ -514,7 +516,7 @@ export function useMachineAdministrationTargetFilter(
         ...(namedByPage ? { nameOnly: true } : {}),
         icon: <Icon name="desktop" size={14} color={theme.colors.text.secondary} />,
         ...(hasTarget && presence ? { presence } : {}),
-        muted: !hasTarget,
+        muted: !hasTarget && props.chosenTitle === undefined,
         ...(canOpen ? { renderPopoverContent, popoverSize: 'large' as const } : {}),
         ...(props.chipOpen !== undefined ? { open: props.chipOpen } : {}),
         ...(props.onChipOpenChange ? { onOpenChange: props.onChipOpenChange } : {}),

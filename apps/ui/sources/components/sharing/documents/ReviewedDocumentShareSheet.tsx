@@ -44,8 +44,8 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         operations: EMPTY_OPERATIONS, revision: 0, enabled: editable });
     const [seen] = React.useState(() => ({ current: new Map<string, SharePrincipalPresentation>() }));
     const sections = React.useMemo(() => directory.sections.map(section => ({ ...section,
-        ...(section.resolveCandidates ? { resolveCandidates: async (search: string, signal: AbortSignal) => {
-            const candidates = await section.resolveCandidates!(search, signal);
+        ...(section.resolveCandidates ? { resolveCandidates: async (...args: Parameters<NonNullable<typeof section.resolveCandidates>>) => {
+            const candidates = await section.resolveCandidates!(...args);
             for (const row of candidates) seen.current.set(row.principal.key, row.principal);
             return candidates;
         } } : {}),

@@ -1608,6 +1608,7 @@ export {
   type HappierShareAction,
   type HappierShareChoiceProps,
   type HappierShareHost,
+  type HappierShareLinkProps,
   type HappierShareTextProps,
   type HappierShareRowActionProps,
   type HappierShareLevelControlProps,

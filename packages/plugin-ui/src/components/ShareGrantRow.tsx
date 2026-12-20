@@ -83,12 +83,14 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
         consequenceTestID: id('remove-consequence'), confirm: { testID: id('remove-confirm'),
             label: removalLabels?.confirm ?? presentation.confirmRemove, onPress: () => actions.confirmRemove(row.grant) },
         cancel: { testID: id('remove-cancel'), label: presentation.cancel, onPress: () => actions.cancelRemove(row.grant) } };
-    if (row.removal.kind === 'blocked') { const reason = row.removal.reason; removal = { kind: 'blocked', explain: {
+    // A removal held for the level's own reason is already said, with its way out, on the locked line.
+    if (row.removal.kind === 'blocked' && !(row.level.kind === 'locked' && row.level.reason === row.removal.reason)) { const reason = row.removal.reason; removal = { kind: 'blocked', explain: {
         testID: id('remove-reason'), label: reason.message, onPress: () => actions.explain(reason),
     } }; }
     return <HappierShareGrantRow host={host} busy={isBusy(row)} levels={levels} removal={removal}
         levelsAccessibilityLabel={`${row.principal.accessibilityLabel}, ${presentation.accessLevel}`}
         lockedReason={row.level.kind === 'locked' ? row.level.reason.message : undefined}
+        lockedAction={row.level.kind === 'locked' && row.level.reason.action ? { ...row.level.reason.action, testID: id('locked-action') } : undefined}
         details={adapter.renderGrantDetails?.(row, context)}
         error={row.operation.kind === 'error' ? row.operation.error.message : undefined}
         retry={editable && !props.retryAtRest && row.operation.kind === 'error' && row.operation.error.retryable ? {

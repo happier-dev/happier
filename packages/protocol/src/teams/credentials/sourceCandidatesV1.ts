@@ -53,11 +53,15 @@ export type TeamCredentialSourceResourceListInputV1 = z.infer<
 >;
 
 /**
- * Least-privilege source-detail administration row. Team directory, audience,
- * policy, limits, source binding, and custodian identity never cross this seam.
+ * Least-privilege source-detail administration row. It names the Team the offer
+ * went to only while the source owner can still see that Team. Team directory,
+ * audience, policy, limits, source binding, and custodian identity never cross
+ * this seam.
  */
 export const TeamCredentialSourceResourceAdministrationV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1), z.maxLength(256)),
+  /** Absent on an older Home is read as null. */
+  team: z._default(z.nullable(z.strictObject({ id: z.string().check(z.minLength(1)), name: z.string() })), null),
   displayName: PrivateLabelReadV1Schema,
   enabled: z.boolean(),
   revision: z.number().check(z.int(), z.nonnegative()),

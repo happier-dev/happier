@@ -364,7 +364,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const shared = await post('/v1/teams/credential-resources/source-resources/list', owner.id,
             { source: { v: 1, kind: 'connected_account', target: { kind: 'account', account } } });
         expect(shared.statusCode, shared.body).toBe(200);
-        expect(shared.json()).toMatchObject({ resources: [{ id: resourceId, directExportFailure }] });
+        expect(shared.json()).toMatchObject({ resources: [{ id: resourceId, directExportFailure,
+            team: { id: team.id, name: 'Access-only source' } }] });
         const widened = await post('/v1/teams/credential-resources/update', owner.id, { resourceId,
             expectedRevision: resource.json().revision, deliveryPolicy: draft.deliveryPolicy });
         expect(widened.statusCode, widened.body).toBe(400);
@@ -2632,7 +2633,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             cursor: providerFirst.json().nextCursor, limit: 1,
         });
         expect(wrongScope.statusCode, wrongScope.body).toBe(400);
-        expect(accountResources).toMatchObject([{ id: "route-source-admin-account" }]);
+        // The Team the owner left is withheld, its id included (see the forbidden list below).
+        expect(accountResources).toMatchObject([{ id: "route-source-admin-account", team: null }]);
         expect(pool.json().resources.map((row: { id: string }) => row.id)).toEqual(["route-source-admin-pool"]);
         expect([...providerFirst.json().resources, ...provider.json().resources]).toMatchObject([{
             id: "route-source-admin-provider",

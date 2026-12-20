@@ -1534,6 +1534,7 @@ export {
   type HappierShareGrantRemoval,
   type HappierShareGrantRowProps,
   type HappierShareHost,
+  type HappierShareLinkProps,
   type HappierShareLevelControlProps,
   type HappierShareRowActionProps,
   type HappierShareTextProps,

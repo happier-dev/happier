@@ -1,5 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TeamsListInputV1Schema, teamDirectoryQueryKeyV1 } from '@happier-dev/protocol/teams/projections';
+import { normalizeTeamNameV1 } from '@happier-dev/protocol/teams';
 import type { DemoStory } from '@happier-dev/protocol/demo/story';
 import { applyTeamProjection, applyTeamsDirectoryPage } from '@/sync/store/teams/teamsSnapshots';
 import type { DemoBackend } from './demoBackend';
@@ -14,7 +15,10 @@ export function registerDemoTeams(backend: DemoBackend, story: DemoStory) {
     const missing = { ok: false as const, errorCode: 'not_found', error: 'not_found' };
     backend.registerAction('teams.list', input => {
         const query = TeamsListInputV1Schema.parse(input);
-        return { ok: true, result: { items: !query.cursor && query.archived === 'active' && query.scope === 'member' ? [summary] : [], nextCursor: null } };
+        const needle = normalizeTeamNameV1(query.query ?? '').toLowerCase();
+        const matches = !query.cursor && query.archived === 'active' && query.scope === 'member'
+            && summary.name.toLowerCase().includes(needle);
+        return { ok: true, result: { items: matches ? [summary] : [], nextCursor: null } };
     });
     backend.registerAction('teams.get', input => {
         const query = getActionSpec('teams.get').inputSchema.parse(input);

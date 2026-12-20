@@ -1252,12 +1252,11 @@ export function registerTeamCredentialResourceRoutes(
             sourceRows.readinessResources,
             new Map(sourceRows.readinessResources.map(resource => [resource.id, resource])),
         );
-        const capabilitiesByResourceId = new Map(
-            sourceRows.page.resources.map(row => [row.id, row.capabilities] as const),
-        );
+        const rowsById = new Map(sourceRows.page.resources.map(row => [row.id, row] as const));
         return reply.send(TeamCredentialSourceResourceListOutputV1Schema.parse({
             resources: enriched.map(resource => ({
                 id: resource.id,
+                team: rowsById.get(resource.id)?.team ?? null,
                 displayName: resource.displayName,
                 enabled: resource.enabled,
                 revision: resource.revision,
@@ -1267,7 +1266,7 @@ export function registerTeamCredentialResourceRoutes(
                 brokerPresentation: resource.brokerPresentation,
                 readiness: resource.readiness,
                 recoveryAction: resource.recoveryAction,
-                capabilities: capabilitiesByResourceId.get(resource.id) ?? resource.capabilities,
+                capabilities: rowsById.get(resource.id)?.capabilities ?? resource.capabilities,
                 createdAt: resource.createdAt,
                 updatedAt: resource.updatedAt,
             })),

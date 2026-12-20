@@ -15,6 +15,10 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// Opening a URL leaves the app (the platform's browser hand-off): the one boundary the terms link reaches.
+vi.mock('@/utils/url/requestOpenExternalUrl', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/url/requestOpenExternalUrl')>()), requestOpenExternalUrl: vi.fn(async () => true) }));
+
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
 const routerBack = vi.hoisted(() => vi.fn());
@@ -878,6 +882,22 @@ describe('TeamCredentialCreateScreen', () => {
         // The refusal is the Home's own projected decision, so the screen does
         // not open a read it already knows will be denied.
         expect(harness.requestsFor(SOURCES_PATH)).toHaveLength(0);
+    });
+
+    it('says under Share, with no checkbox, that sharing confirms the provider terms allow it and links the Team terms', async () => {
+        const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        harness.answer(serverId, SOURCES_PATH, { body: { candidates: [teamCredentialSourceCandidateFixture({})], supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() } });
+        const screen = await renderCreate(serverId);
+        // Share is on screen either way, so a missing notice fails here instead of waiting out the test.
+        await waitForTestId(screen, 'team-credential-create-submit');
+        expect(screen.findByTestId('team-credential-create-sharing-terms')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('teams.credentials.create.sharingTerms');
+        // A notice, not a gate: Share's readiness never waits on accepting it.
+        expect(screen.tree.root.findAll((node) => node.props.accessibilityRole === 'checkbox')).toHaveLength(0);
+        await screen.pressByTestIdAsync('team-credential-create-sharing-terms-link');
+        expect(requestOpenExternalUrl).toHaveBeenCalledWith('https://docs.happier.dev/legal/terms#610-teams');
     });
 
     it('cancels the complete local draft without creating any resource', async () => {

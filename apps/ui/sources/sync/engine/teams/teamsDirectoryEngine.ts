@@ -90,6 +90,7 @@ import {
     invalidateTeamGroupsSnapshot,
     invalidateTeamSnapshot,
     invalidateTeamsDirectorySnapshot,
+    retireTeamsDirectorySnapshot,
     invalidateTeamsSnapshotsForServer,
 } from '@/sync/store/teams/teamsSnapshots';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
@@ -165,6 +166,7 @@ function sourceCountsForTeamWake(event: HomeAccountChangeEvent, scope: ServerAcc
 }
 
 const loader = createScopedSnapshotLoader<TeamsDirectoryTarget>({
+    shouldRetainInvalidation: ({ input }) => !input.query,
     // A settled directory keeps its Teams wake and admission retirement across navigation, so a
     // consumer that remounts (every Session switch remounts the composer's credential catalog)
     // reads the retained rows; only an actual Teams change or retirement reads again.
@@ -206,8 +208,9 @@ const loader = createScopedSnapshotLoader<TeamsDirectoryTarget>({
     invalidateServer: (serverId) => {
         invalidateTeamsSnapshotsForServer(serverId);
     },
-    invalidateTarget: ({ scope, queryKey }) => {
-        invalidateTeamsDirectorySnapshot(scope, queryKey);
+    invalidateTarget: ({ scope, queryKey, input }, reason) => {
+        if (reason === 'observer-gap' && input.query) retireTeamsDirectorySnapshot(scope, queryKey);
+        else invalidateTeamsDirectorySnapshot(scope, queryKey);
     },
     prepareWake: (event, { scope, queryKey }) => {
         const counts = sourceCountsForTeamWake(event, scope);
@@ -371,8 +374,9 @@ export function observeTeamsDirectory(
 export async function refreshTeamsDirectory(
     scope: ServerAccountScope,
     input: TeamsListInputV1,
+    signal?: AbortSignal,
 ): Promise<void> {
-    await loader.refresh(targetFor(scope, input));
+    await loader.refresh(targetFor(scope, input), signal);
 }
 
 /** Observes one immutable Team address under the exact Home Account scope. */

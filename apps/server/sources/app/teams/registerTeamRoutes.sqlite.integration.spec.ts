@@ -106,6 +106,27 @@ describe("Team routes (SQLite integration)", () => {
         expect(unauthenticated.statusCode).toBe(401);
     });
 
+    it("searches accented Team names and treats SQL wildcard characters literally", async () => {
+        const owner = await account();
+        const matches = ["Équipe 100%_Bonus", "Équipe 100xBonus"];
+        const teams = await Promise.all(matches.map(name => db.team.create({ data: {
+            name, memberships: { create: { accountId: owner.id, role: "owner" } },
+        } })));
+
+        const response = await post("/v1/teams/list", owner.id, {
+            v: 1, scope: "member", archived: "active", query: "équipe 100%_b",
+        });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ items: [{ id: teams[0]!.id }], nextCursor: null });
+
+        // The lookup folds with the same database function as the stored name.
+        const upper = await post("/v1/teams/list", owner.id, {
+            v: 1, scope: "member", archived: "active", query: "ÉQUIPE 100%_B",
+        });
+        expect(upper.statusCode).toBe(200);
+        expect(upper.json()).toMatchObject({ items: [{ id: teams[0]!.id }], nextCursor: null });
+    });
+
     it("records a distinct current Terms assent when a Cloud Account first creates a Team", async () => {
         const owner = await account();
         const cloudApp = createAuthenticatedTestApp();

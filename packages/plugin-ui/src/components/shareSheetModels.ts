@@ -26,8 +26,8 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
     title: string;
     /** The item's owner explains what sharing this item gives the recipient. */
     description?: string;
-    /** The consequence of adding someone, in one line beside Done (full presentation). */
-    footnote?: string;
+    /** The consequence of adding someone, beside Done (full presentation): words, or words with a link. Draws inside the note's own text. */
+    footnote?: ReactNode;
     /** The add field's words when this domain adds more than people and Teams (for example agents). */
     searchPlaceholder?: string;
     /** Only levels the domain actually accepts. The sheet never invents missing levels. */
