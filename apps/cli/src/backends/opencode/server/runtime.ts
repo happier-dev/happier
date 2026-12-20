@@ -204,8 +204,11 @@ export const OPENCODE_PROMPT_NOT_DISPATCHED_CODE = 'opencode_prompt_not_dispatch
 export const OPENCODE_CONNECTED_AUTH_NOT_MATERIALIZED_CODE = 'opencode_connected_auth_not_materialized';
 
 function openCodeErrorLooksLikeContextOverflow(error: unknown): boolean {
+  const errorType = normalizeString(asRecord(error)?.type).trim().toLowerCase();
+  if (errorType === 'output-limit') return false;
   const text = (extractOpenCodeErrorText(error) ?? '').trim().toLowerCase();
   if (!text) return false;
+  if (/\boutput\s+token\s+limit\b/u.test(text)) return false;
   return (
     /\bcontext\s+(length|window|limit|overflow)\b/u.test(text)
     || /\b(maximum|max)\s+(context|token|tokens)\b/u.test(text)
@@ -4161,7 +4164,11 @@ export function createOpenCodeServerRuntime(params: {
       if (!sessionID || sessionID !== sessionId) return;
       const isExpectedExplicitCancelError = suppressSessionErrorAbortNotificationForSessionId === sessionID;
       const detail = extractOpenCodeErrorText(rec.error);
-      if (!isExpectedExplicitCancelError && openCodeErrorLooksLikeContextOverflow(rec.error ?? rec)) {
+      if (
+        !isExpectedExplicitCancelError
+        && rec.executionOutcome !== 'failed'
+        && openCodeErrorLooksLikeContextOverflow(rec.error ?? rec)
+      ) {
         compactionInProgress = true;
         setThinking(false);
         void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'context_overflow_compaction' }).catch(() => {});
@@ -4179,6 +4186,18 @@ export function createOpenCodeServerRuntime(params: {
         return;
       }
       if (turnPromptActive && !isExpectedExplicitCancelError) {
+        if (rec.executionOutcome === 'failed') {
+          // OpenCode V2 emits `session.execution.failed` (normalized to `session.error` with
+          // `executionOutcome: 'failed'`) as the terminal execution-settled frame without a
+          // subsequent `session.idle`. Route it into exact-parent authoritative reconciliation
+          // so the persisted failure is adjudicated even when status polling is disabled.
+          providerObservedBusy = false;
+          idleSignalSeen = true;
+          idleSignalSeenViaControlPlane = false;
+          void maybeResolveTurnOnIdleSignal();
+          settleThinkingOnOpenCodeIdleSignal();
+          return;
+        }
         // OpenCode publishes session.error before it marks the assistant message terminal and then
         // publishes idle. Treat this live frame as a nonterminal hint: the exact-parent authoritative
         // message inventory in maybeResolveTurnOnIdleSignal owns success/error adjudication. This

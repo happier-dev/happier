@@ -7236,9 +7236,13 @@ describe('createOpenCodeServerRuntime', () => {
       promptPromise = started.promptPromise;
       const outcome = observePromiseSettlement(promptPromise);
 
+      const normalizedFailed = normalizeOpenCodeV2Event('session.execution.failed', {
+        sessionID: 'ses_1',
+        error: { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' },
+      });
       await started.client.__emit({
         directory: '/tmp',
-        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        payload: { type: normalizedFailed.type, properties: normalizedFailed.properties },
       });
       await advanceTimersAndFlush(25);
 
