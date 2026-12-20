@@ -318,6 +318,34 @@ authors do not supply currentness flags or destination callbacks. See the
 generated [host Action reference](/plugins/api/host-actions#sessionauthoringopen)
 for the current input and outcome contracts.
 
+### Open Side Chat beside your plugin surface (0.3 development)
+
+Host API 1.5.0 can advertise `openSideChat`. Use the exact Home and Session IDs
+to resume a saved chat, or provide a seed to open an editable draft. Both calls
+can pin the chat to the same record.
+
+```ts
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+async function openWorkChat(
+  host: PluginUiHostApi,
+  workId: string,
+  existing?: Readonly<{ serverId: string; sessionId: string }>,
+) {
+  if (!host.version().methods.includes('openSideChat')) return false;
+
+  const record = { kind: 'design-work', id: workId } as const;
+  await host.openSideChat(existing
+    ? { kind: 'existing', ...existing, record }
+    : { kind: 'seed', seed: { prompt: 'Help me refine this Work.' }, record });
+  return true;
+}
+```
+
+Keep the current surface active if the method is absent. If the call rejects,
+show the host error so the person can recover. A seeded draft keeps the
+prompt editable and waits for the person to send it.
+
 
 ### Open the App expression picker (0.3 development)
 
