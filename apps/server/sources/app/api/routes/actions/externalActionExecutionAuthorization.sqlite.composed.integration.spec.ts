@@ -4803,6 +4803,8 @@ describe("external Action execution authorization", () => {
                 const started = (await shared.mint('review.start', reviewInput)).response;
                 expect(started.statusCode, started.body).toBe(200);
                 const minted = started.json();
+                const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted);
+                expect(parsed.success ? [] : parsed.error.issues.map(issue => issue.path)).toEqual([]);
                 expect(minted).toMatchObject({
                     binding: { restrictedReviewStartCodec: true, restrictedTarget: true, actionId: 'review.start' },
                     sessionSpawnInstallation: { accessClass: 'full' },

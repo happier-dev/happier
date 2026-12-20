@@ -2365,8 +2365,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   })),
 }).check(z.superRefine((value, context) => {
-  if (value.sessionSpawnInstallation && (value.binding.actionId !== 'session.spawn_new'
-    || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
+  if (value.sessionSpawnInstallation && ((!value.binding.restrictedReviewStartCodec
+    && value.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
     context.addIssue({ code: 'custom', path: ['sessionSpawnInstallation'], message: 'Expected the admitted Session spawn installation' });
   }
   if (value.providerDescribeCodec && (!isForeignProviderDescribeBindingV1(value.binding)
