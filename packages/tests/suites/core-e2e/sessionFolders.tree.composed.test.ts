@@ -257,13 +257,27 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(await list(native)).toEqual(expect.arrayContaining([section, folder, child]));
     expect(organizationWrites()).toEqual([]);
 
-    const neighbor = await createFolder(person, 'Trunk');
+    const neighbor = await createFolder(person, 'Trunk', section.folderId);
     fixture.takeRequestObservations();
-    const moved = SessionSectionResultV1Schema.parse(await invoke(native, 'session.folders.update', {
-      folderId: child.folderId, parentId: neighbor.folderId,
-    })).folder;
-    expect(moved.parentId).toBe(neighbor.folderId);
+    await invoke(native, 'session.folders.update', { folderId: child.folderId, parentId: neighbor.folderId, name: 'Ready' });
+    expect(await list(person)).toContainEqual(expect.objectContaining({ folderId: child.folderId, parentId: neighbor.folderId,
+      displayState: { status: 'available', value: { name: 'Ready', icon: null } } }));
     expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
+
+    await invoke(native, 'session.folders.reorder', { folderId: neighbor.folderId, beforeFolderId: folder.folderId });
+    expect((await list(person)).filter(row => row.parentId === section.folderId).map(row => row.folderId))
+      .toEqual([neighbor.folderId, folder.folderId]);
+
+    const cleared = SessionSectionSetResultV1Schema.parse(await invoke(native, 'session.folder.set', {
+      sessionIds: [first.sessionId], folderId: null,
+    }));
+    if (!('results' in cleared)) throw new Error('Expected native Session filing receipt');
+    expect(cleared.results).toEqual([{ sessionId: first.sessionId, ok: true, folderId: null, previousFolderId: child.folderId }]);
+    const receipt = cleared.results[0];
+    if (!receipt?.ok) throw new Error('Missing native clear receipt');
+    expect(await invoke(native, 'session.folder.set', { sessionIds: [receipt.sessionId], folderId: receipt.previousFolderId }))
+      .toEqual({ results: [{ sessionId: first.sessionId, ok: true, folderId: child.folderId, previousFolderId: null }] });
+
     const beforeCycle = await list(person);
     expect(await native('session.folders.update', { folderId: neighbor.folderId, parentId: child.folderId }))
       .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
@@ -276,6 +290,18 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(await native('session.folders.create', { name: 'Too deep', parentId }))
       .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
     expect(await list(person)).toEqual(beforeTooDeep);
+
+    expect(await invoke(native, 'session.folders.delete', { folderId: neighbor.folderId }))
+      .toMatchObject({ removed: true, folderId: neighbor.folderId });
+    const reopenedFolders = await list(person);
+    expect(reopenedFolders.some(row => row.folderId === neighbor.folderId)).toBe(false);
+    expect(reopenedFolders).toContainEqual(expect.objectContaining({ folderId: child.folderId, parentId: section.folderId }));
+    const readback = await fetch(`${fixture.server.baseUrl}/v2/session-organization?includeAllFolderAssignments=true`, {
+      headers: { authorization: `Bearer ${account.auth.token}` },
+    });
+    expect(readback.status).toBe(200);
+    const { folderAssignments } = SessionOrganizationSnapshotResponseSchema.parse(await readback.json()).snapshot;
+    expect(folderAssignments).toEqual(expect.arrayContaining(sessionIds.map(sessionId => ({ sessionId, folderId: child.folderId }))));
   });
 
   it('accepts a Session only inside its own Project folder', async () => {
