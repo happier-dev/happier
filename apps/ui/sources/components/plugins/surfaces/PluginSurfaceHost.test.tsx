@@ -2665,6 +2665,7 @@ async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
+    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string }>,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
@@ -2679,13 +2680,16 @@ async function mountEncryptedAccountHostedWeb(
     vi.stubGlobal('location', location);
     onTestFinished(() => { vi.stubGlobal('window', previousWindow); vi.stubGlobal('location', previousLocation); });
     const frameSources: ReturnType<typeof createOpaquePluginFrameSource>[] = [];
-    const renderSurface = (projection = fixture.projection) => <AppShellPluginUiProjectionValueProvider value={{
+    const renderSurface = (
+        projection = fixture.projection,
+        launch = initialLaunch,
+    ) => <AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
         machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
         accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
         clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
     }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
-        pluginUiProjection={projection} platform="web" /></AppShellPluginUiProjectionValueProvider>;
+        pluginUiProjection={projection} platform="web" {...launch} /></AppShellPluginUiProjectionValueProvider>;
     function ObservedSurface() {
         const reader = usePluginAccountAvailabilityReader(pluginSurfaceAccountLifetime.value!.scope,
             fixture.pluginId, { observeOnly: true, exact: true });
@@ -8610,6 +8614,40 @@ describe('PluginSurfacePlacementHost', () => {
             }
         },
     );
+
+    it('opens a new guest launch from the same E2EE Artifact without re-adopting its bytes', async () => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture();
+        const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+            mountInstanceKey: 'first-launch', subPath: 'figma',
+        });
+        try {
+            const first = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+            const firstProxy = screen.frameSources.at(-1);
+            const artifactReads = () => pluginDataTransport.request.mock.calls.filter(([path]) => path
+                === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']);
+            expect(artifactReads()).toHaveLength(1);
+
+            await screen.update(screen.renderSurface(fixture.projection, {
+                mountInstanceKey: 'second-launch',
+                subPath: 'systems/create',
+            }));
+
+            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            expect(screen.root.findAllByType('iframe')).toHaveLength(1);
+            const second = await prepareHostedArtifactDocument(screen);
+            expect(second.frame).not.toBe(first.frame);
+            expect(screen.frameSources.at(-1)).not.toBe(firstProxy);
+            expect(second.html).toContain(fixture.marker);
+            await second.load();
+            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            expect(artifactReads()).toHaveLength(1);
+
+            // The retained Artifact still belongs to the retired Account.
+            await act(async () => { await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-b' }); });
+            await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(0));
+            expect(artifactReads()).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
 
     it('retires mounted E2EE Account generated web immediately on pushed release disablement', async () => {
         const fixture = await prepareEncryptedAccountHostedWebFixture();

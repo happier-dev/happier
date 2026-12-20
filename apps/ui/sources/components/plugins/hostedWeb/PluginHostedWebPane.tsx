@@ -679,6 +679,9 @@ export function PluginHostedWebPane(props: Readonly<{
     const [nativeArtifactGoBackCommand, setNativeArtifactGoBackCommand] = React.useState<BrowserFrameNavigationCommand | null>(null);
     const nativeArtifactAdapterUnavailable = nativeArtifactHandle !== null
         && nativeArtifactAdapterUnavailableHandle === nativeArtifactHandle;
+    // Browser launch identity belongs to the guest bridge. The admitted byte
+    // lease belongs to the Artifact and survives a new launch of that guest.
+    const nativeArtifactMountInstanceKey = nativeArtifactHandle ? props.mountInstanceKey : undefined;
     React.useLayoutEffect(() => {
         const adoption = artifactAdoption;
         const handle = adoption?.handle ?? null;
@@ -705,7 +708,7 @@ export function PluginHostedWebPane(props: Readonly<{
             // frame is committed, so stale bytes cannot remain mounted.
             disposeForTarget();
         };
-    }, [artifactAdoption, nativeArtifactHandle, occurrenceId, props.mountInstanceKey]);
+    }, [artifactAdoption, nativeArtifactHandle, occurrenceId, nativeArtifactMountInstanceKey]);
     const hasBrowserArtifactSource = browserArtifactHandle?.isCurrent() ?? false;
     const browserArtifactActivationPending = hasBrowserArtifactSource && !artifactFrameEnabled;
     const browserArtifactDocument = browserArtifactHandle && hasBrowserArtifactSource && artifactFrameEnabled
