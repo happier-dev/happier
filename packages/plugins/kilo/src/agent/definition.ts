@@ -11,7 +11,7 @@ export const AGENT_STATE_SHARING_DESCRIPTOR = {
   },
   providerSupportStatus: 'unsupported',
   config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
-  state: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+  state: { supported: false, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity', unavailableReason: 'not_implemented' },
   authIsolation: { mode: 'process_env', secretEntries: ['KILO_AUTH_CONTENT', 'kilo/auth.json'] },
 } as const;
 

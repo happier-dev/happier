@@ -3,7 +3,7 @@ import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/p
 
 import { KILO_CLOUD_GATEWAY_BASE, KILO_CLOUD_GATEWAY_ORIGIN, KILO_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
 
-export const KILO_CLOUD_MODELS = {
+export const KILO_CLOUD_MODELS: NonNullable<AgentPreflightSessionControlsContributionV1['cloudModels']> = {
   purpose: KILO_CLOUD_QUALIFIED_PURPOSE,
   async read({ http, signal }) {
     const response = await http.request({
@@ -37,4 +37,4 @@ export const KILO_CLOUD_MODELS = {
     }
     return [...models.values()];
   },
-} satisfies NonNullable<AgentPreflightSessionControlsContributionV1['cloudModels']>;
+};
