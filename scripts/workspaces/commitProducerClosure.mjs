@@ -549,25 +549,35 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     const files = new Set([source.fileName]);
     const dirty = new Map();
     const seen = new Set();
-    const follow = (file, name) => {
+    let pending = [];
+    const enqueue = (file, name) => {
       const key = `${file}\0${name}`;
       if (seen.has(key) || !EXPORT_PARSED.test(file)) return;
       seen.add(key);
       files.add(file);
-      const text = dirtyText(file);
-      if (text !== undefined) dirty.set(file, text);
-      if (!name) return;
-      const table = ownExports(file);
-      const forwarded = table.reexports.get(name);
-      if (forwarded) follow(...forwarded);
-      else if (!table.names.has(name) && name !== 'default') {
-        for (const star of table.stars) if (exportsName(star, name) === true) follow(star, name);
-      }
+      pending.push([file, name]);
     };
     for (const { target, names } of imports) {
       if (target.kind !== 'file') continue;
-      if (!names.length) follow(target.path, '');
-      for (const name of names) follow(target.path, name);
+      if (!names.length) enqueue(target.path, '');
+      for (const name of names) enqueue(target.path, name);
+    }
+    // Batch only the named edges in use. A barrel can expose thousands more.
+    while (pending.length) {
+      const level = pending;
+      pending = [];
+      for (const [file, name] of level) {
+        const text = dirtyText(file);
+        if (text !== undefined) dirty.set(file, text);
+        if (!name) continue;
+        const table = ownExports(file);
+        const forwarded = table.reexports.get(name);
+        if (forwarded) enqueue(...forwarded);
+        else if (!table.names.has(name) && name !== 'default') {
+          for (const star of table.stars) if (exportsName(star, name) === true) enqueue(star, name);
+        }
+      }
+      if (pending.length) prefetchExportClosure([...new Set(pending.map(([file]) => file))]);
     }
     if (!dirty.size) return;
     const propertyName = node => ts.isPropertyAccessExpression(node) ? node.name

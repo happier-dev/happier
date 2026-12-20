@@ -101,16 +101,17 @@ test('producer closure checks a JSON-backed runtime module even when it has a de
   assert.deepEqual(broken.findings, [`missing export: ${dir}/registry.mjs imports { declarationOnly } from ./usage.mjs`]);
 });
 
-test('three consumers share the dirty producer probe behind a wide star barrel', async t => {
+test('three consumers share the dirty producer probe behind star and named re-exports', async t => {
   const { repo, write, commit } = await fixture(t);
   const producers = Array.from({ length: 24 }, (_, i) => `./leaf${i}.js`);
   await Promise.all(producers.map((name, i) => write(`apps/ui/sources/${name.slice(2, -3)}.ts`,
     `export const value${i} = { old: ${i} };\n`)));
-  await write('apps/ui/sources/barrel.ts', producers.map(name => `export * from '${name}';`).join('\n'));
+  await write('apps/ui/sources/barrel.ts', producers.map((name, i) => i < 12
+    ? `export * from '${name}';` : `export { value${i} as alias${i} } from '${name}';`).join('\n'));
   const base = commit('apps/ui');
   const consumers = [hook, presets, query];
   await Promise.all(consumers.map(file => write(file,
-    "import { value23 } from './barrel.js';\nexport const used = value23.added;\n")));
+    "import { value11, alias22, alias23 } from './barrel.js';\nexport const used = value11.old + alias22.old + alias23.added;\n")));
   const tree = commit(...consumers);
   await write('apps/ui/sources/leaf23.ts', 'export const value23 = { old: 23, added: true };\n');
   const trace = join(repo, 'git.trace');
