@@ -4839,8 +4839,7 @@ function deferActionPort<T>(create: () => T): () => T {
         .filter(({ agentId, definitionId }) => (!args.agentId
           || buildMachineAgentInventoryKey({ agentId: args.agentId, definitionId }) === buildMachineAgentInventoryKey({ agentId, definitionId }))
           && (!args.definitionId || args.definitionId === definitionId));
-      const inventory = { definitions, ...('definitionCatalog' in catalog && catalog.definitionCatalog
-        ? { definitionCatalog: catalog.definitionCatalog } : {}) };
+      const inventory = { ...catalog, definitions };
       if (agents.length === 0) return { items: [], ...('definitionCatalog' in inventory
         ? { definitionCatalog: inventory.definitionCatalog } : {}) };
       try {
@@ -4868,26 +4867,28 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId: request.agentId,
-        lifetime: accountContext.accountLifetime, launchId: request.launchId, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
+        definitionId: request.definitionId, lifetime: accountContext.accountLifetime, launchId: request.launchId, signal,
+        ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
     },
-    machineAgentSignInStatus: async ({ machineId, serverId, signal, agentId }) => {
-      if (!accountContext) return await checkAgentSignInRpc({ machineId, serverId, signal }, agentId);
+    machineAgentSignInStatus: async ({ machineId, serverId, signal, agentId, definitionId }) => {
+      if (!accountContext) return await checkAgentSignInRpc({ machineId, serverId, signal }, agentId, definitionId);
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, signal }, 'status');
+        definitionId, lifetime: accountContext.accountLifetime, signal }, 'status');
     },
-    machineAgentSignInCancel: async ({ machineId, signal, agentId, terminalId }) => {
+    machineAgentSignInCancel: async ({ machineId, signal, agentId, definitionId, terminalId }) => {
       if (!accountContext) return { ok: false, errorCode: 'sign_in_unavailable', error: 'An exact Home Account is required.' };
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, signal }, 'cancel', terminalId);
+        definitionId, lifetime: accountContext.accountLifetime, signal }, 'cancel', terminalId);
     },
-    machineAgentSignInRestart: async ({ machineId, signal, agentId, terminalId, launchId }, context) => {
+    machineAgentSignInRestart: async ({ machineId, signal, agentId, definitionId, terminalId, launchId }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'sign_in_unavailable', error: 'An exact Home Account is required.' };
       const { reviewNativeSignInLaunch } = context;
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, launchId, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
+        definitionId, lifetime: accountContext.accountLifetime, launchId, signal,
+        ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
     },
     machineAgentInstallStart: async ({ machineId, signal, context, ...request }) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

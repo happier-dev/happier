@@ -1,17 +1,26 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import {
   AGENT_SIGN_IN_PREPARE_RPC_METHOD,
   AGENT_SIGN_IN_STATUS_RPC_METHOD,
   AgentSignInStatusResponseSchema,
+  machineAgentSignInTerminalKey,
 } from '@happier-dev/protocol/daemon/agentSignIn';
-import { startMachineAgentSignIn } from '@happier-dev/protocol/daemon/startAgentSignIn';
+import { cancelMachineAgentSignIn, restartMachineAgentSignIn, startMachineAgentSignIn } from '@happier-dev/protocol/daemon/startAgentSignIn';
+import { DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema } from '@happier-dev/protocol/daemon/terminal';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import * as ptyBoundary from '@/terminal/pty/provider';
+import type { PtyExitEvent, PtySpawnParams } from '@/terminal/pty/provider';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -94,4 +103,87 @@ it.each([
   expect(audienceAuthorization === `Bearer ${credentials.token}`).toBe(true);
   expect(await readStatus()).toMatchObject({ signInScope: 'machineOwner' });
   expect(audienceReads).toBe(1);
+});
+
+it('starts the exact admitted Custom ACP definition and reports that definition’s native sign-in capability', async () => {
+  const spawn = vi.fn((_options: PtySpawnParams) => {
+    let exit: ((event: PtyExitEvent) => void) | undefined;
+    return { pid: 0, write() {}, resize() {}, kill: () => exit?.({ exitCode: 0 }), terminateTree: async () => { exit?.({ exitCode: 0 }); },
+      onData: () => ({ dispose() {} }), onExit: (callback: (event: PtyExitEvent) => void) => {
+        exit = callback;
+        return { dispose() { exit = undefined; } };
+      } };
+  });
+  vi.spyOn(ptyBoundary, 'createNodePtyProvider').mockReturnValue({ spawn });
+  const runtime = await createAdmittedPluginRuntimeFixture({
+    controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] },
+  });
+  onTestFinished(() => runtime.dispose());
+  const definitions = [
+    AcpBackendDefinitionV1Schema.parse({
+      id: 'terminal-login', name: 'terminal-login', title: 'Terminal Login',
+      launch: { kind: 'command', command: 'acp-test-agent' },
+      auth: { support: 'login_terminal', loginCommand: { command: process.execPath, args: ['sign-in'] } },
+      createdAt: 1, updatedAt: 1,
+    }),
+    AcpBackendDefinitionV1Schema.parse({
+      id: 'manual-login', name: 'manual-login', title: 'Manual Login',
+      launch: { kind: 'command', command: 'acp-test-agent' },
+      auth: { support: 'manual_only' },
+      createdAt: 1, updatedAt: 1,
+    }),
+  ];
+  const accountId = 'custom-acp-login-owner';
+  const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
+  const claims = Buffer.from(JSON.stringify({ sub: accountId, provenance })).toString('base64url');
+  const fixture = await createInstalledFilesystemMachineFixture({
+    accountId,
+    credentials: { token: `e30.${claims}.signature`, encryption: null },
+    async readAdditionalHttpResponse(url) {
+      if (!url.endsWith('/v1/account/entity-rows/acp')) return undefined;
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions } } } };
+    },
+  });
+  await writeStoredCredentialsForServerId(fixture.serverId, fixture.bootstrap.credentials);
+  const previous = getActiveAccountSettingsSnapshot();
+  onTestFinished(() => { if (previous) setActiveAccountSettingsSnapshot(previous); else resetActiveAccountSettingsSnapshotForTests(); });
+  await bootstrapAccountSettingsContext({ credentials: fixture.bootstrap.credentials, mode: 'blocking', refresh: 'force', publication: 'active',
+    caller: 'configured_acp_sign_in_fixture' });
+  const target = (definitionId: string) => ({ agentId: buildConfiguredAcpAgentSelectionV1(definitionId).agentId, definitionId });
+  const readStatus = async (definitionId: string) => {
+    const response = await fixture.invoke(AGENT_SIGN_IN_STATUS_RPC_METHOD, target(definitionId));
+    expect(response).not.toHaveProperty('error');
+    return AgentSignInStatusResponseSchema.parse(response);
+  };
+  expect(await readStatus('terminal-login')).toMatchObject({ nativeLogin: 'login_terminal' });
+  expect(await readStatus('manual-login')).toMatchObject({ nativeLogin: 'manual_only' });
+
+  const request = { machineId: fixture.machineId, method: 'native', ...target('terminal-login') } as const;
+  const operations: Parameters<typeof restartMachineAgentSignIn>[1] = {
+    prepare: input => fixture.invoke(AGENT_SIGN_IN_PREPARE_RPC_METHOD, input),
+    reviewNativeSignInLaunch: async () => true,
+    ensureTerminal: async input => {
+      const response = await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { ...input, cwd: fixture.directory });
+      expect(response).toMatchObject({ ok: true });
+      return DaemonTerminalEnsureResponseSchema.parse(response);
+    },
+    beginConnect: async () => { throw new Error('Expected native sign-in'); },
+    closeTerminal: async terminalId => DaemonTerminalCloseResponseSchema.parse(await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId })),
+    listTerminals: async () => DaemonTerminalListResponseV1Schema.parse(await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_LIST, {})),
+  };
+  const result = await startMachineAgentSignIn(request, operations);
+  expect(result).toMatchObject({ terminalKey: machineAgentSignInTerminalKey(fixture.machineId, request.agentId, request.definitionId) });
+  if (!('terminalId' in result)) throw new Error('Expected an acquired sign-in terminal');
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ file: process.execPath, args: ['sign-in'] }));
+  const terminalId = result.terminalId;
+  await expect(cancelMachineAgentSignIn({ machineId: fixture.machineId, ...target('manual-login'), terminalId }, operations))
+    .resolves.toMatchObject({ ok: false, errorCode: 'sign_in_terminal_changed' });
+  await expect(restartMachineAgentSignIn({ ...target('terminal-login'), machineId: fixture.machineId, terminalId }, operations))
+    .resolves.toMatchObject({ terminalKey: result.terminalKey });
+  expect(spawn).toHaveBeenCalledTimes(2);
+  await expect(fixture.invoke(AGENT_SIGN_IN_PREPARE_RPC_METHOD, { method: 'native', ...target('unadmitted') }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'agent_login_unsupported' });
+  await expect(fixture.invoke(AGENT_SIGN_IN_PREPARE_RPC_METHOD, { method: 'native', ...target('terminal-login') },
+    { actorAccountId: 'guest', role: 'manage' })).resolves.toMatchObject({ ok: false, errorCode: 'agent_login_unsupported' });
 });

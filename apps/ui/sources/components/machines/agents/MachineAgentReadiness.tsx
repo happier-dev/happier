@@ -36,7 +36,7 @@ export const MachineAgentReadiness = React.memo(function MachineAgentReadiness(p
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const runAction = useMachineAgentRowActions({ serverId: props.serverId, machineId: props.machineId, machineName: props.machineName, onOpenForm: openForm });
     const onAction = React.useCallback((action: MachineAgentRowAction) => { if (agent) runAction(agent, action); }, [agent, runAction]);
-    const signIn = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agentIds: [props.agentId] }).get(props.agentId) ?? null;
+    const signIn = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents: [{ agentId: props.agentId }] }).get(props.agentId) ?? null;
     if (!agent) {
         return <SurfaceStateCard testID={`${props.testID}.checking`} size="line" kind="loading" title={t('machineAgents.checking')} />;
     }

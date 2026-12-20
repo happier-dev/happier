@@ -138,7 +138,8 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
             ? { status: 'ready' as const, items: [], descriptors, lastCheckedAt: machineAgentInventoryStore.read(key).lastCheckedAt ?? Date.now() }
             : projectMachineAgentCapabilityObservation(descriptors,
             getMachineCapabilitiesCacheState(input.machineId, input.lifetime.scope.serverId, capabilitySalt(input.lifetime, input.revision), input.lifetime.scope.accountId),
-            machineAgentInventoryStore.read(key).agents, definitionInventory)
+            machineAgentInventoryStore.read(key).agents, catalog?.stale
+                ? { ...definitionInventory, loginSupportByDefinitionId: undefined } : definitionInventory)
         : { status: !online ? 'offline' as const : failed ? 'error' as const : input.projection.phase === 'idle' ? 'idle' as const : 'loading' as const, items: [], lastCheckedAt: null, ...(descriptors ? { descriptors } : {}),
             ...(online && failed ? { failure: { reason: 'probe_failed' as const,
                 errorCode: input.projection.failureReason ?? (input.projection.phase === 'unsupported' ? 'not-supported' : 'error') } } : {}) };

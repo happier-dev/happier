@@ -1,5 +1,7 @@
 import type { DaemonTerminalLaunchIntent } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { resolveExecutableCommand, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
+import type { AcpCatalogCommandV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 import { buildHappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -36,6 +38,8 @@ export async function resolveDaemonTerminalLaunch(
     platform?: NodeJS.Platform;
     /** Admitted native launch material for a separated member. */
     memberLaunch?: MemberTerminalLaunchContext;
+    configuredLogin?: AcpCatalogCommandV1;
+    cwd?: string;
   }> = {},
 ): Promise<TerminalLaunchProcess> {
   const buildLaunchSpec = deps.buildLaunchSpec ?? buildHappyCliSubprocessLaunchSpec;
@@ -78,6 +82,17 @@ export async function resolveDaemonTerminalLaunch(
       // Generic shell resolution has no service generation or native custody.
       throw new Error('service_shell_requires_native_admission');
     case 'agent_login': {
+      if (launchRequest.definitionId !== undefined) {
+        const login = deps.configuredLogin;
+        if (!login) throw new AgentLoginLaunchError('agent_login_unsupported');
+        // The native runner resolves the command after changing to the admitted OS user.
+        if (deps.memberLaunch) return { file: login.command, args: login.args };
+        const env = deps.env ?? process.env;
+        const command = resolveExecutableCommand(login.command, { env, cwd: deps.cwd });
+        if (!command) throw new AgentLoginLaunchError('agent_cli_missing');
+        const invocation = resolveWindowsCommandInvocation({ command, args: login.args, env });
+        return { file: invocation.command, args: invocation.args, windowsVerbatimArguments: invocation.windowsVerbatimArguments };
+      }
       const tool = readSystemToolAuthentication(launchRequest.agentId);
       if (tool) {
         const declaration = tool.authentication.loginLaunches.find(candidate => candidate.kind === (launchRequest.launchId ?? 'primary'));

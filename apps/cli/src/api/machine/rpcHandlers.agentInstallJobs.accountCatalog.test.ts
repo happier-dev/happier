@@ -19,10 +19,10 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import { registerMachineAgentInstallJobRpcHandlers } from './rpcHandlers.agentInstallJobs';
 
-it.each(['custodian', 'guest'] as const)('isolates the admitted %s Account pin from daemon catalog and execution authority', async caller => {
+it.each(['custodian', 'signed custodian', 'guest'] as const)('isolates the admitted %s Account pin from daemon catalog and execution authority', async caller => {
   const home = await createTempDir('happier-install-account-catalog-');
   const channel = await createRequesterCurrentnessSocketHarness();
-  const accountId = caller === 'custodian' ? 'alice' : 'bob';
+  const accountId = caller === 'guest' ? 'bob' : 'alice';
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
   const base = 'https://install-home.invalid';
   const definition = AcpBackendDefinitionV1Schema.parse({ id: 'registry-agent', name: 'registry-agent', title: 'Registry Agent',
@@ -84,6 +84,7 @@ it.each(['custodian', 'guest'] as const)('isolates the admitted %s Account pin f
     registerMachineAgentInstallJobRpcHandlers({ owner, rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } } });
     const context: RpcHandlerContext = { signal: new AbortController().signal,
       ...(caller === 'guest' ? { callerInputAuthorization: custody.authorization } : {}),
+      ...(caller === 'signed custodian' ? { callerInputAuthorization: authorization } : {}),
       verifyMachineAdmissionCurrent: async () => current, machineAdmission: { actorAccountId: accountId, custodianAccountId: 'alice',
         machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
     const start: RpcHandler = (input, ingress) => runWithServerHttpBaseUrl(base,

@@ -31,7 +31,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
     onStartSession?: () => void;
     onTerminalExit?: () => void;
 }>) {
-    const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId };
+    const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
     const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId });
     // Restarting here prepares a new launch: a shared OS user is confirmed again before it starts.
     const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: props.agentTitle,
@@ -50,8 +50,9 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
         recognizedTerminal.current = terminalId;
         setDeviceCode({ terminalId, code });
     }, [props.agentId]);
-    const terminalKey = signIn.terminalKey ?? agentSignInTerminalKey(props.machineId, props.agentId);
-    const launch = React.useMemo(() => ({ kind: 'agent_login' as const, agentId: props.agentId }), [props.agentId]);
+    const terminalKey = signIn.terminalKey ?? agentSignInTerminalKey(props.machineId, props.agentId, props.definitionId);
+    const launch = React.useMemo(() => ({ kind: 'agent_login' as const, agentId: props.agentId,
+        ...(props.definitionId === undefined ? {} : { definitionId: props.definitionId }) }), [props.agentId, props.definitionId]);
     const controller = useMachineTerminalSession({
         machineId: props.machineId,
         serverId: props.serverId,

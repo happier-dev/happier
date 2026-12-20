@@ -54,6 +54,7 @@ const catalogRecord = AcpCatalogRecordV1Schema.parse({
                 title: 'Custom Backend',
                 launch: { kind: 'command' as const, command: 'custom-acp', args: ['serve'] },
                 env: {},
+                auth: { support: 'manual_only', machineLoginKey: 'codex' },
                 createdAt: 1,
                 updatedAt: 1,
             },
@@ -137,10 +138,6 @@ vi.mock('@/sync/domains/profiles/profileUtils', () => ({
     getBuiltInProfileDocumentation: () => null,
 }));
 
-vi.mock('@/sync/domains/permissions/permissionTypes', () => ({
-    normalizeProfileDefaultPermissionMode: <T,>(value: T) => value,
-}));
-
 vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
     getPermissionModeLabelForAgentType: () => '',
     getPermissionModeOptionsForAgentType: () => [],
@@ -189,6 +186,45 @@ function buildProfile(): AIBackendProfile & { profileRecordRevision: number } {
 }
 
 describe('ProfileEditForm machine-login persistence', () => {
+    it.each([
+        { support: 'manual_only', machineLoginKey: 'private-login' },
+        { support: 'login_terminal', loginCommand: { command: 'custom-acp', args: ['login'] } },
+    ] as const)('saves the authored Custom ACP login target with $support', async auth => {
+        const first = catalogRecord.definitions[0]!;
+        disposeCatalog?.();
+        disposeCatalog = await publishProfileEditFormAcpCatalogFixture(AcpCatalogRecordV1Schema.parse({
+            v: 1,
+            definitions: [
+                { ...first, auth },
+                { ...first, id: 'public-backend', name: 'public-backend', title: 'Public Backend', auth: undefined },
+            ],
+        }));
+        const profile = {
+            ...buildProfile(),
+            compatibility: { codex: false },
+            compatibilityByTargetKey: {
+                [buildBackendTargetKey({ kind: 'builtInAgent', agentId: 'codex' })]: false,
+                [buildBackendTargetKey({ kind: 'configuredAcpBackend', backendId: first.id })]: true,
+                [buildBackendTargetKey({ kind: 'configuredAcpBackend', backendId: 'public-backend' })]: true,
+            },
+        };
+        disposePrivateRow?.();
+        disposePrivateRow = await publishProfileEditFormPrivateRowFixture(profile);
+        const onSave = vi.fn((_: AIBackendProfile) => true);
+        const saveRef = { current: null as null | (() => boolean) };
+
+        await renderScreen(<ProfileEditForm profile={profile} machineId={null} onSave={onSave} onCancel={vi.fn()} saveRef={saveRef} />);
+        await act(async () => {});
+
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+            authMode: 'machineLogin',
+            requiresMachineLoginTargetKey: buildBackendTargetKeyV2({
+                kind: 'backend', backendId: first.id, configuredBackendId: first.id, sourceKind: 'configured',
+            }),
+        });
+    });
+
     it('clears machine-login persistence when multiple compatible targets share a machine-login key', async () => {
         const saveRef = { current: null as null | (() => boolean) };
         const onSave = vi.fn((_: AIBackendProfile) => true);

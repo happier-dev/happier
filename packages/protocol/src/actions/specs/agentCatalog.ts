@@ -261,6 +261,9 @@ export const SpawnMcpServersPreviewInputSchema = lazyZodSchema(() => z.looseObje
   validateAgentIdAndBackendTargetKeySelection(value, ctx);
 }), z.meta({ description: AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE })));
 
+const configuredSignInContentDemand: NonNullable<PreNormalizedActionSpec['requesterAccountContentDemandForInput']> =
+  input => typeof readRecord(input).definitionId === 'string';
+
 function createAgentCatalogActionSpecs() {
   return Object.freeze([
   {
@@ -271,10 +274,12 @@ function createAgentCatalogActionSpecs() {
     bindings: { mcpToolName: 'machines_agents_sign_in_start', voiceClientToolName: 'machines_agents_sign_in_start' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MachinesAgentsSignInStartInputSchema,
+    requesterAccountContentDemandForInput: configuredSignInContentDemand,
     outputSchema: MachinesAgentsSignInStartOutputSchema,
     inputHints: { description: 'Connect a supported Account or open the Agent’s own sign-in on the selected Machine.', title: 'Sign in to an agent', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'agentId', title: 'Agent id', widget: 'text' },
+      { path: 'definitionId', title: 'Custom ACP definition id', widget: 'text' },
       { path: 'method', title: 'Method (connected or native)', widget: 'text' },
       { path: 'serviceId', title: 'Connected service id', widget: 'text' },
       { path: 'launchId', title: 'Native launch (primary or device_code)', widget: 'text' },
@@ -287,9 +292,11 @@ function createAgentCatalogActionSpecs() {
     bindings: { rpcMethod: AGENT_SIGN_IN_STATUS_RPC_METHOD, mcpToolName: 'machines_agents_sign_in_status', voiceClientToolName: 'machines_agents_sign_in_status' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MachinesAgentsSignInStatusInputSchema, outputSchema: AgentSignInStatusResponseSchema,
+    requesterAccountContentDemandForInput: configuredSignInContentDemand,
     inputHints: { description: 'See whether an agent is signed in on a machine, or still waiting for you to finish.', title: 'Check agent sign-in', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'agentId', title: 'Agent id', widget: 'text' },
+      { path: 'definitionId', title: 'Custom ACP definition id', widget: 'text' },
     ] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -301,6 +308,7 @@ function createAgentCatalogActionSpecs() {
     inputHints: { description: 'Stop an agent sign-in that is still waiting.', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
       { path: 'agentId', title: 'Agent id', widget: 'text', required: true },
+      { path: 'definitionId', title: 'Custom ACP definition id', widget: 'text' },
       { path: 'terminalId', title: 'Native sign-in terminal id', widget: 'text', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
@@ -310,9 +318,11 @@ function createAgentCatalogActionSpecs() {
     bindings: { mcpToolName: 'machines_agents_sign_in_restart', voiceClientToolName: 'machines_agents_sign_in_restart' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MachinesAgentsSignInRestartInputSchema, outputSchema: MachinesAgentsSignInStartOutputSchema,
+    requesterAccountContentDemandForInput: configuredSignInContentDemand,
     inputHints: { description: 'Start an agent sign-in over when it stalled or expired.', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
       { path: 'agentId', title: 'Agent id', widget: 'text', required: true },
+      { path: 'definitionId', title: 'Custom ACP definition id', widget: 'text' },
       { path: 'terminalId', title: 'Native sign-in terminal id', widget: 'text', required: true },
       { path: 'launchId', title: 'Native launch (primary or device_code; primary when omitted)', widget: 'text' },
     ] },

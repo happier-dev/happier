@@ -39,6 +39,8 @@ import { MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, isMachineTerminalOpenOrRestar
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveMachineRpcWorkingDirectory } from './resolveMachineRpcWorkingDirectory';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { readConfiguredAcpLoginCommandV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { readMachineConfiguredAcpSignIn } from './readMachineConfiguredAcpSignIn';
 import {
   resolveFilesystemAccessPolicy,
   type FilesystemAccessPolicy,
@@ -116,7 +118,7 @@ export type MachineTerminalRpcHandlerDeps = Readonly<{
   admissionDrain?: DaemonAdmissionDrain;
   operationRuntime?: Pick<HostActionOperationRuntime, 'observeExecution'>;
   resolveLaunch?: (launch: import('@happier-dev/protocol').DaemonTerminalLaunchIntent,
-    memberLaunch?: MemberTerminalLaunchContext) => TerminalLaunchProcess | Promise<TerminalLaunchProcess>;
+    memberLaunch?: MemberTerminalLaunchContext, options?: Parameters<typeof resolveDaemonTerminalLaunch>[1]) => TerminalLaunchProcess | Promise<TerminalLaunchProcess>;
   projectFiniteRuntime?: (ingress: RpcHandlerContext) => ProjectTerminalRuntime | null | Promise<ProjectTerminalRuntime | null>;
   /** Requester Account reads for Session and accepted Project custody. */
   accountReadRuntime?: (ingress: RpcHandlerContext) => MachineTerminalOwnSessionReadRuntime | null | Promise<MachineTerminalOwnSessionReadRuntime | null>;
@@ -186,15 +188,26 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
   // can override (tests / future injection).
   const terminalRegistry = params.deps?.terminalRegistry ?? getSharedTerminalProcessRegistry();
   const resolveLaunch = params.deps?.resolveLaunch
-    ?? ((launch, memberLaunch) => resolveDaemonTerminalLaunch(launch, { env, platform: params.deps?.platform,
+    ?? ((launch, memberLaunch, options) => resolveDaemonTerminalLaunch(launch, { ...options, env, platform: params.deps?.platform,
       ...(memberLaunch ? { memberLaunch } : {}) }));
   const resolveRequestedLaunch = async (launch: Exclude<import('@happier-dev/protocol').DaemonTerminalLaunchIntent, { kind: 'package_script' | 'service_shell' }> | undefined,
-    member?: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>>, signal?: AbortSignal) => {
+    input: Readonly<{ member?: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>>;
+      context?: RpcHandlerContext; cwd: string }>) => {
     if (!launch) return { ok: true as const, launchProcess: undefined };
     try {
+      const { member, context, cwd } = input;
       const admitted = member?.memberIdentity && launch.kind !== 'shell_command'
         ? readMemberAgentCliLaunchContext(member.agentIsolation, 'terminal_launch') : undefined;
-      const memberLaunch = admitted && member ? { ...admitted, homeApplicationUrl: member.homeApplicationUrl, signal } : undefined;
+      const memberLaunch = admitted && member ? { ...admitted, homeApplicationUrl: member.homeApplicationUrl, signal: context?.signal } : undefined;
+      if (launch.kind === 'agent_login' && launch.definitionId !== undefined) {
+        const admission = context?.machineAdmission;
+        // Authored commands from another Account require that requester's isolated OS user.
+        if (!admission || admission.actorAccountId !== admission.custodianAccountId && !memberLaunch) return err('terminal_forbidden');
+        const backend = await readMachineConfiguredAcpSignIn({ ...launch, definitionId: launch.definitionId }, context);
+        const configuredLogin = readConfiguredAcpLoginCommandV1(backend?.auth, launch.launchId);
+        if (!configuredLogin) return err('agent_login_unsupported');
+        return { ok: true as const, launchProcess: await resolveLaunch(launch, memberLaunch, { configuredLogin, cwd }) };
+      }
       return { ok: true as const, launchProcess: await resolveLaunch(launch, memberLaunch) };
     } catch (error) {
       if (isPluginError(error)) return { ok: false as const, ...normalizeActionExecutorThrownError(error) };
@@ -919,7 +932,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       }
       const launch = await resolveRequestedLaunch(
         warm && nativeOperation?.memberIdentity && parsed.data.launch?.kind === 'agent_login' ? undefined : parsed.data.launch,
-        nativeOperation, context?.signal);
+        { member: nativeOperation, context, cwd: cwd.cwd });
       if (!launch.ok) { await nativeOperation?.dispose(); return launch; }
       launchProcess = launch.launchProcess;
       if (!warm) launchProcess = await prepareAssociatedTerminalLaunch({ launchProcess, request: parsed.data, placement,
@@ -1114,7 +1127,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
           await nativeOperation?.dispose(); return unavailableIdentityTransport();
         }
       }
-      const launch = await resolveRequestedLaunch(parsed.data.launch, nativeOperation, context?.signal);
+      const launch = await resolveRequestedLaunch(parsed.data.launch, { member: nativeOperation, context, cwd: cwd.cwd });
       if (!launch.ok) { await nativeOperation?.dispose(); return launch; }
       launchProcess = launch.launchProcess;
       launchProcess = await prepareAssociatedTerminalLaunch({ launchProcess, request: parsed.data, placement,

@@ -81,7 +81,7 @@ For details, see [Agent and model selection](/agents/model-and-engine-selection)
 
 ## Authentication and readiness
 
-ACP backends store auth metadata directly on the backend definition—including whether the CLI supports a terminal login flow, status command tokens, machine-login keys, and docs URLs. Support depends on the CLI: some expose a safe local status command, some support only a login command, and some are manual-only.
+In unreleased 0.3 development, a Custom ACP definition can store a terminal sign-in command and arguments, a machine-login key, and a help URL. Happier imports older status commands as metadata for compatibility only. For a CLI with manual sign-in, follow its instructions on the machine that runs it.
 
 ## Built-in Agents vs Custom ACP limits
 

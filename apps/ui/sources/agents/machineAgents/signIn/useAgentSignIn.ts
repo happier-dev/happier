@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { readPublishedDaemonProjectionFamily } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -21,7 +22,11 @@ import type { MachineAgentSignInSession } from '../machineAgentTypes';
 import { startAgentSignInRpc, checkAgentSignInRpc, cancelAgentSignInRpc } from './api';
 
 const IDLE: MachineAgentSignInSession = Object.freeze({ phase: 'idle', terminalKey: null, authUrl: null, startedAtMs: null, failure: null, launchId: undefined });
-type BoundTarget = Readonly<{ serverId: string; machineId: string; agentId: string; lifetime: ServerAccountScopeLifetime }>;
+type BoundTarget = Readonly<{ serverId: string; machineId: string; agentId: string; definitionId?: string; lifetime: ServerAccountScopeLifetime }>;
+
+function signInEntryKey(target: BoundTarget) {
+  return serverAccountScopedResourceKey(target.lifetime.scope, 'agent-sign-in', target.machineId, buildMachineAgentInventoryKey(target));
+}
 /** The present person's review of a prepared native launch (`startMachineAgentSignIn` decides when it must confirm). */
 export type ReviewNativeSignInLaunch = (review: AgentSignInNativeLaunchReview) => Promise<boolean>;
 type StartTarget = BoundTarget & Readonly<{ reviewNativeSignInLaunch?: ReviewNativeSignInLaunch; launchId?: AgentSignInLaunchId }>;
@@ -61,7 +66,7 @@ function readAuthentication(entry: Entry, target: BoundTarget, signal?: AbortSig
   if (signal?.aborted) abort.abort();
   const checking = (async () => {
     try {
-      const result = await checkAgentSignInRpc({ ...target, signal: abort.signal }, target.agentId);
+      const result = await checkAgentSignInRpc({ ...target, signal: abort.signal }, target.agentId, target.definitionId);
       if (abort.signal.aborted || !target.lifetime.isCurrent()) return null;
       const { checkedAt: _checkedAt, ...authentication } = result;
       const retained = retainDeep(entry.authentication, authentication);
@@ -118,11 +123,12 @@ async function start(entry: Entry, target: StartTarget, signal?: AbortSignal) {
   signal?.addEventListener('abort', abortFromSignal, { once: true });
   if (signal?.aborted) abort.abort();
   entry.terminalExited = false;
-  publish(entry, { phase: 'opening', terminalKey: machineAgentSignInTerminalKey(target.machineId, target.agentId),
+  publish(entry, { phase: 'opening', terminalKey: machineAgentSignInTerminalKey(target.machineId, target.agentId, target.definitionId),
     authUrl: null, startedAtMs: Date.now(), failure: null, launchId: target.launchId }, null);
   const opening = (async () => {
     try {
       const result = await startAgentSignInRpc({ ...target, signal: abort.signal }, { agentId: target.agentId, method: 'native',
+        ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }),
         ...(target.launchId ? { launchId: target.launchId } : {}) }, (terminalId) => {
         entry.terminalId = terminalId;
       }, target.reviewNativeSignInLaunch);
@@ -167,11 +173,11 @@ async function cancel(entry: Entry, target: BoundTarget, acquiredTerminalId?: st
       const abortFromSignal = () => abort.abort();
       signal?.addEventListener('abort', abortFromSignal, { once: true });
       if (signal?.aborted) abort.abort();
-      const closed = await cancelAgentSignInRpc({ ...target, signal: abort.signal }, target.agentId, terminalId)
+      const closed = await cancelAgentSignInRpc({ ...target, signal: abort.signal }, target.agentId, terminalId, target.definitionId)
         .finally(() => { retire.dispose(); signal?.removeEventListener('abort', abortFromSignal); });
       // The daemon no longer has this terminal: another device started its own sign-in, so there is nothing left to close.
       if (!closed.ok && closed.errorCode !== 'sign_in_terminal_changed') {
-        if (target.lifetime.isCurrent()) publish(entry, { phase: 'failed', terminalKey: key ?? machineAgentSignInTerminalKey(target.machineId, target.agentId), failure: closed.error ?? closed.errorCode });
+        if (target.lifetime.isCurrent()) publish(entry, { phase: 'failed', terminalKey: key ?? machineAgentSignInTerminalKey(target.machineId, target.agentId, target.definitionId), failure: closed.error ?? closed.errorCode });
         return closed;
       }
       if (key) replaceTerminalSurfaceState(key, createEmptyTerminalSurfaceState());
@@ -181,7 +187,7 @@ async function cancel(entry: Entry, target: BoundTarget, acquiredTerminalId?: st
   } catch (error) {
     const failure = error instanceof Error ? error.message : 'sign_in_unavailable';
     if (target.lifetime.isCurrent() && entry.terminalId) publish(entry, {
-      phase: 'failed', terminalKey: key ?? machineAgentSignInTerminalKey(target.machineId, target.agentId), failure,
+      phase: 'failed', terminalKey: key ?? machineAgentSignInTerminalKey(target.machineId, target.agentId, target.definitionId), failure,
     });
     return { ok: false as const, errorCode: 'sign_in_unavailable', error: failure };
   }
@@ -201,7 +207,7 @@ export async function executeAgentSignInLifecycle(
     if (operation === 'status') throw new Error('sign_in_unavailable');
     return { ok: false, errorCode: 'sign_in_unavailable', error: 'Sign-in Account is unavailable.' };
   }
-  const entry = getEntry(serverAccountScopedResourceKey(target.lifetime.scope, 'agent-sign-in', target.machineId, target.agentId));
+  const entry = getEntry(signInEntryKey(target));
   if (operation === 'status') {
     const result = await checkAgain(entry, target, target.signal);
     if (!result) throw new Error(entry.state.failure ?? 'sign_in_status_unavailable');
@@ -215,7 +221,7 @@ export async function executeAgentSignInLifecycle(
   return await start(entry, { ...target, launchId }, target.signal) ?? { ok: false, errorCode: 'sign_in_unavailable', error: 'Sign-in did not start.' };
 }
 
-export function useAgentSignIn(target: Readonly<{ serverId?: string | null; machineId: string | null; agentId: string }>,
+export function useAgentSignIn(target: Readonly<{ serverId?: string | null; machineId: string | null; agentId: string; definitionId?: string }>,
   options?: Readonly<{ reviewNativeSignInLaunch?: ReviewNativeSignInLaunch }>) {
   const activeServer = useActiveServerSnapshot(!target.serverId);
   const serverId = target.serverId?.trim() || activeServer.serverId;
@@ -223,9 +229,9 @@ export function useAgentSignIn(target: Readonly<{ serverId?: string | null; mach
   const review = React.useRef(options?.reviewNativeSignInLaunch);
   review.current = options?.reviewNativeSignInLaunch;
   const boundTarget = React.useMemo<BoundTarget | null>(() => binding?.isCurrent() && target.machineId
-    ? { serverId: binding.scope.serverId, machineId: target.machineId, agentId: target.agentId, lifetime: binding } : null,
-  [binding, serverId, target.machineId, target.agentId]);
-  const key = boundTarget ? serverAccountScopedResourceKey(boundTarget.lifetime.scope, 'agent-sign-in', boundTarget.machineId, boundTarget.agentId) : null;
+    ? { serverId: binding.scope.serverId, machineId: target.machineId, agentId: target.agentId, definitionId: target.definitionId, lifetime: binding } : null,
+  [binding, serverId, target.machineId, target.agentId, target.definitionId]);
+  const key = boundTarget ? signInEntryKey(boundTarget) : null;
   const entry = React.useMemo(() => key ? getEntry(key) : null, [key]);
   const subscribe = React.useCallback((listener: () => void) => {
     if (!entry || !boundTarget) return () => {};
@@ -258,6 +264,7 @@ export function useAgentSignIn(target: Readonly<{ serverId?: string | null; mach
     const selectedLaunchId = operation === 'start' ? launchId : entry.state.launchId;
     const result = await execute(`machines.agents.signIn.${actionOperation}`, {
       machineId: boundTarget.machineId, agentId: boundTarget.agentId,
+      ...(boundTarget.definitionId === undefined ? {} : { definitionId: boundTarget.definitionId }),
       ...(actionOperation === 'start' ? { method: 'native' } : {}),
       ...((actionOperation === 'start' || actionOperation === 'restart') && selectedLaunchId ? { launchId: selectedLaunchId } : {}),
       ...((actionOperation === 'cancel' || actionOperation === 'restart') ? { terminalId } : {}),
@@ -315,14 +322,14 @@ const NO_SIGN_IN_SESSIONS: ReadonlyMap<string, MachineAgentSignInSession> = new 
  * while its form holds the terminal open. Unchanged entries keep the snapshot's identity.
  */
 export function useMachineAgentSignInSessions(target: Readonly<{
-  serverId: string; machineId: string | null; agentIds: readonly string[];
+  serverId: string; machineId: string | null; agents: readonly Pick<BoundTarget, 'agentId' | 'definitionId'>[];
 }>): ReadonlyMap<string, MachineAgentSignInSession> {
   const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
   const { machineId } = target;
-  const agentIdsKey = Array.from(new Set(target.agentIds.filter(Boolean))).join('\n');
-  const rows = React.useMemo(() => !binding || !machineId || !agentIdsKey ? [] : agentIdsKey.split('\n').map(agentId =>
-    [agentId, getEntry(serverAccountScopedResourceKey(binding.scope, 'agent-sign-in', machineId, agentId))] as const),
-  [agentIdsKey, binding, machineId]);
+  const agentKeys = Array.from(new Set(target.agents.map(buildMachineAgentInventoryKey).filter(Boolean))).join('\n');
+  const rows = React.useMemo(() => !binding || !machineId || !agentKeys ? [] : agentKeys.split('\n').map(agentKey =>
+    [agentKey, getEntry(serverAccountScopedResourceKey(binding.scope, 'agent-sign-in', machineId, agentKey))] as const),
+  [agentKeys, binding, machineId]);
   const held = React.useRef(NO_SIGN_IN_SESSIONS);
   const subscribe = React.useCallback((listener: () => void) => {
     if (!binding) return () => {};

@@ -71,11 +71,12 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
             machineId: props.machineId,
             machineName: props.machineName,
             agentId: props.agentId,
+            definitionId: props.definitionId,
             agentTitle: current.title,
         };
         if (terminalHost) terminalHost.open(terminalTarget);
         else showAgentSignInTerminalSheet(terminalTarget);
-    }, [props.agentId, props.machineId, props.machineName, props.serverId, terminalHost]);
+    }, [props.agentId, props.definitionId, props.machineId, props.machineName, props.serverId, terminalHost]);
     // A login into an OS user other people use is confirmed before it launches; the terminal opens once it may.
     const agentTitle = agent?.title ?? props.agentId;
     const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: agentTitle, account: agentTitle,

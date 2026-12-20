@@ -39,6 +39,16 @@ export const AcpBackendAuthConfigV1Schema = lazyZodSchema(() => z.object({
 
 export type AcpBackendAuthConfigV1 = z.infer<typeof AcpBackendAuthConfigV1Schema>;
 
+export function readConfiguredAcpLoginCommandV1(auth: AcpBackendAuthConfigV1 | undefined, launchId?: string): AcpCatalogCommandV1 | undefined {
+  return (launchId === undefined || launchId === 'primary') && auth?.support === 'login_terminal' && auth.loginCommand?.command.trim()
+    ? auth.loginCommand : undefined;
+}
+
+export function readConfiguredAcpLoginSupportV1(auth: AcpBackendAuthConfigV1 | undefined): AcpCatalogAuthSupportV1 {
+  return auth?.support === 'login_terminal' && !readConfiguredAcpLoginCommandV1(auth)
+    ? 'manual_only' : auth?.support ?? 'unsupported';
+}
+
 export const AcpBackendCapabilitiesV1Schema = lazyZodSchema(() => z.object({
   supportsLoadSession: z._default(z.boolean(), false),
   supportsModes: z._default(AcpCatalogSupportHintV1Schema, 'unknown'),

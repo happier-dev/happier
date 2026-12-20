@@ -41,7 +41,7 @@ export const ThisComputerAgentsPane = React.memo(function ThisComputerAgentsPane
     const { theme } = useUnistyles();
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
     const installed = inventory.agents.filter((agent) => agent.installed);
-    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agentIds: installed.map((agent) => agent.agentId) });
+    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents: installed });
     const { onOpenAgent, onOpenMachine } = props;
     // Actions that need the agent's form (sign in, the terminal) open the machine page at it.
     const openForm = React.useCallback((agent: MachineAgent) => {
@@ -67,7 +67,7 @@ export const ThisComputerAgentsPane = React.memo(function ThisComputerAgentsPane
                             key={buildMachineAgentInventoryKey(agent)}
                             testID={`${props.testID}.agent.${buildMachineAgentInventoryKey(agent)}`}
                             agent={agent}
-                            session={signIns.get(agent.agentId) ?? null}
+                            session={signIns.get(buildMachineAgentInventoryKey(agent)) ?? null}
                             canManage={canManage}
                             mark={<MachineAgentMark agentId={agent.agentId} machineId={props.machineId} serverId={props.serverId} size={22} />}
                             onAction={(action) => onAction(agent, action)}

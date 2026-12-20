@@ -1,6 +1,7 @@
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { AgentSignInPrepareRequest, AgentSignInPrepareResponse, AgentSignInStatusResponse } from '@happier-dev/protocol';
+import { readConfiguredAcpLoginCommandV1, readConfiguredAcpLoginSupportV1, type AcpBackendAuthConfigV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveAgentCliLaunchSpecForRuntime } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -70,8 +71,19 @@ export async function probeAgentSignInStatus(agentId: string, nativeExecution?: 
   };
 }
 
+export function projectConfiguredAcpSignInStatus(auth: AcpBackendAuthConfigV1 | undefined): AgentSignInStatusResponse {
+  return { status: 'unknown', checkedAt: Date.now(), nativeLogin: readConfiguredAcpLoginSupportV1(auth), connectedServices: [] };
+}
+
 /** Resolve intent only. Existing terminal/connect owners execute the returned operation. */
-export function prepareAgentSignIn(request: AgentSignInPrepareRequest): AgentSignInPrepareResponse {
+export function prepareAgentSignIn(request: AgentSignInPrepareRequest, configuredAuth?: AcpBackendAuthConfigV1): AgentSignInPrepareResponse {
+  if (request.definitionId !== undefined) {
+    if (request.method === 'connected') return { ok: false, errorCode: 'connected_service_unsupported', error: 'connected_service_unsupported' };
+    if (!readConfiguredAcpLoginCommandV1(configuredAuth, request.launchId)) {
+      return { ok: false, errorCode: 'agent_login_unsupported', error: 'agent_login_unsupported' };
+    }
+    return { method: 'native', launch: { kind: 'agent_login', agentId: request.agentId, definitionId: request.definitionId } };
+  }
   const services = getAgentSignInServices(request.agentId);
   const method = request.method ?? (services.length > 0 ? 'connected' : 'native');
   if (method === 'connected') {

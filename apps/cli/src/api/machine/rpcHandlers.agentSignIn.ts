@@ -9,10 +9,11 @@ import {
 
 import type { AgentSignInScope } from '@happier-dev/protocol/daemon/agentSignIn';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
-import { prepareAgentSignIn, probeAgentSignInStatus } from '@/capabilities/cliAuth/agentSignIn';
+import { prepareAgentSignIn, probeAgentSignInStatus, projectConfiguredAcpSignInStatus } from '@/capabilities/cliAuth/agentSignIn';
 import { projectIdentityFreeSignIn } from '@/capabilities/cliAuth/identityFreeSignIn';
 import { isHostAgentIsolationPolicyUnread, resolveHostRequesterTerminalIdentityForHost, resolveHostRequesterTerminalPlacementForHost, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { MachineTerminalRpcHandlerDeps } from './rpcHandlers.terminal';
+import { readMachineConfiguredAcpSignIn } from './readMachineConfiguredAcpSignIn';
 
 type AgentSignInRpcDeps = Pick<MachineTerminalRpcHandlerDeps, 'agentIsolation' | 'nativeOperationRuntime' | 'resolveHostHomeServerIdentityId'> & Readonly<{
   readSignInConnectedDefaultSelection?: (agentId: string, context: RpcHandlerContext) => Promise<import('@/session/services/agentConnectedDefaultRoutes').CliConnectedDefaultSelection>;
@@ -96,6 +97,12 @@ export function registerMachineAgentSignInRpcHandlers(params: Readonly<{
 }>): void {
   params.rpcHandlerManager.registerHandler(AGENT_SIGN_IN_STATUS_RPC_METHOD, async (raw, context) => {
     const request = AgentSignInStatusRequestSchema.parse(raw);
+    if (request.definitionId !== undefined) {
+      const backend = await readMachineConfiguredAcpSignIn({ ...request, definitionId: request.definitionId }, context);
+      const status = projectConfiguredAcpSignInStatus(backend?.auth);
+      const signInScope = backend ? await resolveNativeSignInScope(context, params.deps, 'status') : undefined;
+      return signInScope ? { ...status, signInScope } : status;
+    }
     const readCredentialSource = async (status: Awaited<ReturnType<typeof probeAgentSignInStatus>>) => {
       if (!context || !params.deps?.readSignInConnectedDefaultSelection) return status;
       const selection = await params.deps.readSignInConnectedDefaultSelection(request.agentId, context);
@@ -151,7 +158,10 @@ export function registerMachineAgentSignInRpcHandlers(params: Readonly<{
     return { ...projectIdentityFreeSignIn(status), ...(signInScope ? { signInScope } : {}) };
   });
   params.rpcHandlerManager.registerHandler(AGENT_SIGN_IN_PREPARE_RPC_METHOD, async (raw, context) => {
-    const prepared = prepareAgentSignIn(AgentSignInPrepareRequestSchema.parse(raw));
+    const request = AgentSignInPrepareRequestSchema.parse(raw);
+    const backend = request.definitionId === undefined ? null
+      : await readMachineConfiguredAcpSignIn({ ...request, definitionId: request.definitionId }, context);
+    const prepared = prepareAgentSignIn(request, backend?.auth);
     if (!('method' in prepared) || prepared.method !== 'native') return prepared;
     // The start sequence decides from this whether its person confirms before the launch.
     const signInScope = await resolveNativeSignInScope(context, params.deps, 'prepare');

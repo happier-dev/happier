@@ -57,6 +57,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { readConfiguredAcpLoginCommandV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 export interface LegacyProfileEditFormProps {
     profile: AIBackendProfile;
@@ -371,16 +372,24 @@ function LegacyProfileEditFormReady({
         });
     }, [compatibilityByTargetKeyState, resolvedBackendEntries]);
     const compatibleMachineLoginTargets = React.useMemo(() => {
+        const definitions = new Map(acpCatalogSnapshot?.status === 'ready'
+            ? acpCatalogSnapshot.record.definitions.map(definition => [definition.id, definition] as const) : []);
         return compatibleBackendEntries.flatMap((entry) => {
+            const targetKey = resolveProfileBackendTargetKeyForEntry(entry);
+            if (entry.kind === 'configuredBackend') {
+                const definition = definitions.get(entry.backendId);
+                const machineLoginKey = definition?.auth?.machineLoginKey ?? (readConfiguredAcpLoginCommandV1(definition?.auth) ? targetKey : undefined);
+                return machineLoginKey ? [{ targetKey, machineLoginKey }] : [];
+            }
             const runtimeCarrierAgentId = getRuntimeCarrierAgentIdForEntry(entry);
             const machineLoginKey = getAgentCore(runtimeCarrierAgentId ?? '')?.cli?.machineLoginKey;
             if (!machineLoginKey) return [];
             return [{
-                targetKey: resolveProfileBackendTargetKeyForEntry(entry),
+                targetKey,
                 machineLoginKey,
             }];
         });
-    }, [compatibleBackendEntries, getRuntimeCarrierAgentIdForEntry]);
+    }, [acpCatalogSnapshot, compatibleBackendEntries, getRuntimeCarrierAgentIdForEntry]);
     const machineLoginRequirement = React.useMemo(() => {
         return resolveMachineLoginRequirementForProfileTargets({
             compatibleTargets: compatibleMachineLoginTargets,

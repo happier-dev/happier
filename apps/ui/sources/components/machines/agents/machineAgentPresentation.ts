@@ -116,6 +116,12 @@ function isSignInOpen(session: MachineAgentSignInSession | null | undefined): bo
     return session?.phase === 'opening' || session?.phase === 'waiting';
 }
 
+/** A definition with an authored command can open its terminal before its credentials can be verified. */
+export function canOpenConfiguredNativeSignIn(agent: MachineAgent): boolean {
+    return agent.definitionId !== undefined && agent.installed && !agent.stale
+        && !agent.unavailableReason && agent.signIn.nativeLogin === 'terminal';
+}
+
 export function resolveAgentSetupPhase(agent: MachineAgent, session?: MachineAgentSignInSession | null): AgentSetupPhase {
     if (agent.job?.readFailure && !agent.job.outcome) return 'unknown';
     if (isJobRunning(agent)) return 'installing';
@@ -136,7 +142,7 @@ export function resolveAgentSetupPhase(agent: MachineAgent, session?: MachineAge
         case 'checking':
             return 'checking';
         case 'unknown':
-            return 'unknown';
+            return canOpenConfiguredNativeSignIn(agent) && isSignInOpen(session) ? 'waitingForSignIn' : 'unknown';
     }
 }
 
@@ -166,7 +172,8 @@ export function resolveMachineAgentRowAction(
         case 'checking':
             return null;
         case 'unknown':
-            return agent.job?.readFailure ? { kind: 'retry' } : null;
+            if (agent.job?.readFailure) return { kind: 'retry' };
+            return canOpenConfiguredNativeSignIn(agent) ? { kind: 'signIn' } : null;
     }
 }
 

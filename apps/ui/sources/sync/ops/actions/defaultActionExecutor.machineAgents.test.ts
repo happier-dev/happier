@@ -428,7 +428,7 @@ describe('UI machine Agent inventory Action transport', () => {
             definitionCatalog: { status: 'unavailable', reason: 'unsupported' } } });
         expect(rpc.machine.mock.calls.map(([request]) => request)).toEqual([
             expect.objectContaining({ machineId: 'machine-1', serverId, method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-                payload: { machineId: 'machine-1', selection: 'agents' },
+                payload: { machineId: 'machine-1', selection: 'agents', externalSessionNativeImport: true },
             }),
             expect.objectContaining({ machineId: 'machine-1', serverId, method: RPC_METHODS.CAPABILITIES_DETECT,
                 payload: { requests: [{ id: 'cli.acme/helper', params: { includeLoginStatus: true, includeLatestVersion: true } }], bypassCache: true },
@@ -444,6 +444,7 @@ describe('UI machine Agent inventory Action transport', () => {
             name: 'managed-definition', title: 'Managed definition', createdAt: 1, updatedAt: 1,
             launch: { kind: 'npm', package: '@example/agent', version: '1.0.0', args: [] },
             env: { PRIVATE_ENV: { t: 'literal', v: 'must-stay-local' } },
+            auth: { support: 'login_terminal', loginCommand: { command: 'private-login-command', args: [] } },
         }] });
         harness.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: AcpCatalogRowReadResponseV1Schema.parse({
             status: 'present', revision: 1, content: { t: 'plain', v: record },
@@ -457,6 +458,7 @@ describe('UI machine Agent inventory Action transport', () => {
                 definitionId: 'managed-definition', title: 'Managed definition', launch: record.definitions[0].launch,
             }] } }] });
             expect(JSON.stringify(payload)).not.toContain('PRIVATE_ENV');
+            expect(JSON.stringify(payload)).not.toContain('private-login-command');
             return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 1,
                 data: { items: [{ ...facts, agentId: buildConfiguredAcpAgentSelectionV1('managed-definition').agentId, definitionId: 'managed-definition',
                     title: 'Managed definition', installed: true, managed: true, version: '1.0.0',
@@ -468,7 +470,7 @@ describe('UI machine Agent inventory Action transport', () => {
         }, { surface: 'ui', authority: 'present_user', serverId });
         expect(inventory, JSON.stringify({ inventory, paths: harness.requests.map(request => request.path) })).toMatchObject({ ok: true,
             result: { items: [{ agentId: buildConfiguredAcpAgentSelectionV1('managed-definition').agentId,
-                definitionId: 'managed-definition', installed: true, version: '1.0.0' }] },
+                definitionId: 'managed-definition', installed: true, version: '1.0.0', signIn: { loginSupport: 'login_terminal' } }] },
         });
     });
 

@@ -442,11 +442,11 @@ describe('shared Agent sign-in', () => {
     await presenter.unmount();
   });
 
-  it('returns a cached snapshot without looping when agentIds contains duplicate agentId entries (D5-1)', async () => {
+  it('returns a cached snapshot without looping when the requested targets contain duplicates (D5-1)', async () => {
     const presenter = await renderHook(() => useMachineAgentSignInSessions({
       serverId,
       machineId: 'dup-agent-ids',
-      agentIds: ['claude', 'customAcp', 'customAcp'],
+      agents: [{ agentId: 'claude' }, { agentId: 'customAcp' }, { agentId: 'customAcp' }],
     }));
     const snapshot = presenter.getCurrent();
     expect(snapshot.size).toBe(2);

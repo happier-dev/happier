@@ -32,8 +32,8 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     // Each row reads the sign-in its form drives, so an open terminal reads as waiting, not as a second Sign in.
-    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agentIds: inventory.agents.map((agent) => agent.agentId) });
-    const sessionFor = React.useCallback((agent: MachineAgent) => signIns.get(agent.agentId) ?? null, [signIns]);
+    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents: inventory.agents });
+    const sessionFor = React.useCallback((agent: MachineAgent) => signIns.get(buildMachineAgentInventoryKey(agent)) ?? null, [signIns]);
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
     const setAgentExpanded = React.useCallback((agentId: string, open: boolean) => {
         setExpanded((current) => {

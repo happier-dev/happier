@@ -90,6 +90,7 @@ export const DaemonTerminalLaunchIntentSchema = lazyZodSchema(() => z.discrimina
   z.strictObject({
     kind: z.literal('agent_login'),
     agentId: z.string().check(z.trim(), z.minLength(1)),
+    definitionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     launchId: z.optional(z.enum(['primary', 'device_code'])),
   }),
   z.strictObject({
