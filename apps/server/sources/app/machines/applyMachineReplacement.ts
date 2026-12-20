@@ -1,4 +1,5 @@
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -8,6 +9,7 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import type { Tx } from "@/storage/inTx";
 import type { MachineReplacementSource } from "./validateMachineReplacement";
 import { validateMachineReplacement } from "./validateMachineReplacement";
+import { matchesMachineInstallationIdentity } from "./installationProof";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { catchUpAutomationRunLifecycleSourcesForRestoredMachineTx } from "@/app/automations/automationRunLifecycleAdmission";
 import type { AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
@@ -60,9 +62,10 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         },
     });
     const oldMachine = machines.find(machine => machine.id === params.oldMachineId) ?? null;
+    const replacementMachine = machines.find(machine => machine.id === params.replacementMachineId) ?? null;
     const validation = validateMachineReplacement({ accountId: params.accountId,
         oldMachine,
-        replacementMachine: machines.find(machine => machine.id === params.replacementMachineId) ?? null,
+        replacementMachine,
         replacementMachineId: params.replacementMachineId, source: params.source,
         confirmActiveOldMachine: params.confirmActiveOldMachine });
     if (!validation.ok) throw new MachineReplacementWriteConflictError(validation.reason, validation.statusCode);
@@ -96,6 +99,16 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     // present; permanent revoke remains the sole destructive Automation
     // assignment cleanup and stranded-Run settlement boundary.
     if (params.source === "automatic") {
+        // A fresh reauthentication of the same installation retires its previous recorded sign-in.
+        const retiredPredecessorSignIn = params.reason === "reauth" && oldMachine && oldSignInId
+            && !transferredSignInId && !oldMachine.revokedAt && !oldMachine.deploymentAppDeploymentId
+            && params.signInId && replacementMachine?.signInId === params.signInId
+            && replacementMachine.installationId && replacementMachine.installationPublicKey
+            && matchesMachineInstallationIdentity(oldMachine, {
+                installationId: replacementMachine.installationId,
+                installationPublicKey: replacementMachine.installationPublicKey,
+            })
+            && await revokeAccountSignInInTx(params.tx, params.accountId, oldSignInId);
         const update = await params.tx.machine.updateMany({
             where: {
                 accountId: params.accountId,
@@ -105,7 +118,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
                     { replacedByMachineId: params.replacementMachineId },
                 ],
             },
-            data: { ...replacementData, ...(transferredSignInId ? { signInId: null } : {}) },
+            data: { ...replacementData, ...(transferredSignInId || retiredPredecessorSignIn ? { signInId: null } : {}) },
         });
         if (update.count === 0) {
             const current = await params.tx.machine.findFirst({

@@ -146,6 +146,27 @@ describe("machinesRoutes machine replacement", () => {
         }, { authentication: "real" });
     });
 
+    it("retires the predecessor sign-in when a fresh sign-in replaces the same installation", async () => {
+        const predecessor = await signedCredential("terminal", { session: randomUUID() });
+        const replacement = await signedCredential("terminal", { session: randomUUID() });
+        const sibling = await signedCredential("terminal", { session: randomUUID() });
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", token: string, payload?: unknown) => app.inject({
+                method, url: "/v1/machines", headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", predecessor, sameMachineProposal())).statusCode).toBe(200);
+            expect((await request("GET", predecessor)).statusCode).toBe(200);
+            const registered = await request("POST", replacement, proposal("m1"));
+            expect(registered.statusCode, registered.body).toBe(200);
+            expect(registered.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: { status: "applied" } });
+
+            expect.soft((await request("GET", predecessor)).statusCode).toBe(401);
+            expect((await request("GET", replacement)).statusCode).toBe(200);
+            expect((await request("GET", sibling)).statusCode).toBe(200);
+        }, { authentication: "real" });
+    });
+
     it("refuses ordinary registration from another sign-in with the re-pair cause and keeps the incumbent bound", async () => {
         const incumbent = await signedCredential("terminal", { session: randomUUID() });
         const other = await signedCredential("terminal", { session: randomUUID() });
