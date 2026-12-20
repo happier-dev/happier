@@ -288,6 +288,16 @@ describe('WorkflowsColumn', () => {
             expect(routerPush).toHaveBeenCalledWith('/workflows');
         } finally { await screen.unmount(); }
     });
+    it('titles the column Events while it lists events (bxw Scene 2 `events-event`)', async () => {
+        routeState.pathname = '/workflows/events/observed-session';
+        const screen = await renderScreen(<WorkflowsColumn surface="plane" />, { wrapper: TestAuth });
+        try {
+            const texts = () => screen.tree.root.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
+                .map((node) => node.props.children as string);
+            expect(texts()).toContain('workflows.tabs.events');
+            expect(texts()).not.toContain('workflows.title');
+        } finally { await screen.unmount(); }
+    });
     it('opens the page form on its name, with the Definitions and Runs switch under it in both views (FIN-DESIGN-REVIEW L6)', async () => {
         const screen = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<View testID="workflow-definitions-content" />} />, { wrapper: TestAuth });
         const order = () => screen.tree.root.findAll((node) => typeof node.type === 'string'

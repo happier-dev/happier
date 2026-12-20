@@ -367,7 +367,8 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     return <CollectionList
         testID="workflows-column:list"
         surface={props.surface}
-        title={t('workflows.title')}
+        // Events has no saved spaces to name, so the column says what it lists (bxw Scene 2 `events-event`).
+        title={eventsShown ? t('workflows.tabs.events') : t('workflows.title')}
         {...(activeChrome?.titleControl ? { titleControl: activeChrome.titleControl } : {})}
         search={activeChrome?.search ?? null}
         titleAccessory={<View testID="workflows-column:view-band" style={styles.viewBand}>{viewSwitch}</View>}
