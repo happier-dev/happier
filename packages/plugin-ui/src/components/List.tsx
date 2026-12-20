@@ -2193,7 +2193,8 @@ function VirtualizedList<Item>(
     if (section === undefined || section.title === '') return null;
     return (
       <ItemGroupPageColumn style={sectionIndex === 0 ? undefined : { paddingTop: sectionSheetGap }}>
-        <ItemGroupPageHeading takesDefaultSurface title={section.title} description={section.description} action={section.trailing} />
+        <ItemGroupPageHeading takesDefaultSurface title={section.title} {...(section.count === undefined ? {} : { count: section.count })}
+          description={section.description} action={section.trailing} />
       </ItemGroupPageColumn>
     );
   };
@@ -3113,7 +3114,13 @@ function useFlatPageSection(takesDefaultSurface: boolean | undefined): boolean {
   return useContext(HappierPageSectionDefaultSurfaceContext) === 'flat' && takesDefaultSurface === true;
 }
 
-function ItemGroupPageHeading({ takesDefaultSurface, ...props }: Readonly<{ title?: string; description?: ReactNode; action?: ReactNode; takesDefaultSurface?: boolean }>): ReactElement {
+function ItemGroupPageHeading({ takesDefaultSurface, ...props }: Readonly<{
+  title?: string;
+  count?: number | string;
+  description?: ReactNode;
+  action?: ReactNode;
+  takesDefaultSurface?: boolean;
+}>): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const ruleColor = useFlatPageSection(takesDefaultSurface) ? palette.sheetBorder : undefined;

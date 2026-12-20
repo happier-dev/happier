@@ -86,6 +86,8 @@ export type HappierPageSectionTextRender = (input: Readonly<{
 }>) => ReactNode;
 
 export type HappierPageSectionHeaderProps = Readonly<{
+  /** The section's supplied count, shown beside its title. */
+  count?: number | string;
   /** A string is drawn in the section-title step; an element is drawn as-is. */
   title?: ReactNode;
   /** What this section is about, read before its rows. */
@@ -165,7 +167,21 @@ function renderSectionText(
 
 /** Between a section's text and its action. */
 const SECTION_ACTION_GAP_PX = 12;
+const SECTION_COUNT_TITLE_STYLE = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 } as const;
 
+function PageSectionCount({ count }: Readonly<{ count: number | string }>) {
+  const theme = useOptionalHappierUiTheme();
+  const typography = useOptionalHappierUiTypography();
+  return (
+    <HappierText accessible={false} tabularNumbers style={[
+      resolveHappierPageTextStyle('sectionTitle', typography),
+      { fontWeight: '400' },
+      theme ? { color: theme.colors.mutedText } : null,
+    ]}>
+      {String(count)}
+    </HappierText>
+  );
+}
 
 /**
  * A page section's heading: a sentence-case title with its description above
@@ -237,8 +253,11 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
       >
         {hasTitle ? (
           // Sized to the title (up to the text column), so a short title is measured at its own width.
-          <View onLayout={measureFit ? handleTitleLayout : undefined} style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>
+          <View onLayout={measureFit ? handleTitleLayout : undefined} style={[
+            { alignSelf: 'flex-start', maxWidth: '100%' }, props.count === undefined ? null : SECTION_COUNT_TITLE_STYLE,
+          ]}>
             {renderSectionText(props.title, 'sectionTitle', renderText)}
+            {props.count === undefined ? null : <PageSectionCount count={props.count} />}
           </View>
         ) : null}
         {description}
