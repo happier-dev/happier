@@ -2338,10 +2338,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     readReplacementTarget: () => runtimeReplacement?.target ?? activeTarget,
     readReplacementPersonalModelSelection: (): SessionModelSelection | undefined => {
       if (runtimeReplacement) return runtimeReplacement.personalSelection;
-      // Runtime recovery must re-open the active route when it has moved away
-      // from the original bootstrap selection.
-      if (activeTarget.connectedAccountSelection || readTeamRoute(activeTarget)
-        || sameSelection(activeTarget.selection, params.initialActiveTarget.selection)) return undefined;
+      // Recovery reopens the admitted route before the prompt applies its
+      // model transition. The durable intent may already name a pending route.
+      if (activeTarget.connectedAccountSelection || readTeamRoute(activeTarget)) return undefined;
       return { v: 1, ref: activeTarget.selection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
     },
     readArmedSelection: () => {

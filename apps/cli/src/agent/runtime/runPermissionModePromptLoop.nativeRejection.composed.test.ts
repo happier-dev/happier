@@ -271,10 +271,12 @@ describe('native prompt loop non-admission recovery', () => {
         { selection: 'explicit', failure: 'open', proofPublication: 'unavailable' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'provider A' },
-    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin)', async scenario => {
+        { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native', rearmAfterFailure: true },
+    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin, rearm $rearmAfterFailure)', async scenario => {
         const abort = new AbortController();
         const agentId = 'acme-model-replacement-recovery';
         const agentTargetKey = `backend:${agentId}`;
+        const rearmAfterFailure = 'rearmAfterFailure' in scenario;
         const oldConnectionId = 'origin' in scenario && scenario.origin === 'provider A' ? ProviderConnectionIdSchema.parse('pc_previous') : null;
         const oldSelection: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: oldConnectionId, modelId: 'old' };
         const oldHandoff = oldConnectionId === null ? undefined : createReplacementProviderHandoff({
@@ -314,6 +316,8 @@ describe('native prompt loop non-admission recovery', () => {
             backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            // An unbound daemon launch has no managed Provider to materialize.
+            ...(rearmAfterFailure ? { prepareManagedProviderBinding: async () => null } : {}),
             ...(scenario.failure === 'provider' ? {
                 // This boundary returns the daemon's exact temporary credential custody.
                 prepareProviderBindingReplacement: async ({ selection }) => {
@@ -370,6 +374,7 @@ describe('native prompt loop non-admission recovery', () => {
             sessionInput: buildPluginSessionBindingInput({
                 credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
                 directory: '/tmp/model-replacement-recovery', backendTarget: { kind: 'backend', backendId: agentId },
+                ...(rearmAfterFailure ? { startedBy: 'daemon' } : {}),
                 ...(oldHandoff ? {
                     modelSelection: { v: 1, updatedAt: 1, ref: oldSelection },
                     environmentVariables: {
@@ -505,7 +510,13 @@ describe('native prompt loop non-admission recovery', () => {
                         expect(coordinator.readArmedSelection()).toBeNull();
                         expect(session.getMetadataSnapshot()?.modelSelectionIntentV1?.selection).toEqual(oldSelection);
                         expect(publishedActive).not.toContain('next');
-                        queue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default' });
+                        if (rearmAfterFailure) {
+                            await coordinator.submit(nextSelection, { source: 'command', applyTiming: 'next_prompt' });
+                            expect(session.getMetadataSnapshot()?.modelSelectionIntentV1?.selection).toEqual(nextSelection);
+                        }
+                        queue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default',
+                            ...(rearmAfterFailure ? { modelSelection: oldSelection } : {}),
+                        });
                     } else abort.abort();
                 },
                 currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
@@ -514,6 +525,10 @@ describe('native prompt loop non-admission recovery', () => {
             });
             expect(completed).toEqual(scenario.proofPublication === 'unavailable' ? ['first'] : ['first', 'later']);
             expect(opens).toBe(scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose' ? 2 : 3);
+            if (rearmAfterFailure) {
+                expect(replacementSelections).toEqual([nextSelection]);
+                expect(coordinator.readActiveTarget().selection).toEqual(oldSelection);
+            }
             expect(failures).toEqual([expect.objectContaining({ name: 'PreTurnPromptFailure', diagnostic: expect.objectContaining({
                 details: expect.objectContaining({ failureCause: expect.objectContaining({ code: 'agent_startup_failed', phase: 'client_start',
                     ...(scenario.failure === 'provider' ? { httpStatus: 401, providerErrorCode: 'invalid_api_key' } : {}),
