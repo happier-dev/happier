@@ -7,6 +7,7 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { archiveTeamInTx } from "@/app/teams/lifecycle";
 import { resolveLimitTable } from "./accountLimits";
 import { endTeamPlanForMembersInTx, readAccountPlanEntitlementInTx } from "./accountPlanEntitlement";
+import { writeAccountPlanStatesInTx } from "./accountPlanState";
 
 async function captureQueries<T>(fn: () => Promise<T>): Promise<{ result: T; queries: string[] }> {
     const queries: string[] = [];
@@ -230,5 +231,113 @@ describe("endTeamPlanForMembersInTx batch SQL cost & 1,050-member bind ceiling (
         });
         const guestEnt = await inTx((tx) => readAccountPlanEntitlementInTx(tx, guestId, table, new Date()));
         expect(guestEnt).toMatchObject({ team: null, account: { plan: null } });
+    });
+
+    it("does not collide explicit null with omitted nullable columns (planEndsAt, plan, planSource) in writeAccountPlanStatesInTx", async () => {
+        const existingDateA = new Date("2027-01-15T00:00:00.000Z");
+        const existingDateB = new Date("2027-06-20T12:30:00.000Z");
+        await db.account.createMany({
+            data: [
+                {
+                    id: "null_clear_first_a",
+                    publicKey: "pk_null_clear_first_a",
+                    encryptionMode: "plain",
+                    plan: "plus",
+                    planSource: "manual",
+                    planEndsAt: existingDateA,
+                    planRenews: true,
+                },
+                {
+                    id: "null_clear_first_b",
+                    publicKey: "pk_null_clear_first_b",
+                    encryptionMode: "plain",
+                    plan: "plus",
+                    planSource: "manual",
+                    planEndsAt: existingDateB,
+                    planRenews: true,
+                },
+                {
+                    id: "null_omit_first_a",
+                    publicKey: "pk_null_omit_first_a",
+                    encryptionMode: "plain",
+                    plan: "plus",
+                    planSource: "manual",
+                    planEndsAt: existingDateA,
+                    planRenews: true,
+                },
+                {
+                    id: "null_omit_first_b",
+                    publicKey: "pk_null_omit_first_b",
+                    encryptionMode: "plain",
+                    plan: "plus",
+                    planSource: "manual",
+                    planEndsAt: existingDateB,
+                    planRenews: true,
+                },
+            ],
+        });
+
+        // Order 1: explicit planEndsAt: null comes first; second account leaves its distinct planEndsAt untouched.
+        await inTx((tx) =>
+            writeAccountPlanStatesInTx(tx, [
+                { accountId: "null_clear_first_a", next: { planRenews: false, planEndsAt: null } },
+                { accountId: "null_clear_first_b", next: { planRenews: false } },
+            ]),
+        );
+
+        // Order 2: omitted planEndsAt / plan / planSource comes first; second account explicitly clears all three to null.
+        await inTx((tx) =>
+            writeAccountPlanStatesInTx(tx, [
+                { accountId: "null_omit_first_a", next: { planRenews: false } },
+                {
+                    accountId: "null_omit_first_b",
+                    next: { planRenews: false, plan: null, planSource: null, planEndsAt: null },
+                },
+            ]),
+        );
+
+        const rows = await db.account.findMany({
+            where: {
+                id: {
+                    in: [
+                        "null_clear_first_a",
+                        "null_clear_first_b",
+                        "null_omit_first_a",
+                        "null_omit_first_b",
+                    ],
+                },
+            },
+            select: { id: true, plan: true, planSource: true, planEndsAt: true, planRenews: true },
+        });
+        const byId = new Map(rows.map((row) => [row.id, row]));
+
+        expect(byId.get("null_clear_first_a")).toEqual({
+            id: "null_clear_first_a",
+            plan: "plus",
+            planSource: "manual",
+            planEndsAt: null,
+            planRenews: false,
+        });
+        expect(byId.get("null_clear_first_b")).toEqual({
+            id: "null_clear_first_b",
+            plan: "plus",
+            planSource: "manual",
+            planEndsAt: existingDateB,
+            planRenews: false,
+        });
+        expect(byId.get("null_omit_first_a")).toEqual({
+            id: "null_omit_first_a",
+            plan: "plus",
+            planSource: "manual",
+            planEndsAt: existingDateA,
+            planRenews: false,
+        });
+        expect(byId.get("null_omit_first_b")).toEqual({
+            id: "null_omit_first_b",
+            plan: null,
+            planSource: null,
+            planEndsAt: null,
+            planRenews: false,
+        });
     });
 });

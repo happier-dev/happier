@@ -98,17 +98,6 @@ function diffAccountPlanColumns(
     return data;
 }
 
-function accountPlanWriteDataKey(data: Partial<AccountPlanColumns>): string {
-    return JSON.stringify([
-        "plan" in data ? data.plan : undefined,
-        "planSource" in data ? data.planSource : undefined,
-        "planEndsAt" in data ? (data.planEndsAt?.getTime() ?? null) : undefined,
-        "planRenews" in data ? data.planRenews : undefined,
-        "planVoiceBillingBlocked" in data ? data.planVoiceBillingBlocked : undefined,
-        "supporterRing" in data ? data.supporterRing : undefined,
-    ]);
-}
-
 /**
  * Canonical batched writer of Account plan columns and ring consent.
  *
@@ -157,7 +146,8 @@ export async function writeAccountPlanStatesInTx(
         if (changedEntitlement) entitlementChangedIds.push(entry.accountId);
         if (changedEntitlement || changedBillingBlocked) wakeNeeded = true;
 
-        const key = accountPlanWriteDataKey(data);
+        // diffAccountPlanColumns builds keys in a fixed order; JSON.stringify keeps absent properties distinct from explicit null.
+        const key = JSON.stringify(data);
         const bucket = updatesByDataKey.get(key);
         if (bucket) bucket.accountIds.push(entry.accountId);
         else updatesByDataKey.set(key, { data, accountIds: [entry.accountId] });
