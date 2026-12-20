@@ -1996,6 +1996,7 @@ export function createOpenCodeServerRuntime(params: {
         || turnStreamedAssistantMessageIds.size === 0
       ) {
         await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
+        if (!turnDeferred || !turnPromptActive) return;
       }
 
       // Ensure Task sidechain imports are committed before the turn completes, otherwise
