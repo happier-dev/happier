@@ -8004,11 +8004,11 @@ describe('PluginSurfacePlacementHost', () => {
             const policies = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/g)]
                 .map(match => match[1]!);
             expect(policies).toHaveLength(2);
-            expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+'(?:;|$)/);
+            expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+' 'wasm-unsafe-eval'(?:;|$)/);
             expect(policies[0]).not.toContain("'unsafe-inline'");
             expect(policies[0]).not.toContain("'unsafe-eval'");
             expect(policies[1]!.split(';').map(directive => directive.trim()).find(directive => directive.startsWith('script-src ')))
-                .toBe("script-src 'unsafe-inline' data:");
+                .toBe("script-src 'unsafe-inline' 'wasm-unsafe-eval' data:");
             expect(policies[1]).not.toMatch(/nonce-|https?:/);
             expect(policies[1]).not.toContain("'unsafe-eval'");
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path === PluginAvailabilityActionHttpPathsV1[
