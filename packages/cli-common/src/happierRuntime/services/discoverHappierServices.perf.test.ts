@@ -428,7 +428,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                             }
                             if (args[0] === 'list') {
                                 listCalls.push([...args]);
-                                return `{\n\t"Label" = "${args[1]}";\n\t"PID" = 1234;\n};`;
+                                return `PID\tStatus\tLabel\n1234\t0\t${args[1]}\n`;
                             }
                             return null;
                         },
@@ -541,7 +541,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                             return 'disabled services = {}\n';
                         }
                         if (args[0] === 'list') {
-                            return `{\n\t"Label" = "${args[1]}";\n\t"PID" = 99;\n};`;
+                            return `PID\tStatus\tLabel\n99\t0\t${args[1]}\n`;
                         }
                         return null;
                     },
