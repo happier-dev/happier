@@ -458,12 +458,16 @@ describe("composed Home Iroh application bytes", () => {
             expect(featuresResponse.status).toBe(200);
             const featuresPayload = FeaturesResponseSchema.parse(await featuresResponse.json());
             const publishedDescriptor = featuresPayload.homeConnectionDescriptor;
-            expect(publishedDescriptor).toMatchObject({
-                homeServerIdentityId: homeConnectionDescriptor.homeServerIdentityId,
-                endpoints: [{ kind: "iroh", endpointId: homeState.snapshot.endpoint.endpointId }],
-            });
-            if (!publishedDescriptor) throw new Error("Home feature response omitted its public descriptor");
-            expect(publishedDescriptor?.endpoints[0]).not.toHaveProperty("directAddresses");
+            if (topology === "relay") {
+                expect(publishedDescriptor).toMatchObject({
+                    homeServerIdentityId: homeConnectionDescriptor.homeServerIdentityId,
+                    revision: homeConnectionDescriptor.revision,
+                    endpoints: [{ kind: "iroh", endpointId: homeState.snapshot.endpoint.endpointId }],
+                });
+                expect(publishedDescriptor?.endpoints[0]).not.toHaveProperty("directAddresses");
+            } else {
+                expect(publishedDescriptor).toBeUndefined();
+            }
 
             const missingAuthResponse = await fetch(`${runtimeOrigin}/v1/auth/ping`);
             expect(missingAuthResponse.status).toBe(401);
@@ -513,7 +517,7 @@ describe("composed Home Iroh application bytes", () => {
                 v: 1,
                 homeServerIdentityId: homeConnectionDescriptor.homeServerIdentityId,
                 canonicalServerUrl: homeConnectionDescriptor.canonicalServerUrl,
-                revision: publishedDescriptor.revision,
+                revision: homeConnectionDescriptor.revision,
                 endpoints: [{ kind: "iroh", ...homeState.snapshot.endpoint }],
                 ...(homeState.snapshot.endpoint.relayUrls?.length
                     ? { machineRelayUrls: homeState.snapshot.endpoint.relayUrls }
