@@ -24,7 +24,9 @@ import {
 /**
  * The complete ambient environment an owned `opencode serve` child may inherit.
  * The host replaces rather than merges the child environment, so this list is
- * the whole inheritance.
+ * the whole inheritance. `PATH` is the command lookup the host composed for
+ * this Session's native launch; without it the server's shell tool cannot find
+ * ordinary commands.
  *
  * `XDG_DATA_HOME` and `OPENCODE_DB` are deliberately absent and must stay
  * absent: OpenCode resolves its data root as
@@ -36,6 +38,7 @@ import {
  */
 export const OPENCODE_CHILD_LAUNCH_ENV_KEYS = Object.freeze([
   ...OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+  'PATH',
   'XDG_CONFIG_HOME',
   OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
 ] as const);
@@ -50,6 +53,17 @@ export const OPENCODE_DATA_ROOT_OVERRIDE_ENV_KEYS = Object.freeze([
   'OPENCODE_DB',
   'HOME',
 ] as const);
+
+/** Windows environment names are case-insensitive; a launch may carry `Path`. */
+function readInheritedEntry(
+  env: Readonly<Record<string, string>> | undefined,
+  key: string,
+): [string, string][] {
+  if (typeof env?.[key] === 'string') return [[key, env[key]]];
+  if (process.platform !== 'win32') return [];
+  const entry = Object.entries(env ?? {}).find(([name]) => name.toUpperCase() === key.toUpperCase());
+  return entry ? [entry] : [];
+}
 
 export function buildOpenCodeConfigLaunchEnvironment(
   env: Readonly<Record<string, string>> | undefined,
@@ -77,9 +91,7 @@ export function buildOpenCodeManagedLaunchEnvironment(
   const { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: additionalContent, ...additionalValues } = additionalEnv ?? {};
   const permissionEnv = buildOpenCodePermissionEnv(permissionMode, workspaceWrites);
   return buildOpenCodeConfigLaunchEnvironment({
-    ...Object.fromEntries(OPENCODE_CHILD_LAUNCH_ENV_KEYS.flatMap((key) => (
-      typeof env?.[key] === 'string' ? [[key, env[key]]] : []
-    ))),
+    ...Object.fromEntries(OPENCODE_CHILD_LAUNCH_ENV_KEYS.flatMap((key) => readInheritedEntry(env, key))),
     ...permissionEnv,
     ...additionalValues,
     ...(workspaceWrites === 'deny' ? permissionEnv : {}),
