@@ -757,6 +757,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             // merely because structural typing accepted the richer object.
             return Object.freeze({
                 current: sessions.current,
+                ...(sessions.decodeImagePixels ? { decodeImagePixels: sessions.decodeImagePixels } : {}),
                 list: sessions.list,
                 get: sessions.get,
                 watch: sessions.watch,
