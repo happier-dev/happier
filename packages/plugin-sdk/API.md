@@ -457,6 +457,7 @@
 | `./access-providers` | `MachinePrivateNetworkObservationV1` | type | any |
 | `./access-providers` | `accessProviderRefsEqualV1` | value | any |
 | `./access-providers` | `defineAccessProviderSchemas` | value | any |
+| `./actions` | `ACTION_OPERATION_CANCEL_ACTION_ID_V1` | value | any |
 | `./actions` | `AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1` | value | any |
 | `./actions` | `AccountApiTokensActionInputById` | type | any |
 | `./actions` | `AccountApiTokensActionResultById` | type | any |
