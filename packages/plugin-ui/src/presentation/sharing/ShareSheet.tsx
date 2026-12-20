@@ -26,8 +26,8 @@ export type HappierShareSheetProps = Readonly<{
   done?: HappierShareAction;
   /** The sheet's one commit (a reviewed Share), drawn filled in place of `done`. */
   primary?: HappierShareAction;
-  /** The footer's one consequence line ("Their agents use it through your machine"). */
-  note?: string;
+  /** The footer's one consequence line ("Their agents use it through your machine"): words, or words with a link. */
+  note?: ReactNode;
   Button?: ComponentType<HappierShareSheetButtonProps>;
   host?: HappierShareHost;
   testID?: string;
