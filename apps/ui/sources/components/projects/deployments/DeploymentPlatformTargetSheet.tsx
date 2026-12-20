@@ -82,7 +82,7 @@ import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentNewProjectV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -178,6 +178,7 @@ const LOADING_TARGET_DECLARATIONS: TargetDeclarationsState = Object.freeze({ sta
 
 /** The plugins' own deployment targets, loaded only while a consumer asks for them. */
 export function useDeploymentTargetDeclarations(lifetime: ServerAccountScopeLifetime | null) {
+  usePluginAccountAvailabilityDemand(lifetime?.scope ?? null, lifetime !== null);
   const [read, setRead] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; state: TargetDeclarationsState }> | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {

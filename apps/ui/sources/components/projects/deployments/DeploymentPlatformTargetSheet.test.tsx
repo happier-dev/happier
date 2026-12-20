@@ -29,7 +29,7 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 const { createDeploymentActions } = await import('./deploymentActions');
-const { showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } = await import('./DeploymentPlatformTargetSheet');
+const { showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets, useDeploymentTargetDeclarations } = await import('./DeploymentPlatformTargetSheet');
 const { ModalProvider, Modal } = await import('@/modal');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
@@ -2068,5 +2068,65 @@ it('opens Setup\'s card on New when the existing resource list is settled and em
     await producer.dispose();
     await installed.dispose();
     context.dispose();
+  }
+});
+
+it('registers and releases Account availability demand for active lifetimes and transitions cold declarations to ready', async () => {
+  await homes.reset();
+  const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+  const syncBridge = await loadSyncSingletonForTests();
+  const serverId = await homes.addHome({ name: 'Cold target declarations', serverUrl: 'https://cold-target-declarations.test',
+    serverIdentityId: 'srv_cold_target_declarations', accountId: 'owner', currentAccount: true });
+  const context = await captureLazyActionAccountContext(serverId);
+  const [{ clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection }, { sync }, { storage }, { getActiveServerSnapshot }, { publishAppliedActiveServerSnapshot }] =
+    await Promise.all([
+      import('@/sync/domains/plugins/availability/projection'),
+      import('@/sync/sync'),
+      import('@/sync/domains/state/storageStore'),
+      import('@/sync/domains/server/serverRuntime'),
+      import('@/sync/runtime/orchestration/appliedActiveServerRuntime'),
+    ]);
+  storage.getState().activateProfileScope(context.accountLifetime.scope);
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  clearPluginAccountAvailabilityProjection();
+  const release = vi.fn();
+  const acquireSpy = vi.spyOn(sync, 'acquirePluginAccountAvailability').mockImplementation(() => release);
+  try {
+    await expect(
+      readPluginAccountAvailability(context.accountLifetime.scope).ensureCurrentAccountExecutionDeclarations({ family: 'deploymentTargets' }),
+    ).resolves.toMatchObject({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+
+    const inactive = await renderHook(() => useDeploymentTargetDeclarations(null));
+    try {
+      expect(acquireSpy).not.toHaveBeenCalled();
+      expect(inactive.getCurrent().state.status).toBe('loading');
+    } finally {
+      await inactive.unmount();
+    }
+
+    const active = await renderHook(() => useDeploymentTargetDeclarations(context.accountLifetime));
+    try {
+      expect(acquireSpy).toHaveBeenCalledTimes(1);
+      expect(acquireSpy).toHaveBeenCalledWith(expect.objectContaining({ scope: context.accountLifetime.scope }), undefined);
+      expect(active.getCurrent().state.status).toBe('loading');
+      expect(release).not.toHaveBeenCalled();
+
+      await act(async () => {
+        replacePluginAccountAvailabilityProjection({
+          scope: context.accountLifetime.scope,
+          snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] },
+        });
+      });
+      await vi.waitFor(() => expect(active.getCurrent().state.status).toBe('ready'));
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      await active.unmount();
+    }
+    expect(release).toHaveBeenCalledTimes(1);
+  } finally {
+    acquireSpy.mockRestore();
+    clearPluginAccountAvailabilityProjection();
+    context.dispose();
+    syncBridge.dispose();
   }
 });
