@@ -326,7 +326,7 @@ export function WorkflowTriggerBlock(
     </View>
   );
   // The setup step stands alone: the When select above it would repeat the Event it sets up.
-  if (eventStep.editing && eventRows && (hostedStep || !props.folderSetup)) {
+  if (eventStep.editing && eventRows) {
     return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
   }
   return (
