@@ -1493,7 +1493,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 onChanged={refreshRoster}
                 discussionId={discussionId}
                 discussionTitle={discussionTitle}
-                serverId={props.target.address.serverId}
                 viewerAccountId={props.scope.accountId}
                 roster={roster}
                 accountActors={participantProfiles.accounts}
@@ -1501,7 +1500,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 resolveAccountLabel={resolveAccountLabel}
                 onLeave={leaveDiscussion}
                 management={participantManagement}
-                canManage={canManageParticipants}
                 onLeft={closeSurface}
             />,
             discussionAgents: <DiscussionAgentsPanel

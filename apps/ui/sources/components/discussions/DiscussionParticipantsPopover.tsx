@@ -469,7 +469,7 @@ export const DiscussionParticipantsPopover = React.memo(
                       }}
                     />
                   ) : props.roster ? (
-                    <DiscussionRoster
+                    <DiscussionRosterWithAgents
                       scope={props.scope}
                       {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
                       discussionId={props.discussionId}
@@ -782,29 +782,32 @@ function useDiscussionRosterAgentSections(
   return afterAccess;
 }
 
+type DiscussionRosterProps = Readonly<{
+  scope: ServerAccountScope;
+  accountLifetime?: ServerAccountScopeLifetime;
+  discussionId: string;
+  discussionTitle: string;
+  viewerAccountId: string;
+  roster: DiscussionParticipantRoster;
+  presentAccountIds: ReadonlySet<string>;
+  management: DiscussionParticipantManagement | null;
+  onChanged?: () => void;
+  onRequestClose: () => void;
+  /** A pane's measured height for the roster's own scroll. */
+  maxHeight?: number;
+}>;
+
+/** The header's open roster includes the agents alongside people and access. */
+function DiscussionRosterWithAgents(props: DiscussionRosterProps & Readonly<{ serverId: string; canManage: boolean }>) {
+  const afterAccess = useDiscussionRosterAgentSections(props);
+  return <DiscussionRoster {...props} management={props.canManage ? props.management : null} afterAccess={afterAccess} />;
+}
+
 function DiscussionRoster(
-  props: Readonly<{
-    scope: ServerAccountScope;
-    accountLifetime?: ServerAccountScopeLifetime;
-    discussionId: string;
-    discussionTitle: string;
-    serverId: string;
-    viewerAccountId: string;
-    roster: DiscussionParticipantRoster;
-    presentAccountIds: ReadonlySet<string>;
-    management: DiscussionParticipantManagement | null;
-    canManage: boolean;
-    onChanged?: () => void;
-    onRequestClose: () => void;
-    /** False where the Agents tab lists the agents instead. */
-    agents?: boolean;
-    /** A pane's measured height for the roster's own scroll. */
-    maxHeight?: number;
-  }>,
+  props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[] }>,
 ) {
   const { roster } = props;
   const facts = summarizeDiscussionRoster(roster);
-  const manager = props.canManage ? props.management : null;
   const principalTags = React.useCallback(
     (principal: SharePrincipalPresentation) =>
       principal.ref.kind === 'account' &&
@@ -814,9 +817,6 @@ function DiscussionRoster(
         : [],
     [props.presentAccountIds, props.viewerAccountId],
   );
-  const agentSections = useDiscussionRosterAgentSections(props);
-  // The Discussion page's rail lists agents in their own tab; the header's sheet keeps them here.
-  const afterAccess = props.agents === false ? NO_SECTIONS : agentSections;
   return (
     <DiscussionParticipantsSheet
       scope={props.scope}
@@ -824,9 +824,8 @@ function DiscussionRoster(
       discussionId={props.discussionId}
       discussionTitle={props.discussionTitle}
       roster={roster}
-      // Without agents the sheet invites people only; the Agents tab invites agents.
-      management={props.agents === false ? null : manager}
-      afterAccess={afterAccess}
+      management={props.management}
+      afterAccess={props.afterAccess ?? NO_SECTIONS}
       principalTags={principalTags}
       notes={[facts.inherited
         ? t('session.collaboration.discussion.participants.inheritedNote')
@@ -1070,7 +1069,6 @@ export function DiscussionParticipantsPanel(
     accountLifetime?: ServerAccountScopeLifetime;
     discussionId: string;
     discussionTitle: string;
-    serverId: string;
     viewerAccountId: string;
     roster: DiscussionParticipantRoster | null;
     onChanged?: () => void;
@@ -1079,7 +1077,6 @@ export function DiscussionParticipantsPanel(
     resolveAccountLabel: (accountId: string) => string | null;
     onLeave?: () => void;
     management?: DiscussionParticipantManagement | null;
-    canManage?: boolean;
     onLeft?: () => void;
   }>,
 ) {
@@ -1109,15 +1106,13 @@ export function DiscussionParticipantsPanel(
             {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
             discussionId={props.discussionId}
             discussionTitle={props.discussionTitle}
-            serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
             roster={props.roster}
             presentAccountIds={props.presentAccountIds}
-            management={management}
-            canManage={props.canManage === true && management !== null}
+            // This sheet invites people. The Agents tab owns agent invitations.
+            management={null}
             {...(props.onChanged ? { onChanged: props.onChanged } : {})}
             onRequestClose={() => undefined}
-            agents={false}
             {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })}
           />
         ) : (
