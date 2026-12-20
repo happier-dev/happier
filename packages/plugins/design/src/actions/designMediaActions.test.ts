@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { commitGuardedFileReplace } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -13,6 +14,28 @@ import { designActions, emptyWork } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { addDesignPackageMedia, designMediaActions } from './designMediaActions.js';
 import { openDesignRepoWork } from './designRepoWork.js';
+
+function writeTarGzipEntries(entries: readonly Readonly<{ path: string; bytes: Uint8Array }>[]): Uint8Array {
+    const encoder = new TextEncoder();
+    const chunks: Uint8Array[] = [];
+    for (const entry of entries) {
+        const header = new Uint8Array(512);
+        const field = (offset: number, value: string) => header.set(encoder.encode(value), offset);
+        field(0, entry.path);
+        field(100, '0000644\0');
+        field(124, `${entry.bytes.length.toString(8).padStart(11, '0')}\0`);
+        field(148, '        ');
+        field(156, '0');
+        field(257, 'ustar\0');
+        field(263, '00');
+        field(148, `${header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0')}\0 `);
+        const content = new Uint8Array(Math.ceil(entry.bytes.length / 512) * 512);
+        content.set(entry.bytes);
+        chunks.push(header, content);
+    }
+    chunks.push(new Uint8Array(1024));
+    return gzipSync(Buffer.concat(chunks));
+}
 
 describe('Design media mutation', () => {
     it.each(['design_work.v1', 'design_system.v1'] as const)('copies a viewer’s pinned %s and its media into their own Account', async (kind) => {
@@ -183,15 +206,30 @@ describe('Design media mutation', () => {
         expect(listDirectory).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['session', 'checkout'] as const)('imports %s images and Google Fonts through the registered Actions and duplicates the resulting Work', async source => {
+    it.each(['session', 'checkout', 'zip', 'iconify', 'npm'] as const)(
+        'imports %s images and Google Fonts through the registered Actions and duplicates the resulting Work', async source => {
         const artifactId = 'source-work';
         const signal = new AbortController().signal;
         const header = { kind: 'design_work.v1', title: 'Source' };
         let revision = { headerVersion: 1, bodyVersion: 1 };
         const inline = JSON.stringify({ v: 1, kind: header.kind, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] });
-        const image = Uint8Array.of(137, 80, 78, 71);
+        const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
         const checkout = { projectKey: 'project', workspace: { serverId: 'home', workspaceId: 'checkout',
             machineId: 'machine', rootPath: '/private/Studio' } };
+        const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>bad()</script><path d="M0 0L1 1"/></svg>');
+        const iconify = new TextEncoder().encode(JSON.stringify({ prefix: 'sample', icons: { mark: { body: '<path d="M0 0L1 1"/>' } } }));
+        const iconifySvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0L1 1"/></svg>');
+        const zip = source === 'zip' ? await writeZipEntriesV1([
+            { path: 'media/image.png', bytes: image },
+            { path: 'media/mark.svg', bytes: svg },
+            { path: 'README.md', bytes: new Uint8Array() },
+        ]) : undefined;
+        const npm = source === 'npm' ? writeTarGzipEntries([
+            { path: 'package/logo.png', bytes: image },
+            { path: 'package/icons.json', bytes: iconify },
+            { path: 'package/info.json', bytes: new TextEncoder().encode('{"name":"Sample icon pack"}') },
+            { path: 'package/index.js', bytes: new TextEncoder().encode('throw new Error("package code must not run")') },
+        ]) : undefined;
         const font = Uint8Array.of(119, 79, 70, 50, 1);
         const fontUrl = 'https://fonts.gstatic.com/s/example/latin.woff2';
         let bytes: Uint8Array | undefined;
@@ -200,6 +238,9 @@ describe('Design media mutation', () => {
             signal, accountScope: { serverId: 'home', accountId: 'account' },
             services: {
                 fs: { readFile: async () => {
+                    if (zip) return zip;
+                    if (npm) return npm;
+                    if (source === 'iconify') return iconify;
                     if (source !== 'session') throw new Error('Filesystem root is unavailable');
                     return image;
                 } },
@@ -243,7 +284,10 @@ describe('Design media mutation', () => {
         };
         const daemon = context as unknown as PluginInvocationContext;
         await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision,
-            path: source === 'checkout' ? '/private/Studio/image.png' : 'image.png', mime: 'image/png',
+            path: source === 'checkout' ? '/private/Studio/image.png'
+                : zip ? 'assets.zip' : npm ? 'sample-icons-1.0.0.tgz' : source === 'iconify' ? 'sample.json' : 'image.png',
+            mime: zip ? 'application/zip' : npm ? 'application/gzip' : source === 'iconify' ? 'application/json' : 'image/png',
+            ...((zip || npm || source === 'iconify') ? { svgMode: 'keep-original' } : {}),
             ...(source === 'checkout' ? { checkout } : {}) }, daemon);
         await designMediaActions[DESIGN_ACTION_IDS.fontsAdd].run({ artifactId, expectedRevision: revision, family: 'Example' }, daemon);
         const duplicate = await designActions[DESIGN_ACTION_IDS.duplicate].run({
@@ -251,8 +295,42 @@ describe('Design media mutation', () => {
         }, context as unknown as PluginAccountActionContext);
         expect(duplicate).toMatchObject({ artifactId: expect.not.stringMatching(/^source-work$/) });
         const retained = decodeDesignPackageV1(copied!);
-        expect([...retained.assets.values()].map(asset => asset.bytes)).toEqual([image, font]);
+        const imported = zip ? [image, svg] : npm ? [image, iconifySvg] : source === 'iconify' ? [iconifySvg] : [image];
+        expect([...retained.assets.values()].map(asset => asset.bytes)).toEqual([...imported, font]);
         expect(retained.fontFaces).toEqual([{ assetId: createDesignPackageAssetV1('font/woff2', font).assetId, family: 'Example' }]);
+    });
+
+    it('rejects a directly selected raster with a mismatched signature before saving', async () => {
+        const artifactId = 'invalid-import';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const update = vi.fn();
+        const refusal = Object.assign(new Error('Path escaped its root'), { code: 'plugin_fs_path_denied' });
+        const readFile = vi.fn(async ({ relativePath }: { relativePath: string }) => {
+            if (relativePath === '../outside.png') throw refusal;
+            return new TextEncoder().encode('not a png');
+        });
+        const context = {
+            signal: new AbortController().signal,
+            accountScope: { serverId: 'home', accountId: 'account' },
+            services: {
+                fs: { readFile },
+                actions: { async execute(action: string) {
+                    if (action === 'artifact.get') {
+                        return { artifact: { artifactId, revision, access: 'owner', header: { kind: 'design_work.v1', title: 'Invalid' },
+                            body: JSON.stringify({ v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] }) } };
+                    }
+                    if (action === 'artifact.update') update();
+                    throw new Error(`Unexpected Action: ${action}`);
+                } },
+            },
+        } as unknown as PluginInvocationContext;
+
+        await expect(designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision,
+            path: 'wrong.png', mime: 'image/png' }, context)).rejects.toMatchObject({ code: 'design_package_invalid' });
+        expect(readFile).toHaveBeenCalledWith({ root: 'workspace', relativePath: 'wrong.png' }, { signal: context.signal });
+        await expect(designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision,
+            path: '../outside.png', mime: 'image/png' }, context)).rejects.toBe(refusal);
+        expect(update).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -38,7 +38,8 @@ async function fixture(
                     } } : {}),
                     subject: {
                         kind: 'element', namespace: 'html', tag: 'img', children: [],
-                        attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork' },
+                        attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork',
+                            'data-design-credit': 'Ada', 'data-design-rights': 'CC-BY 4.0', 'data-design-credit-asset': original.assetId },
                         styles: { 'object-fit': 'cover', 'object-position': '25% 80%', filter: 'contrast(1.2)' }, assetId: original.assetId,
                     },
                 },
@@ -113,7 +114,7 @@ it('registers a daemon Action that saves the cutout and restores the original wi
     const { kit, run, writes, homes } = await fixture(infer, 'owner', { update });
     try {
         const reply = await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
-        const inverse = [{ op: 'set_asset', nodeId: 'subject', assetId: original.assetId }];
+        const inverse = expect.arrayContaining([{ op: 'set_asset', nodeId: 'subject', assetId: original.assetId }]);
         expect(reply).toMatchObject({ revision: { headerVersion: 1, bodyVersion: 6 }, frameRevision: 6, result: { inverse } });
         expect(update.mock.calls.map(([progress]) => progress)).toEqual([
             { phase: 'needs_runtime', label: expect.stringMatching(/runtime/i) },
@@ -136,7 +137,7 @@ it('registers a daemon Action that saves the cutout and restores the original wi
         expect(packed.assets.get(cutout.assetId)?.bytes).toEqual(new Uint8Array(cutout.bytes));
         expect(JSON.parse(packed.snapshot).frames.frame.layerTree.nodes.subject).toMatchObject({
             assetId: cutout.assetId,
-            attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork' },
+            attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork', 'data-design-credit-asset': cutout.assetId },
             styles: { 'object-fit': 'cover', 'object-position': '25% 80%', filter: 'contrast(1.2)' },
         });
 
@@ -148,10 +149,12 @@ it('registers a daemon Action that saves the cutout and restores the original wi
         expect(writes).toHaveLength(2);
         const restored = decodeDesignPackageV1(writes[1]!);
         expect(JSON.parse(restored.snapshot).frames.frame.layerTree.nodes.subject.assetId).toBe(original.assetId);
+        const saved = JSON.parse(packed.snapshot).frames.frame.layerTree.nodes.subject;
         expect(JSON.parse(restored.snapshot).frames.frame.layerTree.nodes.subject).toEqual({
-            ...JSON.parse(packed.snapshot).frames.frame.layerTree.nodes.subject, assetId: original.assetId,
+            ...saved, assetId: original.assetId, attributes: { ...saved.attributes, 'data-design-credit-asset': original.assetId },
         });
         expect(restored.assets.has(cutout.assetId)).toBe(true);
+        expect(JSON.parse(restored.snapshot).frames.frame.layerTree.nodes.subject.attributes['data-design-credit-asset']).toBe(original.assetId);
         const redo = undone as typeof committed;
         await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
             ref, expectedRevision: redo.revision, expectedFrameRevision: redo.frameRevision,

@@ -105,6 +105,17 @@ it('Insert retries an unreadable template tile and then inserts its frames', asy
   expect(insert).toHaveBeenCalledWith({ id: 'template' });
 });
 
+it('Insert leaves a design with no frames out of Templates', async () => {
+  const host = await mount('templates', { shape() {}, template: vi.fn(async () => true) }, { templates: {
+    list: async () => [{ id: 'blank', title: 'Untitled design', project: false }, { id: 'kit', title: 'Social kit', project: false }],
+    read: async (id: string) => ({ work: id === 'blank' ? { ...createPricingWork(), frames: {} } : createPricingWork() }),
+    insert: async () => 'pricing-page',
+  } });
+  expect(button(host, 'Untitled design')).toBeUndefined();
+  expect(button(host, 'Social kit')).toBeDefined();
+  expect(host.textContent).toContain('Your templates');
+});
+
 it('Insert keeps the loaded media page visible when Show more fails and retries the failed page', async () => {
   let pagingFails = true;
   const host = await mount('photos', { shape() {}, media: async () => true }, { browse: async request => {

@@ -748,6 +748,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/approvals/resolveApprovalExecutor',
     '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition',
     '@happier-dev/protocol/approvals/targetActionApprovalRequestV1',
+    '@happier-dev/protocol/archives/tarEntriesV1',
     '@happier-dev/protocol/archives/zipEntriesV1',
     '@happier-dev/protocol/artifacts/artifactAccessActionIdsV1',
     '@happier-dev/protocol/artifacts/artifactAccessV1',

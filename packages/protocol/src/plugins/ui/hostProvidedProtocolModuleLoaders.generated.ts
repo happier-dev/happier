@@ -749,6 +749,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/approvals/resolveApprovalExecutor': () => require('@happier-dev/protocol/approvals/resolveApprovalExecutor'),
     '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition': () => require('@happier-dev/protocol/approvals/targetActionApprovalRequestTransition'),
     '@happier-dev/protocol/approvals/targetActionApprovalRequestV1': () => require('@happier-dev/protocol/approvals/targetActionApprovalRequestV1'),
+    '@happier-dev/protocol/archives/tarEntriesV1': () => require('@happier-dev/protocol/archives/tarEntriesV1'),
     '@happier-dev/protocol/archives/zipEntriesV1': () => require('@happier-dev/protocol/archives/zipEntriesV1'),
     '@happier-dev/protocol/artifacts/artifactAccessActionIdsV1': () => require('@happier-dev/protocol/artifacts/artifactAccessActionIdsV1'),
     '@happier-dev/protocol/artifacts/artifactAccessV1': () => require('@happier-dev/protocol/artifacts/artifactAccessV1'),

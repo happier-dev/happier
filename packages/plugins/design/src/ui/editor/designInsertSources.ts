@@ -132,6 +132,7 @@ export async function acquireDesignMedia(browse: DesignBrowseMedia, source: Pick
     mime, bytes: decodeBase64(result.contentBase64), label: item.label, providerId: source.sourceId,
     // Icons and illustrations arrive as layers a person can recolour; photos and stickers stay one picture.
     ...(mime === 'image/svg+xml' && (source.kind === 'icon' || source.kind === 'illustration') ? { svgMode: 'editable' as const, size: source.kind } : {}),
-    ...(result.credit ? { credit: result.credit.text } : {}),
+    credit: result.credit,
+    rights: result.rights,
   };
 }

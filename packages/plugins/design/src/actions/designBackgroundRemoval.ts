@@ -75,7 +75,10 @@ export const designBackgroundRemovalActions = {
             throwIfCancelledBeforeSave();
             const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
             const prepared = prepareDesignWorkMedia(work, media, { assets: [cutout], faces: [] });
-            const next = replaceAsset(cutout.assetId, prepared.snapshot.assets);
+            // Copied credit follows the bytes it describes: the cutout keeps the original's credit.
+            const credited = node?.kind === 'element' && node.attributes['data-design-credit-asset'] !== undefined;
+            const next = replaceAsset(cutout.assetId, prepared.snapshot.assets,
+                credited ? { 'data-design-credit-asset': cutout.assetId } : undefined);
             const saved = await saveDesignPackageContent(context, artifact, encodeDesignPackageV1({
                 snapshot: JSON.stringify(next.work), assets: [...prepared.assets.values()], fontFaces: prepared.fontFaces,
             }), undefined, ref.serverId);

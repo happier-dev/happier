@@ -2253,7 +2253,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Choose the responsive layout',
-                detail: 'Compare layout directions at desktop and phone width side by side, using your brand rules, and pick the one that reads best at both widths.',
+                detail: 'Compare layout directions at desktop and phone width using your brand rules. In 0.3 development builds, use Import assets to add a supplied logo as editable SVG layers or preserve its original artwork as an image.',
                 featureSlug: '/features/design',
                 featureLabel: 'Design',
                 shot: {

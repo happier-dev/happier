@@ -882,8 +882,9 @@ export function prepareDesignWorkAssetReplacement(work: DesignWorkV1, frameId: s
     if (!frame) invalidEdit('The selected frame is missing.');
     const edit = { op: 'set_asset', nodeId } as const;
     assertDesignLayerUnlocked(frame.layerTree, nodeId, designLayerEditChangesContent(edit));
-    return (assetId: string, assets: DesignWorkV1['assets']) =>
-        editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId }], revision, { allowLocked: true });
+    return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string>>) =>
+        editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId },
+            ...(attributes ? [{ op: 'set_attributes', nodeId, attributes } as const] : [])], revision, { allowLocked: true });
 }
 
 /** A restored scene is a new Artifact head, including any reintroduced frames. */

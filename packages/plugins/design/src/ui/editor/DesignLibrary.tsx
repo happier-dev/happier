@@ -3,7 +3,7 @@
  * its library, then Update all), and the Save to library sheet. Both read and write through the mount's library owner
  * (`DesignLibraryControls`); the editor only presents them.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { Button, Field, FlowSheet, ModalCardFooterActions, Stack, TextField } from '@happier-dev/plugin-ui';
 
@@ -48,13 +48,21 @@ export type DesignLibrarySwapTarget = Readonly<{
   category?: string;
 }>;
 
+export type DesignLibraryInsertItem = Readonly<{ systemId: string }> & (Readonly<{ blockId: string }> | Readonly<{ assetId: string; alt: string }>);
+
+/** The placement a Layers press resolved, and the parameter its sub-element binds. */
+export type DesignLibraryParameterFocus = Readonly<{ frameId: string; nodeId: string; key: string }>;
+
+export type DesignLibraryImage = Readonly<{ assetId: string; title: string; preview?: ReactNode }>;
+
 type LibraryBlock = Readonly<{ id: string; title: string; category?: string; preview?: ReactNode }>;
 
 export type DesignLibraryControls = Readonly<{
   insert?: Readonly<{
     destinations(signal: AbortSignal): Promise<readonly DesignLibraryDestination[]>;
     blocks(destination: DesignLibraryDestination): Promise<readonly LibraryBlock[]>;
-    onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>): Promise<boolean>;
+    images?(destination: DesignLibraryDestination): Promise<readonly DesignLibraryImage[]>;
+    onInsert(target: DesignLayerInsertTarget, item: DesignLibraryInsertItem): Promise<boolean>;
   }>;
   behind: readonly DesignLibraryPlacement[];
   /** Every placed block instance in the Work (current and behind). */
@@ -577,13 +585,24 @@ export function DesignLibraryBlockSection({
   );
 }
 
-export function DesignLibraryBlockParameters({ work, placement, resolveAsset, onParameter }: {
+export function DesignLibraryBlockParameters({ work, placement, focus, onFocused, resolveAsset, onParameter }: {
   work: DesignWorkV1;
   placement: DesignLibraryPlacement;
+  /** A Layers press on one of this placement's sub-elements: its Parameter field takes focus once. */
+  focus?: DesignLibraryParameterFocus | null;
+  onFocused?: () => void;
   resolveAsset?: (assetId: string) => string | null;
   onParameter: (key: string, value: DesignParameterValue | File | undefined) => Promise<void>;
 }) {
   const { frameId, nodeId } = placement;
+  const region = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!focus || focus.frameId !== frameId || focus.nodeId !== nodeId) return;
+    const field = [...region.current?.querySelectorAll<HTMLElement>('[data-library-parameter]') ?? []]
+      .find(row => row.dataset.libraryParameter === focus.key);
+    field?.querySelector<HTMLElement>('input:not([type=hidden]),textarea,select,button')?.focus();
+    onFocused?.();
+  }, [focus, frameId, nodeId, onFocused]);
   const fields = useMemo(() => projectDesignPlacementParameters(work, frameId, nodeId), [work, frameId, nodeId]);
   const [failure, setFailure] = useState<{ key: string; message: string }>();
   if (!fields.length) return null;
@@ -595,7 +614,7 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
     }));
   };
   return (
-    <div className="dce-sec dce-libparams" role="region" aria-label="Parameters">
+    <div ref={region} className="dce-sec dce-libparams" role="region" aria-label="Parameters">
       <DesignStylesheet css={DESIGN_PARAMETER_FIELD_CSS} />
       <div className="dce-sh">
         <span className="t">Parameters</span>
@@ -603,7 +622,7 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
       </div>
       <p className="dce-hint">This placement only. Library updates keep these values.</p>
       {fields.map(({ parameter, value, edited: fieldEdited }) => (
-        <div key={parameter.key}>
+        <div key={parameter.key} data-library-parameter={parameter.key}>
           <DesignParameterField key={parameter.kind === 'text' && typeof value === 'string' ? value : undefined}
             parameter={parameter} work={work} value={value}
             error={failure?.key === parameter.key ? failure.message : undefined}
@@ -629,7 +648,8 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-libparams > .dce-hint{margin:0}
 .dce-libpill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;background:var(--dce-row-sel);font-size:var(--dce-label-size);font-weight:var(--dce-medium);white-space:nowrap}
 .dce-libpill:hover{background:color-mix(in srgb,var(--dce-text) 9%,transparent)}
-.dce-libpill i{width:6px;height:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);flex:none}
+.dce-libpill i,.dce-libdot{width:6px;height:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);flex:none}
+.dce-lr .dce-libdot{margin:0 6px}
 .dce-libpop{width:352px;padding:0;border-radius:14px;display:flex;flex-direction:column}
 .dce-libhead{display:flex;flex-direction:column;gap:2px;padding:14px 16px 8px}
 .dce-libhead b{font-weight:var(--dce-semi)}

@@ -750,6 +750,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/approvals/resolveApprovalExecutor': () => import('../../approvals/resolveApprovalExecutor.js'),
     '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition': () => import('../../approvals/targetActionApprovalRequestTransition.js'),
     '@happier-dev/protocol/approvals/targetActionApprovalRequestV1': () => import('../../approvals/targetActionApprovalRequestV1.js'),
+    '@happier-dev/protocol/archives/tarEntriesV1': () => import('../../archives/tarEntriesV1.js'),
     '@happier-dev/protocol/archives/zipEntriesV1': () => import('../../archives/zipEntriesV1.js'),
     '@happier-dev/protocol/artifacts/artifactAccessActionIdsV1': () => import('../../artifacts/artifactAccessActionIdsV1.js'),
     '@happier-dev/protocol/artifacts/artifactAccessV1': () => import('../../artifacts/artifactAccessV1.js'),

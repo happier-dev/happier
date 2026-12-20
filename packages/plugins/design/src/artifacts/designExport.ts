@@ -1,4 +1,5 @@
 import valueParser from 'postcss-value-parser';
+import { designMediaCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import {
     escapeDesignXmlText, generateDesignCode, projectDesignFrameReferences, serializeDesignAttributes, serializeDesignFontFaces,
     serializeDesignInlineStyles, serializeDesignMarkup, serializeDesignStyleBlock,
@@ -116,18 +117,20 @@ export function buildDesignHandoffBundle(work: DesignWorkV1, frame: DesignFrameV
 
 export function serializeDesignSvgDocument(input: FrameExport, css: string, style: string, htmlContainerStyle?: string): string {
     const { frame, viewport: { width, height } } = input;
+    const textRoot = frame.layerTree.roots.some(id => frame.layerTree.nodes[id]?.kind === 'text');
+    const hasHtml = textRoot || Object.values(frame.layerTree.nodes).some(layer => layer.kind === 'element' && (layer.namespace === 'html' || designMediaCreditParts(layer, readDesignUnsplashPhoto(layer)).length > 0));
+    const rootsInHtml = hasHtml || htmlContainerStyle !== undefined;
     const layers = serializeDesignMarkup(frame.layerTree, {
         syntax: 'xml',
+        rootsInHtml,
         ...(input.assets === undefined ? {} : { assets: input.assets }),
     });
-    const textRoot = frame.layerTree.roots.some(id => frame.layerTree.nodes[id]?.kind === 'text');
-    const hasHtml = textRoot || Object.values(frame.layerTree.nodes).some(layer => layer.kind === 'element' && layer.namespace === 'html');
     const styleTag = css ? `<style>${escapeDesignXmlText(css)}</style>` : '';
     const attributes = serializeDesignAttributes({ style }, escapeDesignXmlText);
     const html = htmlContainerStyle === undefined
         ? `<div xmlns="http://www.w3.org/1999/xhtml"${attributes}>${layers}</div>`
         : `<div xmlns="http://www.w3.org/1999/xhtml"${serializeDesignAttributes({ style: htmlContainerStyle }, escapeDesignXmlText)}><div data-sc-frame=""${attributes}>${layers}</div></div>`;
-    const scene = hasHtml || htmlContainerStyle !== undefined
+    const scene = rootsInHtml
         ? `<foreignObject width="${width}" height="${height}">${html}</foreignObject>`
         : `<g${attributes}>${layers}</g>`;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${styleTag}${scene}</svg>\n`;

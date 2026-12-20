@@ -85,8 +85,10 @@ import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
+import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection } from '../DesignAssetImportPicker.js';
 import { DesignMenu } from './DesignMenu.js';
-import { DESIGN_LIBRARY_CSS, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
+import { designLibrarySelection } from './designLibraryPlacements.js';
+import { DESIGN_LIBRARY_CSS, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls, type DesignLibraryInsertItem, type DesignLibraryParameterFocus } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
@@ -99,7 +101,7 @@ import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js'
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
 import { DesignFill, type DesignFillControls } from './DesignFill.js';
-import { DESIGN_INSERT_CSS, DesignInsertPanel, type DesignInsertCategory, type DesignInsertCommands, type DesignInsertReplace, type DesignInsertSources, designReplaceCategories } from './DesignInsertPanel.js';
+import { DESIGN_INSERT_CSS, DesignInsertPanel, type DesignInsertCategory, type DesignInsertCommands, type DesignInsertReplace, type DesignInsertSources, designInsertDockWidth, designReplaceCategories } from './DesignInsertPanel.js';
 import { DesignParameterAuthoring } from './DesignParameterAuthoring.js';
 import { Segmented } from './designEffectControls.js';
 import {
@@ -287,7 +289,12 @@ export type DesignCanvasEditorProps = Readonly<{
   ) => Promise<readonly string[] | undefined>;
   /** What the Insert panel browses beyond the Work itself. */
   insertSources?: DesignInsertSources;
-  onImportRepoFolder?: (path: string) => Promise<boolean>;
+  importAssets?: Readonly<{
+    signal: AbortSignal;
+    executeAction: DesignAssetImportExecuteAction;
+    onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget): Promise<readonly string[] | undefined>;
+  }>;
+  onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode) => Promise<boolean>;
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -411,8 +418,11 @@ function designTextLayer(at: Readonly<{ x: number; y: number }>): { layerId: str
 const TEXT_INSET = { x: 40, y: 40 } as const;
 
 const RAIL = { left: 248, right: 284, min: 200, max: 400 } as const;
-/** The canvas tool pill at rest (`.dce-tools`: seven tools, the divider and the zoom control): the canvas never gets narrower. */
-const CANVAS_TOOLS_PX = 416;
+/**
+ * The canvas tool pill at rest (`.dce-tools`: the tools, Insert, the divider and the zoom control, about 408 px) with its
+ * 16 px margin on each side: the canvas never gets narrower, so the pill never runs under a rail.
+ */
+const CANVAS_TOOLS_PX = 440;
 const subscribeWindowWidth = (listener: () => void) => {
   window.addEventListener('resize', listener);
   return () => window.removeEventListener('resize', listener);
@@ -572,6 +582,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
     'auto',
   );
+  // Pressing a placed component's sub-element in Layers points at its Parameter field (Lab 1 Instance).
+  const [parameterFocus, setParameterFocus] = useState<DesignLibraryParameterFocus | null>(null);
+  const clearParameterFocus = useCallback(() => setParameterFocus(null), []);
   const [drawer, setDrawer] = useState<{ layers: boolean; inspector: boolean }>(
     { layers: false, inspector: Boolean(props.initialSelection) },
   );
@@ -1026,7 +1039,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ...(props.onInsertImage ? { file: (file: File) => placeMedia(target => props.onInsertImage!(file, target)) } : {}),
     ...(onInsertMediaSource ? { media: (item: DesignMediaSourceIntakeItem, workAssetId?: string) =>
       placeMedia(target => onInsertMediaSource(item, target, workAssetId), item.size === 'cover') } : {}),
-    ...(library?.insert ? { async block(block: Readonly<{ systemId: string; blockId: string }>) {
+    ...(library?.insert ? { async block(block: DesignLibraryInsertItem) {
       const target = currentInsertionTarget() ?? { frameId: await props.onCreateFrame?.(framePage), parentId: null };
       if (!target.frameId) throw new Error('Create a frame to place a library block.');
       return library.insert!.onInsert({ ...target, frameId: target.frameId }, block);
@@ -1036,7 +1049,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       if (frameId) select(frameId, []);
       return frameId !== undefined;
     } } : {}),
-    ...(props.onImportRepoFolder ? { importAssets: () => { if (chrome === 'touch') setInsertPanel(null); setImportAssetsOpen(true); } } : {}),
+    ...(props.importAssets || props.onImportRepoFolder ? { importAssets: () => { if (chrome === 'touch') setInsertPanel(null); setImportAssetsOpen(true); } } : {}),
   };
   /** The Insert panel's switch (the `+` tool, `I`) and the shapes with keys of their own. */
   const canvasInsert: CanvasInsert | undefined = editable ? {
@@ -1286,7 +1299,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const wantsRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
   // A docked Side Chat, or a window too narrow for both rails beside the canvas tools, folds the Inspector to its strip;
   // the person can still expand it over that strip.
-  const railsFit = useStudioRailsFit(() => (showLeftRail ? prefs.left : 0), prefs.right);
+  // A docked Insert panel takes the left rail's place, so it counts against the same budget.
+  const railsFit = useStudioRailsFit(windowWidth => (studio && inserting ? designInsertDockWidth(windowWidth) : showLeftRail ? prefs.left : 0), prefs.right);
   const [inspectorExpandedOverStrip, setInspectorExpandedOverStrip] = useState(false);
   useEffect(() => {
     if (!props.sideChatDocked && railsFit) setInspectorExpandedOverStrip(false);
@@ -1320,6 +1334,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => openThread(id, frameId, nodeId, { x: -1, y: -1 });
   const layersBody = (
     <LayersBody
+      libraryPlacements={props.library?.placements}
       comments={comments}
       commentsTab={collaboration}
       onCreatePage={createPage}
@@ -1370,6 +1385,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       } : undefined}
       onSelect={(frameId, id, viewportId, additive) => {
         select(frameId, [id], viewportId, additive ? 'toggle' : 'replace');
+        const bound = additive ? undefined : designLibrarySelection(work, props.library?.placements ?? [], frameId, id);
+        setParameterFocus(bound?.parameterKey
+          ? { frameId: bound.placement.frameId, nodeId: bound.placement.nodeId, key: bound.parameterKey } : null);
         if (chrome === 'touch') {
           setInspectorTab('style');
           setSheet('inspector');
@@ -1432,6 +1450,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       tokens={tokens}
       stylesOf={stylesOf}
       library={props.library}
+      parameterFocus={parameterFocus}
+      onParameterFocused={clearParameterFocus}
       headerAction={
         studio ? (
           <button
@@ -1626,10 +1646,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ? <DesignSheet label={inserting?.replace ? 'Replace image' : 'Insert'} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
     : insertBody;
   const closeAssetImport = () => setImportAssetsOpen(false);
-  const assetImport = importAssetsOpen && props.onImportRepoFolder && canvasInsert
-    ? editorSheet('Import assets', closeAssetImport, <DesignAssetImportForm
-      onImport={props.onImportRepoFolder} onClose={closeAssetImport} />)
-    : null;
+  const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
+    ? editorSheet('Import assets', closeAssetImport, <div className="dce-libsave">
+      {props.importAssets ? <div className="dce-libsave-body">
+        <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onImport={async ({ items }) => {
+          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target), true);
+          if (inserted) closeAssetImport();
+          return inserted;
+        }} />
+      </div> : null}
+      {props.onImportRepoFolder ? <DesignAssetImportForm onImport={props.onImportRepoFolder} onClose={closeAssetImport} />
+        : <button type="button" className="dce-btn ghost" onClick={closeAssetImport}>Close</button>}
+    </div>) : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
   if (chrome === 'touch' && filling && !mainPageOpen) {
@@ -2351,17 +2379,19 @@ function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
 }
 
 function DesignAssetImportForm({ onImport, onClose }: Readonly<{
-  onImport(path: string): Promise<boolean>;
+  onImport(path: string, svgMode: DesignSvgImportMode): Promise<boolean>;
   onClose(): void;
 }>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   return <DesignForm aria-label="Import assets" className="dce-libsave" onSubmit={form => {
-    const path = String(new FormData(form).get('folder') ?? '').trim();
+    const data = new FormData(form);
+    const path = String(data.get('folder') ?? '').trim();
+    const svgMode = data.get('folder-svg-mode') === 'keep-original' ? 'keep-original' : 'editable';
     if (!path || busy) return;
     setBusy(true);
     setError(undefined);
-    void onImport(path).then(imported => {
+    void onImport(path, svgMode).then(imported => {
       if (imported) onClose();
     }, reason => setError(errorMessage(reason, 'The repo folder could not be imported.'))).finally(() => setBusy(false));
   }}>
@@ -2373,6 +2403,12 @@ function DesignAssetImportForm({ onImport, onClose }: Readonly<{
       <label className="dce-fld">
         <span className="dce-lbl">Repo folder</span>
         <input name="folder" className="dce-fbox" type="text" placeholder="Path relative to the checkout" required autoFocus disabled={busy} />
+      </label>
+      <label className="dce-fld">Folder SVGs
+        <select name="folder-svg-mode" defaultValue="editable" disabled={busy}>
+          <option value="editable">Sanitized SVG artwork</option>
+          <option value="keep-original">Keep original</option>
+        </select>
       </label>
       {error ? <p role="alert">{error}</p> : null}
     </div>
@@ -3378,6 +3414,7 @@ function Canvas(props: CanvasProps) {
 }
 
 type LayersBodyProps = {
+  libraryPlacements?: DesignLibraryControls['placements'];
   comments: readonly DesignCommentThread[];
   /** False on a frozen preview: comments belong to the live Work, so the rail is Layers alone. */
   commentsTab: boolean;
@@ -3538,6 +3575,8 @@ function LayersBody(props: LayersBodyProps) {
 
 /** Frames of the page and the open frame's layers, virtualized at fixed row height. */
 function LayerRows(props: LayersBodyProps & { query: string }) {
+  const behind = useMemo(() => new Set(props.libraryPlacements?.filter(placement => placement.behind)
+    .map(placement => `${placement.frameId}:${placement.nodeId}`)), [props.libraryPlacements]);
   const rowHeight = props.variant === 'sheet' ? 30 : ROW_HEIGHT;
   const { work, store } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -3646,6 +3685,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
               row.frameId === props.frameId
             }
             agent={row.id !== null && row.id === props.agentLayerId}
+            libraryUpdate={behind.has(`${row.frameId}:${row.id}`)}
             onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
             onToggleHidden={props.onToggleHidden && row.id ? () => props.onToggleHidden!(row.frameId, row.id!, row.hidden) : undefined}
             actions={props.layerActions && props.onMoveLayer && row.id ? (() => {
@@ -3718,6 +3758,7 @@ function LayerRow(props: {
   store: DesignCanvasStore;
   selected: boolean;
   agent: boolean;
+  libraryUpdate?: boolean;
   onToggle: () => void;
   onSelect: (additive: boolean) => void;
   /** Hides or shows the row's layer; absent on frame rows and when the viewer cannot edit. */
@@ -3790,6 +3831,7 @@ function LayerRow(props: {
         <DesignIcon name={row.icon} />
       </span>
       <span className="t">{row.name}</span>
+      {props.libraryUpdate ? <i className="dce-libdot" role="img" aria-label="Library update available" title="Library update available" /> : null}
       {props.actions?.masking ? <span className="mk" role="img" aria-label="Mask" title="Mask"><DesignIcon name="mask" size={14} /></span> : null}
       {props.agent ? (
         <span className="ag" title="Agent is editing">
@@ -3888,6 +3930,8 @@ type InspectorProps = {
   resolveAsset?: ((assetId: string) => string | null) | undefined;
   /** Library block controls for a selected placed block instance. */
   library?: DesignLibraryControls | undefined;
+  parameterFocus?: DesignLibraryParameterFocus | null;
+  onParameterFocused?: () => void;
 };
 
 /** The contextual Inspector keeps the Work's Tokens and the selected layer's Style and Code available. */
@@ -3910,6 +3954,17 @@ function InspectorBody(props: InspectorProps) {
       ? layerFacts.text
       : `${work.themeModes.length ? `${work.themeModes.length} modes · ` : ''}${Object.keys(props.tokens).length} tokens`;
   const tabs: InspectorProps['tab'][] = props.readCode ? ['tokens', 'style', 'code'] : ['tokens', 'style'];
+  const librarySelection = frameId && layerId ? designLibrarySelection(work, props.library?.placements ?? [], frameId, layerId) : undefined;
+  const placement = librarySelection?.placement;
+  const librarySection = placement && props.library ? <>
+    <DesignLibraryBlockSection placement={placement} library={props.library} />
+    {props.onEdit && props.library.onParameter ? (
+      <DesignLibraryBlockParameters key={`${placement.frameId}:${placement.nodeId}`} work={work} placement={placement}
+        focus={props.parameterFocus} onFocused={props.onParameterFocused}
+        resolveAsset={props.resolveAsset}
+        onParameter={(key, value) => props.library!.onParameter!(placement, key, value)} />
+    ) : null}
+  </> : null;
   return (
     <div className="dce-ins">
       <div className="dce-ih" hidden={props.phone}>
@@ -3974,24 +4029,10 @@ function InspectorBody(props: InspectorProps) {
             onEdit={props.onEdit}
           />
         ) : !element ? (
-          <p className="dce-empty">This layer has no styles.</p>
+          <>{librarySection}<p className="dce-empty">This layer has no styles.</p></>
         ) : (
           <>
-            {(() => {
-              const placement = props.library?.placements?.find(
-                (candidate) => candidate.frameId === frameId && candidate.nodeId === layerId,
-              );
-              return placement && props.library ? (
-                <>
-                  <DesignLibraryBlockSection placement={placement} library={props.library} />
-                  {props.onEdit && props.library.onParameter ? (
-                    <DesignLibraryBlockParameters key={`${frameId}:${layerId}`} work={work} placement={placement}
-                      resolveAsset={props.resolveAsset}
-                      onParameter={(key, value) => props.library!.onParameter!(placement, key, value)} />
-                  ) : null}
-                </>
-              ) : null;
-            })()}
+            {librarySection}
             {props.onEdit ? (
               <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} layer={element} layerId={layerId}
                 onEdit={(edits) => props.onEdit?.(frameId, edits)} />

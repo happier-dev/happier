@@ -2352,7 +2352,8 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       expect([...panel.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Textures', 'Your uploads']);
       await openInsertPanel(view.element, 'textures');
       await act(async () => insertChoice(panel, 'Grain').click());
-      expect(onInsertMediaSource).toHaveBeenCalledWith(expect.objectContaining({ label: 'Grain', size: 'cover' }), { frameId, replace: 'hero-image' });
+      // A media source names no Work asset; only a reused upload does.
+      expect(onInsertMediaSource).toHaveBeenCalledWith(expect.objectContaining({ label: 'Grain', size: 'cover' }), { frameId, replace: 'hero-image' }, undefined);
       await act(async () => view.button('Replace image').click());
       await openInsertPanel(view.element, 'uploads');
       const chooser = view.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace image file"]')!;
@@ -2497,6 +2498,13 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       await resize(860);
       expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).not.toBeNull();
       expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).toBeNull();
+      await resize(1440);
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+      // The docked Insert panel takes the left rail's room: beside the app sidebar the tool pill no longer fits with the Inspector.
+      await resize(1112);
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).not.toBeNull();
       await resize(1440);
       expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
     } finally {

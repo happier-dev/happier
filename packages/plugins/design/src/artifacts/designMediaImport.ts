@@ -1,16 +1,18 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import type { WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
 
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
-import { importDesignSvg, type DesignLayerTreeV1 } from './designMarkup.js';
+import { importDesignSvg, validateDesignSvgDocument, type DesignLayerTreeV1 } from './designMarkup.js';
 import { serializeDesignMarkup } from './designCode.js';
-import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto, type DesignUnsplashPhoto } from './designUnsplashPhoto.js';
+import {
+    DESIGN_MEDIA_CREDIT_ATTRIBUTES, DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignCopiedMediaAttribution, writeDesignUnsplashPhoto,
+    type DesignCopiedMediaAttribution, type DesignUnsplashPhoto,
+} from './designUnsplashPhoto.js';
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const UTF8_ENCODER = new TextEncoder();
@@ -38,8 +40,7 @@ export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
 /** Validates UTF-8 SVG structure while preserving original bytes unchanged for keep-original image mode. */
 export function validateKeepOriginalSvgBytes(bytes: Uint8Array): Uint8Array {
     try {
-        const source = UTF8_FATAL_DECODER.decode(bytes);
-        if (!/<svg[\s>]/iu.test(source)) throw new Error('missing svg root');
+        validateDesignSvgDocument(UTF8_FATAL_DECODER.decode(bytes));
         return bytes;
     } catch {
         throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' });
@@ -57,7 +58,7 @@ export function isRasterImage(mime: string, bytes: Uint8Array): boolean {
     }
 }
 
-type DesignImageMime = (typeof DESIGN_IMAGE_MIME_TYPES)[number];
+export type DesignImageMime = (typeof DESIGN_IMAGE_MIME_TYPES)[number];
 
 export function createDesignImageAsset(
     mime: DesignImageMime,
@@ -84,26 +85,19 @@ export type DesignMediaSourceIntakeItem = Readonly<{
     mime: DesignImageMime;
     bytes: Uint8Array;
     label: string;
-    providerId?: string;
-    credit?: string;
     unsplashPhoto?: DesignUnsplashPhoto;
     /** Existing image metadata follows its unchanged bytes when reused within a Work. */
     sourceAttributes?: Readonly<Record<string, string>>;
     svgMode?: DesignSvgImportMode;
     /** How large a browsed item arrives; a person's own file keeps its size. */
     size?: keyof typeof placedStyles;
-}>;
+}> & DesignCopiedMediaAttribution;
 
 const placedStyles = {
     icon: { width: '48px', height: '48px' },
     illustration: { width: '320px', 'max-width': '100%', height: 'auto' },
     cover: { position: 'absolute', top: '0', left: '0', width: '100%', height: '100%', 'object-fit': 'cover' },
 } as const;
-
-const creditAttributes = (item: DesignMediaSourceIntakeItem): Record<string, string> => ({
-    ...(item.credit ? { 'data-design-credit': item.credit } : {}),
-    ...(item.providerId ? { 'data-design-media-provider': item.providerId } : {}),
-});
 
 /**
  * Single Design intake owner for Plan B mediaSource / Store asset-pack items:
@@ -118,7 +112,7 @@ export function createDesignMediaSourceAsset(
     const id = createLayerId();
     const attributes: Record<string, string> = {
         alt: item.label,
-        ...creditAttributes(item),
+        ...writeDesignCopiedMediaAttribution(item, asset.assetId),
         ...(item.unsplashPhoto ? { [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto(item.unsplashPhoto, asset.assetId) } : {}),
         ...(item.mime === 'image/svg+xml' && svgMode === 'keep-original' ? { 'data-design-svg-mode': 'keep-original' } : {}),
         ...Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES.flatMap(name => item.sourceAttributes?.[name] === undefined ? [] : [[name, item.sourceAttributes[name]]])),
@@ -143,22 +137,23 @@ export function createDesignMediaSourceAsset(
 /** The layers one item inserts: SVG art as layers a person can recolour, anything else as one picture with its bytes. */
 export function createDesignMediaLayers(
     item: DesignMediaSourceIntakeItem,
+    report?: (offset: number, message: string) => void,
 ): Readonly<{ asset?: DesignPackageAssetV1; layerTree: DesignLayerTreeV1 }> {
     if (item.mime !== 'image/svg+xml' || item.svgMode !== 'editable') return createDesignMediaSourceAsset(item);
     let layerTree: DesignLayerTreeV1;
     try {
-        layerTree = importDesignSvg(UTF8_FATAL_DECODER.decode(item.bytes));
+        layerTree = importDesignSvg(UTF8_FATAL_DECODER.decode(item.bytes), report);
     } catch (error) {
         // A person's own file says why it cannot be edited; browsed art still arrives, as a picture.
-        if (!item.size) throw error;
+        if (!item.size) throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' }, { cause: error });
         return createDesignMediaSourceAsset({ ...item, svgMode: 'keep-original' });
     }
     const [rootId] = layerTree.roots;
     const root = rootId === undefined ? undefined : layerTree.nodes[rootId];
-    if (!item.size || rootId === undefined || root?.kind !== 'element') return { layerTree };
+    if (rootId === undefined || root?.kind !== 'element') return { layerTree };
     return { layerTree: { ...layerTree, nodes: { ...layerTree.nodes, [rootId]: { ...root,
-        attributes: { ...root.attributes, 'data-name': item.label, ...creditAttributes(item) },
-        styles: { ...root.styles, ...placedStyles[item.size] },
+        attributes: { ...root.attributes, 'data-name': item.label, ...writeDesignCopiedMediaAttribution(item) },
+        styles: item.size ? { ...root.styles, ...placedStyles[item.size] } : root.styles,
     } } } };
 }
 
@@ -167,15 +162,23 @@ const imageMimeByExtension = new Map<string, DesignImageMime>([
     ['webp', 'image/webp'], ['gif', 'image/gif'], ['svg', 'image/svg+xml'],
 ]);
 
+export function designImageMimeFromFilename(filename: string): DesignImageMime | undefined {
+    const extension = /\.([^.]+)$/u.exec(filename)?.[1]?.toLowerCase();
+    return extension ? imageMimeByExtension.get(extension) : undefined;
+}
+
 type WorktreeEnvironment = NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>;
 type Checkout = NonNullable<Awaited<ReturnType<NonNullable<WorktreeEnvironment['admitCheckout']>>>>;
 
-export async function readDesignWorkspaceImageFolder(checkout: Pick<Checkout, 'listDirectory' | 'readFiles'>, path: string) {
+export async function readDesignWorkspaceImageFolder(
+    checkout: Pick<Checkout, 'listDirectory' | 'readFiles'>,
+    path: string,
+    svgMode?: DesignSvgImportMode,
+) {
     const entries = await checkout.listDirectory(path);
     if (!entries) throw new PluginError({ code: 'design_source_unavailable', message: 'The selected image folder is unavailable.' });
     const files = entries.flatMap(entry => {
-        const extension = /\.([^.]+)$/u.exec(entry.name)?.[1]?.toLowerCase();
-        const mime = extension && imageMimeByExtension.get(extension);
+        const mime = designImageMimeFromFilename(entry.name);
         return entry.kind === 'file' && mime ? [{ mime, path: path === '.' ? entry.name : `${path}/${entry.name}` }] : [];
     });
     if (files.length === 0) {
@@ -186,25 +189,8 @@ export async function readDesignWorkspaceImageFolder(checkout: Pick<Checkout, 'l
         const bytes = contents[index];
         if (!bytes) throw new PluginError({ code: 'design_source_unavailable', message: 'An image in the selected folder is unavailable.',
             details: { path: file.path } });
-        return createDesignImageAsset(file.mime, bytes);
+        return createDesignImageAsset(file.mime, bytes, svgMode ?? 'editable');
     });
-}
-
-export async function readDesignWorkspaceImage(
-    services: Pick<PluginInvocationContext['services'], 'fs' | 'worktreeEnvironment'>,
-    input: Readonly<{ path: string; mime: string; checkout?: { projectKey: string; workspace: WorkspaceAddressV1 } }>,
-    signal?: AbortSignal,
-): Promise<DesignPackageAssetV1> {
-    if (!input.mime.startsWith('image/')) {
-        throw new PluginError({ code: 'design_package_invalid', message: 'Design image imports require an image MIME type.' });
-    }
-    const bytes = input.checkout
-        ? (await services.worktreeEnvironment?.readFiles?.({ ...input.checkout, paths: [input.path] }))?.[0]
-        : await services.fs.readFile({ root: 'workspace', relativePath: input.path }, signal ? { signal } : undefined);
-    if (bytes === undefined) {
-        throw new PluginError({ code: 'design_source_unavailable', message: 'Select an image in a checkout available to this Project and Machine.' });
-    }
-    return createDesignPackageAssetV1(input.mime, input.mime === 'image/svg+xml' ? sanitizeDesignSvgBytes(bytes) : bytes);
 }
 
 type FontFaceSource = Omit<DesignPackageFontFaceV1, 'assetId' | 'family'> & Readonly<{ url: string }>;

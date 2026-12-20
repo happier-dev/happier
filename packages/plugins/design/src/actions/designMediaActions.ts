@@ -9,8 +9,10 @@ import {
     decodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
-    decodeDesignImageAsset, DesignUploadedImageV1Schema, readDesignWorkspaceImage, readDesignWorkspaceImageFolder, readGoogleFontAssets,
+    createDesignImageAsset, decodeDesignImageAsset, DESIGN_SVG_IMPORT_MODES, DesignUploadedImageV1Schema, readDesignWorkspaceImageFolder,
+    readGoogleFontAssets,
 } from '../artifacts/designMediaImport.js';
+import { readDesignAssetImportFilesV1, type DesignAssetImportDiagnosticV1 } from '../artifacts/designAssetImportFiles.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -25,7 +27,10 @@ import { designCheckoutAccess } from './designSourceActions.js';
 type AcquiredMedia = Readonly<{
     assets: readonly DesignPackageAssetV1[];
     faces: readonly DesignPackageFontFaceV1[];
+    diagnostics?: readonly ImportDiagnostic[];
 }>;
+
+type ImportDiagnostic = DesignAssetImportDiagnosticV1 | Readonly<{ path: string; code: 'invalid_image' }>;
 
 export async function addDesignPackageMedia<T>(input: Readonly<{
     snapshot: Pick<ReturnType<typeof decodeDesignPackageV1>, 'snapshot' | 'assets' | 'fontFaces'>;
@@ -36,18 +41,21 @@ export async function addDesignPackageMedia<T>(input: Readonly<{
 }>) {
     if (!pluginJsonValuesEqual(input.revision, input.expectedRevision)) conflict(input.expectedRevision, input.revision);
     const work = DesignWorkV1Schema.parse(JSON.parse(input.snapshot.snapshot));
-    const { bytes, assetIds } = mergeDesignWorkMedia(work, input.snapshot, await input.acquire());
+    const acquired = await input.acquire();
+    const { bytes, assetIds } = mergeDesignWorkMedia(work, input.snapshot, acquired);
     const result = await input.save(bytes);
-    return { ...result, assetIds };
+    return { ...result, assetIds, ...(acquired.diagnostics?.length ? { diagnostics: acquired.diagnostics } : {}) };
 }
 
 const artifactDestination = z.strictObject({ artifactId: z.string().min(1), expectedRevision: designArtifactRevision });
 const repoDestination = z.strictObject({ ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema });
 const importFile = {
     path: z.string().min(1), mime: z.string().min(1),
+    svgMode: z.enum(DESIGN_SVG_IMPORT_MODES).optional(),
     checkout: z.strictObject({ projectKey: designId, workspace: WorkspaceAddressV1Schema }).optional(),
 };
-const importFolder = { source: DesignRepoCheckoutAddressSchema.extend({ kind: z.literal('repo-folder'), path: z.string().min(1) }) };
+const importFolder = { source: DesignRepoCheckoutAddressSchema.extend({ kind: z.literal('repo-folder'), path: z.string().min(1),
+    svgMode: z.enum(DESIGN_SVG_IMPORT_MODES).optional() }) };
 const artifactFolder = artifactDestination.extend(importFolder);
 const repoFolder = repoDestination.extend(importFolder);
 const importRepoFolder = z.union([artifactFolder, repoFolder]);
@@ -55,6 +63,7 @@ const importImage = z.union([
     artifactDestination.extend(importFile), artifactFolder,
     repoDestination.extend(importFile), repoFolder,
 ]);
+type DesignFileImport = Extract<z.infer<typeof importImage>, { path: string }>;
 const family = { family: z.string().min(1) };
 const addFont = z.union([artifactDestination.extend(family), repoDestination.extend(family)]);
 const addImage = z.union([
@@ -89,10 +98,44 @@ async function addDaemonMedia(context: PluginInvocationContext, input: MediaDest
     }
     const { ref, repoSaveBasis } = input;
     const checkout = await admitDesignRepoCheckout(context, ref, 'write');
-    return addDesignRepoMedia(checkout, ref, repoSaveBasis, async () => {
-        const { assets, faces } = await acquire({ ref, checkout });
-        return { assets, fontFaces: faces };
+    let diagnostics: AcquiredMedia['diagnostics'];
+    const saved = await addDesignRepoMedia(checkout, ref, repoSaveBasis, async () => {
+        const acquired = await acquire({ ref, checkout });
+        diagnostics = acquired.diagnostics;
+        return { assets: acquired.assets, fontFaces: acquired.faces };
     });
+    return { ...saved, ...(diagnostics?.length ? { diagnostics } : {}) };
+}
+
+async function readDesignAssetImportMedia(
+    context: PluginInvocationContext,
+    input: DesignFileImport,
+): Promise<AcquiredMedia> {
+    const bytes = input.checkout
+        ? (await context.services.worktreeEnvironment?.readFiles?.({ ...input.checkout, paths: [input.path] }))?.[0]
+        : await context.services.fs.readFile({ root: 'workspace', relativePath: input.path }, { signal: context.signal });
+    if (bytes === undefined) {
+        throw new PluginError({ code: 'design_source_unavailable', message: 'Select an image in a checkout available to this Project and Machine.' });
+    }
+    const imported = await readDesignAssetImportFilesV1({ filename: input.path, mime: input.mime, bytes }, context.signal);
+    const diagnostics: ImportDiagnostic[] = [...imported.diagnostics];
+    const assets: DesignPackageAssetV1[] = [];
+    for (const file of imported.files) {
+        try {
+            assets.push(createDesignImageAsset(file.mime, file.bytes, input.svgMode ?? 'editable'));
+        } catch (error) {
+            if (file.source === 'selected') throw error;
+            if (error instanceof PluginError && error.code === 'design_package_invalid') {
+                diagnostics.push({ path: file.path, code: 'invalid_image' });
+                continue;
+            }
+            throw error;
+        }
+    }
+    if (assets.length === 0) {
+        throw new PluginError({ code: 'design_package_invalid', message: 'The selected archive has no valid supported images.' });
+    }
+    return { assets, faces: [], ...(diagnostics.length ? { diagnostics } : {}) };
 }
 
 const mutation = {
@@ -123,19 +166,19 @@ export const designMediaActions = {
         }) ?? null, { surfaces: ['ui'] },
     ),
     [DESIGN_ACTION_IDS.assetsImport]: {
-        ...mutation, title: 'Import Design image', cli: { path: ['design', 'assets', 'import'] },
-        confirmation: { title: 'Import image?', body: 'Save the selected image in this Design Work.', confirmLabel: 'Import' },
+        ...mutation, title: 'Import Design assets', cli: { path: ['design', 'assets', 'import'] },
+        confirmation: { title: 'Import assets?', body: 'Save the selected media in this Design Work.', confirmLabel: 'Import' },
         hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(importImage),
         async run(value: JsonValue, context: PluginInvocationContext) {
             const input = importImage.parse(value);
             return addDaemonMedia(context, input, async destination => {
                 if (!('source' in input)) {
-                    return { assets: [await readDesignWorkspaceImage(context.services, input, context.signal)], faces: [] };
+                    return readDesignAssetImportMedia(context, input);
                 }
                 const { source } = input;
                 const checkout = destination?.ref.workspaceId === source.workspaceId && destination.ref.machineId === source.machineId
                     ? destination.checkout : await admitDesignRepoCheckout(context, source, 'read');
-                return { assets: await readDesignWorkspaceImageFolder(checkout, source.path), faces: [] };
+                return { assets: await readDesignWorkspaceImageFolder(checkout, source.path, source.svgMode), faces: [] };
             });
         },
     },

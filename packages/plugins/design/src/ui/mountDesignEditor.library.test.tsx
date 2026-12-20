@@ -11,6 +11,9 @@ import {
   DESIGN_ACTION_IDS,
   DESIGN_BLOCK_ACTION_IDS,
 } from '../actions/designActionIds.js';
+import { designActions } from '../actions/designActions.js';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { decodeDesignPackageV1, encodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { designBlockActions } from '../actions/designBlockActions.js';
 import { manifest } from '../manifest.js';
 import { placeDesignBlock, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
@@ -18,6 +21,7 @@ import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { DesignLayerEditBatchV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
+import { FILL_TEMPLATE_HERO } from '../testkit/fillTemplate.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 
@@ -64,6 +68,8 @@ async function mount(
   extra?: Partial<Parameters<typeof mountDesignEditor>[0]>,
 ) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // A desktop Studio window: the docked Insert panel, the Inspector and the canvas tools fit side by side.
+  vi.stubGlobal('innerWidth', 1440);
   const host = document.createElement('div');
   document.body.append(host);
   const lifetime = new AbortController();
@@ -1151,4 +1157,146 @@ describe('Studio component library', () => {
     await act(async () => undo.click());
     expect(calls.some(([id]) => id === DESIGN_ACTION_IDS.edit)).toBe(true);
   });
+});
+
+
+// Artifact transport is the boundary. All library/Work reads, writes, refreshes and inverses below are produced by Actions.
+it('carries real library revisions into Layers and matching tiles, focuses child fields, and reopens image placement/refresh/reset/Undo', async () => {
+  const initial = createPricingWork();
+  type Row = { header: { kind: string; title: string }; revision: { headerVersion: number; bodyVersion: number }; body: string | { mime: string; blobId: string; sha256: string; sizeBytes: number }; bytes?: Uint8Array };
+  const rows = new Map<string, Row>();
+  const listeners = new Set<(event: 'invalidated') => void>();
+  const image = FILL_TEMPLATE_HERO;
+  const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [image.assetId], assetRoles: { [image.assetId]: { role: 'background', label: 'Sand texture' } }, blocks: [] };
+  const packageBytes = encodeDesignPackageV1({ snapshot: JSON.stringify(system), assets: [image] });
+  const binaryBody = (bytes: Uint8Array) => ({ mime: DESIGN_PACKAGE_MIME_V1, blobId: '4bf041e4-0b2f-4c8f-a821-869172e606fd', sha256: computeSha256HexDigest(bytes), sizeBytes: bytes.length });
+  rows.set('acme', { header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Acme' }, revision: { headerVersion: 1, bodyVersion: 1 }, body: binaryBody(packageBytes), bytes: packageBytes });
+  rows.set('work', { header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' }, revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify(initial) });
+  const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
+    services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown, options?: {
+      artifactBinaryTransfer?: NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']>;
+    }) {
+      if (id === 'artifact.get') {
+        const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+        const row = rows.get(artifactId);
+        if (row?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, row.bytes);
+        return { artifact: row ? { artifactId, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: row.revision.bodyVersion, header: row.header, body: row.body, revision: row.revision } : null };
+      }
+      if (id !== 'artifact.update') throw new Error(id);
+      const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+      const row = rows.get(update.artifactId)!;
+      expect(update.expectedRevision).toEqual(row.revision);
+      if ('uploadHandle' in update) {
+        row.bytes = options?.artifactBinaryTransfer?.consume?.(update)?.bytes;
+        if (!row.bytes) throw new Error('Artifact update lost its bytes');
+        row.body = binaryBody(row.bytes);
+      } else {
+        if (!('body' in update)) throw new Error('Expected inline body');
+        row.body = update.body;
+        delete row.bytes;
+      }
+      row.revision = { ...row.revision, bodyVersion: row.revision.bodyVersion + 1 };
+      if (update.artifactId === 'acme') for (const listener of listeners) listener('invalidated');
+      return { artifactId: update.artifactId, revision: row.revision };
+    } } },
+  } as unknown as PluginAccountActionContext;
+  const run = async (id: string, value: unknown) => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    if (id === 'artifact.get') return context.services.actions.execute(id, value as never);
+    if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: rows.get('acme')!.header }], nextCursor: null };
+    const action = { ...designActions, ...designBlockActions }[id as keyof typeof designActions | keyof typeof designBlockActions];
+    if (!action) throw new Error(id);
+    // The host transport dispatches a typed public Action; its own schema parses the payload.
+    return action.run(value as never, context);
+  };
+  const publish = async (title: string) => run(DESIGN_BLOCK_ACTION_IDS.put, {
+    ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'cta', title: 'Call to action',
+    layerTree: importDesignHtml(`<section data-name="Library card"><h2 data-name="Library headline" data-design-param="headline">${title}</h2><p data-name="Library subtitle" data-design-param="subtitle">Subtitle ${title}</p></section>`),
+    parameters: [{ key: 'headline', kind: 'text', label: 'Headline' }, { key: 'subtitle', kind: 'text', label: 'Subtitle' }],
+  });
+  await publish('Library one');
+  await run(DESIGN_BLOCK_ACTION_IDS.put, { ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'other', title: 'Unrelated component',
+    layerTree: importDesignHtml('<aside>Another block</aside>') });
+  await run(DESIGN_BLOCK_ACTION_IDS.insert, { ref: home('work'), expectedRevision: rows.get('work')!.revision, frameId, systemRef: home('acme'), blockId: 'cta' });
+  const read = async () => {
+    const result = await run(DESIGN_ACTION_IDS.read, { ref: home('work'), includeAssets: 'scene' });
+    const opened = result as unknown as { work: DesignWorkV1; revision: { headerVersion: number; bodyVersion: number } };
+    const bytes = rows.get('work')!.bytes;
+    return { ...opened, ...(bytes ? { media: decodeDesignPackageV1(bytes) } : {}) };
+  };
+  const text = (work: DesignWorkV1) => Object.values(work.frames[frameId]!.layerTree.nodes).filter(node => node.kind === 'text').map(node => node.text).join(' ');
+  const opened = await read();
+  const rootId = Object.entries(opened.work.frames[frameId]!.layerTree.nodes).find(([, node]) => node.kind === 'element' && node.attributes['data-name'] === 'Library card')![0];
+  const root = opened.work.frames[frameId]!.layerTree.nodes[rootId]!;
+  if (root.kind !== 'element') throw new Error('Expected placed card');
+  const childId = root.children[0]!;
+  const { host } = await mount(opened.work, run, {
+    opened: { artifactId: 'work', revision: opened.revision, title: 'Pricing', work: opened.work },
+    binary: { async read({ artifactId }) { return rows.get(artifactId)!.bytes!; }, async releaseRead() {},
+      async withStagedUpload() { throw new Error('All library package writes go through the Action binary-transfer boundary'); } },
+    reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...await read() }),
+    editorOptions: { initialSelection: { frameId, layerId: childId } },
+    async watchLibrary(systemId, changed, options) {
+      expect(systemId).toBe('acme');
+      listeners.add(changed);
+      options.signal.addEventListener('abort', () => listeners.delete(changed), { once: true });
+      return { dispose() { listeners.delete(changed); } };
+    },
+  });
+  await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('.dce-libparams input[aria-label="Headline"]')).not.toBeNull());
+  // Opening on a sub-element shows its placement's Parameters without taking focus from the canvas.
+  expect(document.activeElement).not.toBe(host.querySelector('.dce-libparams input[aria-label="Headline"]'));
+  const cardRow = () => [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.querySelector('.t')?.textContent === 'Library card')!;
+  await act(async () => { if (cardRow().getAttribute('aria-expanded') !== 'true') cardRow().querySelector<HTMLElement>('.car')!.click(); });
+  const selectChild = async (label: string) => act(async () => {
+    [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.querySelector('.t')?.textContent === label)!.click();
+  });
+  await selectChild('Library subtitle');
+  expect(document.activeElement).toBe(host.querySelector('.dce-libparams input[aria-label="Subtitle"]'));
+  await selectChild('Library headline');
+  expect(document.activeElement).toBe(host.querySelector('.dce-libparams input[aria-label="Headline"]'));
+  const field = host.querySelector<HTMLInputElement>('.dce-libparams input[aria-label="Headline"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'My local headline');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+  await vi.waitFor(async () => expect(text((await read()).work)).toContain('My local headline'));
+  await act(async () => { await publish('Library two'); });
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Library update available"]')).not.toBeNull());
+  const panel = await openInsertPanel(host, 'components');
+  await vi.waitFor(() => expect(insertChoice(panel, 'Call to action')).toBeDefined());
+  expect(insertChoice(panel, 'Call to action').textContent).toContain('Update available');
+  expect(insertChoice(panel, 'Unrelated component').textContent).not.toContain('Update available');
+  await act(async () => button(host, 'Update')!.click());
+  await vi.waitFor(async () => expect(text((await read()).work)).toContain('Subtitle Library two'));
+  const afterUpdate = await read();
+  expect(text(afterUpdate.work)).toContain('Subtitle Library two');
+  expect(text(afterUpdate.work)).toContain('My local headline');
+  expect(text(afterUpdate.work)).not.toContain('Library one');
+  expect(host.querySelector('[aria-label="Library update available"]')).toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
+  await vi.waitFor(async () => expect(text((await read()).work)).toContain('Subtitle Library one'));
+  // The docked Insert panel covers Layers; close it and press the placement again (Undo rebuilt its subtree).
+  await act(async () => panel.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!.click());
+  await act(async () => {
+    // With nothing selected the frame row is folded; open it to reach the placement.
+    if (!cardRow()) [...host.querySelectorAll<HTMLElement>('[role="treeitem"][aria-expanded="false"]')][0]?.querySelector<HTMLElement>('.car')?.click();
+  });
+  await act(async () => cardRow().click());
+  await act(async () => button(host, 'Reset overrides')!.click());
+  await vi.waitFor(async () => expect(text((await read()).work)).toContain('Library two'));
+  expect(text((await read()).work)).not.toContain('My local headline');
+  await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
+  await vi.waitFor(async () => expect(text((await read()).work)).toContain('My local headline'));
+  const images = await openInsertPanel(host, 'components');
+  await act(async () => button(images, 'Images')!.click());
+  await vi.waitFor(() => expect(insertChoice(images, 'Sand texture')).toBeDefined());
+  await act(async () => insertChoice(images, 'Sand texture').click());
+  await vi.waitFor(async () => expect(Object.values((await read()).work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === image.assetId)).toBe(true));
+  const imageWork = await read();
+  expect(Object.values(imageWork.work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === image.assetId)).toBe(true);
+  expect(rows.get('work')!.bytes && decodeDesignPackageV1(rows.get('work')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+  await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
+  await vi.waitFor(async () => expect(Object.values((await read()).work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.assetId === image.assetId)).toBe(false));
 });

@@ -17,7 +17,7 @@ import {
   acquireDesignMedia, useDesignMediaSearch, useDesignMediaSources,
   type DesignBrowseMedia, type DesignMediaCollection, type DesignMediaItem, type DesignMediaKind, type DesignMediaSource,
 } from './designInsertSources.js';
-import type { DesignLibraryControls, DesignLibraryDestination } from './DesignLibrary.js';
+import type { DesignLibraryControls, DesignLibraryDestination, DesignLibraryImage, DesignLibraryInsertItem } from './DesignLibrary.js';
 import { DESIGN_TEXTURES, designTextureBytes, designTextureUrl } from './designTextures.js';
 
 export type DesignInsertCategory = 'templates' | 'components' | 'photos' | 'icons' | 'illustrations' | 'stickers' | 'textures' | 'uploads';
@@ -70,7 +70,7 @@ export type DesignInsertCommands = Readonly<{
   shape(kind: DesignShapeKind): void;
   media?(item: DesignMediaSourceIntakeItem, workAssetId?: string): Promise<boolean>;
   file?(file: File): Promise<boolean>;
-  block?(block: Readonly<{ systemId: string; blockId: string }>): Promise<boolean>;
+  block?(block: DesignLibraryInsertItem): Promise<boolean>;
   template?(template: DesignInsertTemplateChoice): Promise<boolean>;
   importAssets?(): void;
 }>;
@@ -385,8 +385,10 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
   };
   const insert = (template: DesignInsertTemplate, label: string, key: string, frameIds?: readonly string[]) =>
     place.run(key, label, () => onInsert({ id: template.id, ...(frameIds ? { frameIds } : {}) }));
-  const inProject = rows?.filter(row => row.project) ?? [];
-  const personal = rows?.filter(row => !row.project) ?? [];
+  // A design without frames has nothing to copy in, so it is no template once its read shows that.
+  const usable = rows?.filter(row => { const value = opened.get(row.id); return !value || value === 'failed' || value.frameIds.length > 0; });
+  const inProject = usable?.filter(row => row.project) ?? [];
+  const personal = usable?.filter(row => !row.project) ?? [];
   const both = inProject.length > 0 && personal.length > 0;
   const scope = both ? chosen ?? 'project' : inProject.length ? 'project' : 'personal';
   const needle = query.trim().toLowerCase();
@@ -421,13 +423,13 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
           ))}
         </div>
       ) : null}
-      {rows?.length ? <SearchField value={query} onChange={setQuery} label="Search templates" autoFocus={autoFocus} /> : null}
+      {usable?.length ? <SearchField value={query} onChange={setQuery} label="Search templates" autoFocus={autoFocus} /> : null}
       <div className="dci-scroll">
         {error ? <Failure message={error} retry={() => setAttempt(value => value + 1)} />
           : !rows ? <Waiting grid="pages" count={6} />
-            : !rows.length ? <Empty title="No templates yet" body="Any other design in this Project, and your own designs, can be used as a template. They appear here once you have more than this one." />
+            : !usable?.length ? <Empty title="No templates yet" body="Any other design in this Project, and your own designs, can be used as a template. They appear here once you have more than this one." />
               : !shown.length ? <Empty title="No templates match" body={`No design is called “${query.trim()}”. Try a shorter word.`} />
-                : <Section title={scope === 'project' ? 'Designs in this Project' : 'Your designs'} count={shown.length} grid="two">
+                : <Section title={scope === 'project' ? 'Templates in this Project' : 'Your templates'} count={shown.length} grid="two">
                   {shown.map(row => {
                     const value = opened.get(row.id);
                     const work = value === 'failed' ? undefined : value;
@@ -484,6 +486,8 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus, read
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
+  const [kind, setKind] = useState<'blocks' | 'images'>('blocks');
+  const [images, setImages] = useState<Readonly<{ libraryId: string; rows: readonly DesignLibraryImage[] }>>();
   const readers = useRef(insert);
   readers.current = insert;
   const library = libraries?.find(row => row.artifactId === chosen) ?? libraries?.[0];
@@ -506,15 +510,20 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus, read
     if (!library || !libraryId) return;
     let active = true;
     setError(undefined);
-    void readers.current.blocks(library).then(rows => { if (active) setBlocks({ libraryId, rows }); }, (reason: unknown) => {
+    const read = kind === 'images' && readers.current.images
+      ? readers.current.images(library).then(rows => { if (active) setImages({ libraryId, rows }); })
+      : readers.current.blocks(library).then(rows => { if (active) setBlocks({ libraryId, rows }); });
+    void read.catch((reason: unknown) => {
       if (active) setError(errorMessage(reason, 'The library could not be opened.'));
     });
     return () => { active = false; };
     // One library is read once per choice, not per listing identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [libraryId, attempt]);
+  }, [libraryId, attempt, kind]);
   const rows = blocks && blocks.libraryId === libraryId ? blocks.rows : undefined;
   const needle = query.trim().toLowerCase();
+  const imageRows = images?.libraryId === libraryId ? images?.rows : undefined;
+  const shownImages = imageRows?.filter(image => !needle || image.title.toLowerCase().includes(needle));
   const categories = new Map<string, LibraryBlock[]>();
   for (const block of rows ?? []) {
     const category = block.category ?? 'Components';
@@ -529,9 +538,20 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus, read
             className={row === library ? 'on' : ''} onClick={() => setChosen(row.artifactId)}>{row.title}</button>)}
         </div>
       ) : null}
-      {rows?.length ? <SearchField value={query} onChange={setQuery} label="Search components" autoFocus={autoFocus} /> : null}
+      {insert.images ? <div className="dce-seg" role="radiogroup" aria-label="Library content">
+        {(['blocks', 'images'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={kind === value} onClick={() => setKind(value)}>{value === 'blocks' ? 'Components' : 'Images'}</button>)}
+      </div> : null}
+      {(kind === 'images' ? imageRows?.length : rows?.length) ? <SearchField value={query} onChange={setQuery} label={kind === 'images' ? 'Search library images' : 'Search components'} autoFocus={autoFocus} /> : null}
       <div className="dci-scroll">
         {error ? <Failure message={error} retry={() => setAttempt(value => value + 1)} />
+          : kind === 'images' ? !libraries || libraryId && !imageRows ? <Waiting grid="two" count={6} />
+            : !imageRows?.length ? <Empty title="No library images yet" body="Images saved in this library appear here." />
+            : !shownImages?.length ? <Empty title="No library images match" body={`No image is called “${query.trim()}”. Try a shorter word.`} />
+            : <Section title="Images" count={shownImages.length} grid="two">{shownImages?.map(image =>
+              <Tile key={image.assetId} label={image.title} pending={place.pending === image.assetId} disabled={place.pending !== null}
+                onPress={() => place.run(image.assetId, image.title, () => onInsert({ systemId: libraryId!, assetId: image.assetId, alt: image.title }))}>
+                {image.preview ?? <DesignIcon name="image" size={18} />}
+              </Tile>)}</Section>
           : !libraries || libraryId && !rows ? <Waiting grid="two" count={6} />
             : !rows?.length ? <Empty title="No components yet" body="Select a layer and choose Save to library. It appears here for every design that uses the library." />
               : !categories.size ? <Empty title="No components match" body={`Nothing in ${library?.title} is called “${query.trim()}”. Try a shorter word.`} />
@@ -646,7 +666,7 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
           <DesignIcon name="upload" /><span><b>Upload an image</b><span>{replacing ? 'PNG, JPEG, WebP, GIF or SVG' : 'PNG, JPEG, WebP, GIF, or SVG as editable layers'}</span></span>
         </button>
         {importAssets ? <button type="button" className="dci-up" onClick={importAssets}>
-          <DesignIcon name="repo" /><span><b>Import assets…</b><span>Every image in a folder of this checkout</span></span></button> : null}
+          <DesignIcon name="box" /><span><b>Import assets…</b><span>Images, SVG files or folders, ZIP, Iconify JSON or an npm package</span></span></button> : null}
         {uploads?.error ? <Failure message={uploads.error} retry={() => setAttempt(current => current + 1)} /> : null}
         {inventory !== undefined && !uploads ? <Waiting grid="three" count={3} /> : null}
         {images.length ? (
@@ -823,18 +843,24 @@ export function DesignInsertPanel(props: {
   );
 }
 
+/** The docked panel's width: one value for its CSS and for the Studio's budget of what fits beside the canvas. */
+const INSERT_DOCK_PX = 404;
+const INSERT_DOCK_SHARE = 0.42;
+export const designInsertDockWidth = (windowWidth: number) => Math.min(INSERT_DOCK_PX, windowWidth * INSERT_DOCK_SHARE);
+
 export const DESIGN_INSERT_CSS = `
 .dci{display:flex;min-height:0;background:var(--dce-base);font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
 .dci:focus{outline:none}
-.dci.dock{flex:none;width:min(404px,42vw);border-right:1px solid var(--dce-divider)}
+.dci.dock{flex:none;width:min(${INSERT_DOCK_PX}px,${INSERT_DOCK_SHARE * 100}vw);border-right:1px solid var(--dce-divider)}
 .dce-details .dci.dock{position:absolute;inset:0 auto 0 0;z-index:20;width:min(360px,100%);box-shadow:var(--dce-rim)}
 .dci.sheet{flex:1;flex-direction:column;margin:0 -16px;background:transparent}
 .dci-rail{flex:none;width:76px;display:flex;flex-direction:column;gap:2px;padding:8px 6px;border-right:1px solid var(--dce-divider);overflow-y:auto;scrollbar-width:none}
 .dci-rail button{flex:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 2px;border-radius:8px;font-size:11px;line-height:13px;color:var(--dce-text2);text-align:center;transition:background-color 120ms var(--dce-ease),color 120ms var(--dce-ease)}
 .dci-rail button:hover{color:var(--dce-text);background:color-mix(in srgb,var(--dce-text) 4%,transparent)}
 .dci-rail button.on{background:var(--dce-row-sel);color:var(--dce-text);font-weight:var(--dce-medium)}
-.dci.sheet .dci-rail{width:auto;flex-direction:row;padding:0 10px 6px;border-right:0;border-bottom:1px solid var(--dce-divider);overflow:auto hidden}
-.dci.sheet .dci-rail button{width:72px;min-height:48px}
+.dci.sheet .dci-rail{width:auto;flex-direction:row;padding:0 6px 6px;border-right:0;border-bottom:1px solid var(--dce-divider);overflow:auto hidden}
+/* Five tabs share the phone's width, as the lab draws them; the rest scroll in. A tab never gets narrower than its longest word. */
+.dci.sheet .dci-rail button{flex:0 0 calc((100% - 8px) / 5);min-width:min-content;min-height:48px}
 .dci-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px;padding:12px 12px 0}
 .dci.sheet .dci-pane{padding:10px 16px 0}
 .dci-head{flex:none;display:flex;align-items:center;gap:8px;min-height:28px}

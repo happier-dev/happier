@@ -108,9 +108,11 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xerr{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 12px;border-radius:8px;background:var(--dce-field)}
 .dce-xerr b{font-weight:var(--dce-semi)}
 .dce-xerr span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
-.dce-xcodef{display:flex;flex-wrap:wrap;gap:4px 6px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums}
-.dce-xcodef .mono{color:var(--dce-text2)}
-.dce-xcodef .warn{color:var(--dce-text)}
+.dce-xcodef{display:flex;gap:6px;min-width:0;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dce-xcodef>span{flex:none}
+.dce-xcodef .mono{color:var(--dce-text2);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dce-xcodef .where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dce-xcodew{margin:0;font-size:var(--dce-meta-size);color:var(--dce-text)}
 /* Phone: one tall sheet: choices, the chosen pane, then the actions pinned at the sheet's foot. */
 .dce-sheet .dce-xp{display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
 .dce-sheet .dce-xp > .fm{padding:0 0 8px;border:0}
@@ -230,10 +232,10 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       ) : <pre className="dce-code" aria-busy={!current}>{code ?? ''}</pre>}
       <div className="dce-xcodef" aria-label="Code facts">
         <span className="mono">{facts.filename}</span>
-        {where ? <span>· {where}</span> : null}
+        {where ? <span className="where">· {where}</span> : null}
         {typeof revision === 'number' ? <span>· revision {revision}</span> : null}
-        {copyFailed ? <span className="warn" role="status">· Copy was blocked. Select the code and copy it.</span> : null}
       </div>
+      {copyFailed ? <p className="dce-xcodew" role="status">Copy was blocked. Select the code and copy it.</p> : null}
     </>
   );
   const actions = (

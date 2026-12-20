@@ -17,7 +17,9 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
-import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designUnsplashCreditParts, readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
+import {
+  DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionChanged, designMediaCreditParts, readDesignUnsplashPhoto,
+} from '../artifacts/designUnsplashPhoto.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignFrameReferences } from '../artifacts/designCode.js';
 
@@ -237,11 +239,13 @@ export function attachDesignFrameRenderer(
       node.style.setProperty(property, value);
     const photo = readDesignUnsplashPhoto(layer);
     let figure: HTMLElement | undefined;
-    if (photo) {
+    // Keep editable SVG layers inside their SVG tree. The surrounding HTML can caption an entire image or SVG.
+    const credit = (parent instanceof Element && parent.namespaceURI === SVG_NS) ? [] : designMediaCreditParts(layer, photo);
+    if (credit.length > 0) {
       figure = doc.createElement('figure');
       figure.style.margin = '0';
       const caption = doc.createElement('figcaption');
-      for (const { text, href } of designUnsplashCreditParts(photo.credit)) {
+      for (const { text, href } of credit) {
         if (href === undefined) caption.append(text);
         else {
           const link = doc.createElement('a');
@@ -286,9 +290,7 @@ export function attachDesignFrameRenderer(
     )
       return false;
     const before = entry.layer;
-    const beforePhoto = before.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE];
-    const nextPhoto = next.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE];
-    if (beforePhoto !== nextPhoto || (nextPhoto !== undefined && before.assetId !== next.assetId)) return false;
+    if (designMediaAttributionChanged(before, next)) return false;
     const node = entry.node;
     patchRecord(
       before.attributes,

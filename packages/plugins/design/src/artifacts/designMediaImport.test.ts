@@ -3,24 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     createDesignMediaSourceAsset,
     decodeDesignImageAsset,
-    readDesignWorkspaceImage,
+    createDesignImageAsset,
     readGoogleFontAssets,
 } from './designMediaImport.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { decodeDesignPackageV1, encodeDesignPackageV1 } from './designPackageV1.js';
 
 describe('Design media acquisition', () => {
-    it('uses the admitted workspace filesystem and preserves its typed path refusal', async () => {
-        const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
-        const refusal = Object.assign(new Error('Path escaped its root'), { code: 'plugin_fs_path_denied' });
-        const readFile = vi.fn().mockResolvedValueOnce(bytes).mockRejectedValueOnce(refusal);
-        const services = { fs: { readFile } };
-        const asset = await readDesignWorkspaceImage(services, { path: 'media/logo.png', mime: 'image/png' });
-        expect(readFile).toHaveBeenCalledWith({ root: 'workspace', relativePath: 'media/logo.png' }, undefined);
-        expect(asset.bytes).toEqual(bytes);
-        await expect(readDesignWorkspaceImage(services, { path: '../outside.png', mime: 'image/png' })).rejects.toBe(refusal);
-    });
-
     it('keeps WOFF2 subsets and their descriptors available without a font request on reopen', async () => {
         const fontUrl = 'https://fonts.gstatic.com/s/example/latin.woff2';
         const extendedUrl = 'https://fonts.gstatic.com/s/example/latin-ext.woff2';
@@ -99,7 +88,7 @@ describe('Design media acquisition', () => {
             bytes: png,
             label: 'Sunset mountains',
             providerId: 'unsplash',
-            credit: 'Photo by Alex on Unsplash',
+            credit: { text: 'Photo by Alex on Unsplash' },
         });
         expect(intake.asset.mime).toBe('image/png');
         expect(intake.asset.bytes).toEqual(png);
@@ -114,4 +103,10 @@ describe('Design media acquisition', () => {
             expect(node.attributes['data-design-media-provider']).toBe('unsplash');
         }
     });
+});
+
+// Older Illustrator exports use namespace entities in an internal DOCTYPE subset.
+it('keeps an Illustrator SVG with a DOCTYPE and namespace entity byte for byte', () => {
+    const bytes = new TextEncoder().encode('<!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]><svg xmlns="&ns_svg;" viewBox="0 0 24 24"><path d="M0 0L1 1"/></svg>');
+    expect(createDesignImageAsset('image/svg+xml', bytes, 'keep-original').bytes).toEqual(bytes);
 });

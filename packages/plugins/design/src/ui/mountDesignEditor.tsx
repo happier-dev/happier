@@ -31,7 +31,7 @@ import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } f
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
-import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
+import type { DesignLibraryDestination, DesignLibraryInsertItem, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
@@ -1605,11 +1605,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     async blocks(destination: DesignLibraryDestination) {
       return destination.artifactId ? (await readLibrary(destination.artifactId)).blocks : [];
     },
-    async onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>) {
+    async images(destination: DesignLibraryDestination) {
+      if (!destination.artifactId) return [];
+      const binary = input.binary?.read && input.binary.releaseRead
+        ? { read: input.binary.read, releaseRead: input.binary.releaseRead } : undefined;
+      const opened = await readDesignSystemDocument(input.executeAction, binary, destination.artifactId, { includeAssets: true }, options);
+      const resolve = designImageResolver(() => opened.media?.assets);
+      return [...opened.media?.assets.values() ?? []].filter(asset => DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime))
+        .map(asset => ({ assetId: asset.assetId, title: opened.system.assetRoles?.[asset.assetId]?.label ?? asset.assetId,
+          preview: <img src={resolve(asset.assetId) ?? undefined} alt="" /> }));
+    },
+    async onInsert(target: DesignLayerInsertTarget, block: DesignLibraryInsertItem) {
       let landed = false;
       await enqueue(async (_snapshot, refuse) => {
-        const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.insert, {
-          ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null, blockId: block.blockId,
+        const image = 'assetId' in block;
+        const result = await input.executeAction(image ? DESIGN_BLOCK_ACTION_IDS.insertImage : DESIGN_BLOCK_ACTION_IDS.insert, {
+          ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null,
+          ...(image ? { assetId: block.assetId, alt: block.alt } : { blockId: block.blockId }),
           systemRef: { serverId: input.serverId, artifactId: block.systemId },
         }, options);
         if (awaitingApproval(result, 'library block', 'adding', refuse)) return;
@@ -2137,6 +2149,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onRedo: async () => { await replay('redo'); },
               ...(canWrite() ? {
                 onInsertImage: insertImage,
+                importAssets: { signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets },
                 ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
                 onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
                 insertSources,
@@ -2322,9 +2335,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function importRepoFolder(path: string) {
+  async function importRepoFolder(path: string, svgMode: DesignSvgImportMode) {
     if (!mediaCheckout || !editable() || !canWrite()) return false;
-    const source = { kind: 'repo-folder', workspaceId: mediaCheckout.workspaceId, machineId: mediaCheckout.machineId, path };
+    const source = { kind: 'repo-folder', workspaceId: mediaCheckout.workspaceId, machineId: mediaCheckout.machineId, path,
+      ...(svgMode === 'keep-original' ? { svgMode } : {}) };
     let imported = false;
     let failure: { cause: unknown } | undefined;
     await enqueue(async (snapshot, refuse) => {
@@ -2939,6 +2953,39 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     target?: DesignLayerInsertTarget,
     { pickedFile, workAssetId }: { pickedFile?: File; workAssetId?: string } = {},
   ): Promise<readonly string[] | undefined> {
+    try {
+      // An image swaps for one picture, so SVG art keeps its original bytes there.
+      const prepared = createDesignMediaLayers(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
+      return await insertPreparedMedia(prepared, target, { pickedFile, workAssetId });
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The asset could not be inserted.');
+    }
+  }
+
+  async function insertLocalAssets(
+    items: readonly Readonly<{ prepared: ReturnType<typeof createDesignMediaLayers>; originalFile?: File }>[],
+    target: DesignLayerInsertTarget,
+  ): Promise<readonly string[] | undefined> {
+    const inserted: string[] = [];
+    const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
+    for (const { prepared, originalFile } of items) {
+      const file = canStageFile && prepared.asset
+        ? originalFile ?? new File([new Uint8Array(prepared.asset.bytes)], 'imported-image', { type: prepared.asset.mime })
+        : undefined;
+      const ids = await insertPreparedMedia(prepared, target, { pickedFile: file });
+      if (!ids?.length) throw new Error(inserted.length
+        ? `${inserted.length} layers were imported before the next asset could be placed.`
+        : 'The assets could not be placed in this Work.');
+      inserted.push(...ids);
+    }
+    return inserted;
+  }
+
+  async function insertPreparedMedia(
+    { asset, layerTree }: ReturnType<typeof createDesignMediaLayers>,
+    target?: DesignLayerInsertTarget,
+    { pickedFile, workAssetId }: { pickedFile?: File | undefined; workAssetId?: string | undefined } = {},
+  ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
     if (!frameId) {
@@ -2946,40 +2993,34 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     let inserted: readonly string[] | undefined;
-    try {
-      const replace = target?.replace;
-      // An image swaps for one picture, so SVG art keeps its original bytes there.
-      const { asset, layerTree } = createDesignMediaLayers(replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
-      const operation: DesignLayerEditV1 = replace && asset
-        ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
-        : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
-      const operations: DesignLayerEditV1[] = [operation];
-      await enqueue(async (snapshot, refuse) => {
-        if (!editable()) return;
-        const frame = snapshot.frames[frameId];
-        if (!frame) throw new Error('The selected frame is missing.');
-        if (replace) {
-          const previous = frame.layerTree.nodes[replace];
-          const next = layerTree.nodes[layerTree.roots[0]!];
-          const attributes = previous?.kind === 'element' && next?.kind === 'element' ? Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES
-            .filter(name => previous.attributes[name] !== next.attributes[name])
-            .map(name => [name, next.attributes[name] ?? null] as const)) : {};
-          if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId: replace, attributes });
-        }
-        const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
-        const suppliedAsset = alreadyOpened ? undefined : asset;
-        const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
-        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
-          asset: suppliedAsset,
-          ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
-          ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
-        })) {
-          inserted = replace ? [replace] : layerTree.roots;
-        }
-      });
-    } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The asset could not be inserted.');
-    }
+    const replace = target?.replace;
+    const operation: DesignLayerEditV1 = replace && asset
+      ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
+      : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
+    const operations: DesignLayerEditV1[] = [operation];
+    await enqueue(async (snapshot, refuse) => {
+      if (!editable()) return;
+      const frame = snapshot.frames[frameId];
+      if (!frame) throw new Error('The selected frame is missing.');
+      if (replace) {
+        const previous = frame.layerTree.nodes[replace];
+        const next = layerTree.nodes[layerTree.roots[0]!];
+        const attributes = previous?.kind === 'element' && next?.kind === 'element' ? Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES
+          .filter(name => previous.attributes[name] !== next.attributes[name])
+          .map(name => [name, next.attributes[name] ?? null] as const)) : {};
+        if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId: replace, attributes });
+      }
+      const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
+      const suppliedAsset = alreadyOpened ? undefined : asset;
+      const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
+      if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
+        asset: suppliedAsset,
+        ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
+        ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
+      })) {
+        inserted = replace ? [replace] : layerTree.roots;
+      }
+    });
     return inserted;
   }
 

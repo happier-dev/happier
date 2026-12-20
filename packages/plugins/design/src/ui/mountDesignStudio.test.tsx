@@ -295,6 +295,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
         ...(scenario.actionFileUploads ? {
           version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['executeAction'], actionFileUploads: true }),
         } : {}),
+        ...(scenario.presentActionFailure ? {
+          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+          presentActionFailure: scenario.presentActionFailure,
+        } : {}),
         watchContext,
       },
       [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]:
@@ -559,6 +563,27 @@ function button(root: HTMLElement, label: string) {
   return match!;
 }
 
+it('saves selected Home assets as one reusable Asset Pack from the import preview', async () => {
+  const { root, executeAction } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' } });
+  const picker = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>';
+  const file = new File([], 'square.svg', { type: 'image/svg+xml' });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+  Object.defineProperty(picker, 'files', { value: [file] });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  expect(executeAction.mock.calls.some(([id]) => id === 'artifact.create')).toBe(false);
+  const licence = root.querySelector<HTMLInputElement>('input[name="licence"]')!;
+  licence.value = 'CC0-1.0';
+  await act(async () => button(root, 'Save as Asset Pack').click());
+  const saved = ArtifactActionInputSchemasV1['artifact.create'].parse(executeAction.mock.calls.find(([id]) => id === 'artifact.create')?.[1]);
+  expect(saved.header).toMatchObject({ kind: 'asset_pack.v1', title: 'square' });
+  if (!('body' in saved)) throw new Error('Expected the installed pack body');
+  const body: unknown = JSON.parse(saved.body);
+  expect(body).toMatchObject({ rights: { label: 'CC0-1.0' }, items: [expect.objectContaining({
+    mediaType: 'image/svg+xml', contentBase64: encodeBase64(new TextEncoder().encode(svg)),
+  })] });
+});
+
 it('imports Home images as one populated Design Work and leaves no Work for an invalid batch', async () => {
   let staged: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>['arguments'][0] | undefined;
   let bytes: Uint8Array | undefined;
@@ -604,6 +629,8 @@ it('imports Home images as one populated Design Work and leaves no Work for an i
   expect([first, second].reduce((length, asset) => length + 4 * Math.ceil(asset.length / 3), 0))
     .toBeGreaterThan(100 * 1024 * 1024);
   await select([file('hero.svg', first, 'image/svg+xml'), file('logo.svg', second, 'image/svg+xml')]);
+  expect(persist).not.toHaveBeenCalled();
+  await act(async () => button(root, 'Import into Work').click());
   expect(persist).toHaveBeenCalledOnce();
   const content = decodeDesignPackageV1(bytes!);
   const saved = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
@@ -614,6 +641,91 @@ it('imports Home images as one populated Design Work and leaves no Work for an i
   expect(content.assets.get(saved.assets[0]!)?.bytes.byteLength).toBe(first.length);
   expect(content.assets.get(saved.assets[1]!)?.bytes.byteLength).toBe(second.length);
   expect(replacePageLocation).toHaveBeenCalledWith('work/scratch', expect.objectContaining({ signal: expect.anything() }));
+});
+
+it('previews editable SVG losses before creating layers and offers Keep original recovery', async () => {
+  let bytes: Uint8Array | undefined;
+  const persist = vi.fn(async () => ({ artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 1 } }));
+  const { root } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' },
+    artifactUpload: {
+      stage(operation) {
+        bytes = decodeBase64(operation.arguments[0].base64);
+        return operation.arguments[0].uploadHandle;
+      },
+      create: persist,
+    },
+  });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>danger()</script><path d="M1 1L4 4" onclick="danger()" style="fill:red;position:fixed;cursor:crosshair"/></svg>';
+  const image = new File([], 'badge.svg', { type: 'image/svg+xml' });
+  Object.defineProperty(image, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+  const imageInput = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  Object.defineProperty(imageInput, 'files', { value: [image], configurable: true });
+  await act(async () => imageInput.dispatchEvent(new Event('change', { bubbles: true })));
+  expect(persist).not.toHaveBeenCalled();
+  const mode = (value: string) => root.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)!;
+  await act(async () => mode('editable').click());
+  expect(root.textContent).toContain('badge.svg');
+  expect(root.textContent).toContain('script');
+  expect(root.textContent).toContain('onclick');
+  expect(root.textContent).toContain('cursor');
+  await act(async () => mode('keep-original').click());
+  expect(root.textContent).not.toContain('onclick');
+  await act(async () => mode('editable').click());
+  await act(async () => button(root, 'Import into Work').click());
+  expect(persist).toHaveBeenCalledOnce();
+  const content = decodeDesignPackageV1(bytes!);
+  const saved = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
+  const layers = Object.values(saved.frames).flatMap(frame => Object.values(frame.layerTree.nodes));
+  expect(layers).toMatchObject([{ tag: 'svg' }, { tag: 'path', attributes: { d: 'M1 1L4 4' }, styles: { fill: 'red' } }]);
+  expect(layers[1]).not.toHaveProperty('attributes.onclick');
+  expect(content.assets.size).toBe(0);
+});
+
+it('shows the typed import refusal and retries with the retained file', async () => {
+  const presentActionFailure = vi.fn(async (_failure: unknown) => ({
+    reason: 'No machine could run this.', nextStep: 'Choose an online machine, or add one first.', technicalDetails: [],
+  }));
+  type StagedUpload = Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>['arguments'][0];
+  let staged: StagedUpload | undefined;
+  const persist = vi.fn(async (value: unknown) => {
+    const request = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+    expect(request).toMatchObject({ uploadHandle: staged?.uploadHandle });
+    return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 1 } };
+  });
+  persist.mockRejectedValueOnce(new PluginError({ code: 'target_unavailable' }));
+  const { root, replacePageLocation } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' },
+    presentActionFailure,
+    artifactUpload: {
+      stage(operation) {
+        staged = operation.arguments[0];
+        return staged.uploadHandle;
+      },
+      create: persist,
+    },
+  });
+  const imageInput = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>');
+  const file = new File([], 'square.svg', { type: 'image/svg+xml' });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+  Object.defineProperty(imageInput, 'files', { value: [file] });
+  await act(async () => imageInput.dispatchEvent(new Event('change', { bubbles: true })));
+  const confirm = button(root, 'Import into Work');
+  await act(async () => confirm.click());
+
+  expect(persist).toHaveBeenCalledOnce();
+  expect(root.querySelector('[role=alert]')?.textContent)
+    .toBe('No machine could run this. Choose an online machine, or add one first.');
+  expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'target_unavailable' }, expect.anything());
+  expect(replacePageLocation).not.toHaveBeenCalledWith('work/scratch', expect.anything());
+  expect(root.querySelector('[aria-label="Import preview"]')?.textContent).toContain('square.svg');
+  expect(confirm.disabled).toBe(false);
+
+  await act(async () => confirm.click());
+  expect(persist).toHaveBeenCalledTimes(2);
+  expect(replacePageLocation).toHaveBeenCalledWith('work/scratch', expect.objectContaining({ signal: expect.anything() }));
+  const content = decodeDesignPackageV1(decodeBase64(staged!.base64));
+  // Compare bytes, not the realm that allocated them.
+  expect([...content.assets.values()].map(asset => [...asset.bytes])).toEqual([[...bytes]]);
 });
 
 const REPO = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' } as const;
@@ -883,6 +995,9 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
   onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
   let pending: Promise<JsonValue | null> | undefined;
+  // The last write: the Uploads pane may read the imported images after it, so a read never stands in for it.
+  let written: Promise<JsonValue | null> | undefined;
+  let folderImportReads: Promise<string[]> | undefined;
   let observeRead: ((read: { result: Promise<JsonValue | null> }) => void) | undefined;
   const presentations: Parameters<NonNullable<PluginUiHostApi['presentActionFailure']>>[0][] = [];
   const presentation = {
@@ -898,8 +1013,15 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
       presentations.push(cause);
       return presentations.length === 1 ? hostNotice.promise : lateNotice.promise;
     }, workAction: (id, value) => {
+    const firstRead = readPaths.length;
     pending = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
     if (id === DESIGN_ACTION_IDS.read) observeRead?.({ result: pending });
+    else written = pending;
+    // The folder import's own reads; the Uploads pane then reads the new images separately.
+    if (id === DESIGN_ACTION_IDS.assetsImportRepoFolder) {
+      const operands = () => readPaths.slice(firstRead);
+      folderImportReads = pending.then(operands, operands);
+    }
     return pending;
   } });
 
@@ -952,8 +1074,10 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
 
   const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+  const originalSvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>example()</script><path d="M0 0L1 1"/></svg>');
   await mkdir(join(directory, 'icons'));
   await writeFile(join(directory, 'icons/mark.png'), image);
+  await writeFile(join(directory, 'icons/mark.svg'), originalSvg);
   const uploads = await openInsertPanel(studio.root, 'uploads');
   await act(async () => insertChoice(uploads, 'Import assets…').click());
   const form = studio.root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
@@ -969,24 +1093,27 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
   folder.value = 'icons';
   readPaths.length = 0;
+  form.querySelector<HTMLSelectElement>('select[name="folder-svg-mode"]')!.value = 'keep-original';
   await act(async () => {
     button(form, 'Import').click();
     await Promise.resolve();
-    await expect(pending).resolves.toMatchObject({ assetIds: [expect.any(String)] });
+    await expect(pending).resolves.toMatchObject({ assetIds: [expect.any(String), expect.any(String)] });
   });
   const frameOperand = REPO.path.slice(0, REPO.path.lastIndexOf('/') + 1) + manifest.frames[FRAME]!.file;
+  const importReads = await folderImportReads!;
   expect.soft({
-    manifest: readPaths.filter(path => path === REPO.path).length,
-    frame: readPaths.filter(path => path === frameOperand).length,
+    manifest: importReads.filter(path => path === REPO.path).length,
+    frame: importReads.filter(path => path === frameOperand).length,
   }, 'FOLDER_IMPORT_REUSES_ITS_ADMITTED_MANIFEST').toEqual({ manifest: 1, frame: 1 });
   const imported = decodeDesignRepoManifest(await readFile(manifestPath)).value;
-  const [asset] = Object.values(imported.assets);
-  expect(asset?.mime).toBe('image/png');
+  const asset = Object.values(imported.assets).find(item => item.mime === 'image/png');
+  const original = Object.values(imported.assets).find(item => item.mime === 'image/svg+xml');
+  expect(await readFile(join(dirname(manifestPath), original!.file))).toEqual(Buffer.from(originalSvg));
   await writeFile(join(directory, 'icons/mark.png'), Uint8Array.of(...image, 1));
   expect(new Uint8Array(await readFile(join(dirname(manifestPath), asset!.file)))).toEqual(image);
   expect(await readFile(framePath, 'utf8')).toBe(restored);
   await setRepoHeadline(studio.root, 'Edit after import');
-  await act(async () => { await expect(pending).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  await act(async () => { await expect(written).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Edit after import');
 
   const externalManifest = Buffer.from(JSON.stringify({ ...imported, title: 'Edited outside Studio' }) + '\n');
@@ -1197,12 +1324,16 @@ it('inserts a local image whose base64 would overflow the Action envelope into t
   onTestFinished(() => { attributeBoundary.mockRestore(); sourceBoundary.mockRestore(); });
   const image = new File([bytes], 'hero.png', { type: 'image/png' });
   Object.defineProperty(image, 'arrayBuffer', { value: async () => bytes.buffer });
-  const picker = (await openInsertPanel(studio.root, 'uploads')).querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]');
+  const uploads = await openInsertPanel(studio.root, 'uploads');
+  await act(async () => insertChoice(uploads, 'Import assets…').click());
+  const picker = studio.root.querySelector<HTMLInputElement>('input[type="file"][aria-label="Import assets"]');
   if (!picker) throw new Error(`The selected checkout did not show an image picker: ${studio.root.querySelector('#status')?.textContent}`);
   Object.defineProperty(picker, 'files', { value: [image] });
   await act(async () => {
     picker.dispatchEvent(new Event('change', { bubbles: true }));
   });
+  expect(receives).toBe(0);
+  await act(async () => button(studio.root, 'Import into Work').click());
   await vi.waitFor(() => {
     expect(studio.root.querySelector('#status')?.textContent ?? '').toBe('');
     expect(receives).toBe(1);
@@ -1543,8 +1674,8 @@ function mediaCatalog() {
   const house = art('<path d="M3 11 12 4l9 7" stroke="currentColor" fill="none"/>');
   const ship = art('<circle cx="12" cy="12" r="9" fill="#f40"/>');
   const sources = {
-    photo: [{ sourceId: 'pexels', kind: 'photo' as const, name: 'Pexels', delivery: 'copied' as const },
-      { sourceId: 'pixabay', kind: 'photo' as const, name: 'Pixabay', delivery: 'copied' as const }],
+    photo: [{ sourceId: 'happier.pexels', kind: 'photo' as const, name: 'Pexels', delivery: 'copied' as const },
+      { sourceId: 'happier.pixabay', kind: 'photo' as const, name: 'Pixabay', delivery: 'copied' as const }],
     icon: [{ sourceId: 'iconify', kind: 'icon' as const, name: 'Iconify', delivery: 'copied' as const }],
     sticker: [{ sourceId: 'happier.packs', kind: 'sticker' as const, name: 'Packs', delivery: 'copied' as const, offline: true as const }],
   };
@@ -1553,7 +1684,7 @@ function mediaCatalog() {
   const browseMedia = (async (request: Parameters<NonNullable<StudioScenario['browseMedia']>>[0]) => {
     requests.push(request);
     if (request.op === 'sources') return { kind: 'sources', sources: request.kinds.flatMap(kind => sources[kind as keyof typeof sources] ?? []) };
-    if (request.op === 'acquire') return request.sourceId === 'pexels'
+    if (request.op === 'acquire') return request.sourceId === 'happier.pexels'
       ? { kind: 'bytes', mediaType: 'image/png', contentBase64: PNG_2PX, rights: { label: 'Pexels License' }, credit: { text: 'Photo by Marco Silva on Pexels' } }
       : { kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: request.sourceId === 'iconify' ? house : ship,
           rights: { label: 'ISC' }, credit: { text: request.sourceId === 'iconify' ? 'Lucide (ISC)' : 'Pine' } };
@@ -1968,6 +2099,41 @@ it('opens a Project-linked Work through its Project Source and renames it from t
   );
 });
 
+
+it('imports Iconify collection author and license links into the saved Work', async () => {
+  let bytes: Uint8Array | undefined;
+  const { root } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' },
+    artifactUpload: {
+      stage(operation) {
+        bytes = decodeBase64(operation.arguments[0].base64);
+        return operation.arguments[0].uploadHandle;
+      },
+      create: async () => ({ artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 1 } }),
+    },
+  });
+  // Same external Iconify info/icons pair exercised by designAssetImportFiles.test.ts.
+  const selectedFile = (name: string, value: unknown) => {
+    const file = new File([], name, { type: 'application/json' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(JSON.stringify(value)).buffer });
+    return file;
+  };
+  const files = [selectedFile('info.json', { author: { name: 'Icon Author', url: 'https://example.com/author' },
+    license: { title: 'MIT', url: 'https://example.com/license' } }),
+    selectedFile('icons.json', { prefix: 'sample', icons: { mark: { body: '<path d="M0 0L1 1"/>' } } })];
+  const picker = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  Object.defineProperty(picker, 'files', { value: files });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  await act(async () => button(root, 'Import into Work').click());
+  expect(bytes).toBeDefined();
+  const saved = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(bytes!).snapshot));
+  expect(Object.values(saved.frames).flatMap(frame => Object.values(frame.layerTree.nodes))).toEqual([
+    expect.objectContaining({ attributes: expect.objectContaining({
+      'data-design-credit': 'Icon Author', 'data-design-credit-url': 'https://example.com/author',
+      'data-design-rights': 'MIT', 'data-design-rights-url': 'https://example.com/license',
+    }) }),
+  ]);
+});
+
 it('keeps Upload available in Illustrations when only a sticker pack is installed', async () => {
   const { browseMedia: catalog } = mediaCatalog();
   const browseMedia: NonNullable<StudioScenario['browseMedia']> = async request => request.op === 'sources' && request.kinds.includes('illustration')
@@ -1977,4 +2143,35 @@ it('keeps Upload available in Illustrations when only a sticker pack is installe
   const panel = await openInsertPanel(root, 'illustrations');
   await vi.waitFor(() => expect(panel.textContent).toContain('No illustrations here yet'));
   expect(button(panel, 'Upload…')).toBeDefined();
+});
+it('saves separately attributed imported collections as separate Asset Packs', async () => {
+  // jsdom supplies Node's encoder; normalize its bytes for existing and new instances, as in a browser realm.
+  const nativeEncode = TextEncoder.prototype.encode;
+  const encode = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, input?: string) {
+    return Uint8Array.from(nativeEncode.call(this, input));
+  });
+  onTestFinished(() => encode.mockRestore());
+  const { root, executeAction } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' } });
+  const files = ['First', 'Second'].flatMap(author => [
+    ['info.json', { author: { name: author }, license: { title: 'CC-BY 4.0' } }],
+    ['icons.json', { prefix: author.toLowerCase(), icons: { mark: { body: '<path/>' } } }],
+  ].map(([name, value]) => {
+    const file = new File([], String(name), { type: 'application/json' });
+    Object.defineProperty(file, 'webkitRelativePath', { value: `${author}/${name}` });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(JSON.stringify(value)).buffer });
+    return file;
+  }));
+  const picker = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  Object.defineProperty(picker, 'files', { value: files });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  const form = root.querySelector<HTMLFormElement>('form[aria-label="Save Asset Pack"]')!;
+  form.querySelector<HTMLInputElement>('input[name="name"]')!.value = 'My icons';
+  await act(async () => form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  const packs = executeAction.mock.calls.filter(([id]) => id === 'artifact.create').map(([, input]) => {
+    const parsed = ArtifactActionInputSchemasV1['artifact.create'].parse(input);
+    if (!('body' in parsed) || typeof parsed.body !== 'string') throw new Error('Expected Asset Pack body');
+    return JSON.parse(parsed.body);
+  });
+  expect(packs.map(pack => pack.credit.text)).toEqual(['First', 'Second']);
+  expect(packs.map(pack => pack.items.length)).toEqual([1, 1]);
 });

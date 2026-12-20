@@ -319,14 +319,22 @@ function parseDesignRepoDocument(html: string) {
     return handler.root;
 }
 
-export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe?: boolean; repo?: RepoImport }>): DesignLayerTreeV1 {
+type MarkupImport = Readonly<{
+    rejectUnsafe?: boolean;
+    repo?: RepoImport;
+    svgIssue?: (offset: number, message: string) => void;
+}>;
+
+export function importDesignHtml(html: string, options?: MarkupImport): DesignLayerTreeV1 {
     const refuse = () => { throw new Error('Paste or import requires safe HTML or SVG.'); };
     const repo = options?.repo;
     const repoDocument = repo && /^\s*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
+    const svgIssue = options?.svgIssue;
     const document = repoDocument ? parseDesignRepoDocument(html)
-        : parseDocument(html, { withStartIndices: repo !== undefined });
+        : svgIssue ? parseDesignSvgDocument(html) : parseDocument(html, { withStartIndices: repo !== undefined });
     const tree: DesignLayerTreeV1 = { roots: [], nodes: {} };
-    const report = (node: { startIndex: number | null }, message: string) => repo?.issue(node.startIndex ?? 0, message);
+    const issue = repo?.issue ?? svgIssue;
+    const report = (node: { startIndex: number | null }, message: string) => issue?.(node.startIndex ?? 0, message);
     const reserveId = (node: { startIndex: number | null }, requested?: unknown): string => {
         if (!repo) return globalThis.crypto.randomUUID();
         const valid = z.safeParse(designId, requested);
@@ -337,7 +345,7 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
         for (let suffix = 2; Object.hasOwn(tree.nodes, candidate); suffix++) candidate = `${id}-${suffix}`;
         return candidate;
     };
-    let roots = document.children;
+    let roots = svgIssue ? [readDesignSvgRoot(document)] : document.children;
     if (repoDocument && repo) {
         const meaningful = roots.filter(node => node.type !== 'text' || node.data.trim() !== '');
         const wrapper = meaningful[0];
@@ -424,7 +432,7 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
                             if (declarations) Object.assign(styles, declarations);
                             else report(node, 'Unsupported inline styles.');
                         } else {
-                            const rules = sanitizeDesignCss(`x {${node.attribs.style}}`);
+                            const rules = sanitizeDesignCss(`x {${node.attribs.style}}`, svgIssue ? (_line, message) => report(node, message) : undefined);
                             rules?.walkDecls(declaration => {
                                 if (declaration.parent === rules.first) styles[declaration.prop] = declaration.value;
                             });
@@ -434,7 +442,8 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
                 let assetId: string | undefined;
                 for (const [name, value] of Object.entries(node.attribs)) {
                     const key = childNamespace === 'svg' ? svgAttributeNames.get(name.toLowerCase()) ?? name : name;
-                    if (repo && (name === 'style' || name === layerIdAttribute)) continue;
+                    if (name === 'style' || (repo && name === layerIdAttribute)) continue;
+                    if (svgIssue && tag === 'svg' && (name === 'xmlns' || name === 'xmlns:xlink')) continue;
                     if (repoDocument && name === layerMetadataAttribute) continue;
                     if (repo && name === assetBindingAttribute) {
                         if (childNamespace === 'html' && tag === 'img' && z.safeParse(designId, value).success) assetId = value;
@@ -458,16 +467,32 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
     return tree;
 }
 
+function parseDesignSvgDocument(svg: string) {
+    return parseDocument(svg, { xmlMode: true, withStartIndices: true });
+}
+
+function readDesignSvgRoot(document: ReturnType<typeof parseDocument>) {
+    const elements = document.children.filter(node => node.type !== 'comment' && node.type !== 'directive'
+        && (node.type !== 'text' || node.data.trim() !== ''));
+    const [root] = elements;
+    if (elements.length !== 1 || root?.type !== 'tag' || root.name !== 'svg'
+        || (root.attribs.xmlns !== undefined && root.attribs.xmlns !== 'http://www.w3.org/2000/svg')) {
+        throw new Error('Choose a valid SVG image.');
+    }
+    return root;
+}
+
+export function validateDesignSvgDocument(svg: string): void {
+    // Image intake keeps the original bytes. Only resolve a declared SVG namespace for validation;
+    // never expand document entities or fetch an external DTD.
+    const namespaces = new Set([...svg.matchAll(/<!ENTITY\s+([\w:.-]+)\s+["']http:\/\/www\.w3\.org\/2000\/svg["']\s*>/gu)].map(match => `&${match[1]};`));
+    const document = parseDesignSvgDocument(svg.replace(/<!DOCTYPE\s+svg(?:[^>[\]]|\[[\s\S]*?\])*?>/iu, ''));
+    const root = document.children.find(node => node.type === 'tag');
+    if (root?.type === 'tag' && namespaces.has(root.attribs.xmlns ?? '')) root.attribs.xmlns = 'http://www.w3.org/2000/svg';
+    readDesignSvgRoot(document);
+}
+
 /** Use the scene allowlist for uploaded SVG, including its script and URL exclusions. */
-export function importDesignSvg(svg: string): DesignLayerTreeV1 {
-    const tree = importDesignHtml(svg);
-    const roots = tree.roots.filter(id => {
-        const node = tree.nodes[id]!;
-        return node.kind !== 'text' || node.text.trim() !== '';
-    });
-    const root = roots.length === 1 ? tree.nodes[roots[0]!] : undefined;
-    if (root?.kind !== 'element' || root.namespace !== 'svg' || root.tag !== 'svg') throw new Error('Choose a valid SVG image.');
-    const nodes = { ...tree.nodes };
-    for (const id of tree.roots) if (id !== roots[0]) delete nodes[id];
-    return { roots, nodes };
+export function importDesignSvg(svg: string, issue: (offset: number, message: string) => void = () => {}): DesignLayerTreeV1 {
+    return importDesignHtml(svg, { svgIssue: issue });
 }

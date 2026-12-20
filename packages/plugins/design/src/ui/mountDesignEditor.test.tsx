@@ -3123,11 +3123,13 @@ describe('Studio editing commands', () => {
     it('replaces a content-only image from a source in one Undo step, swapping its credit and keeping everything else', async () => {
         const previous = createDesignPackageAssetV1('image/gif', Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0)));
         const browseMedia = (async (request: { op: string; kinds?: string[]; kind?: string }) => {
-            if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'pexels', kind: 'photo', name: 'Pexels', delivery: 'copied' },
+            if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'happier.pexels', kind: 'photo', name: 'Pexels', delivery: 'copied' },
                 { sourceId: 'packs', kind: 'sticker', name: 'Stickers', delivery: 'copied', offline: true }].filter(source => request.kinds!.includes(source.kind)) };
             if (request.op === 'search') return { kind: 'results', items: [{ itemRef: 'one', label: request.kind === 'photo' ? 'City at night' : 'Red ship' }] };
             return request.kind === 'photo'
-                ? { kind: 'bytes', mediaType: 'image/png', contentBase64: btoa(String.fromCharCode(...png)), rights: { label: 'Pexels License' }, credit: { text: 'Marco Silva on Pexels' } }
+                ? { kind: 'bytes', mediaType: 'image/png', contentBase64: btoa(String.fromCharCode(...png)),
+                    rights: { label: 'Pexels License', termsUrl: 'https://www.pexels.com/license/' },
+                    credit: { text: 'Marco Silva on Pexels', url: 'https://www.pexels.com/@marco/' } }
                 : { kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0h2v2z"/></svg>'),
                     rights: { label: 'CC0' }, credit: null };
         }) as unknown as NonNullable<NonNullable<Parameters<typeof studio>[0]>['browseMedia']>;
@@ -3144,8 +3146,16 @@ describe('Studio editing commands', () => {
         await replaceWith('photos', 'City at night');
         const photo = f.nodes()[f.layerId]!;
         if (before.kind !== 'element' || photo.kind !== 'element') throw new Error('Expected the image');
-        expect(photo).toEqual({ ...before, assetId: createDesignPackageAssetV1('image/png', png).assetId,
-            attributes: { ...before.attributes, 'data-design-credit': 'Marco Silva on Pexels', 'data-design-media-provider': 'pexels' } });
+        const photoAssetId = createDesignPackageAssetV1('image/png', png).assetId;
+        expect(photo).toEqual({ ...before, assetId: photoAssetId,
+            attributes: { ...before.attributes, 'data-design-credit': 'Marco Silva on Pexels', 'data-design-media-provider': 'happier.pexels',
+                'data-design-credit-url': 'https://www.pexels.com/@marco/', 'data-design-rights': 'Pexels License',
+                'data-design-rights-url': 'https://www.pexels.com/license/', 'data-design-credit-asset': photoAssetId } });
+        const attributionLinks = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .flatMap(placement => [...placement.shadowRoot?.querySelectorAll('figcaption a') ?? []])
+            .map(link => [link.textContent, link.getAttribute('href')]);
+        expect(attributionLinks()).toContainEqual(['Marco Silva on Pexels', 'https://www.pexels.com/@marco/']);
+        expect(attributionLinks()).toContainEqual(['Pexels License', 'https://www.pexels.com/license/']);
         expect(f.persist).toHaveBeenCalledTimes(1);
         // A sticker with no credit leaves none of the photo's behind.
         await replaceWith('stickers', 'Red ship');
@@ -3154,6 +3164,10 @@ describe('Studio editing commands', () => {
         expect(sticker.styles).toEqual(before.styles);
         expect(sticker.attributes).toMatchObject({ alt: 'Dunes', 'data-name': 'Hero image', 'data-design-lock': 'content' });
         expect(sticker.attributes).not.toHaveProperty('data-design-credit');
+        expect(sticker.attributes).not.toHaveProperty('data-design-credit-url');
+        expect(sticker.attributes).not.toHaveProperty('data-design-rights-url');
+        expect(sticker.attributes).toHaveProperty('data-design-rights', 'CC0');
+        expect(attributionLinks()).not.toContainEqual(['Marco Silva on Pexels', 'https://www.pexels.com/@marco/']);
         expect(f.persist).toHaveBeenCalledTimes(2);
         await act(async () => { f.key('z', { ctrlKey: true }); });
         expect(f.nodes()[f.layerId]).toEqual(photo);

@@ -15,11 +15,11 @@ import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
+import { prepareDesignImportedWork } from '../../artifacts/designWorkCreation.js';
+import { DesignAssetImportPicker } from '../DesignAssetImportPicker.js';
 import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
 import { importDesignFigmaFile } from '../designFigmaImport.js';
-import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import {
@@ -426,46 +426,6 @@ function ImportAssets({
     onImported(artifactId: string): void;
   }>) {
   const { phone } = useDesignAppearance(appearance);
-  const file = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Readonly<{ text: string; retry?: () => void }>>();
-  async function read(selectedFiles: readonly File[]) {
-    setBusy(true);
-    setFailure(undefined);
-    try {
-      if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
-      const inputs = selectedFiles.map(item => {
-        const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === item.type);
-        if (!mime) {
-          throw new Error('Choose PNG, JPEG, WebP, GIF, or SVG images.');
-        }
-        return { item, mime };
-      });
-      const title = selectedFiles.length === 1
-        ? selectedFiles[0]!.name.replace(/\.[^.]+$/u, '') || 'Imported assets'
-        : 'Imported assets';
-      const images = await Promise.all(inputs.map(async ({ item, mime }) => ({
-        mime, label: item.name, bytes: new Uint8Array(await item.arrayBuffer()),
-      })));
-      signal.throwIfAborted();
-      const { work, media } = prepareDesignImageWork(title, images);
-      const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
-      if (signal.aborted) return;
-      if (isPluginActionApprovalRequestCreated(created)) {
-        setFailure({ text: 'Approve the request to finish importing assets.' });
-        return;
-      }
-      if (!isRecord(created) || typeof created.artifactId !== 'string') {
-        throw new Error('Design work could not be created.');
-      }
-      onImported(created.artifactId);
-    } catch (reason) {
-      const text = await failureText(reason, 'The assets could not be imported.', presentFailure, signal);
-      if (!signal.aborted) setFailure({ text, retry: () => { void read(selectedFiles); } });
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
-  }
   return (
     <Shell phone={phone}>
       <div className="dss-col">
@@ -473,32 +433,15 @@ function ImportAssets({
           Back to Design
         </button>
         <h1>Import assets</h1>
-        <p>
-          Choose PNG, JPEG, WebP, GIF, or SVG assets to start a new Design work with them.
-        </p>
-        <input
-          ref={file}
-          type="file"
-          aria-label="Import assets"
-          accept={DESIGN_IMAGE_MIME_TYPES.join(',')}
-          multiple
-          hidden
-          onChange={(event) => {
-            const selected = event.currentTarget.files ? [...event.currentTarget.files] : [];
-            event.currentTarget.value = '';
-            if (selected.length > 0) void read(selected);
-          }}
-        />
-        <button
-          type="button"
-          className="dce-btn primary"
-          disabled={busy}
-          aria-busy={busy}
-          onClick={() => file.current?.click()}
-        >
-          {busy ? 'Importing…' : 'Choose images or SVGs'}
-        </button>
-        <ImportFailure failure={failure} />
+        <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onImport={async ({ title, items }) => {
+          if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
+          const { work, media } = prepareDesignImportedWork(title, items.map(item => item.prepared));
+          const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
+          if (signal.aborted) return;
+          if (isPluginActionApprovalRequestCreated(created)) throw new Error('Approve the request to finish importing assets.');
+          if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error('Design work could not be created.');
+          onImported(created.artifactId);
+        }} />
       </div>
     </Shell>
   );

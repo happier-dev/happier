@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { exportDesignCode } from '../artifacts/designExport.js';
+import { createDesignMediaSourceAsset } from '../artifacts/designMediaImport.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { compileDesignRenderDocument, compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
 
 import {
@@ -174,6 +177,53 @@ function layer(host: HTMLElement, id: string): HTMLElement {
 }
 
 describe('attachDesignFrameRenderer', () => {
+  it('credits a copied image while its source bytes are selected, including after Undo', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host, { resolveAsset: id => `blob:https://app/${id}` });
+    const { layerTree } = createDesignMediaSourceAsset({
+      mime: 'image/gif', bytes: Uint8Array.of(71, 73, 70, 56, 57, 97), label: 'A boat',
+      credit: { text: 'Ada', url: 'https://example.com/ada' }, rights: { label: 'CC BY 4.0' },
+    }, () => 'media');
+    const original = layerTree.nodes.media!;
+    if (original.kind !== 'element') throw new Error('Expected copied image');
+    const originalFrame = frame(layerTree);
+    const caption = () => host.shadowRoot?.querySelector('figcaption');
+    renderer.render(input(originalFrame));
+    expect(caption()?.querySelector('a')?.href).toBe('https://example.com/ada');
+    expect(caption()?.textContent).toBe('Ada · CC BY 4.0');
+
+    renderer.render(input(frame({ ...layerTree, nodes: { media: { ...original, assetId: 'other-asset' } } })));
+    expect(layer(host, 'media').getAttribute('src')).toBe('blob:https://app/other-asset');
+    expect(caption()).toBeNull();
+
+    renderer.render(input(originalFrame));
+    expect(caption()?.textContent).toBe('Ada · CC BY 4.0');
+  });
+
+  it('carries copied image and editable SVG credits into the compiled renderers', () => {
+    const copied = createDesignMediaSourceAsset({
+      mime: 'image/gif', bytes: Uint8Array.of(71, 73, 70, 56, 57, 97), label: 'A boat',
+      credit: { text: 'Ada', url: 'https://example.com/ada' }, rights: { label: 'CC BY 4.0' },
+    }, () => 'media');
+    const vector = el('svg', ['shape'], { namespace: 'svg', attributes: { 'data-design-rights': 'CC0' } });
+    const layerTree = DesignLayerTreeV1Schema.parse({ roots: ['media', 'vector'], nodes: {
+      ...copied.layerTree.nodes, vector, shape: el('rect', [], { namespace: 'svg', attributes: { width: '2', height: '2' } }),
+    } });
+    const renderInput = { frame: frame(layerTree), viewport: { width: 320, height: 240 }, tokens: {},
+      assets: new Map([[copied.asset.assetId, copied.asset]]) };
+    const parser = new DOMParser();
+    const markup = parser.parseFromString(compileDesignRenderDocument(renderInput), 'text/html');
+    const printFrame = markup.querySelector('template')!.content;
+    const raster = parser.parseFromString(compileDesignRenderSvg(renderInput), 'image/svg+xml');
+    expect(raster.querySelector('parsererror')).toBeNull();
+    for (const root of [printFrame, raster]) {
+      const captions = root.querySelectorAll('figcaption');
+      expect([...captions].map(caption => caption.textContent)).toEqual(['Ada · CC BY 4.0']);
+      expect(captions[0]?.querySelector('a')?.getAttribute('href')).toBe('https://example.com/ada');
+      expect(root.querySelector('svg[data-design-rights="CC0"]')).not.toBeNull();
+    }
+  });
+
   it('leaves the mounted frame unchanged when a mode updates only a token overridden by the frame', () => {
     const renderer = attachDesignFrameRenderer(mountHost());
     const design = frame(pricingTree(), { styles: { '--sc-primary': '#123' } });
@@ -541,4 +591,21 @@ describe('attachDesignFrameRenderer', () => {
     expect(host.shadowRoot?.childNodes.length ?? 0).toBe(0);
     expect(twinHost.shadowRoot?.childNodes.length ?? 0).toBe(0);
   });
+});
+
+it.each(['ISC', 'MIT', 'CC0', 'Not stated'])('retains %s icon attribution without changing its layout with a caption', rights => {
+  const tree = DesignLayerTreeV1Schema.parse({ roots: ['icon'], nodes: {
+    icon: el('svg', [], { namespace: 'svg', attributes: { 'data-design-credit': 'Icon Author', 'data-design-rights': rights } }),
+  } });
+  const code = compileDesignRenderDocument({ frame: frame(tree), viewport: { width: 48, height: 48 }, tokens: {} });
+  expect(code).toContain('data-design-credit="Icon Author"');
+  expect(code).not.toContain('<figcaption');
+});
+it('includes required vector credits in SVG-only exports through the HTML branch', () => {
+  const tree = DesignLayerTreeV1Schema.parse({ roots: ['icon'], nodes: {
+    icon: el('svg', [], { namespace: 'svg', attributes: { 'data-design-credit': 'Icon Author', 'data-design-rights': 'CC-BY 4.0' } }),
+  } });
+  const code = exportDesignCode('svg', { frame: frame(tree), viewport: { width: 48, height: 48 }, tokens: {} }).code;
+  expect(code).toContain('<foreignObject');
+  expect(code).toContain('<figcaption>Icon Author · CC-BY 4.0</figcaption>');
 });

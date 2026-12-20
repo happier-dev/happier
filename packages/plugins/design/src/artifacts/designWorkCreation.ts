@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
-import { createDesignMediaSourceAsset, type DesignMediaSourceIntakeItem } from './designMediaImport.js';
+import { createDesignMediaLayers, type DesignMediaSourceIntakeItem } from './designMediaImport.js';
 import type { DesignParameterMedia } from './designParameters.js';
 import { collectDesignSceneAssetIds, restoreDesignWork, type DesignWorkV1 } from './designWorkV1.js';
 import type { DesignTokenModeV1 } from './designSystemV1.js';
@@ -33,8 +33,11 @@ export function prepareDesignRepoDraftCopy(input: Readonly<{
 }
 
 export function prepareDesignImageWork(title: string, images: readonly DesignMediaSourceIntakeItem[]) {
-    const prepared = images.map(item => createDesignMediaSourceAsset(item));
-    const assets = new Map(prepared.map(({ asset }) => [asset.assetId, asset]));
+    return prepareDesignImportedWork(title, images.map(item => createDesignMediaLayers(item)));
+}
+
+export function prepareDesignImportedWork(title: string, prepared: readonly ReturnType<typeof createDesignMediaLayers>[]) {
+    const assets = new Map(prepared.flatMap(({ asset }) => asset ? [[asset.assetId, asset] as const] : []));
     const frameId = globalThis.crypto.randomUUID();
     const layerTree = { roots: prepared.flatMap(({ layerTree }) => layerTree.roots),
         nodes: Object.fromEntries(prepared.flatMap(({ layerTree }) => Object.entries(layerTree.nodes))) };
