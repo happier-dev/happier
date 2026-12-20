@@ -16,11 +16,28 @@ import {
     ApprovalProfileArtifactV1Schema,
     buildApprovalProfileArtifactHeaderV1,
 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import {
+    ACCOUNT_ERASURE_CONFIRMATION_V1,
+    ACCOUNT_ERASURE_HTTP_PATH_V1,
+    AccountErasureResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountErasure';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import {
+    ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    AccountApiTokenChildCreateRequestV1Schema,
+    AccountApiTokensCreateActionOutputV1Schema,
+    AccountApiTokensListActionOutputV1Schema,
+    accountApiTokenLabelBindingV1,
 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import {
+    createMcp2026HttpRequestHeadersV1,
+    createMcp2026RequestMetadataV1,
+} from '@happier-dev/protocol/mcp/protocol2026V1';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -33,7 +50,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { createEncryptedArtifactViaApi } from '../../src/testkit/artifactApi';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
-import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { buildCredentialsAuthBootstrapStorageSnapshot, buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -55,9 +72,43 @@ test.describe('Connect an assistant through the real web continuation', () => {
     test.describe.configure({ timeout: 300_000 });
 
     let callbackPort: number;
-    let home: Awaited<ReturnType<typeof startServerLight>> | undefined;
-    let ui: Awaited<ReturnType<typeof startUiWeb>> | undefined;
+    let home: { baseUrl: string; stop?: () => Promise<void> } | undefined;
+    let ui: { baseUrl: string; stop?: () => Promise<void> } | undefined;
+    const sharedHome = process.env.HAPPIER_CONNECT_QA_HOME_URL;
+    const sharedApp = process.env.HAPPIER_CONNECT_QA_APP_URL;
+    const sharedIdentity = process.env.HAPPIER_CONNECT_QA_HOME_ID;
+    const sharedSource = process.env.HAPPIER_CONNECT_QA_SOURCE_SHA;
+    if ([sharedHome, sharedApp, sharedIdentity, sharedSource].some(Boolean)
+        && !(sharedHome && sharedApp && sharedIdentity && sharedSource)) {
+        throw new Error('Shared Connect QA requires both endpoints, the Home identity and the loaded SHA');
+    }
     const run = createRunDirs({ runLabel: 'ui-e2e' });
+    let disposableAccountToken: string | undefined;
+
+    function ownAccount(baseUrl: string, token: string) {
+        if (baseUrl === sharedHome) disposableAccountToken = token;
+    }
+
+    test.afterEach(async ({}, testInfo) => {
+        const token = disposableAccountToken;
+        disposableAccountToken = undefined;
+        if (!sharedHome || !token) return;
+        let failure = 'Home request failed';
+        try {
+            const erased = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, sharedHome), {
+                method: 'POST', headers: { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }),
+            });
+            const result = erased.ok ? AccountErasureResponseV1Schema.safeParse(await erased.json()) : undefined;
+            if (result?.success && result.data.status === 'deleted') return;
+            failure = `HTTP ${erased.status}`;
+        } catch {
+            // Report cleanup separately without exposing the credential.
+        }
+        const message = `Disposable Account erasure failed (${failure})`;
+        if (testInfo.status === 'passed') throw new Error(message);
+        await testInfo.attach('Account erasure', { body: message });
+    });
 
     /** The app may address a loopback Home as `localhost` or `127.0.0.1`; both are the same Home. */
     const isHomeUrl = (url: URL, homeBaseUrl: string | undefined) =>
@@ -93,9 +144,20 @@ test.describe('Connect an assistant through the real web continuation', () => {
 
     test.beforeAll(async ({}, testInfo) => {
         test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
+        callbackPort = await reserveAvailablePort();
+        if (sharedHome && sharedApp) {
+            const features = await fetch(new URL('/v1/features', sharedHome));
+            expect(features.status).toBe(200);
+            const response = FeaturesResponseSchema.parse(await features.json());
+            expect(response.capabilities.serverIdentity.serverIdentityId, 'Connect bed Home identity').toBe(sharedIdentity);
+            expect(response.capabilities.encryption?.defaultAccountMode, 'Connect bed has a Plain default').toBe('plain');
+            home = { baseUrl: sharedHome };
+            ui = { baseUrl: sharedApp };
+            testInfo.annotations.push({ type: 'runtime', description: `${sharedSource} Home ${sharedHome} App ${sharedApp}` });
+            return;
+        }
         const testDir = run.testDir('mcp-connect-assistant');
         const uiPort = await reserveAvailablePort();
-        callbackPort = await reserveAvailablePort();
         const callback = `http://127.0.0.1:${callbackPort}/mcp/callback`;
         home = await startHome(testDir, `http://127.0.0.1:${uiPort}`, 'plain');
         // Check the test-owned document through Home before bringing up the web bundler.
@@ -109,7 +171,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
             const error = await metadata.json() as { error?: string; error_description?: string };
             throw new Error(`Fixture Home rejected the client document (${metadata.status}): ${error.error}, ${error.error_description}`);
         }
-        ui = await startUiWeb({
+        const startedUi = await startUiWeb({
             testDir, port: uiPort,
             env: {
                 ...process.env,
@@ -117,11 +179,12 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
             },
         });
-        testInfo.annotations.push({ type: 'runtime', description: `Home source (PGlite) at ${home.baseUrl}; web ${ui.mode} at ${ui.baseUrl}` });
+        ui = startedUi;
+        testInfo.annotations.push({ type: 'runtime', description: `Home source (PGlite) at ${home.baseUrl}; web ${startedUi.mode} at ${ui.baseUrl}` });
     });
 
     test.afterAll(async () => {
-        const results = await Promise.allSettled([ui?.stop(), home?.stop()]);
+        const results = await Promise.allSettled([ui?.stop?.(), home?.stop?.()]);
         const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
         if (failures.length > 0) throw new AggregateError(failures, 'Failed to stop Connect browser fixtures');
     });
@@ -143,7 +206,37 @@ test.describe('Connect an assistant through the real web continuation', () => {
         }
     }
 
-    async function openConsent(page: Page, authorize: URL) {
+    async function signIntoFixtureAccount(page: Page, homeBaseUrl: string, auth: TestSigningAuth) {
+        const accountId = readAccountIdFromToken(auth.token);
+        if (!accountId) throw new Error('Fixture sign-in has no Account identity');
+        const welcome = page.getByTestId('welcome-decision-panel');
+        await expect(welcome).toBeVisible({ timeout: 60_000 });
+        await expect(welcome.getByTestId('welcome-auth-loading')).toBeHidden({ timeout: 60_000 });
+        await page.getByTestId('welcome-scan-existing-home').click();
+        const input = page.getByTestId('restore-manual-secret-input');
+        const recoveryWay = page.getByTestId('restore-open-manual');
+        await expect(input.or(recoveryWay).filter({ visible: true }).first()).toBeVisible({ timeout: 60_000 });
+        if (await recoveryWay.isVisible()) await recoveryWay.click();
+        let signedIn: PlaywrightResponse;
+        try {
+            await input.fill(formatRecoveryKey(auth.accountSigningSeed));
+            [signedIn] = await Promise.all([
+                page.waitForResponse(response => {
+                    const url = new URL(response.url());
+                    return isHomeUrl(url, homeBaseUrl) && url.pathname === '/v1/auth'
+                        && response.request().method() === 'POST' && response.ok();
+                }, { timeout: 60_000 }),
+                page.getByTestId('restore-manual-submit').click(),
+            ]);
+        } catch {
+            // A locator failure can contain the recovery key.
+            throw new Error('The recovery key did not sign in to the disposable Account');
+        }
+        const { token } = await signedIn.json() as { token: string };
+        expect(readAccountIdFromToken(token)).toBe(accountId);
+    }
+
+    async function openConsent(page: Page, authorize: URL, signIn?: () => Promise<void>) {
         const diagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
         let refusal: PlaywrightResponse | undefined;
         const observeResume = (response: PlaywrightResponse) => {
@@ -156,6 +249,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
         page.on('response', observeResume);
         try {
             await gotoDomContentLoadedWithRetries(page, authorize.href);
+            await signIn?.();
             await expect(page.getByTestId('mcp-oauth-consent-full')).toBeVisible({ timeout: 120_000 });
         } catch (error) {
             const location = new URL(page.url());
@@ -171,15 +265,33 @@ test.describe('Connect an assistant through the real web continuation', () => {
         }
     }
 
-    async function connect(page: Page, chooseAccess: () => Promise<void>, target = home) {
+    async function assistantClientId(baseUrl: string, callback: string) {
+        if (baseUrl !== sharedHome) return clientId;
+        const posted = await fetch(new URL('/oauth/mcp/register', baseUrl), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ client_name: 'Consent fixture assistant', redirect_uris: [callback] }),
+        });
+        expect(posted.status).toBe(201);
+        const { client_id: registered } = await posted.json() as { client_id: string };
+        expect(Boolean(registered)).toBe(true);
+        return registered;
+    }
+
+    async function connect(
+        page: Page,
+        chooseAccess: () => Promise<void>,
+        target: Readonly<{ baseUrl: string }> | undefined = home,
+        signIn?: () => Promise<void>,
+    ) {
         if (!target) throw new Error('Missing Home fixture');
         const callback = `http://127.0.0.1:${callbackPort}/mcp/callback`;
+        const oauthClientId = await assistantClientId(target.baseUrl, callback);
         const resource = `${target.baseUrl}/mcp`;
         const verifier = randomBytes(32).toString('base64url');
         const state = randomBytes(24).toString('base64url');
         const authorize = new URL('/oauth/mcp/authorize', target.baseUrl);
         authorize.search = new URLSearchParams({
-            response_type: 'code', client_id: clientId, redirect_uri: callback, state,
+            response_type: 'code', client_id: oauthClientId, redirect_uri: callback, state,
             code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
             resource, scope: 'mcp:tools',
         }).toString();
@@ -202,7 +314,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
         listener.listen(callbackPort, '127.0.0.1');
         try {
             await once(listener, 'listening');
-            await openConsent(page, authorize);
+            await openConsent(page, authorize, signIn);
             await chooseAccess();
             await page.waitForURL(`http://127.0.0.1:${callbackPort}/complete`);
             expect(Boolean(receivedCode), 'loopback callback received an authorization code').toBe(true);
@@ -216,7 +328,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
         const exchanged = await fetch(new URL('/oauth/mcp/token', target.baseUrl), {
             method: 'POST',
             body: new URLSearchParams({
-                grant_type: 'authorization_code', client_id: clientId, redirect_uri: callback,
+                grant_type: 'authorization_code', client_id: oauthClientId, redirect_uri: callback,
                 code: receivedCode!, code_verifier: verifier, resource,
             }),
         });
@@ -234,6 +346,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
             return {
                 client,
                 tokenId,
+                bearer,
                 async close() {
                     try {
                         await client.close();
@@ -259,23 +372,24 @@ test.describe('Connect an assistant through the real web continuation', () => {
         return { isError: result.isError ?? false, body: JSON.parse(content.text) as Record<string, unknown> };
     }
 
-    async function openProfileActionEditor(page: Page, webapp: string, profileId: string, actionId: string) {
-        // Open the app shell at Settings and let the profile editor build the dotted Action route.
-        await gotoCommittedWithRetries(page, new URL('/settings/actions', webapp).href);
-        await page.getByTestId(`settings-actions:approval-profile:${profileId}`).click();
-        await page.getByPlaceholder('Search actions', { exact: true }).fill(actionId);
-        await page.getByTestId(`settings-actions:action:${actionId}`).click();
-        await expect(page.getByTestId(`settings-actions:action:${actionId}:header`)).toBeVisible();
+    async function openProfileRules(page: Page, webapp: string, profileId: string, actionId: string) {
+        await gotoDomContentLoadedWithRetries(page, new URL('/settings/actions', webapp).href);
+        const profile = page.getByTestId(`settings-actions:approval-profile:${profileId}`);
+        // Settings hydrates the selected Home's profile catalog after the app document loads.
+        await expect(profile).toBeVisible({ timeout: 60_000 });
+        await profile.click();
+        await expect(page.getByTestId(`settings-actions:action:${actionId}:mode:off`)).toBeVisible({ timeout: 60_000 });
     }
 
     async function confirmReplayPreservesSignIn(page: Page, expectedAccountId: string): Promise<string> {
         if (!home || !ui) throw new Error('Missing Home or app fixture');
         const homeOrigin = home.baseUrl;
+        const callback = `http://127.0.0.1:${callbackPort}/mcp/callback`;
         const authorize = new URL('/oauth/mcp/authorize', homeOrigin);
         authorize.search = new URLSearchParams({
             response_type: 'code',
-            client_id: clientId,
-            redirect_uri: `http://127.0.0.1:${callbackPort}/mcp/callback`,
+            client_id: await assistantClientId(homeOrigin, callback),
+            redirect_uri: callback,
             state: randomBytes(24).toString('base64url'),
             code_challenge_method: 'S256',
             code_challenge: randomBytes(32).toString('base64url'),
@@ -352,8 +466,10 @@ test.describe('Connect an assistant through the real web continuation', () => {
         if (!home || !ui) throw new Error('Missing Home or app fixture');
         const settings = new URL('/settings/actions', normalizeLoopbackBaseUrl(ui.baseUrl));
         const fixture = await createTestAuth(home.baseUrl, { allowPlain: true });
+        ownAccount(home.baseUrl, fixture.token);
         if ('accountMachineKey' in fixture) throw new Error('Connect requires a plain fixture Account');
         const auth = await createTestAccountRecoveryAuth(home.baseUrl, fixture);
+        ownAccount(home.baseUrl, auth.token);
         const response = await page.request.get(new URL('/v1/features', home.baseUrl).href);
         expect(response.status()).toBe(200);
         const identity = FeaturesResponseSchema.parse(await response.json()).capabilities.serverIdentity.serverIdentityId;
@@ -382,13 +498,15 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 [askAction]: { approvalRequiredSurfaces: ['mcp'] },
             } },
         });
+        const header = buildApprovalProfileArtifactHeaderV1(initial);
         const created = await page.request.post(new URL('/v1/artifacts', home.baseUrl).href, {
             headers: { authorization, ...buildAccountStoredContentCompatibilityHttpHeadersV1(
                 CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
             ) },
             data: {
                 id: profileId,
-                header: encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(initial)),
+                kind: deriveArtifactStoredKindV1(header),
+                header: encodePlainArtifactStoredContent(header),
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(initial) }),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             },
@@ -422,17 +540,13 @@ test.describe('Connect an assistant through the real web continuation', () => {
             expect(await call(client, askAction)).toMatchObject({
                 isError: true, body: { errorCode: 'approval_required', details: { artifactId: expect.any(String), status: 'open' } },
             });
-            await openProfileActionEditor(page, settings.origin, profileId, allowAction);
-            const assistantControl = page.getByTestId(`settings-actions:action:${allowAction}:target:mcp`);
-            await expect(assistantControl).toBeVisible({ timeout: 60_000 });
+            await openProfileRules(page, settings.origin, profileId, allowAction);
             const narrowed = page.waitForResponse(response => {
                 const url = new URL(response.url());
                 return isHomeUrl(url, home?.baseUrl) && url.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1
                     && response.request().method() === 'POST';
             });
-            const off = assistantControl.getByTestId(`settings-actions:action:${allowAction}:target:mcp:mode:off`);
-            if (await off.count()) await off.click();
-            else await assistantControl.getByTestId(`settings-actions:action:${allowAction}:target:mcp:enabled`).click();
+            await page.getByTestId(`settings-actions:action:${allowAction}:mode:off`).click();
             // A profile edit waits in its draft; Save writes it and updates the keys that use it.
             await page.getByTestId('settings-actions:approval-profile-draft:save').click();
             expect((await narrowed).status()).toBe(200);
@@ -454,17 +568,24 @@ test.describe('Connect an assistant through the real web continuation', () => {
         const stop: Array<() => Promise<void>> = [];
         try {
             const fixture = await createTestAuth(home.baseUrl, { allowPlain: true });
-            if ('accountMachineKey' in fixture) throw new Error('Limited consent uses a plain fixture Account');
-            const auth = await createTestAccountRecoveryAuth(home.baseUrl, fixture);
-            const features = await page.request.get(new URL('/v1/features', home.baseUrl).href);
+            ownAccount(home.baseUrl, fixture.token);
+            const serverUrl = home.baseUrl;
+            const features = await page.request.get(new URL('/v1/features', serverUrl).href);
+            expect(features.ok()).toBe(true);
             const identity = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
             if (!identity) throw new Error('Missing fixture Home identity');
 
-            const serverUrl = home.baseUrl;
+            const encrypted = 'accountMachineKey' in fixture;
+            const auth = encrypted
+                ? (await createPqEnrolledTestAccount(serverUrl, identity, fixture)).auth
+                : await createTestAccountRecoveryAuth(serverUrl, fixture);
+            ownAccount(serverUrl, auth.token);
             async function startAccountMachine(name: string) {
                 const cliHome = join(testDir, name);
+                const terminal = await createTestTerminalAuth(serverUrl, auth, encrypted ? 'ml-dsa-65' : 'ed25519');
                 const { machineId } = await seedCliAuthForTestAccount({
-                    cliHome, serverUrl, auth: fixture, mode: 'tokenOnly',
+                    cliHome, serverUrl, auth: terminal, mode: encrypted ? 'dataKey' : 'tokenOnly',
+                    expectedHomeServerIdentityId: identity,
                 });
                 const daemon = await startTestDaemon({
                     testDir: cliHome, happyHomeDir: cliHome, requireMachineControlReady: true,
@@ -480,9 +601,8 @@ test.describe('Connect an assistant through the real web continuation', () => {
             const machineId = await startAccountMachine('allowed-machine');
             const otherMachineId = await startAccountMachine('other-machine');
 
-            await seedSignedInBrowser(page, webapp, buildCredentialsAuthBootstrapStorageSnapshot({
-                serverUrl: home.baseUrl, serverIdentityId: identity, credentials: { token: auth.token }, storageScope: `e2e-${run.runId}`,
-            }));
+            expect(otherMachineId).not.toBe(machineId);
+
             const machineAction = 'machines.scheduled.list';
             const askOnMachine = 'machines.scheduled.watch';
             let posted: Record<string, unknown> | undefined;
@@ -514,11 +634,12 @@ test.describe('Connect an assistant through the real web continuation', () => {
                     await page.getByTestId('api-token-grant-targets-scope-all').click();
                     await page.getByTestId('mcp-oauth-consent-step-back').click();
                     await expect(page.getByTestId('mcp-oauth-consent-step-done')).toHaveCount(0);
+                    await expect(page.getByTestId('mcp-oauth-consent-connect')).toBeEnabled();
                 });
                 const decision = page.waitForRequest(request => new URL(request.url()).pathname === '/oauth/mcp/authorize' && request.method() === 'POST');
                 await page.getByTestId('mcp-oauth-consent-connect').click();
                 posted = (await decision).postDataJSON() as Record<string, unknown>;
-            });
+            }, home, () => signIntoFixtureAccount(page, serverUrl, auth));
             stop.unshift(close);
 
             // What the sheet sent is exactly the picks, the Ask and the Machine; the Home issued it unchanged apart from `oauth`.
@@ -552,13 +673,248 @@ test.describe('Connect an assistant through the real web continuation', () => {
                     isError: true, body: { errorCode: 'credential_scope_denied' },
                 });
                 expect.soft(await onMachine(askOnMachine, machineId)).toMatchObject({
-                    isError: true, body: { errorCode: 'approval_required' },
+                    isError: true, body: { errorCode: 'approval_required', details: { artifactId: expect.any(String), status: 'open' } },
                 });
             });
         } finally {
             for (const close of stop) {
                 try { await close(); } catch { await testInfo.attach('limited consent fixture cleanup failed', { body: 'A test-owned process did not stop.' }); }
             }
+        }
+    });
+
+    async function expectHomeStatus(
+        path: string, status: number, expected: number, readJson: () => Promise<unknown>,
+    ) {
+        if (status === expected) return;
+        const body = await readJson().catch(() => undefined);
+        const error: unknown = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
+        const rpcCode = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        const knownHttpCodes = ['invalid_request', 'invalid_token', 'credential_scope_denied',
+            'credential_grant_updating', 'approval_profile_changed', 'approval_profile_unavailable'];
+        const code = typeof rpcCode === 'number' ? rpcCode
+            : typeof error === 'string' && knownHttpCodes.includes(error) ? error : 'unavailable';
+        expect(status, `Home POST ${path} returned ${status}, typed error ${code}`).toBe(expected);
+    }
+
+    test('signs in from an assistant request and retries only the interrupted connection after reopening', async ({ page }) => {
+        if (!home || !ui) throw new Error('Missing Home or app fixture');
+        const homeBaseUrl = home.baseUrl;
+        const webapp = normalizeLoopbackBaseUrl(ui.baseUrl);
+        const fixture = await createTestAuth(homeBaseUrl, { allowPlain: true });
+        ownAccount(homeBaseUrl, fixture.token);
+        if ('accountMachineKey' in fixture) throw new Error('This journey requires a plain fixture Account');
+        const auth = await createTestAccountRecoveryAuth(homeBaseUrl, fixture);
+        ownAccount(homeBaseUrl, auth.token);
+        const features = await page.request.get(new URL('/v1/features', homeBaseUrl).href);
+        const identity = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
+        if (!identity) throw new Error('Missing fixture Home identity');
+
+        // Same reason as above: the add menu only creates inheriting profiles. Every later revision comes from the editor.
+        const profileId = randomUUID();
+        const initial = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Two assistants', unlistedDefault: 'off', actions: {
+                [allowAction]: { enabled: true }, [stillAllowedAction]: { enabled: true } } } });
+        const header = buildApprovalProfileArtifactHeaderV1(initial);
+        const created = await page.request.post(new URL('/v1/artifacts', homeBaseUrl).href, {
+            headers: { authorization: `Bearer ${auth.token}`, ...buildAccountStoredContentCompatibilityHttpHeadersV1(
+                CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+            data: { id: profileId, kind: deriveArtifactStoredKindV1(header),
+                header: encodePlainArtifactStoredContent(header),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(initial) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER },
+        });
+        await expectHomeStatus('/v1/artifacts', created.status(), 200, () => created.json());
+        const signIn = () => test.step('sign in from the signed-out assistant request', async () => {
+            await expect(page.getByTestId('mcp-oauth-consent-full')).toHaveCount(0);
+            await signIntoFixtureAccount(page, homeBaseUrl, auth);
+        });
+
+        let consentDecisions = 0;
+        const observeConsent = (request: PlaywrightRequest) => {
+            const url = new URL(request.url());
+            if (isHomeUrl(url, homeBaseUrl) && url.pathname === '/oauth/mcp/authorize' && request.method() === 'POST') {
+                consentDecisions += 1;
+            }
+        };
+        page.on('request', observeConsent);
+
+        const chooseProfile = async () => {
+            await page.getByTestId('mcp-oauth-consent-limited').click();
+            await page.getByTestId('api-token-grant-actions').click();
+            await page.getByTestId(`api-token-grant-actions-choice:profile:${profileId}`).click();
+            await page.getByTestId('mcp-oauth-consent-step-done').click();
+            await page.getByTestId('mcp-oauth-consent-connect').click();
+        };
+        const connections: Awaited<ReturnType<typeof connect>>[] = [];
+        try {
+            connections.push(await connect(page, chooseProfile, home, signIn));
+            connections.push(await connect(page, chooseProfile));
+            expect(consentDecisions).toBe(2);
+            const byId = (tokenId: string) => {
+                const connection = connections.find(candidate => candidate.tokenId === tokenId);
+                if (!connection) throw new Error('The app updated a key this journey did not create');
+                return connection;
+            };
+            const outcome = async (tokenId: string, actionId: string) => {
+                const { isError, body } = await call(byId(tokenId).client, actionId);
+                return isError ? body.errorCode : 'ok';
+            };
+            const asPerson = async (path: string, data: object) => {
+                const response = await page.request.post(new URL(path, homeBaseUrl).href, { headers: { authorization: `Bearer ${auth.token}` }, data });
+                await expectHomeStatus(path, response.status(), 200, () => response.json());
+                return await response.json();
+            };
+            const parent = connections[0]!;
+            const { grant } = AccountApiTokensListActionOutputV1Schema.parse(
+                await asPerson(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { tokenId: parent.tokenId })).tokens[0]!;
+            if (!grant.oauth) throw new Error('A connected assistant has no OAuth binding');
+            const childId = randomUUID();
+            const childPath = ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1;
+            const issued = await fetch(new URL(childPath, homeBaseUrl), {
+                method: 'POST',
+                headers: { authorization: `Bearer ${parent.bearer}`, 'content-type': 'application/json' },
+                body: JSON.stringify(AccountApiTokenChildCreateRequestV1Schema.parse({
+                    tokenId: childId, expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                    label: sealPrivateLabelV1({ mode: 'plain', binding: accountApiTokenLabelBindingV1(childId), value: 'Fixture child' }),
+                    grant,
+                })),
+            });
+            await expectHomeStatus(childPath, issued.status, 200, () => issued.json());
+            const child = AccountApiTokensCreateActionOutputV1Schema.parse(await issued.json());
+            expect(child.apiToken).toMatchObject({ tokenId: childId, parentTokenId: parent.tokenId, embedConfig: null });
+            /** A valid request reaches the tool with the child key. After withdrawal Home refuses the same key. */
+            const expectChildStatus = async (expected: 200 | 401) => {
+                const path = '/mcp';
+                const method = 'tools/call';
+                const headers = createMcp2026HttpRequestHeadersV1(method, { authorization: `Bearer ${child.token}` });
+                headers.set('mcp-name', ACTION_EXECUTE_TOOL_NAME);
+                const response = await fetch(new URL(path, homeBaseUrl), {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {
+                        name: ACTION_EXECUTE_TOOL_NAME,
+                        arguments: { actionId: stillAllowedAction, input: {} },
+                        _meta: createMcp2026RequestMetadataV1({ name: 'connect-test', version: '1' }, {}),
+                    } }),
+                });
+                try {
+                    await expectHomeStatus(path, response.status, expected, () => response.json());
+                    if (expected === 200) {
+                        const reply: unknown = await response.json();
+                        expect(reply).toMatchObject({ result: { content: expect.any(Array) } });
+                        expect(reply).not.toMatchObject({ result: { isError: true } });
+                    }
+                } finally {
+                    if (!response.bodyUsed) await response.body?.cancel();
+                }
+            };
+            await expectChildStatus(200);
+            for (const { tokenId } of connections) expect(await outcome(tokenId, allowAction)).toBe('ok');
+
+            const openEditor = () => openProfileRules(page, webapp, profileId, allowAction);
+            const setAllowed = async (allowed: boolean) => {
+                await page.getByTestId(`settings-actions:action:${allowAction}:mode:${allowed ? 'allowed' : 'off'}`).click();
+                await page.getByTestId('settings-actions:approval-profile-draft:save').click();
+            };
+            const isUpdate = (url: URL) => isHomeUrl(url, homeBaseUrl) && url.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1;
+            const updates: string[] = [];
+            page.on('request', request => {
+                if (isUpdate(new URL(request.url())) && request.method() === 'POST') updates.push((request.postDataJSON() as { tokenId: string }).tokenId);
+            });
+            /** Let the save's first key update through and decide what happens to its second, after the profile was saved. */
+            const interceptSecondUpdate = async (second: (send: () => Promise<void>, drop: () => Promise<void>) => Promise<void>) => {
+                let seen = 0;
+                await page.route(isUpdate, async route => {
+                    if (route.request().method() !== 'POST') return route.continue();
+                    seen += 1;
+                    if (seen !== 2) return route.continue();
+                    await second(() => route.continue(), () => route.abort('connectionfailed'));
+                });
+            };
+
+            await test.step('narrow the profile while the second update is held', async () => {
+                await openEditor();
+                let release!: () => void;
+                const released = new Promise<void>(resolve => { release = resolve; });
+                await interceptSecondUpdate(async send => { await released; await send(); });
+                try {
+                    await setAllowed(false);
+                    await expect.poll(() => updates.length, { timeout: 60_000 }).toBe(2);
+                    const [reached, waiting] = updates as [string, string];
+                    await expect.poll(() => outcome(reached, stillAllowedAction)).toBe('ok');
+                    expect(await outcome(reached, allowAction)).toBe('credential_scope_denied');
+                    // The authenticated connection returns a typed refusal while its update is held.
+                    expect(await outcome(waiting, stillAllowedAction)).toBe('credential_grant_updating');
+                    await expectChildStatus(401);
+                    release();
+                    await expect.poll(() => outcome(waiting, stillAllowedAction), { timeout: 60_000 }).toBe('ok');
+                    expect(await outcome(waiting, allowAction)).toBe('credential_scope_denied');
+                } finally {
+                    release();
+                    await page.unroute(isUpdate);
+                }
+            });
+
+            const left = await test.step('widen the profile while the second update fails', async () => {
+                updates.length = 0;
+                await interceptSecondUpdate(async (_send, drop) => { await drop(); });
+                await setAllowed(true);
+                await expect.poll(() => updates.length, { timeout: 60_000 }).toBe(2);
+                const [reached, lagging] = updates as [string, string];
+                await expect.poll(() => outcome(reached, allowAction)).toBe('ok');
+                expect(await outcome(lagging, allowAction)).toBe('credential_grant_updating');
+                await page.unroute(isUpdate);
+                return { reached, lagging };
+            });
+
+            await test.step('reopen the app and press Retry on the key left behind', async () => {
+                const storedGrant = async (tokenId: string) => AccountApiTokensListActionOutputV1Schema.parse(
+                    await asPerson(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { tokenId })).tokens[0]!.grant;
+                const reachedBefore = await storedGrant(left.reached);
+                updates.length = 0;
+                // A fresh load: whatever the save remembered in memory is gone, so only the Home's stored state can show it.
+                const manage = new URL(`/settings/account/api-tokens/${encodeURIComponent(left.lagging)}`, webapp);
+                manage.searchParams.set('serverId', identity);
+                await gotoCommittedWithRetries(page, manage.href);
+                const retry = page.getByTestId('settings-api-token-profile.retry');
+                await expect(retry).toBeVisible({ timeout: 60_000 });
+                // Reopening repairs nothing by itself, and costs no update.
+                expect(await outcome(left.lagging, stillAllowedAction)).toBe('credential_grant_updating');
+                expect(updates).toEqual([]);
+
+                const [retried] = await Promise.all([
+                    page.waitForResponse(response => {
+                        const request = response.request();
+                        return isUpdate(new URL(response.url())) && request.method() === 'POST'
+                            && (request.postDataJSON() as { tokenId: string }).tokenId === left.lagging;
+                    }, { timeout: 60_000 }),
+                    retry.click(),
+                ]);
+                await expectHomeStatus(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, retried.status(), 200, () => retried.json());
+                await expect(retry).toBeHidden();
+                expect(updates).toEqual([left.lagging]);
+                // The same bearer, on the same open client, now follows the saved rules.
+                expect(await outcome(left.lagging, allowAction)).toBe('ok');
+                expect(await outcome(left.lagging, stillAllowedAction)).toBe('ok');
+                expect(await storedGrant(left.reached)).toEqual(reachedBefore);
+                expect(await outcome(left.reached, allowAction)).toBe('ok');
+            });
+
+            await test.step('a later save reaches every key bound to the profile', async () => {
+                updates.length = 0;
+                await openEditor();
+                await setAllowed(false);
+                await expect.poll(() => new Set(updates).size, { timeout: 60_000 }).toBe(connections.length);
+                expect(new Set(updates)).toEqual(new Set(connections.map(({ tokenId }) => tokenId)));
+                for (const { tokenId } of connections) {
+                    await expect.poll(() => outcome(tokenId, stillAllowedAction), { timeout: 60_000 }).toBe('ok');
+                    expect(await outcome(tokenId, allowAction)).toBe('credential_scope_denied');
+                }
+            });
+            expect(consentDecisions, 'Retry kept the original connections without a new approval').toBe(2);
+        } finally {
+            page.off('request', observeConsent);
+            for (const connection of connections) await connection.close();
         }
     });
 
