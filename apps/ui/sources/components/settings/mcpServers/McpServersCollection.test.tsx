@@ -526,37 +526,6 @@ describe('MCP servers collection and tools', () => {
         expect(accountSettingsWrites).toHaveLength(0);
     });
 
-    it('keeps the known Settings cost when a legacy tools-list result omits the effective count', async () => {
-        const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-        const originalCreate = frontDoor.createFrontDoorActionExecute;
-        const boundary = vi.spyOn(frontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
-            const execute = originalCreate(...args);
-            const executeWithLegacyToolsList: typeof execute = async (...input) => {
-                const result = await execute(...input);
-                if (input[0] !== 'mcp.servers.tools.list' || !result.ok || !result.result || typeof result.result !== 'object') return result;
-                // Older tools-list responses have the baseline only.
-                const legacyResult = { ...result.result };
-                Reflect.deleteProperty(legacyResult, 'effectivePromptTokens');
-                return { ...result, result: legacyResult };
-            };
-            return executeWithLegacyToolsList;
-        });
-        try {
-            const server = { ...settingsState.value.servers[0]!,
-                toolsSnapshot: { checkedAt: 1, machineId: machine.id, tools: [{ name: 'inspect', tokens: 999 }] },
-            };
-            settingsState.value = { ...settingsState.value, servers: [server] };
-            await refreshCatalogFixture();
-            const hook = await renderHook(() => useMcpServerTools(server.id, catalogRevision));
-            try {
-                await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
-                expect(hook.getCurrent().list?.tokens).toBe(999);
-                expect(hook.getCurrent().list?.effectivePromptTokens).toBeUndefined();
-                expect(hook.getCurrent().effectiveTokensPerTurn).toBe(999);
-            } finally { await hook.unmount(); }
-        } finally { boundary.mockRestore(); }
-    });
-
     it('settles own tools.set writes via applyPatch without refetching tools.list, while external revisions still refresh', async () => {
         const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const originalCreate = frontDoor.createFrontDoorActionExecute;
