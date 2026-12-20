@@ -2,6 +2,7 @@ import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/fe
 import { expect, vi } from 'vitest';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import type { DaemonVoiceClientAccountOperationRequestV1 } from '@happier-dev/protocol/daemon/voiceCredentials';
 import type { installVoiceWebRtcBrowserBoundary } from './voiceWebRtcHarness';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
@@ -236,7 +237,9 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     const credentialInput = {
       settings: settingsParse({
         ...accountSettingsDefaults,
-        voiceSettingsV1: voice,
+        // A configured external provider was selected through the Voice settings writer,
+        // which records the hosted-processing acknowledgement (as in the xAI harness).
+        voiceSettingsV1: acceptHostedVoiceProcessing(voice),
       }),
       contribution: {
         pluginId: entry.pluginId,
@@ -289,7 +292,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     });
     const settings = settingsParse({
       ...accountSettingsDefaults,
-      voiceSettingsV1: voice,
+      voiceSettingsV1: acceptHostedVoiceProcessing(voice),
     });
     return settings;
   }

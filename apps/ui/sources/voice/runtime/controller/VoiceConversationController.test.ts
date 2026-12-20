@@ -1844,6 +1844,40 @@ describe('VoiceConversationController', () => {
     }
   });
 
+  it('keeps reconnecting when the network refuses a reconnect handshake', async () => {
+    const environment = await createXaiVoiceRuntimeEnvironment();
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const first = environment.physicalSockets[0]!;
+      const attemptId = composed.getController().getOwnedAttemptId();
+      // The network drops while the retry's WebSocket handshake is in flight:
+      // WHATWG fires error then close 1006 and never open. Real backoff timers run.
+      XaiVoiceWebSocket.refusedHandshakes = 1;
+      const reconnecting = composed.requestReconnect();
+      await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => environment.physicalSockets[1]?.readyState, state => state === 3);
+      expect(first.readyState).toBe(3);
+      // A refused handshake is not a provider verdict: the same attempt waits for its next backoff slot.
+      const outcome = await waitForTestEvent((notify) => {
+        const sockets = XaiVoiceWebSocket.subscribe(notify);
+        const adapter = composed.runtime.adapter.subscribe!(notify);
+        return () => { sockets(); adapter(); };
+      }, () => environment.physicalSockets[2]?.readyState === 1 ? 'reconnected'
+        : composed.runtime.adapter.getSnapshot().errorCode ? `ended:${composed.runtime.adapter.getSnapshot().errorCode}` : null,
+      value => value !== null);
+      expect(outcome).toBe('reconnected');
+      await expect(reconnecting).resolves.toBe(true);
+      expect(composed.getController().getOwnedAttemptId()).toBe(attemptId);
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(useVoiceConversationRuntimeStore.getState().snapshot.reconnecting).toBe(false);
+      await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+    } finally {
+      await composed.dispose();
+      await environment.dispose();
+    }
+  });
+
   it('settles a typed preparation decline during reconnect without retrying it', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const respond = environment.providerFetch.getMockImplementation();

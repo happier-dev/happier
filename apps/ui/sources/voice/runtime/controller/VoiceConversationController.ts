@@ -681,7 +681,8 @@ export function createVoiceConversationController(
           await nextConnection.close({ code: 'error' }).catch(() => {});
           if (!owns(attempt)) return;
           const code = readSafeVoiceRuntimeFailureCode(error);
-          if (code) {
+          // A connection that could not be established is retried with the same backoff; only typed refusals end it.
+          if (code && code !== 'voice_connection_failed') {
             const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
             await settleReconnectFailure(attempt, code, undefined, failureCause);
             return;
