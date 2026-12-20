@@ -506,8 +506,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                             ...(lapseState?.lapsed ? { reason: 'plan_lapsed', lapsedAt: lapseState.lapsedAt.getTime() } : {}) };
                     } else {
                         decision = { kind: 'retain', nextAt: now + deadline - leaseNow };
-                        if (row.desired === 'start' && lapseState?.planEndsAt != null) {
-                            leaseWakeAt = now + Math.max(0, lapseState.planEndsAt - leaseNow);
+                        if (row.desired === 'start' && lapseState && !lapseState.lapsed && lapseState.planEndsAt !== null) {
+                            leaseWakeAt = now + Math.max(0, lapseState.planEndsAt.getTime() - leaseNow);
                         }
                     }
                 } else if (isFunded && lapseState?.lapsed) {

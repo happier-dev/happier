@@ -14,7 +14,7 @@ import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happi
 import type { AccountErasureUnconfirmedMachineV1 } from '@happier-dev/protocol/home/governance';
 import { PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -142,7 +142,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         managedMachineId: string;
         endedAt: Date;
         activeStatus: 'settled' | 'hibernated';
-        confirmedProviderResource?: unknown;
+        confirmedProviderResource?: JsonValue;
     }>,
 ): Promise<void> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });

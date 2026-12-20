@@ -147,7 +147,8 @@ async function createSignedArm(input: Readonly<{
         if (!input.invalidEscrow && !await openPrivateProvisionBrokerArmV1({
             keyId: input.keyId, publicKey: input.publicKey, privateKey: input.privateKey,
         }, arm)) throw new Error('Expected the signed test arm to contain readable escrow');
-        return { arm, accountSigningPublicKey };
+        // The parsed contract admits every schedule kind; this fixture always signs a once trigger.
+        return { arm: { ...arm, trigger: scope.trigger }, accountSigningPublicKey };
     } finally {
         signingSeed.fill(0);
         delegateSeed.fill(0);
