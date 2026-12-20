@@ -267,7 +267,7 @@ for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fail
         assert.equal(git('show', ':' + path), current.trim());
       }
       assert.equal(readFileSync(join(repo, dirty), 'utf8'), draft);
-      assert.equal(readFileSync(join(repo, supplied), 'utf8'), previous);
+      assert.equal(readFileSync(join(repo, supplied), 'utf8'), current);
       assert.equal(readFileSync(join(repo, clean), 'utf8'), current);
       return;
     }
