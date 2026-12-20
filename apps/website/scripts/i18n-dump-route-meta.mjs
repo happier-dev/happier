@@ -22,9 +22,7 @@ import { websiteDeployment } from './siteDeployment.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'src/i18n/generated/routeMeta.en.json');
 
-const scratch = join(ROOT, 'node_modules/.cache');
-mkdirSync(scratch, { recursive: true });
-const tmp = mkdtempSync(join(scratch, 'routemeta-'));
+const tmp = mkdtempSync(join(ROOT, '.route-meta-'));
 
 try {
     const bundled = join(tmp, 'routes.mjs');
@@ -37,6 +35,16 @@ try {
         target: 'node20',
         jsx: 'automatic',
         packages: 'external',
+        // Route metadata only reads the eager route table. Leave browser-only
+        // dynamic imports for the site build that loads those routes.
+        plugins: [{
+            name: 'defer-browser-route-imports',
+            setup(context) {
+                context.onResolve({ filter: /^\./ }, (args) => (
+                    args.kind === 'dynamic-import' ? { path: args.path, external: true } : undefined
+                ));
+            },
+        }],
         // routes.tsx reaches the analytics module, which reads
         // `import.meta.env.VITE_POSTHOG_KEY`. That is a Vite substitution and
         // plain Node has no `import.meta.env` at all, so the import throws
@@ -51,6 +59,7 @@ try {
     const { ROUTES } = await import(pathToFileURL(bundled).href);
     const meta = {};
     for (const route of ROUTES) {
+        if (!route.locales?.some(locale => locale !== 'en')) continue;
         meta[route.path] = {
             title: route.title,
             description: route.description,
@@ -73,3 +82,5 @@ try {
 } finally {
     rmSync(tmp, { recursive: true, force: true });
 }
+
+if (process.argv.includes('--write-locales')) await import('./i18n-apply-route-meta.mjs');

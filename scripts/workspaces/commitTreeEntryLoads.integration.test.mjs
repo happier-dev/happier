@@ -1483,6 +1483,35 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
 
+test('a Website route metadata edit renders the English and localized outputs from the candidate', async t => {
+  const producer = 'apps/website/scripts/i18n-dump-route-meta.mjs';
+  const authored = 'apps/website/src/i18n/messages/overlays/.parts/routeMeta.ca.json';
+  const english = 'apps/website/src/i18n/generated/routeMeta.en.json';
+  const localized = 'apps/website/src/data/routeMetaI18n.ts';
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/website/package.json': '{"name":"@fixture/website","type":"module"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    [producer]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      if (!process.argv.includes('--write-locales')) throw Error('missing locale render');
+      writeFileSync(${JSON.stringify(english)}, 'current English output');
+      writeFileSync(${JSON.stringify(localized)}, readFileSync(${JSON.stringify(authored)}));
+    `,
+    [authored]: 'new localized copy',
+    [english]: 'old English output',
+    [localized]: 'old localized copy',
+  });
+  const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const rendered = await renderRuntimeGeneratedOutputs({
+    repo, base: tree, tree, paths: [authored], env: process.env,
+  });
+  assert.deepEqual(rendered.files, [[english, 'current English output'], [localized, 'new localized copy']]);
+  assert.equal(rendered.verified(english), true);
+  assert.equal(rendered.verified(localized), true);
+});
+
 test('empty plugin selection skips unrelated edits but follows a newly connected CLI importer', async t => {
   const shared = 'packages/shared/src/feature.ts';
   const bridge = 'apps/cli/src/bridge.ts';
