@@ -2003,6 +2003,7 @@ class AuthModule {
                 const credential = await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential });
                 if (!credential) throw new ApiTokenOperationError("credential_scope_denied");
                 // Consume current Machine custody under the mint fence. OAuth exchange also reaches this owner.
+                // A direct terminal is admitted unbound (its CLI Action approval ran first, r976) or on Full custody.
                 const { signIn } = credential;
                 const machineBound = hasVerifiedMachineBinding(signIn?.machineId);
                 const directTerminal = params.signedCredential.directTerminalSignIn === true;
