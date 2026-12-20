@@ -112,6 +112,28 @@ function harness(
   };
 }
 
+it('opens an addressed Window on its detail with one Back and Forward step in the same tab', () => {
+  const root = '/plugins/acme.notes/notes';
+  const h = harness([{
+    id: 'plugin:acme.notes:notes', pluginId: 'acme.notes', descriptorId: 'notes', localId: 'notes',
+    label: 'Notes', icon: 'note', order: 40, disabledReason: null,
+    placement: {} as NonNullable<Parameters<typeof resolveCompactAppDestinations>[0]['pages'][number]>['placement'],
+    target: { kind: 'app' }, visible: true, routePath: root,
+  }]);
+  const backTarget = h.adapter.resolveOpenTarget(root);
+  if (!backTarget) throw new Error('Expected the plugin root destination');
+  h.adapter.initialize(`${root}/details/42`, { backTarget });
+  const tabId = h.active().id;
+  expect(h.active().target.params.subPath).toBe('details/42');
+  expect(h.adapter.canGoBack).toBe(true);
+  h.adapter.step(-1);
+  expect(h.commits.at(-1)?.href).toBe(root);
+  expect(h.active().id).toBe(tabId);
+  expect(h.adapter.canGoBack).toBe(false);
+  h.adapter.step(1);
+  expect(h.active().target.params.subPath).toBe('details/42');
+});
+
 /** The rail column of the current section; only a built-in destination stands beside a column. */
 function sectionColumn(h: ReturnType<typeof harness>) {
   const destination = resolveCurrentAppDestination(h.catalog, h.adapter.sectionPathname!);

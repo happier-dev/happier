@@ -80,9 +80,10 @@ describe('Session start host-control preparation', () => {
             owner.getSnapshot().settleAction({ status: 'success', result: known });
             await owner.getSnapshot().prepareAction(request, { signal: new AbortController().signal });
             owner.getSnapshot().settleAction({ status: 'outcomeUnknown', code: 'timeout', message: 'Lost outer response' });
+            expect(owner.getSnapshot().phase).toMatchObject({ kind: 'unavailable', reason: 'handoffOutcomeUnknown' });
             expect(owner.getSnapshot().configuredResult).toEqual(known);
             expect(await owner.getSnapshot().prepareAction(request, { signal: new AbortController().signal })).toBeNull();
-            expect(owner.getSnapshot().phase).toMatchObject({ kind: 'unavailable', reason: 'handoffOutcomeUnknown' });
+            expect(owner.getSnapshot().phase).toMatchObject({ kind: 'unavailable', reason: 'priorHandoffOutcomeUnknown' });
         } finally { owner.dispose(); }
     });
     it('forgets an uncertain configured request when explicitly reset', async () => {

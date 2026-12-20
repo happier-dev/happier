@@ -70,6 +70,8 @@ pub struct AppWindowRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tab_id: Option<String>,
     pub selected_address: SelectedAddress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_target: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +223,7 @@ fn readiness_after_record_update(
             previous.account_id == next.account_id
                 && previous.home_id == next.home_id
                 && previous.selected_address == next.selected_address
+                && previous.back_target == next.back_target
         })
 }
 

@@ -419,7 +419,8 @@ export function WorkspaceProvider(props: Readonly<{
                 return facts.phoneTransport ? projected : projected ?? href;
             },
         });
-        const mounted = { adapter, browser, initialized: false, projectedHref: null as string | null };
+        const mounted = { adapter, browser, initialized: false, projectedHref: null as string | null,
+            admittedWindowLocation: null as Readonly<{ href: string; backTarget: DestinationRef }> | null };
         return mounted;
     }, [guardTraversal, scopeKey, phoneTransport, Boolean(props.appWindow)]);
     const eligible = (inputPending ? displayDestination : routeDestination) !== null;
@@ -560,6 +561,7 @@ export function WorkspaceProvider(props: Readonly<{
         if (ownsRoute && !runtime.initialized) return runtime.browser?.retainCurrentHref();
     }, [ownsRoute, runtime]);
 
+    const appWindowRecord = props.appWindow?.record;
     React.useLayoutEffect(() => {
         const entryHref = runtime.browser?.readAdmittedHref();
         if (!hostsRoute && !entryHref) {
@@ -593,6 +595,18 @@ export function WorkspaceProvider(props: Readonly<{
             }
         }
         if (inputPending || !hostsRoute || !owner.isReady || !eligible) return;
+        const backTarget = appWindowRecord?.backTarget;
+        if (backTarget) {
+            const admitted = runtime.admittedWindowLocation;
+            // Focusing an existing native window publishes its address again.
+            if (!admitted || admitted.href !== routeHref || !sameDestinationRef(admitted.backTarget, backTarget)) {
+                runtime.adapter.initialize(routeHref, { backTarget });
+                runtime.admittedWindowLocation = { href: routeHref, backTarget };
+                runtime.initialized = true;
+            }
+            return;
+        }
+        runtime.admittedWindowLocation = null;
         if (!runtime.initialized) {
             // A Home window has no addressed destination; its restored layout owns the selection.
             const state = owner.getState();
@@ -610,7 +624,7 @@ export function WorkspaceProvider(props: Readonly<{
             runtime.projectedHref = null;
             runtime.adapter.acceptUrl(routeHref);
         }
-    }, [eligible, owner.isReady, hostsRoute, initialTab, inputPending, pathname, routeHref, runtime]);
+    }, [appWindowRecord, eligible, owner.isReady, hostsRoute, initialTab, inputPending, pathname, routeHref, runtime]);
 
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || props.appWindow) return;

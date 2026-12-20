@@ -268,7 +268,11 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             const target = resolveOpenTarget(href);
             return target ? findOpenDestination(target) : null;
         },
-        initialize(href: string, options?: Readonly<{ unresolvedTabId?: string; presentedTabId?: string }>) {
+        initialize(href: string, options?: Readonly<{ unresolvedTabId?: string; presentedTabId?: string; backTarget?: DestinationRef }>) {
+            if (options?.backTarget) {
+                this.openHref(href, { section: true }, false, options.backTarget);
+                return;
+            }
             const target = resolveOpenTarget(href);
             const focused = focusedEntry();
             // A blank preview seeded from an unowned route has no address to retain.
@@ -310,7 +314,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             // dispatching a replacement before its route is registered.
             this.openHref(href, { replace: true }, false);
         },
-        openHref(href: string, options: WorkspaceOpenOptions = {}, projectUrl = true): boolean {
+        openHref(href: string, options: WorkspaceOpenOptions = {}, projectUrl = true, backTarget?: DestinationRef): boolean {
             const target = resolveOpenTarget(href);
             if (!target) return false;
             const state = input.getState();
@@ -430,7 +434,14 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                     input.dispatch(openAction);
                 }
             }
-            finishOpen?.(focusedEntry());
+            const opened = focusedEntry();
+            finishOpen?.(opened);
+            if (backTarget) {
+                const backPath = hrefForDestinationRef(input.getCatalog(), backTarget);
+                if (backPath) history = recordWorkspaceNavigation(history, {
+                    ...opened, target: backTarget, sectionPathname: backPath.split(/[?#]/, 1)[0]!,
+                });
+            }
             visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
                 history.entries[history.index]?.tabId === options.retainedFromTabId ? options.retainedFromTabId : undefined);
             options.onOpened?.();

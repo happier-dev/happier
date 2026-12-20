@@ -754,6 +754,9 @@ async function openWindow(input: DesktopWindowsOpenInput,
     const addressedLayout = target.kind === 'workspaceTab' && target.layoutId
         ? readSourceLayout(target.serverId, target.accountId, target.layoutId) ?? undefined : undefined;
     const hrefDestination = target.kind === 'destination' ? resolveDestinationRefFromHref(owner.catalog, target.href) : null;
+    const backDestination = target.kind === 'destination' && target.backHref
+        ? resolveDestinationRefFromHref(owner.catalog, target.backHref) : null;
+    if (target.kind === 'destination' && target.backHref && !backDestination) throw unsupported();
     const tab = input.chrome === 'full' ? undefined : target.kind === 'workspaceTab' ? addressedLayout?.state.tabs[target.tabId] ?? tabs.find(tab => tab.id === target.tabId)
         : target.kind === 'session' ? tabs.find(tab => {
             const session = sessionForTab(tab, owner);
@@ -784,7 +787,10 @@ async function openWindow(input: DesktopWindowsOpenInput,
     const previous = records.get(windowId);
     if (previous && previous.chrome !== input.chrome) throw unsupported();
     const existingTarget = previous ? sameTarget(previous) && !commitPaneSelection : false;
+    const backTarget = backDestination && hrefDestination && !sameDestinationRef(backDestination, hrefDestination)
+        ? backDestination : existingTarget ? previous?.backTarget : undefined;
     let record: AppWindowRecord = { windowId, accountId: scope.accountId, homeId: scope.serverId,
+        ...(backTarget ? { backTarget } : {}),
         layoutId: previous?.layoutId ?? windowId,
         ...(input.chrome === 'full' ? { chrome: 'full' as const } : {}),
         ...(tab && !existingTarget ? { sourceLayoutId: owner.layoutId ?? owner.windowId, sourceTabId: tab.id }
@@ -830,6 +836,7 @@ async function openWindow(input: DesktopWindowsOpenInput,
     };
     try {
         if (previous && (commitPaneSelection || previous.homeId !== record.homeId || previous.accountId !== record.accountId
+            || !sameStrictJsonValue(previous.backTarget, record.backTarget, { omitUndefinedObjectMembers: true })
             || (previous.selectedAddress !== record.selectedAddress && !sameStrictJsonValue(previous.selectedAddress, record.selectedAddress, { omitUndefinedObjectMembers: true })))) {
             const bridge = await import('@/sync/ops/actions/desktopAppWindowActionDispatch');
             released = getDesktopHostWindowLabel() === `destination_${windowId}`

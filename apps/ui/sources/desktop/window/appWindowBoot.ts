@@ -12,11 +12,12 @@ import { runAppBootSequence, type AppBootSequence, type ReceivePreparedBootCrede
 import { DESTINATION_WINDOW_PATH } from './isDesktopAuxiliaryWindowContext';
 
 const identifier = z.string().check(z.minLength(1));
+const DestinationRefSchema = z.object({ kind: identifier, params: z.record(z.string(), z.string()) });
 const AppWindowAddressSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('home') }),
     z.object({ kind: z.literal('session'), sessionId: identifier, destination: z.optional(SessionOpenDestinationSchema) }),
     z.object({ kind: z.literal('workspaceTab'), tabId: identifier }),
-    z.object({ kind: z.literal('destination'), target: z.object({ kind: identifier, params: z.record(z.string(), z.string()) }) }),
+    z.object({ kind: z.literal('destination'), target: DestinationRefSchema }),
     z.object({ kind: z.literal('paneTab'), layoutId: identifier, scopeId: identifier, resourceId: z.optional(identifier), tabKey: identifier }),
 ]);
 
@@ -29,6 +30,7 @@ export const AppWindowRecordSchema = z.object({
     sourceLayoutId: z.optional(identifier),
     sourceTabId: z.optional(identifier),
     selectedAddress: AppWindowAddressSchema,
+    backTarget: z.optional(DestinationRefSchema),
 });
 
 export type AppWindowAddress = z.infer<typeof AppWindowAddressSchema>;

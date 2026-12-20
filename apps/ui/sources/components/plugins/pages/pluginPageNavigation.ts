@@ -587,7 +587,7 @@ export function usePluginPageLaunchInput(location: Readonly<{
 export type CreatePluginPageDestinationHandlerInput = Readonly<{
     pages: readonly PluginPage[];
     navigate: (routePath: string) => void | Promise<void>;
-    openWindow?: (routePath: string) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
+    openWindow?: (routePath: string, backHref?: string) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
     stageLaunchInput: (open: Readonly<{
         target?: PluginPageTarget;
         pageId: string;
@@ -661,7 +661,8 @@ function openResolvedPluginPage(input: Readonly<{
     if (request.presentation === 'window') {
         // A new realm restores through the incumbent page fallback. Runtime
         // launch input remains one-shot in its original mounted scope.
-        return input.openWindow?.(routePath) ?? {
+        const opened = backRoutePath === null ? input.openWindow?.(routePath) : input.openWindow?.(routePath, backRoutePath);
+        return opened ?? {
             ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_window_unsupported',
         };
     }

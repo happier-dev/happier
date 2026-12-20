@@ -1231,7 +1231,11 @@ export function createTriageEntrySessionStartController(
         : unavailable('handoffOutcomeUnknown');
     let releasePreparation: (() => void) | undefined;
     const prepareAction: TriageEntrySessionStartControllerV1['prepareAction'] = async (request, options, selectedSession) => {
-        if (inFlight.current || retired.current || options.signal.aborted || configuredOutcomeUnknown && configuredResult?.recovery === undefined) return null;
+        if (inFlight.current || retired.current || options.signal.aborted) return null;
+        if (configuredOutcomeUnknown && configuredResult?.recovery === undefined) {
+            setPhase(unavailable('priorHandoffOutcomeUnknown'));
+            return null;
+        }
         const previous = configuredResult?.recovery;
         admittedReview = false;
         inFlight.current = true;

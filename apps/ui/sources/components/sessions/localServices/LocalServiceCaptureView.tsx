@@ -194,7 +194,11 @@ export function LocalServiceCaptureView(
         : Promise.reject(new Error('telemetry_unavailable')),
     [active, reads],
   );
-  // A held Turn on is the person's approval request: the shared approval owner shows it and re-reads once it runs.
+  const completeTurnOn = React.useCallback(async (): Promise<'consumed' | 'ignored'> => {
+    if (!lifetime?.isCurrent()) return 'ignored';
+    if (!(await restart()) && lifetime.isCurrent()) retry();
+    return 'consumed';
+  }, [lifetime, restart, retry]);
   const approval = useActionApprovalContinuation({
     scopeKey: lifetime ? serverAccountScopeKeySuffix(lifetime.scope) : '',
     serverId: lifetime?.scope.serverId ?? '',
@@ -208,16 +212,23 @@ export function LocalServiceCaptureView(
     try {
       const outcome = await reads.configure(true);
       if (!lifetime?.isCurrent()) return;
-      if (outcome.kind === 'approval_pending')
-        requestApproval(outcome.artifactId);
-      else if (!(await restart())) retry();
+      if (outcome.kind === 'approval_pending') {
+        requestApproval({
+          artifactId: outcome.artifactId,
+          scope: lifetime.scope,
+          refreshAfterExecution: false,
+          onExecuted: completeTurnOn,
+        });
+      } else {
+        await completeTurnOn();
+      }
     } catch (error) {
       if (lifetime?.isCurrent())
         alertCaptureFailure(error, t('deploymentTelemetry.local.turnOnFailed'));
     } finally {
       setTurningOn(false);
     }
-  }, [lifetime, reads, requestApproval, restart, retry, turningOn]);
+  }, [completeTurnOn, lifetime, reads, requestApproval, turningOn]);
 
   // Turning capture off and clearing it live here, in the view's "…": capture has one control owner on the page.
   const turnOff = React.useCallback(async () => {

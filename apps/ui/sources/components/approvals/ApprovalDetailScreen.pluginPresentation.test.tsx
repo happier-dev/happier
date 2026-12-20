@@ -13,12 +13,17 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { act } from 'react-test-renderer';
 import { randomUUID } from '@/platform/randomUUID';
+import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 
 // Network, platform and navigation are boundaries; Artifact storage and presentation stay real.
 installApprovalCommonModuleMocks();
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+const { LocalServiceCaptureView } = await import('@/components/sessions/localServices/LocalServiceCaptureView');
+const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
 // The first decision loads the Action executor graph; load it here so that import is not charged to the press.
 await import('@/sync/ops/actions/defaultActionExecutor');
 const decisionPath = `/v1/actions/${APPROVAL_REQUEST_DECIDE_ACTION_ID_V1}`;
@@ -76,6 +81,59 @@ async function storePluginApproval(request: ReturnType<typeof TargetActionApprov
         return artifactId;
     } finally { context.dispose(); }
 }
+
+it('restarts the selected Capture service once after the held Configure executes', async () => {
+    const { serverId, accountId } = await account.restore({ currentAccount: true, machines: [createMachineFixture({ id: 'machine-exact' })] });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the mounted Capture Account');
+    const project = { serverId, machineId: 'machine-exact', projectId: 'billing-api' };
+    const worktree = { ...project, workspaceId: 'checkout-main' };
+    const source = { kind: 'worktree', ...worktree };
+    const configure = TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'system' }, requestedSurface: 'ui',
+        qualifiedActionId: DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, input: { project, enabled: true },
+        secretInputPaths: [], inputFields: [], summary: 'Turn on Capture',
+        sourceCustody: { kind: 'development', registeredRootId: 'telemetry-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+        replayPlacement: { serverId, machineId: project.machineId },
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+            serverId, accountId, machineId: project.machineId, actionId: 'action.invoke', requestId: 'capture-configure' },
+    });
+    const artifactId = await storePluginApproval(configure);
+    let enabled = false;
+    const run = vi.fn(async () => ({ status: 'succeeded' }));
+    const screen = await renderScreen(<AppPresentationPlatformProvider><TelemetryCaptureFixtureProvider invoke={async call => {
+        if (call.actionId === DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1) {
+            return { kind: 'approval_request_created', artifactId, actionId: call.actionId };
+        }
+        if (call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) {
+            return { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled };
+        }
+        return { ok: true, source, items: [] };
+    }}>
+        <LocalServiceCaptureView lifetime={lifetime} worktree={worktree} view="logs" active machineName="Laptop" onShowServers={() => {}}
+            testID="capture" restartSelectedService={{ name: 'Billing API', run }} />
+    </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('capture-turn-on')).not.toBeNull());
+    await screen.pressByTestIdAsync('capture-turn-on');
+    await vi.waitFor(() => expect(screen.findByTestId('capture-approval')).not.toBeNull());
+    expect(run).not.toHaveBeenCalled();
+
+    const executed = TargetActionApprovalRequestV1Schema.parse({ ...configure,
+        status: 'executed', updatedAtMs: 3, decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: true, result: { ok: true, enabled: true } },
+    });
+    // The remote daemon commits the effect. Publish its Artifact through the same sync store as a push.
+    enabled = true;
+    const approval = storage.getState().artifacts[artifactId];
+    if (!approval) throw new Error('Expected the open Configure Artifact');
+    await act(async () => storage.getState().updateArtifact({ ...approval, headerVersion: approval.headerVersion + 1,
+        bodyVersion: (approval.bodyVersion ?? 1) + 1, header: buildTargetActionApprovalArtifactHeaderV1(executed),
+        body: JSON.stringify(executed) }));
+    await vi.waitFor(() => expect(screen.findByTestId('capture-approval')).toBeNull());
+    expect(run).toHaveBeenCalledTimes(1);
+});
 
 it.each([undefined, 'srv_other_home'])('withholds plugin decisions when its replay Home is unresolved (%s)', async serverIdentityId => {
     await account.restore({ serverIdentityId: 'srv_plugin_home', machines: [createMachineFixture({ id: 'machine-exact' })] });

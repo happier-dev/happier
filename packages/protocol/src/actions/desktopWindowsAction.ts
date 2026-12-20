@@ -14,7 +14,7 @@ export const DesktopWindowTargetSchema = lazyZodSchema(() => z.discriminatedUnio
   z.strictObject({ kind: z.literal('home'), ...scope }),
   z.strictObject({ kind: z.literal('session'), ...scope, sessionId: id, destination: z.optional(SessionOpenDestinationSchema) }),
   z.extend(z.partial(WorkspaceOwnedTabAddressSchema, { layoutId: true }), { destination: z.optional(SessionOpenDestinationSchema) }),
-  z.strictObject({ kind: z.literal('destination'), ...scope, layoutId: z.optional(id), href: id }),
+  z.strictObject({ kind: z.literal('destination'), ...scope, layoutId: z.optional(id), href: id, backHref: z.optional(id) }),
   z.extend(PaneTabAddressSchema, { resourceId: z.optional(id) }),
 ]));
 export const DesktopWindowsOpenInputSchema = lazyZodSchema(() => z.strictObject({

@@ -515,6 +515,7 @@ export type PluginUiTestkitOpenSurfaceInput = Readonly<{
     /** `window`: the author asked for a desktop window destination (`OpenSurfaceOptions.presentation`). */
     presentation?: NonNullable<import('../ui/hostApi.js').OpenSurfaceOptions['presentation']>;
     subPath?: string;
+    backLocation?: string;
     instanceKey?: string;
     signal: AbortSignal;
 }>;
@@ -1692,6 +1693,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                     ...(payload.data.input === undefined ? {} : { input: payload.data.input }),
                     ...(payload.data.presentation === undefined ? {} : { presentation: payload.data.presentation }),
                     ...(payload.data.subPath === undefined ? {} : { subPath: payload.data.subPath }),
+                    ...(payload.data.backLocation === undefined ? {} : { backLocation: payload.data.backLocation }),
                     ...(payload.data.instanceKey === undefined ? {} : { instanceKey: payload.data.instanceKey }),
                     signal,
                 });

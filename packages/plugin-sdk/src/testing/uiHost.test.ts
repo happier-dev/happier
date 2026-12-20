@@ -1623,6 +1623,7 @@ describe('createPluginUiTestkit', () => {
             bytes: new Uint8Array([1, 2, 3]),
         };
         const calls: string[] = [];
+        const openSurfaceOptions: unknown[] = [];
         let resolveDiagnostic!: () => void;
         let deliveredDiagnostic: PluginDiagnosticData | undefined;
         const diagnosticDelivered = new Promise<void>((resolve) => { resolveDiagnostic = resolve; });
@@ -1660,7 +1661,8 @@ describe('createPluginUiTestkit', () => {
                     expect(signal.aborted).toBe(false);
                     return { digest: firstDigest };
                 },
-                openSurface: async ({ view, input, subPath, instanceKey, presentation }) => {
+                openSurface: async ({ view, input, subPath, instanceKey, presentation, ...options }) => {
+                    openSurfaceOptions.push(options);
                     calls.push(`open:${typeof view === 'string' ? view : view.localId}:${subPath ?? ''}:${instanceKey ?? ''}:${presentation ?? ''}:${JSON.stringify(input)}`);
                 },
                 setUnsavedChanges: async ({ isDirty }) => {
@@ -1718,9 +1720,12 @@ describe('createPluginUiTestkit', () => {
         expect(resourceInputs).toEqual([{ reviewId: 'review-7' }]);
         await fixture.context.hostApi.openSurface('review-detail', { reviewId: 'review-7' }, {
             subPath: 'details',
+            backLocation: '',
             instanceKey: 'review-7',
         });
         await fixture.context.hostApi.openSurface('review-detail', { reviewId: 'review-8' }, { presentation: 'window' });
+        expect(openSurfaceOptions[0]).toHaveProperty('backLocation', '');
+        expect(openSurfaceOptions[1]).not.toHaveProperty('backLocation');
         await fixture.context.hostApi.setUnsavedChanges(true);
         await fixture.context.hostApi.setUnsavedChanges(false);
         expect(calls).toContain('dirty:true');
