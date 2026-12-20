@@ -21,7 +21,7 @@ import { readRestrictedMachineStartup } from './machine/readRestrictedMachineSta
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken, sameAccountSignIn, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
@@ -1901,7 +1901,7 @@ export class ApiClient {
           || (recipientRefusal?.success && recipientRefusal.data.reason === 'encryption_inconsistent')) {
           throw new MachineSignInRePairRequiredError();
         }
-        if (status === 409 && body?.error === 'invalid-params' && body.reason === 'machine_registration_sign_in_conflict') {
+        if (status === 409 && body?.error === 'invalid-params' && body.reason === MACHINE_REGISTRATION_SIGN_IN_CONFLICT) {
           throw new MachineSignInRePairRequiredError(body.reason);
         }
         if (status === 409 && body?.error === 'invalid-params' && body.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {

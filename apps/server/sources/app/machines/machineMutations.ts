@@ -39,7 +39,7 @@ import {
     MachineRegistrationReplacementError,
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
-import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, verifyMachineInstallationBindingForRegistration, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { machineRecoveryNoticeRequestKey } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
@@ -197,7 +197,7 @@ export async function assertMachineInstallationSignInBoundInTx(
     if (!signInId) return;
     const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
     if (bound?.id !== machineId) {
-        throw new MachineRegistrationReplacementError(409, "machine_registration_sign_in_conflict");
+        throw new MachineRegistrationReplacementError(409, MACHINE_REGISTRATION_SIGN_IN_CONFLICT);
     }
 }
 
