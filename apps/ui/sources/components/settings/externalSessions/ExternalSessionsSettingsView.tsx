@@ -60,16 +60,13 @@ import type {
     ExternalSessionsIntegrationOperations,
 } from './externalSessionsIntegrationModel';
 
-const LEGACY_EXTERNAL_SESSION_METADATA_KEY = 'direct' + 'SessionV1';
-
 type ExternalFollowSessionLink = NonNullable<ReturnType<typeof readExternalSessionLink>>;
 type ExternalFollowSessionFact = readonly [
     id: string,
     serverId: string | undefined,
-    externalSessionRaw: unknown,
-    legacyDirectSessionRaw: unknown,
+    link: ExternalFollowSessionLink,
     enabled: boolean,
-    title: string,
+    name: string,
 ];
 
 type FollowRow = Readonly<{
@@ -113,16 +110,9 @@ function resolveFollowStatusSubtitle(status: FollowRow['status']): string {
 function projectExternalFollowSession(session: Session): ExternalFollowSessionFact | null {
     const metadata = readSessionOwnerMetadataView(session);
     const link = readExternalSessionLink(metadata);
-    if (!link || !metadata) return null;
+    if (!link) return null;
     const enabled = readExternalSessionFollowPolicy(metadata) === 'background_follow';
-    return [
-        session.id,
-        session.serverId,
-        Reflect.get(metadata, 'externalSessionV1'),
-        Reflect.get(metadata, LEGACY_EXTERNAL_SESSION_METADATA_KEY),
-        enabled,
-        getSessionName(session),
-    ] as const;
+    return [session.id, session.serverId, link, enabled, getSessionName(session)] as const;
 }
 
 function buildFollowRows(
@@ -131,12 +121,7 @@ function buildFollowRows(
     isRecordingVisible: SessionRecordingVisibility,
 ): FollowRow[] {
     const rows: FollowRow[] = [];
-    for (const [id, serverId, externalSessionRaw, legacyDirectSessionRaw, enabled, name] of sessionFacts) {
-        const linkEnvelope: Record<string, unknown> = {};
-        if (externalSessionRaw !== undefined) linkEnvelope.externalSessionV1 = externalSessionRaw;
-        if (legacyDirectSessionRaw !== undefined) linkEnvelope[LEGACY_EXTERNAL_SESSION_METADATA_KEY] = legacyDirectSessionRaw;
-        const link = readExternalSessionLink(linkEnvelope);
-        if (!link) continue;
+    for (const [id, serverId, link, enabled, name] of sessionFacts) {
         const machine = machinePresenceById.get(link.machineId);
         const status = machine?.presence.status === 'offline'
             ? 'machine_offline'
