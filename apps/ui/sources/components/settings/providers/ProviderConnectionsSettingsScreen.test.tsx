@@ -59,6 +59,7 @@ const state = vi.hoisted(() => ({
 const run = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
+const openUrl = vi.hoisted(() => vi.fn(async (_url: string) => {}));
 const navigationState = vi.hoisted(() => ({
     focusEffects: [] as Array<() => void | (() => void)>,
     pathname: '/settings/providers',
@@ -102,6 +103,7 @@ installSettingsViewCommonModuleMocks({
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
             useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
+            Linking: { openURL: openUrl },
         });
     },
     router: async () => {
@@ -191,7 +193,7 @@ async function openProviderPicker(screen: Awaited<ReturnType<typeof renderScreen
             && typeof node.props.model?.actions?.open === 'function')[0]!;
         await React.act(async () => collection.props.model.actions.open(key));
     };
-    return { modal, config, select, onClose };
+    return { modal, config, select, onClose, dismiss: opened.onDismissRequest };
 }
 
 /** A phone's page lists found model servers behind the shared "On machines" view, as the rail does. */
@@ -597,6 +599,29 @@ describe('ProviderConnectionsSettingsScreen', () => {
             RPC_METHODS.DAEMON_PROVIDERS_MODELS, RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD,
             RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE].includes(request.method as never))).toEqual([]);
         expect(run).not.toHaveBeenCalled();
+    });
+
+    it('opens the declared Provider website from Add details under the shared link policy', async () => {
+        await account.home.setActionPolicy(account.serverId, 'links.openExternal', 'ui', 'allowed');
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        const { HappierLink } = await import('@happier-dev/plugin-ui/presentation');
+        const declaration = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.definition.id === 'deepseek')!;
+        expect(declaration.definition.websiteUrl).toBeTruthy();
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        const picker = await openProviderPicker(screen);
+        const key = `contribution:${declaration.contributionKey}`;
+        await picker.select(key);
+        const website = picker.modal.findAllByTestId(`providers.add:detail:${key}:source`)
+            .flatMap(section => section.findAllByType(HappierLink))
+            .find(link => link.props.label === 'settingsProviders.links.providerWebsite');
+        expect(website).toBeDefined();
+        openUrl.mockClear();
+        await React.act(async () => { await website!.props.onPress(); });
+        expect(openUrl).toHaveBeenCalledExactlyOnceWith(declaration.definition.websiteUrl);
+        expect(picker.onClose).not.toHaveBeenCalled();
+        expect(routerPush).not.toHaveBeenCalled();
     });
 
     it('gives every catalog provider in Add a line that says what it needs and which agents use it', async () => {
@@ -1264,6 +1289,77 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
         expect(routerPush).not.toHaveBeenCalled();
+    });
+
+    it('keeps a dirty inline Custom Provider draft until the shared dismissal decision settles', async () => {
+        const { Modal } = await import('@/modal');
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        await account.home.setActionPolicy(account.serverId, 'providers.connections.create_custom', 'ui', 'allowed');
+        const catalog = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: account.serverId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        });
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen variant="page" />);
+        const authoringId = 'settings-providers-invitation-custom';
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(authoringId)).not.toBeNull());
+        const picker = await openProviderPicker(screen, authoringId);
+        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
+        const name = () => picker.modal.findAllByTestId('settings-provider-authoring-name')
+            .find(node => typeof node.props.onChangeText === 'function');
+        await waitForHomeGovernance(() => expect(name()).toBeDefined());
+        await React.act(async () => { name()!.props.onChangeText('My provider'); });
+        vi.mocked(Modal.alert).mockClear();
+        const requestDismiss = () => Promise.resolve(picker.dismiss?.('shared'));
+        let pending: ReturnType<typeof requestDismiss>;
+        await React.act(async () => {
+            pending = requestDismiss();
+            await flushHookEffects();
+        });
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        await expect(requestDismiss()).resolves.toBe(false);
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        const choose = (style: 'cancel' | 'destructive' | 'default') => vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]
+            ?.find(button => button.style === style)?.onPress?.();
+        await React.act(async () => { choose('cancel'); });
+        await expect(pending!).resolves.toBe(false);
+        expect(name()?.props.value).toBe('My provider');
+        await picker.modal.pressByTestIdAsync('providers.add:mode:browse');
+        expect(Modal.alert).toHaveBeenCalledTimes(2);
+        await React.act(async () => { choose('cancel'); });
+        expect(name()?.props.value).toBe('My provider');
+        await React.act(async () => {
+            pending = requestDismiss();
+            await flushHookEffects();
+        });
+        await React.act(async () => { choose('destructive'); });
+        await expect(pending!).resolves.toBe(true);
+        expect(name()?.props.value).toBe('');
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(catalog.writes).toBe(0);
+        await picker.modal.unmount();
+
+        const reopened = await openProviderPicker(screen, authoringId);
+        await reopened.modal.pressByTestIdAsync('providers.add:mode:custom');
+        await waitForHomeGovernance(() => expect(reopened.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
+        await React.act(async () => {
+            reopened.modal.changeTextByTestId('settings-provider-authoring-name', 'Saved provider');
+            reopened.modal.changeTextByTestId('settings-provider-authoring-base-url', 'https://provider.example.test/v1');
+            reopened.modal.findAllByType(Switch).find(item => item.props.testID === 'settings-provider-authoring-requires-api-key')
+                ?.props.onValueChange(false);
+        });
+        await React.act(async () => {
+            pending = Promise.resolve(reopened.dismiss?.('shared'));
+            await flushHookEffects();
+        });
+        await React.act(async () => {
+            choose('default');
+            await expect(pending!).resolves.toBe(true);
+        });
+        expect(catalog.writes).toBe(1);
+        const saved = catalog.catalog.connections[0];
+        expect(saved?.displayName).toBe('Saved provider');
+        expect(routerPush).toHaveBeenLastCalledWith(`/(app)/settings/providers/${saved?.id}`);
     });
 
     it.each(['page', 'landing'] as const)('offers guarded Account authoring in the no-machine %s presentation', async (presentation) => {

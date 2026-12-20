@@ -10,6 +10,7 @@ import type { ProviderDeclarationDetail } from '@/providers/catalog/providerDecl
 import { presentProviderDeclarationModels } from '@/providers/catalog/providerDeclarationModelPresentation';
 import { knownEndpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
 import { t } from '@/text';
+import { ProviderExternalLinkItem } from '../ProviderExternalLinkItem';
 
 /**
  * A catalog Provider's details under its identity and Connect (lab `m:provider`): what it needs, which agents it
@@ -164,6 +165,7 @@ export function ProviderAddDetailSections(
           )}
           showChevron={false}
         />
+        {source.websiteUrl ? <ProviderExternalLinkItem kind="providerWebsite" url={source.websiteUrl} /> : null}
       </ItemGroup>
     </View>
   );

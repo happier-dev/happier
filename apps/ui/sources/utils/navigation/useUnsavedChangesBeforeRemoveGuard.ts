@@ -136,4 +136,6 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
         if (!enabled || ignoreRef?.current || !isDirty) return;
         return installPageUnloadGuard(() => !ignoreRef?.current && isDirtyRef.current);
     }, [enabled, ignoreRef, isDirty, isDirtyRef]);
+
+    return React.useCallback((continueExit: () => void = () => {}) => runUnsavedChangesGuard(guard, continueExit), [guard]);
 }

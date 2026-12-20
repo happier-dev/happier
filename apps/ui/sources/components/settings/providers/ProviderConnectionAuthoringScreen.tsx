@@ -169,6 +169,7 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
     /** Collection callers settle the same acknowledged create without a Providers jump. */
     onCreated?: (connectionId: string) => void;
     onDiscard?: () => void;
+    registerDismissGuard?: (requestExit: ReturnType<typeof useUnsavedChangesBeforeRemoveGuard> | null) => void;
     /** The existing authoring owner holds this buffer; collection composition supplies its fields. */
     renderManagedDeployment?: (input: Readonly<{
         scope: AccountSettingsScope | null;
@@ -793,7 +794,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
     }, [accountStillCurrent, navigation]);
 
-    useUnsavedChangesBeforeRemoveGuard({
+    const requestExit = useUnsavedChangesBeforeRemoveGuard({
         ignoreRef: ignoreUnsavedGuardRef,
         isDirty: isDirtyRef.current,
         isDirtyRef,
@@ -804,6 +805,11 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         onContinue: continueNavigation,
         tag: 'ProviderConnectionAuthoringScreen.beforeRemove',
     });
+    const { registerDismissGuard } = props;
+    React.useEffect(() => {
+        registerDismissGuard?.(requestExit);
+        return () => registerDismissGuard?.(null);
+    }, [registerDismissGuard, requestExit]);
 
     const presets = React.useMemo<readonly DropdownMenuItem[]>(() => CUSTOM_PROTOCOLS.map((id) => ({
         id,
