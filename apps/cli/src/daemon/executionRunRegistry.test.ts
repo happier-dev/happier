@@ -110,12 +110,6 @@ describe('executionRunRegistry', () => {
       ...previous, runId: 'retry-review',
       intentInput: { ...previous.intentInput, reviewRound: { reviewId: 'review', roundOrdinal: 2 }, reviewRetryFromRunId: previous.runId },
     };
-    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir, async () => {});
-    expect(retry.phase).toBe('continue');
-    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('saved progress');
-    writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
-    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
-
     const crossAccount = await executionRunRegistry.openFiniteReviewWork({
       ...next, runId: 'cross-account-review', requesterWorkAttributionV1: { ...requester, accountId: 'other' },
     }, happyHomeDir, async () => {});
@@ -137,9 +131,28 @@ describe('executionRunRegistry', () => {
       launch: { ...next.launch, projectSourceRef: { ...next.launch.projectSourceRef, sourceId: 'other-project' } },
     }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
 
-    await executionRunRegistry.deleteRetainedExecutionRunHistory(previous.runId);
+    await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'uncommitted-review-copy' },
+      happyHomeDir, async () => { throw new Error('Review checkpoint could not be written'); }))
+      .rejects.toMatchObject({ code: 'review_work_unavailable' });
+    await executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+
+    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir,
+      () => executionRunRegistry.retainExecutionRunState({ ...next, reviewWorkPreparedCwd: happyHomeDir }, undefined, requester));
+    expect(retry.phase).toBe('continue');
+    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+    writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
+    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+
+    await executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(previous.runId)).toBeNull();
     expect(existsSync(original.directory)).toBe(false);
-    expect(existsSync(retry.directory)).toBe(true);
+    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('new progress');
+
+    await executionRunRegistry.deleteRetainedExecutionRunHistory(next.runId);
+    expect(existsSync(retry.directory)).toBe(false);
   });
 
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;

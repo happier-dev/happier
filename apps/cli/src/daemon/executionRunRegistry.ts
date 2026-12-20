@@ -1159,13 +1159,12 @@ function finiteReviewWorkRoot(runId: string): string {
   return join(resolveExecutionRunMarkerDir(), `review-work-${digestEntryIdentity([runId])}`);
 }
 
-async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string): Promise<string | null> {
+async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string,
+  previousId: string): Promise<RetainedExecutionRunRecord | null> {
   const input = readRecord(run.intentInput);
-  const previousId = input.reviewRetryFromRunId;
   const attribution = run.requesterWorkAttributionV1;
   const round = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
-  if (!attribution || !round.success || typeof input.reviewReviewerId !== 'string'
-    || typeof previousId !== 'string' || previousId === run.runId) return null;
+  if (!attribution || !round.success || typeof input.reviewReviewerId !== 'string') return null;
 
   const previous = await readRetainedExecutionRunRecord(previousId);
   const previousAttribution = previous?.requesterWorkAttributionV1;
@@ -1188,9 +1187,7 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string):
     || !priorRound.success || priorRound.data.reviewId !== round.data.reviewId
     || priorRound.data.roundOrdinal >= round.data.roundOrdinal) return null;
 
-  const data = join(finiteReviewWorkRoot(previousId), 'data');
-  await verifyProtectedLocalStatePath(data, 'directory');
-  return data;
+  return previous;
 }
 
 /** Storage and retry eligibility for the existing finite Review Run. Vendor state stays opaque. */
@@ -1209,20 +1206,34 @@ export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
     catch { throw fail(); }
   };
   try {
-    const source = await findFiniteReviewRetrySource(run, cwd);
     const input = readRecord(run.intentInput);
-    if (!source && typeof input.reviewRetryFromRunId === 'string' && input.reviewRoundSettlement === 'execution') throw fail();
+    const previousId = input.reviewRetryFromRunId;
+    const copied = typeof previousId === 'string' && previousId !== run.runId
+      && await serializeRetainedStateWrite(previousId, async () => {
+        const previous = await findFiniteReviewRetrySource(run, cwd, previousId);
+        if (!previous) return false;
+        const source = join(finiteReviewWorkRoot(previousId), 'data');
+        await verifyProtectedLocalStatePath(source, 'directory');
+        await ensureProtectedLocalStateDirectory(root);
+        await cp(source, directory, { recursive: true, force: false, errorOnExist: true });
+        await verifyProtectedLocalStatePath(directory, 'directory');
+        await markPrepared();
+        if (previous.state.retentionPolicy === 'ephemeral') {
+          // The successor now owns a durable copy. Release the predecessor's saved-work hold.
+          const { reviewWorkPreparedCwd: _consumed, ...state } = previous.state;
+          await writeRetainedExecutionRunRecord({ ...previous, state }).catch(error => {
+            logger.warn('[executionRunRegistry] Could not release consumed Review work', error);
+          });
+        }
+        return true;
+      });
+    if (copied) return { directory, phase: 'continue', markPrepared };
+    if (typeof previousId === 'string' && input.reviewRoundSettlement === 'execution') throw fail();
     // Marker publication can create this owned directory before the first Review Run.
     await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir(), { authority: 'owned' });
     await ensureProtectedLocalStateDirectory(root);
-    if (source) {
-      await cp(source, directory, { recursive: true, force: false, errorOnExist: true });
-      await verifyProtectedLocalStatePath(directory, 'directory');
-      await markPrepared();
-    } else {
-      await ensureProtectedLocalStateDirectory(directory);
-    }
-    return { directory, phase: source ? 'continue' : 'prepare', markPrepared };
+    await ensureProtectedLocalStateDirectory(directory);
+    return { directory, phase: 'prepare', markPrepared };
   } catch {
     throw fail();
   }
@@ -1534,6 +1545,9 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
         && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs
         && !readRetryableSavedReviewWorkCwd(current.state)) {
+        if (current.state.intent === 'review' && current.state.runClass === 'bounded') {
+          await rm(finiteReviewWorkRoot(run.runId), { recursive: true, force: true });
+        }
         await removeProtectedLocalStateFile(retainedStatePath(run.runId));
         for (const listener of retainedRunExpiryListeners) {
           try { listener(current.state); } catch { /* An observer cannot interrupt retention. */ }
