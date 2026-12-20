@@ -10,6 +10,11 @@ await replayReviewJourney('P02-F7', async owner => {
   const { action, browser, open, cwd, home } = owner;
   const { reviewId } = await finishDetachedReview({ action, cwd });
   const control = await finishDetachedReview({ action, cwd });
+  async function openReviews(page) {
+    await open(page, '/');
+    await visible(page, 'tabbar-tab-reviews').click();
+    await page.waitForURL(url => url.pathname === '/reviews');
+  }
   async function chooseRowAction(page, label) {
     const row = reviewRow(page, reviewId);
     await row.hover();
@@ -36,7 +41,8 @@ await replayReviewJourney('P02-F7', async owner => {
     }
   }
   async function addFromAll(page) {
-    await open(page, '/reviews');
+    await openReviews(page);
+    await expect(reviewRow(page, reviewId)).toBeVisible();
     await visible(page, 'reviews-space-title').click();
     await visible(page, 'reviews-space-menu-new').click();
     await visible(page, 'reviews-space-name').fill(name);
@@ -59,7 +65,7 @@ await replayReviewJourney('P02-F7', async owner => {
     .map(item => item.reviewId);
   assert.deepEqual(await readSpace(), [reviewId]);
   await browser('cold saved space, remove, and return to All', async page => {
-    await open(page, '/reviews');
+    await openReviews(page);
     await visible(page, `reviews-space-strip:${spaceId}`).click();
     await expect(reviewRow(page, reviewId)).toBeVisible();
     assert.equal(await changeMembership(page, 'remove'), spaceId);
@@ -74,13 +80,13 @@ await replayReviewJourney('P02-F7', async owner => {
   });
   assert.deepEqual(viewerList.items.map(item => item.reviewId), [reviewId]);
   await viewer.browser('cold recipient membership survives the Owner removal', async page => {
-    await open(page, '/reviews');
+    await openReviews(page);
     await visible(page, `reviews-space-strip:${viewerSpaceId}`).click();
     await expect(reviewRow(page, reviewId)).toBeVisible();
     await expect(reviewRow(page, control.reviewId)).toHaveCount(0);
   });
   await browser('cold empty saved space', async page => {
-    await open(page, '/reviews');
+    await openReviews(page);
     await visible(page, `reviews-space-strip:${spaceId}`).click();
     await expect(reviewRow(page, reviewId)).toHaveCount(0);
     const all = visible(page, `reviews-space-strip:${allReviews}`);
