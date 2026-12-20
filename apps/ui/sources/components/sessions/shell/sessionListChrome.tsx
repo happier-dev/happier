@@ -52,7 +52,7 @@ import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/tree
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
-import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionListGroupLabel, CollectionShellColumnSurfaceContext } from '@/components/ui/lists/collection/CollectionList';
 import { useSessionListViewOptionWriter } from './useSessionListViewOptionWriter';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import type { CollectionGroupRollup } from '@happier-dev/plugin-ui/components';
@@ -378,8 +378,10 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     onRegisterDropTarget?: RegisterSessionFolderDropTarget;
     onMoveUp?: () => void;
     onMoveDown?: () => void;
-    /** The column's first group sits closer to the header. */
+    /** This Project opens the list, before any section group. */
     first?: boolean;
+    /** This Project follows its section's label directly. */
+    firstInSection?: boolean;
     /**
      * The header VM's accepted baseline (P5): `null` means no baseline, so no favicon is asked for.
      * Only a header drawn without a VM falls back to the item's own scope.
@@ -393,6 +395,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     /** The canonical writer for this project's colour; absent hides Set color. */
     onSetColor?: (color: SessionAppearanceColor | null) => void;
 }>) {
+    const inShellColumn = React.useContext(CollectionShellColumnSurfaceContext) === 'plane';
     const styles = sessionListStyles;
     const { theme } = useUnistyles();
     const { item, displayTitle, hasCustomLabel, canOpenProject, workspaceFaviconsEnabled = false, newSessionEnabled = true, onOpenProject, onCreateSession, onAddFolder, onRename, onReset, collapsed, onToggleCollapse } = props;
@@ -572,10 +575,10 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                level="subgroup"
+                level={inShellColumn && props.first ? undefined : 'subgroup'}
                 {...(props.machineDetail?.name ? { detail: props.machineDetail.name } : {})}
                 {...(props.machineDetail?.end ? { detailEnd: props.machineDetail.end } : {})}
-                first={props.first}
+                first={props.first || props.firstInSection}
                 rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
                 mark={markWithColor}
                 disclosure={{ expanded: !collapsed, onToggle: onToggleCollapse }}

@@ -259,7 +259,8 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                     : undefined}
                 onMoveUp={moveActionHandlers?.onMoveUp}
                 onMoveDown={moveActionHandlers?.onMoveDown}
-                first={props.first === true || props.firstInSection === true}
+                first={props.first}
+                firstInSection={props.firstInSection}
                 collapsed={headerViewState.collapsed}
                 onToggleCollapse={headerActionHandlers.onToggleCollapse}
                 onRegisterDropTarget={props.onRegisterSessionFolderDropTarget}

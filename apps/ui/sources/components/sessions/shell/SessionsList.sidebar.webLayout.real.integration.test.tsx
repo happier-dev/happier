@@ -3,7 +3,7 @@
 import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Pressable, Text } from 'react-native';
+import { Dimensions, Pressable, Text } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -42,6 +42,7 @@ const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('./surface/sessionLi
 const { ColumnDestinationRows } = await import('@/components/appShell/destinations/ColumnDestinationRows');
 const { CollectionList, CollectionListGroupLabel, CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
 const { HomeBotFacesRowView } = await import('@/components/hub/HomeBotFaces');
+const { ProjectGroupHeader } = await import('./sessionListChrome');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -217,8 +218,9 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
     }
 });
 
-it('gives the sidebar Bot cells one section gap to the kinds band and first heading line', async () => {
+it.each(['section', 'project'] as const)('gives the sidebar Bot cells one section gap to the kinds band and first %s heading line', async (headingKind) => {
     installWebLayoutBridge();
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ ...Dimensions.get('window'), ...viewport });
     const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -235,7 +237,14 @@ it('gives the sidebar Bot cells one section gap to the kinds band and first head
                     } scrollContent={<>
                         <HomeBotFacesRowView presentation="column" bots={[]} visible names={[]}
                             onOpenBot={ignore} onOpenRoster={ignore} />
-                        <CollectionListGroupLabel title="First work group" first />
+                        {headingKind === 'project' ? (
+                            <ProjectGroupHeader
+                                item={{ type: 'header', headerKind: 'project', title: 'First work group', groupKey: 'project:first' }}
+                                displayTitle="First work group" hasCustomLabel={false} canOpenProject={false} newSessionEnabled={false}
+                                onOpenProject={ignore} onCreateSession={ignore} onAddFolder={ignore} onRename={ignore} onReset={ignore}
+                                first collapsed={false} onToggleCollapse={ignore}
+                            />
+                        ) : <CollectionListGroupLabel title="First work group" first />}
                     </>} />
                 </CollectionShellColumnScope>
             </div>,
@@ -249,6 +258,7 @@ it('gives the sidebar Bot cells one section gap to the kinds band and first head
     } finally {
         await act(async () => root.unmount());
         container.remove();
+        dimensions.mockRestore();
     }
 });
 
