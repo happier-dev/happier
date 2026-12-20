@@ -55,6 +55,9 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     availableForConnection: boolean;
     greetOnOpen: boolean;
     inputCommitRequired: boolean;
+    // Each provider socket starts with an empty conversation. These are the
+    // completed turns of this attempt, carried into its reconnected sockets.
+    completedTurns: CompletedTurn[];
   }>>();
   let activePcmAttemptId: number | null = null;
   let hostedImageInputAvailable: (() => boolean) | null = null;
@@ -211,6 +214,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           greetOnOpen: preparedAdmission.kind !== 'hosted'
             && attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
+          completedTurns: [],
         }),
       );
       return {
@@ -275,6 +279,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }));
       if (admission.kind !== 'official') {
         const { pcm } = admission;
+        const { completedTurns } = activePreparedAuth;
+        const earlierTurns = completedTurns.slice();
         let output: PcmMedia | null = null;
         let admittedImageInput = false;
         const driver = createOpenAiPcmDriver({
@@ -292,20 +298,33 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         output = media.createPcmConnection({
           driver: {
             ...driver,
-            open: handlers => driver.open({
-              ...handlers,
-              onControl(event) {
-                const frame = record(event);
-                if (admission.kind === 'hosted' && frame?.type === 'session.created') {
-                  admittedImageInput = record(frame.session)?.happier_image_tool_results === true;
-                }
-                handlers.onControl(event);
-              },
-              onTransport(event) {
-                if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
-                handlers.onTransport(event);
-              },
-            }),
+            async open(handlers) {
+              await driver.open({
+                ...handlers,
+                onControl(event) {
+                  const frame = record(event);
+                  if (admission.kind === 'hosted' && frame?.type === 'session.created') {
+                    admittedImageInput = record(frame.session)?.happier_image_tool_results === true;
+                  }
+                  const turn = readCompletedTurn(event);
+                  if (turn) completedTurns.push(turn);
+                  handlers.onControl(event);
+                },
+                onTransport(event) {
+                  if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
+                  handlers.onTransport(event);
+                },
+              });
+              // Each turn keeps its original role. Only text is carried: earlier
+              // Actions, their results and images are not replayed.
+              for (const turn of earlierTurns) await driver.sendControl(encodeTurnItem(turn));
+            },
+            async sendControl(event) {
+              await driver.sendControl(event);
+              // Only a typed turn the transport accepted becomes earlier dialogue.
+              const typed = readTypedUserTurn(event);
+              if (typed) completedTurns.push({ role: 'user', text: typed });
+            },
           },
           input: { sampleRate: 24_000, chunkMs: 100 },
           output: { sampleRate: 24_000 },
@@ -383,6 +402,34 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }), encodeOpenAiRealtimeClientEvent({ type: 'response.create' })]);
     },
   });
+}
+
+type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;
+
+function encodeTurnItem({ role, text }: CompletedTurn): VoiceRealtimeJsonValue {
+  return encodeOpenAiRealtimeClientEvent({
+    type: 'conversation.item.create',
+    item: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+  });
+}
+
+function readCompletedTurn(event: unknown): CompletedTurn | null {
+  const value = record(event);
+  const text = typeof value?.transcript === 'string' ? value.transcript.trim() : '';
+  if (!text) return null;
+  if (value?.type === 'conversation.item.input_audio_transcription.completed') return { role: 'user', text };
+  if (value?.type === 'response.output_audio_transcript.done') return { role: 'assistant', text };
+  return null;
+}
+
+function readTypedUserTurn(event: unknown): string | null {
+  const value = record(event);
+  const item = record(value?.item);
+  if (value?.type !== 'conversation.item.create' || item?.type !== 'message' || item.role !== 'user'
+    || !Array.isArray(item.content)) return null;
+  const text = item.content.map(part => record(part)?.text).filter((part): part is string => typeof part === 'string')
+    .join(' ').trim();
+  return text || null;
 }
 
 function toOpenAiToolDefinitions(

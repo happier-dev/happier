@@ -1,0 +1,164 @@
+import type { RealtimeVoiceProviderRuntime, VoiceConnectionMediaHost } from '@happier-dev/plugin-sdk/voice/client';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { afterEach, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+
+vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+
+// The real Hosted Voice bridge is the far side of this socket. Only its model,
+// speech-to-text and speech providers are replaced.
+import { createVoiceRealtimeBridge, type Message, type SttEvent } from '../../../../../voice-realtime-bridge/src/index.js';
+import { activateHappierHostedVoice } from './runtime.js';
+
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+  vi.unstubAllGlobals();
+});
+
+it('carries completed Hosted turns, not earlier Actions, across a same-lease reconnect', async () => {
+  const spoken = ['Open the Atlas project', 'and its last test?'];
+  const modelRequests: Message[][] = [];
+  const claims: string[] = [];
+  let leaseOpen = false;
+  const bridge = createVoiceRealtimeBridge({
+    verifyLease: token => token === 'hosted-token' ? { leaseId: 'lease', exp: (Date.now() + 120_000) / 1000 } : null,
+    async claimLease({ leaseId }) {
+      if (leaseOpen) return { ok: false, reason: 'already_claimed' };
+      leaseOpen = true;
+      claims.push(leaseId);
+      return { ok: true, reservedSeconds: 120 };
+    },
+    async heartbeatLease() {},
+    async closeLease() { leaseOpen = false; },
+    stt: (emit: (event: SttEvent) => void) => ({
+      append() {
+        const text = spoken.shift();
+        if (text) queueMicrotask(() => { emit({ type: 'start' }); emit({ type: 'final', text }); });
+      },
+      commit() {},
+      close() {},
+    }),
+    async *llm(messages) {
+      modelRequests.push(structuredClone(messages));
+      yield { usage: { input: 10, output: 5, cached: 0 } };
+      if (modelRequests.length === 1) {
+        yield { calls: [{ id: 'open_atlas', type: 'function', function: { name: 'openProject', arguments: '{"name":"Atlas"}' } }] };
+      } else if (modelRequests.length === 2) {
+        yield { text: 'Atlas is open.' };
+      } else if (modelRequests.length === 3) {
+        yield { text: 'Noted.' };
+      } else {
+        yield { text: 'Its last test passed.' };
+      }
+    },
+    async *tts() { yield new Uint8Array(4800); },
+  });
+  bridge.server.listen(0, '127.0.0.1');
+  await once(bridge.server, 'listening');
+  cleanup.push(() => { bridge.close(); bridge.server.closeAllConnections(); });
+  const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+
+  const hostedConversation = {
+    start: vi.fn(async () => ({
+      allowed: true as const, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce', endpointUrl,
+      expiresAtMs: Date.now() + 120_000,
+    })),
+    complete: vi.fn(async () => {}),
+    abort: vi.fn(async () => {}),
+  };
+  const register = vi.fn();
+  activateHappierHostedVoice({ voiceProviders: { register } });
+  const leaf: RealtimeVoiceProviderRuntime = register.mock.calls[0]![1];
+  const pcm = {
+    enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: {},
+    captureOutputPlayback: () => ({ waitForDrain: async () => 'drained' as const }),
+  };
+  const media = {
+    createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => pcm),
+    createWebRtcConnection: vi.fn(),
+  };
+  const tool = { name: 'openProject', description: 'Open a project.', parameters: { type: 'object', properties: {} } };
+  const signal = new AbortController().signal;
+  vi.stubGlobal('WebSocket', WebSocket);
+
+  const connect = async (reason: 'initial' | 'reconnect') => {
+    const prepared = await leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
+      providerConfig: {
+        model: { kind: 'pinned', id: 'gpt-realtime' }, voice: 'marin', instructions: null,
+        turnDetection: 'server_vad', inputTranscriptionModel: null,
+      },
+      credentials: { phase: 'prepare', mediated: null, raw: null }, hostedConversation, signal,
+    });
+    if (prepared.kind !== 'prepared') throw new Error(`prepare ${reason}: ${JSON.stringify(prepared)}`);
+    await leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [tool], execution: { kind: 'direct_media' } });
+    const { driver, onInputChunk } = media.createPcmConnection.mock.lastCall![0];
+    const controls: Array<Readonly<Record<string, unknown>>> = [];
+    const decoded: unknown[] = [];
+    await driver.open({
+      signal, onTransport() {}, onRemoteClose() {},
+      onControl(event) {
+        controls.push(event as Readonly<Record<string, unknown>>);
+        decoded.push(...leaf.protocol.decodeControl(event));
+      },
+    });
+    // Happier disables provider auto-response; the host requests each reply.
+    const speak = async () => {
+      onInputChunk('AQI=');
+      await vi.waitFor(() => expect(controls).toContainEqual(expect.objectContaining({
+        type: 'conversation.item.input_audio_transcription.completed',
+      })));
+      await driver.sendControl({ type: 'response.create' });
+    };
+    return { driver, speak, controls, decoded };
+  };
+
+  const first = await connect('initial');
+  await first.speak();
+  await vi.waitFor(() => expect(first.decoded).toContainEqual(expect.objectContaining({
+    type: 'tool_calls', calls: [expect.objectContaining({ callId: 'open_atlas' })],
+  })));
+  // The Action runs once, and its result continues the first turn.
+  await first.driver.sendControl({ type: 'conversation.item.create',
+    item: { type: 'function_call_output', call_id: 'open_atlas', output: '{"opened":"Atlas"}' } });
+  await first.driver.sendControl({ type: 'response.create' });
+  await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
+    type: 'response.output_audio_transcript.done', transcript: 'Atlas is open.',
+  })));
+  for (const event of leaf.encodeTextTurn('Use the staging branch')) await first.driver.sendControl(event);
+  await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
+    type: 'response.output_audio_transcript.done', transcript: 'Noted.',
+  })));
+
+  // A network drop ends the socket. The same attempt reconnects with its admitted lease.
+  await first.driver.close({ code: 'remote_close' });
+  // A typed turn sent into the dropped socket is refused by the transport, so it
+  // never reached the model and is not earlier dialogue.
+  const [refusedTurn] = leaf.encodeTextTurn('Delete the cache');
+  await expect(first.driver.sendControl(refusedTurn!)).rejects.toThrow('voice_connection_not_open');
+  await vi.waitFor(() => expect(leaseOpen).toBe(false));
+  const second = await connect('reconnect');
+  await second.speak();
+  await vi.waitFor(() => expect(second.controls).toContainEqual(expect.objectContaining({
+    type: 'response.output_audio_transcript.done', transcript: 'Its last test passed.',
+  })));
+  await second.driver.close({ code: 'user_stop' });
+
+  expect(hostedConversation.start).toHaveBeenCalledTimes(1);
+  expect(claims).toEqual(['lease', 'lease']);
+  // The model sees each earlier turn with the authority it had before the drop.
+  const followUp = modelRequests[3]!;
+  expect(followUp).toEqual([
+    { role: 'user', content: 'Open the Atlas project' },
+    { role: 'assistant', content: 'Atlas is open.' },
+    { role: 'user', content: 'Use the staging branch' },
+    { role: 'assistant', content: 'Noted.' },
+    { role: 'user', content: 'and its last test?' },
+  ]);
+  // Earlier Actions are not replayed or offered again.
+  expect(followUp.some(message => message.role === 'tool' || 'tool_calls' in message)).toBe(false);
+  expect(second.controls.some(event => event.type === 'response.function_call_arguments.done')).toBe(false);
+  expect(modelRequests).toHaveLength(4);
+});

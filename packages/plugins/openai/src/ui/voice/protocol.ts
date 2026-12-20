@@ -145,6 +145,11 @@ const OpenAiInputImageContentSchema = zStrictObject({
   type: zLiteral('input_image'),
   image_url: zString().check(zMinLength(1)),
 });
+// Assistant message items carry text as output_text; the client cannot create assistant audio.
+const OpenAiOutputTextContentSchema = zStrictObject({
+  type: zLiteral('output_text'),
+  text: zString().check(zMinLength(1)),
+});
 const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
   zStrictObject({
     type: zLiteral('message'),
@@ -155,6 +160,11 @@ const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
     type: zLiteral('message'),
     role: zLiteral('user'),
     content: zArray(zUnion([OpenAiInputTextContentSchema, OpenAiInputImageContentSchema])).check(zMinLength(1)),
+  }),
+  zStrictObject({
+    type: zLiteral('message'),
+    role: zLiteral('assistant'),
+    content: zArray(OpenAiOutputTextContentSchema).check(zMinLength(1)),
   }),
 ]);
 const OpenAiConversationItemCreateEventSchema = zStrictObject({

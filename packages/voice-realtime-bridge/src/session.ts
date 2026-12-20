@@ -603,7 +603,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             if (!admitContextMessage(message)) return;
             pendingTools.results.set(callId, message);
             if (pendingTools.requested) void respond();
-          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system') && Array.isArray(item.content)) {
+          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
+            && Array.isArray(item.content)) {
             const parts = item.content.map(record);
             const hasImage = parts.some(part => part.type === 'input_image');
             const hasAudio = parts.some(part => part.type === 'input_audio');
@@ -621,7 +622,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             }
             const content = parts.map(part => string(part.text)).filter(Boolean).join(' ');
             if (!content && !hasImage && !hasAudio) throw new Error();
-            const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content } : { role: 'user', content };
+            const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content }
+              : item.role === 'assistant' ? { role: 'assistant', content } : { role: 'user', content };
             if (message.role === 'user' && (hasImage || hasAudio)) {
               message.parts = parts.flatMap<VoiceInputPart>(part => {
                 if (part.type === 'input_image') return [readInputImage(part)];
