@@ -76,7 +76,8 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: AutomationTeamArm
           purpose: 'workflow-run', dataKey: runDataKey, randomBytes: input.randomBytes,
         });
         signal?.throwIfAborted();
-        return await input.use({ ...material.scope, v: 1, runId, automationRunId, accountCurrentness,
+        const { accountId, automationId, templateVersion, armingGrantId } = material.scope;
+        return await input.use({ accountId, automationId, templateVersion, armingGrantId, v: 1, runId, automationRunId, accountCurrentness,
           definition: material.definition, launchFacts: material.launchFacts,
           triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,
           resources: [], runDataKey, recipientKeyEnvelopes: [owner] }, arm);

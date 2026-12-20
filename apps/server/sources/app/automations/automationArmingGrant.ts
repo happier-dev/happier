@@ -1423,8 +1423,10 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
         const retained = await readHostedRestrictedWorkflowClaimGrantInTx(tx, {
             target: hosted.data, now, firstAttempt: input.firstAttempt,
         });
-        return retained !== null && !('status' in retained)
-            && createCanonicalJsonSigningInput(retained) === createCanonicalJsonSigningInput(hosted.data);
+        if (retained !== null) {
+            return !('status' in retained)
+                && createCanonicalJsonSigningInput(retained) === createCanonicalJsonSigningInput(hosted.data);
+        }
     }
     const run = await tx.automationRun.findFirst({
         where: {
@@ -1469,9 +1471,26 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
     const installation = { homeId: grant.homeId, accountId: grant.accountId, machineId: grant.machineId,
         installationId: grant.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
         installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
+    const scope = { automationId: arm.grant.automationId, templateVersion: arm.grant.templateVersion,
+        armingGrantId: arm.grant.armingGrantId, runId: run.id, managedId: allocation.id };
+    if (hosted.success) {
+        const delegation = arm.grant.armingDelegation;
+        if (!delegation || delegation.delegate.kind !== 'teamController'
+            || delegation.delegate.accountId !== grant.accountId
+            || delegation.delegate.machineId !== allocation.controllerMachineId
+            || delegation.delegate.installationId !== allocation.controllerInstallationId
+            || delegation.presetId !== allocation.presetId) return false;
+        const { mlDsa65Pk: _delegateKey, ...delegate } = delegation.delegate;
+        return await verifyRestrictedMachineProof({ binding: guest.installationBinding,
+            expected: { v: 1, ...installation }, accountMlDsa65Pk: accountSigning.binding.mlDsa65Pk,
+            run: { grant, scope }, delegated: {
+                currentArm: arm.grant, presetId: allocation.presetId, delegate,
+                scope: { ...scope, ...installation, automationRunId: run.id },
+            },
+        }) !== null;
+    }
     return await verifyRestrictedMachineProof({ binding: guest.installationBinding,
         expected: { v: 1, ...installation }, accountMlDsa65Pk: accountSigning.binding.mlDsa65Pk,
-        run: { grant, scope: { automationId: arm.grant.automationId, templateVersion: arm.grant.templateVersion,
-            armingGrantId: arm.grant.armingGrantId, runId: run.id, managedId: allocation.id } },
+        run: { grant, scope },
     }) !== null;
 }

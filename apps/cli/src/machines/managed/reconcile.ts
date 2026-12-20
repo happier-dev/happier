@@ -916,17 +916,31 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                     throw new ManagedMachineControllerError('automation_rearm_required');
                 }
                 const { sealManagedEnrollmentRestrictedGrant } = await import('./enrollmentRestrictedGrant');
-                const { prepareRestrictedWorkflowRunClaimPlaintext } = await import('@/daemon/workflows/restrictedWorkflowRunClaimPlaintext');
+                const { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } = await import('@/daemon/identity/store');
+                const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
+                const identity = readInstallationIdentityIfExistsSync();
+                if (!identity || identity.installationId !== params.input.controller.installationId) {
+                    throw new ManagedMachineControllerError('automation_rearm_required');
+                }
+                const controller = { v: 1 as const, homeId, accountId: grant.accountId,
+                    machineId: params.input.controller.machineId, installationId: identity.installationId,
+                    installationEd25519Pk: identity.publicKey, installationXWingPk: await readInstallationXWingPublicKey(identity) };
                 bootstrapRegistration = async (installation): Promise<ManagedRestrictedEnrollmentRegistrationV1> => {
                     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: grant.accountId, managedId,
                         installationId: installation.installationId });
                     const placement = { runId: requestId, automationRunId: requestId, managedId, machineId };
-                    const { installationBinding, restrictedRunGrant } = await sealManagedEnrollmentRestrictedGrant({
-                        grant, accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk, placement, installation, credentials,
-                        prepareRun: openedArm => prepareRestrictedWorkflowRunClaimPlaintext({
-                            credentials, grant, frozenInputs, openedArm, randomBytes, serverHttpBaseUrl: params.input.serverUrl, signal,
-                        }),
-                    });
+                    const seed = await readOrCreateInstallationXWingSeed(identity);
+                    const secretKey = Buffer.from(identity.privateKey, 'base64url');
+                    let delivery;
+                    try {
+                        delivery = await sealManagedEnrollmentRestrictedGrant({ grant, accountBinding: context.accountBinding,
+                            controller, placement, installation, frozenInputs,
+                            installationEd25519SecretKey: secretKey, installationXWingSeed: seed });
+                    } finally {
+                        secretKey.fill(0);
+                        seed.fill(0);
+                    }
+                    const { installationBinding, restrictedRunGrant } = delivery;
                     const { token } = await params.client.post(path, { ...homeCorrelation,
                         restrictedEnrollment: { kind: 'issue', installationBinding, restrictedRunGrant } },
                     ManagedRestrictedEnrollmentCredentialV1Schema, signal);

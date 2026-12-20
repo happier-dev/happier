@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
-import type { MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineInstallationBindingV1, MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
@@ -17,7 +17,7 @@ import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
-type InstallationBinding = Issue['installationBinding'];
+type InstallationBinding = MachineInstallationBindingV1 | MachineInstallationBindingV2;
 
 /** Resolve enrollment custody once for both controller preparation and pairing. */
 export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
@@ -60,7 +60,7 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
 
 export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, input: Readonly<{
     homeId: string; accountId: string; managedId: string; requestId: string;
-    accountBinding: AccountPqCurrentBindingProof; installationBinding: InstallationBinding;
+    accountBinding: AccountPqCurrentBindingProof; installationBinding: MachineInstallationBindingV1;
 }>) {
     const { homeId, accountId, managedId, requestId, accountBinding, installationBinding } = input;
     const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
@@ -88,8 +88,15 @@ export async function issueRestrictedControllerEnrollmentInTx(tx: Tx, input: Rea
     const { installationId, installationEd25519Pk, installationXWingPk, machineId } = installationBinding;
     const { homeId, accountId, automationId, templateVersion, armingGrantId } = grant;
     const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+    const delegation = grant.armingDelegation;
+    if (!delegation || delegation.delegate.kind !== 'teamController'
+        || delegation.delegate.accountId !== accountId) throw new ManagedMachineError('permission_denied');
+    const { mlDsa65Pk: _delegateKey, ...delegate } = delegation.delegate;
     if (!await verifyRestrictedMachineProof({
         binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk,
+        delegated: { currentArm: grant, presetId: delegation.presetId, delegate,
+            scope: { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk,
+                automationId, templateVersion, armingGrantId, runId, automationRunId: runId, managedId } },
         run: { scope: { automationId, templateVersion, armingGrantId, runId, managedId }, grant: restrictedRunGrant },
     })) {
         throw new ManagedMachineError('permission_denied');
