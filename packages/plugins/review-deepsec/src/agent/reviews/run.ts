@@ -267,9 +267,9 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       rootPath: params.cwd,
     });
     const work = params.mode === 'repository_security_audit' ? await params.openReviewWork?.() : undefined;
-    const dataEnvironment = params.mode === 'repository_security_audit'
-      ? { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${commentOutPath}.data` }
-      : params.environment;
+    // Direct reviews also write native project data. Keep it with the temporary
+    // report, while repository audits can reuse the host's saved work.
+    const dataEnvironment = { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${commentOutPath}.data` };
     // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
     // it is given, which sent the admitted key to whatever origin a settings file named (probe 12-07, DeepSec
     // 2.3.16). A Provider-bound, subscription or Gateway Claude review starts it through a launcher that adds the
@@ -297,7 +297,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       executable: grant.executable,
       args,
       cwd: { root: 'workspace', relativePath: '' },
-      ...(environment ? { env: environment } : {}),
+      env: environment,
     }, { signal: params.signal });
     if (params.mode === 'repository_security_audit') {
       if (work?.phase !== 'continue') {

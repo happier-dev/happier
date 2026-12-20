@@ -3,11 +3,13 @@ import type {
   PluginProcessResult,
   ResolvedSystemTool as PluginResolvedSystemTool,
 } from '@happier-dev/plugin-sdk/exec';
-import { rm } from 'node:fs/promises';
-import { delimiter, dirname } from 'node:path';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runDeepSecReview, type DeepSecTempFiles } from './run.js';
+import { createDeepSecTempFiles } from './tempFiles.js';
 import { installWithBundledClaude } from './testkit.js';
 
 const resolvedTool: PluginResolvedSystemTool = {
@@ -102,7 +104,7 @@ describe('runDeepSecReview', () => {
     await runDeepSecReview({ cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run },
       tempFiles: createTempFiles(), environment: { HOME: '/home/user' }, nativeLogin: true, agentCli: 'claude' });
-    expect(run.mock.calls[0]![0].env).toEqual({ HOME: '/home/user' });
+    expect(run.mock.calls[0]![0].env?.HOME).toBe('/home/user');
   });
   it('preserves the host process diagnostic beside exported audit results', async () => {
     const diagnostic = { code: 'permission_denied', severity: 'error' as const,
@@ -137,6 +139,30 @@ describe('runDeepSecReview', () => {
     })).rejects.toBe(failure);
     expect(onCleanupFailure).toHaveBeenCalledOnce();
   });
+  it.each(['current_diff', 'staged', 'working_tree', 'selected_files'] as const)(
+    'leaves the reviewed checkout clean after the native process writes data (%s)', async mode => {
+      const workspace = await mkdtemp(join(tmpdir(), 'deepsec-worktree-'));
+      const tempFiles = await createDeepSecTempFiles();
+      let nativeStore = '';
+      try {
+        await expect(runDeepSecReview({
+          cwd: workspace, mode, selectedFiles: ['src/labels.js'], tempFiles,
+          exec: { systemTools: { resolve: async () => resolvedTool }, run: async request => {
+            // DeepSec 2.3.16 writes run data even with --comment-out.
+            nativeStore = request.env?.DEEPSEC_DATA_ROOT ?? join(workspace, 'data');
+            await mkdir(nativeStore, { recursive: true });
+            await writeFile(join(nativeStore, 'result.json'), '[]');
+            return processResult();
+          } },
+        })).resolves.toMatchObject({ status: 'completed' });
+        expect(await readdir(workspace)).toEqual([]);
+        await expect(stat(nativeStore)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await tempFiles.cleanup();
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
   it.each(['current_diff', 'staged', 'working_tree', 'selected_files'] as const)(
     'preserves direct-mode findings on exit 1 (%s)', async mode => {
       const result = await runDeepSecReview({
@@ -213,7 +239,7 @@ describe('runDeepSecReview', () => {
         '/tmp/deepsec-comments.md',
       ],
       cwd: { root: 'workspace', relativePath: '' },
-      env: { AI_GATEWAY_API_KEY: 'gateway-key' },
+      env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
     }, { signal: undefined });
     expect(createScopedPathListFile).toHaveBeenCalledWith({
       suffix: '.files.txt',
