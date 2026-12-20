@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { chromium } from '@playwright/test';
@@ -11,6 +12,7 @@ import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decode
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../../../../../apps/stack/scripts/runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scripts/runtime/shared/source_bundle_record.mjs';
+import { assertCanonicalManagedStackName } from '../../../../../apps/stack/scripts/utils/stack/names.mjs';
 import { createPqEnrolledTestAccount } from '../auth.ts';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
@@ -23,7 +25,7 @@ export function databaseWorkbenchConfiguration(options = {}) {
         'bed-url': { type: 'string' },
         'home-url': { type: 'string' },
         'home-id': { type: 'string' },
-        'home-stack-info': { type: 'string' },
+        'home-stack': { type: 'string' },
         'app-asset': { type: 'string' },
         'app-asset-sri': { type: 'string' },
         'loaded-sha': { type: 'string' },
@@ -40,24 +42,13 @@ export function databaseWorkbenchConfiguration(options = {}) {
     };
     assert.match(values['loaded-sha'] ?? '', /^[a-f0-9]{40}$/u, 'Pass the observed App and daemon source SHA');
     assert.ok(isAbsolute(values['daemon-stack'] ?? ''), 'Pass the local prepared daemon stack path');
-    assert.ok(values['home-stack-info'], 'Home Stack evidence required from stack info --json');
+    values['home-stack'] = assertCanonicalManagedStackName(values['home-stack'], 'worker Home');
     assert.ok(values['app-asset'], 'Pass the served App entry script path');
     return { app: origin('bed-url'), home: origin('home-url'), values };
 }
 
 export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
-    const stackInfoPath = values['home-stack-info'];
-    assert.ok(stackInfoPath, 'Home Stack evidence required from stack info --json');
-    const observation = JSON.parse(await readFile(stackInfoPath, 'utf8'));
-    const { urls, runtime } = observation.data ?? observation;
-    assert.ok(urls?.canonicalServerUrl, 'Home Stack evidence has no canonical route');
-    assert.equal(new URL(urls.canonicalServerUrl).origin, home, 'Home Stack route mismatch');
-    const server = runtime?.sourceRuntimeIdentities?.server;
-    const reload = runtime?.sourceReload;
-    const capture = reload?.sourceCaptures?.server;
-    assert.ok(server?.loaded && server.loaded === server.selected && reload?.status === 'ready'
-        && capture?.revision === values['loaded-sha'] && !capture.overlayDigest, 'Home loaded source mismatch');
-
+    const stackName = assertCanonicalManagedStackName(values['home-stack'], 'worker Home');
     const asset = new URL(values['app-asset'], app);
     assert.equal(asset.origin, app, 'App entry script must be same-origin');
     const integrity = values['app-asset-sri'];
@@ -83,6 +74,30 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     const homeId = (await baseline.json()).capabilities?.serverIdentity?.serverIdentityId;
     assert.ok(homeId);
     if (values['home-id']) assert.equal(homeId, values['home-id'], 'Home server identity mismatch');
+    const { readStackInfoSnapshot } = await import('../../../../../apps/stack/scripts/stack/stack_info_snapshot.mjs');
+    const { baseDir, urls, runtime } = await readStackInfoSnapshot({
+        rootDir: fileURLToPath(new URL('../../../../../apps/stack/', import.meta.url)),
+        stackName,
+        observeRemoteSourceRuntime: false,
+        synchronizeDaemonState: false,
+    });
+    assert.ok(urls.canonicalServerUrl, 'Home Stack evidence has no canonical route');
+    assert.equal(new URL(urls.canonicalServerUrl).origin, home, 'Home Stack route mismatch');
+    const server = runtime.components.server;
+    assert.equal(server.ownershipStatus, 'owned', 'Home Stack does not own the active listener');
+    const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: baseDir, component: 'server', required: false });
+    assert.ok(capture?.sourceCapture?.revision === values['loaded-sha'] && !capture.sourceCapture.overlayDigest, 'Home loaded source mismatch');
+    if (runtime.script === 'dev.mjs') {
+        // Paired worker seats start through dev --no-watch. Bind the selected bundle to
+        // the actual owned listener because ordinary dev startup has no reload verdict.
+        const listener = runtime.serverProxy?.mode === 'proxy' ? runtime.components.serverBackend : server;
+        const commands = await Promise.all(listener.ownedListenerPids.map(pid =>
+            readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')));
+        assert.ok(commands.some(command => command.split('\0').includes(capture.entrypoint)), 'Home loaded source mismatch');
+    } else {
+        const identity = runtime.sourceRuntimeIdentities?.server;
+        assert.ok(identity?.loaded === capture.identity && identity.selected === capture.identity, 'Home loaded source mismatch');
+    }
     return homeId;
 }
 

@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+
+import { recordStackRuntimeServerActivation, writeStackRuntimeStateFile } from '../../../../../apps/stack/scripts/utils/stack/runtime_state.mjs';
+import { attestDatabaseWorkbenchRuntime, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+
+const stackName = 'dbw-replay-attestation';
+const expected = 'a'.repeat(40);
+const replacement = 'b'.repeat(40);
+const homeId = 'srv_dbw_replay_attestation';
+const asset = '/entry.bundle?platform=web';
+const appSource = 'export const fixture = true;';
+const sri = 'sha256-' + createHash('sha256').update(appSource).digest('base64');
+
+async function writeCapture(baseDir, component, revision, source) {
+    const bundle = join(baseDir, 'bundle-' + component + '-' + revision[0]);
+    const runtimeDir = join(bundle, 'apps', component);
+    const entrypoint = join(runtimeDir, 'sources', 'main.mjs');
+    const record = {
+        identity: component + '-' + revision[0],
+        entrypoint,
+        cliDir: runtimeDir,
+        serverDir: runtimeDir,
+        runtimeDependencyClosure: { captured: true },
+        sourceCapture: { inputIdentity: revision[0].repeat(64), capturedAt: new Date().toISOString(), revision },
+    };
+    await mkdir(dirname(entrypoint), { recursive: true });
+    await writeFile(entrypoint, source);
+    await writeFile(join(bundle, 'source-bundle.json'), JSON.stringify(record));
+    await mkdir(join(baseDir, 'source-runtime'), { recursive: true });
+    await writeFile(join(baseDir, 'source-runtime', 'selected-' + component + '.json'), JSON.stringify({ entrypoint }));
+    return record;
+}
+
+test('replay rejects a healthy same-route Home replacement before enrolling an Account', { skip: process.platform !== 'linux' }, async t => {
+    const storage = await mkdtemp(join(tmpdir(), 'dbw-replay-attestation-'));
+    const previousStorage = process.env.HAPPIER_STACK_STORAGE_DIR;
+    process.env.HAPPIER_STACK_STORAGE_DIR = storage;
+    const baseDir = join(storage, stackName);
+    const envPath = join(baseDir, 'env');
+    const statePath = join(baseDir, 'stack.runtime.json');
+    const enrollmentLog = join(storage, 'enrollment');
+    let child;
+    async function stopHome() {
+        if (!child || child.exitCode !== null || child.signalCode !== null) return;
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited;
+    }
+    t.after(async () => {
+        await stopHome();
+        if (previousStorage === undefined) delete process.env.HAPPIER_STACK_STORAGE_DIR;
+        else process.env.HAPPIER_STACK_STORAGE_DIR = previousStorage;
+        await rm(storage, { recursive: true, force: true });
+    });
+    let port = 0;
+    async function startHome(revision) {
+        const bundle = await writeCapture(baseDir, 'server', revision, `
+            import { appendFileSync } from 'node:fs';
+            import { createServer } from 'node:http';
+            const server = createServer((request, response) => {
+                if (request.url === '/') response.end('<script src="${asset}"></script>');
+                else if (request.url === ${JSON.stringify(asset)}) response.end(${JSON.stringify(appSource)});
+                else if (request.url === '/health' || request.url === '/healthz') response.end(${JSON.stringify(revision)});
+                else if (request.url === '/v1/features') response.end(${JSON.stringify(JSON.stringify({ capabilities: {
+                    serverIdentity: { serverIdentityId: homeId },
+                } }))});
+                else {
+                    if (request.method === 'POST') appendFileSync(${JSON.stringify(enrollmentLog)}, request.url + '\\n');
+                    response.writeHead(409);
+                    response.end('{}');
+                }
+            });
+            server.listen(Number(process.argv[2]), '127.0.0.1', () => process.send(server.address().port));
+        `);
+        const env = { ...process.env, HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath };
+        delete env.HAPPIER_STACK_PROCESS_KIND;
+        child = fork(bundle.entrypoint, [String(port)], {
+            cwd: bundle.serverDir,
+            env,
+            execArgv: [],
+        });
+        [port] = await once(child, 'message');
+        const origin = 'http://127.0.0.1:' + port;
+        await writeFile(envPath, 'HAPPIER_STACK_SERVER_PORT=' + port + '\nHAPPIER_CANONICAL_SERVER_URL=' + origin + '\n');
+        await writeStackRuntimeStateFile(statePath, { stackName, script: 'dev.mjs', ownerPid: child.pid, ports: { server: port } });
+        await recordStackRuntimeServerActivation(statePath, { listenerPid: child.pid, wrapperPid: child.pid, stablePort: port });
+        return { origin, bundle };
+    }
+
+    const { origin, bundle } = await startHome(expected);
+    const daemon = join(storage, 'daemon');
+    await writeCapture(daemon, 'daemon', expected, 'export {};');
+    const savedStackInfo = join(storage, 'stack-info.json');
+    await writeFile(savedStackInfo, JSON.stringify({
+        urls: { canonicalServerUrl: origin },
+        runtime: {
+            sourceRuntimeIdentities: { server: { loaded: bundle.identity, selected: bundle.identity } },
+            sourceReload: { status: 'ready', sourceCaptures: { server: bundle.sourceCapture } },
+        },
+    }));
+    const config = { app: origin, home: origin, values: {
+        'home-stack': stackName,
+        'home-stack-info': savedStackInfo,
+        'home-id': homeId,
+        'loaded-sha': expected,
+        'daemon-stack': daemon,
+        'app-asset': asset,
+        'app-asset-sri': sri,
+    } };
+    assert.equal(await attestDatabaseWorkbenchRuntime(config), homeId);
+    await assert.rejects(attestDatabaseWorkbenchRuntime({
+        ...config, values: { ...config.values, 'app-asset-sri': 'sha256-' + 'A'.repeat(43) + '=' },
+    }), /App entry script content mismatch/);
+
+    await stopHome();
+    assert.equal((await startHome(replacement)).origin, origin);
+    assert.equal(await (await fetch(origin + '/health')).text(), replacement);
+    assert.equal((await (await fetch(origin + '/v1/features')).json()).capabilities.serverIdentity.serverIdentityId, homeId);
+    await writeFile(enrollmentLog, '');
+    await assert.rejects(withDatabaseWorkbenchAccount(config, () => assert.fail('Unexpected replay')), /Home loaded source mismatch/);
+    // A selected capture can also outlive its listener. The live process must match it.
+    await writeFile(join(baseDir, 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint: bundle.entrypoint }));
+    await assert.rejects(withDatabaseWorkbenchAccount(config, () => assert.fail('Unexpected replay')), /Home loaded source mismatch/);
+    assert.equal(await readFile(enrollmentLog, 'utf8'), '');
+});

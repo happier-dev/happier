@@ -5,9 +5,10 @@
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
  *   packages/tests/src/testkit/liveQa/databaseWorkbench.regression.browserCli.mjs \
  *   --bed-url=https://APP --home-url=https://HOME --loaded-sha=OBSERVED_SHA --daemon-stack=/absolute/daemon-stack \
- *   --home-stack-info=/path/to/stack-info.json --app-asset=/path/to/the/served/entry.js
+ *   --home-stack=APP_SEAT_STACK --app-asset=/path/to/the/served/entry.js
  *
- * Supply fresh Home `stack info --json` output and the observed App entry.
+ * Run on the Home worker with HAPPIER_STACK_STORAGE_DIR pointing at the seat's Stack state.
+ * Supply the observed App entry for the same run.
  * For an entry without a content-addressed filename, include --app-asset-sri=sha256-BASE64.
  *
  * Own creates and seeds its disposable database. For Neon or Supabase, specify
