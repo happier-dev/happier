@@ -32,14 +32,16 @@ export function supporterPlanetHTML({ id = 'wp-cap', className = '', label = 'A 
     </figure>`;
 }
 
-const defaultCaption = (file) =>
-  file.total === 0
+const defaultCaption = (file) => {
+  if (file === null) return 'The supporter wall is temporarily unavailable.';
+  return file.total === 0
     ? 'Every supporter lights one dot, and the first waits at the edge.'
     : 'Every supporter lights one dot. The lit edge widens with each person.';
+};
 
 /**
- * Arms one planet figure. `show(file, { entry })` paints a parsed supporters file (the dots light up once, the first time
- * the planet is on screen); `repaint()` follows a theme change and `resize()` a new width.
+ * Arms one planet figure. `show(file, { entry })` paints the published supporters, or an unlit planet if the wall is
+ * unavailable. `repaint()` follows a theme change and `resize()` a new width.
  */
 export function mountSupporterPlanet(
   figure,
@@ -48,7 +50,7 @@ export function mountSupporterPlanet(
   const cv = figure.querySelector('[data-wp-canvas]');
   const tip = figure.querySelector('[data-tip]');
   const cap = figure.querySelector('[data-wp-cap]');
-  let file = null;
+  let file;
   let entry = null;
   let wp = null;
   let risen = false;
@@ -71,7 +73,7 @@ export function mountSupporterPlanet(
 
   function build() {
     const S = cv.parentElement.clientWidth;
-    if (!S || !file) {
+    if (!S || file === undefined) {
       wp = null;
       return;
     }
@@ -97,12 +99,12 @@ export function mountSupporterPlanet(
       }
     lat.sort((a, b) => b.order - a.order);
     const names = new Map(
-      file.entries.filter((e) => e.name).map((e) => [e.number, e]),
+      file?.entries.filter((e) => e.name).map((e) => [e.number, e]),
     );
-    const lit = litSupporterNumbers(file, lat.length);
+    const lit = file && litSupporterNumbers(file, lat.length);
     lat.forEach((d, k) => {
       d.number = k + 1;
-      d.lit = lit.has(d.number);
+      d.lit = lit?.has(d.number) ?? false;
       d.entry = names.get(d.number) || null;
       d.rgb = gradient(
         PLANET_PALETTES.dark.body,
@@ -159,7 +161,7 @@ export function mountSupporterPlanet(
       }
     }
     // No one yet: the first dot waits at the limb
-    if (file.total === 0) {
+    if (file?.total === 0) {
       const d = lat[0];
       c.strokeStyle = 'rgba(255,196,84,.9)';
       c.lineWidth = 1.25;
@@ -199,7 +201,7 @@ export function mountSupporterPlanet(
 
   // The dots light once, the first time the planet is on screen. Until then the disc waits unlit; under reduced motion, or
   // with no one to light, it is drawn whole at once.
-  const still = () => reduced() || !file.total;
+  const still = () => reduced() || !file?.total;
   const rest = () => draw(risen || still() ? 1 : 0);
   function rise() {
     if (!wp) return;

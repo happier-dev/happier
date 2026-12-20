@@ -58,6 +58,7 @@ const fallbackCatalog = {
   teamLimits: null,
   analytics: { free: freeAnalytics, plus: plusAnalytics, pro: proAnalytics, teamFree: teamFreeAnalytics, team: null },
   hostedVoiceAvailable: false,
+  publishedAddOns: { extraManagedServer: true, extraServerMonitors: true, voicePack: false },
 };
 
 /** Use live limits and prices. The offline catalog carries no public Team offer. */
@@ -82,10 +83,15 @@ export function catalogWithPublicLimits(raw: unknown) {
   }
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  const voicePack = liveAddOns?.voicePack;
+  const catalogVoicePack = BASE_CATALOG.addOns.voicePack;
   const publishedAddOns = {
     extraManagedServer: record(liveAddOns?.extraManagedServer),
     extraServerMonitors: record(liveAddOns?.extraServerMonitors),
-    voicePack: record(liveAddOns?.voicePack),
+    voicePack: record(voicePack)
+      && voicePack.minutes === catalogVoicePack.minutes
+      && voicePack.amountMinor === catalogVoicePack.amountMinor
+      && voicePack.currency === catalogVoicePack.currency,
   };
   const backupVault = Array.isArray(liveAddOns?.backupVault) ? liveAddOns.backupVault.flatMap(tier => {
     if (!record(tier) || typeof tier.storageGb !== 'number' || tier.storageGb <= 0) return [];
@@ -155,9 +161,7 @@ export function catalogWithPublicLimits(raw: unknown) {
 export const CATALOG = catalogWithPublicLimits(
   typeof __HAPPIER_PUBLIC_PLANS__ === 'undefined' ? null : __HAPPIER_PUBLIC_PLANS__,
 );
-export const PUBLISHED_ADD_ONS = 'publishedAddOns' in CATALOG ? CATALOG.publishedAddOns : {
-  extraManagedServer: true, extraServerMonitors: true, voicePack: true,
-};
+export const PUBLISHED_ADD_ONS = CATALOG.publishedAddOns;
 
 
 const CURRENCY_NAME = { usd: 'US dollars' } as const;
@@ -409,7 +413,8 @@ export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
 
 /** Monthly prices for page copy and the navigation island's props. */
 export function planTeaserPrice(id: PaidCloudPlanId, locale?: string) {
-  return money(CLOUD_PLAN_COLUMNS.find(column => column.id === id)?.priceMinor ?? monthly(plan(id).prices), locale);
+  const column = CLOUD_PLAN_COLUMNS.find(column => column.id === id);
+  return column ? money(column.priceMinor, locale) : null;
 }
 
 export const PLUS_PRICE = planTeaserPrice('plus');

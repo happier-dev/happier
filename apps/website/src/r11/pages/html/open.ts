@@ -149,7 +149,7 @@ export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 
     <ul class="funding" data-reveal>
       <li class="sheet">
         <h3>Happier Cloud</h3>
-        <p>${esc(substitute(copy.ifYouWouldRatherNot, { plusPrice }))}</p>
+        <p>${esc(plusPrice === null ? copy.happierCloudStaysFreeTo : substitute(copy.ifYouWouldRatherNot, { plusPrice }))}</p>
         <div class="actions"><a class="btn btn--ghost" ${link('/plans')}>${esc(copy.seeThePlans)}</a></div>
       </li>
       <li class="sheet">

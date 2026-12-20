@@ -72,11 +72,12 @@ function parseSupporterEntry(raw: unknown): SupporterEntry | null {
 export function parseSupporters(raw: unknown): Supporters | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const { schemaVersion, total, entries } = raw as Record<string, unknown>;
-  if (typeof schemaVersion !== 'number' || !Array.isArray(entries)) return null;
+  if (typeof schemaVersion !== 'number' || !Array.isArray(entries) ||
+      typeof total !== 'number' || !Number.isInteger(total) || total < 0) return null;
   const parsed = entries.map(parseSupporterEntry);
   if (parsed.some((entry) => entry === null)) return null;
   const list = (parsed as SupporterEntry[]).sort((a, b) => a.number - b.number);
-  return { total: totalOf(total, list.length), entries: list };
+  return { total: Math.max(total, list.length), entries: list };
 }
 
 /** GitHub's own login rule: 1–39 letters, digits or single hyphens, not at either end. */

@@ -105,8 +105,7 @@ fetchPublicStat('supporters.json', parseSupporters).then((file) => {
   const entry = entryN ? file?.entries.find((row) => row.number === Number(entryN)) ?? null : null;
   paintHero(entry);
   renderWall(file, entry);
-  /* No readable wall still shows the planet, unlit: the hero's right half is never left empty. */
-  planet.show(file ?? { total: 0, entries: [] }, { entry });
+  planet.show(file, { entry });
 });
 world.onRepaint(() => paintPasses());
 world.onRepaint(() => paintOrbits($('[data-orbits] canvas')));
