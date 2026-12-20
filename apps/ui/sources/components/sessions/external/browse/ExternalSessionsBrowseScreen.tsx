@@ -1129,6 +1129,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                     ? 'ready'
                     : daemonMergedProjection.phase}
                 projectionFailureReason={daemonMergedProjection.failureReason}
+                projectionDiagnostic={daemonMergedProjection}
                 browseCapabilityAvailable={browseProviderIds.length > 0}
                 scope={browseScope}
                 filters={filters}

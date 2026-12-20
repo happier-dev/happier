@@ -125,7 +125,13 @@ export type DaemonProjectionHydrationRejection =
     | 'manifest-admission' | 'section-json' | 'section-page' | 'section-page-position'
     | 'included-section' | 'section-spans' | 'section-digest' | 'section-index'
     | 'section-index-schema' | 'section-assembly' | 'section-identity'
-    | 'section-projection' | 'projection-admission';
+    | 'section-projection' | 'projection-parse' | 'projection-digest-mismatch';
+
+export type DaemonProjectionHydrationDiagnostic = Readonly<{
+    /** Content-free name of the section check that refused the hydration. */
+    deferredHydrationRejection?: DaemonProjectionHydrationRejection;
+    deferredProjectionIssuePaths?: readonly string[];
+}>;
 
 export type MachineContributionRegistryProjectionDescribeResult = (
     | Readonly<{
@@ -144,8 +150,7 @@ export type MachineContributionRegistryProjectionDescribeResult = (
         machineRecipeTarget?: MachineRecipeReadTargetV1;
     }>
     | Readonly<{ supported: false; reason: MachineContributionRegistryProjectionFailureReason }>
-) & Readonly<{ /** Content-free name of the section check that refused the hydration. */
-    deferredHydrationRejection?: DaemonProjectionHydrationRejection }>;
+) & DaemonProjectionHydrationDiagnostic;
 
 
 /**
@@ -592,7 +597,8 @@ export async function machineContributionRegistryProjectionDescribe(
                 catch (error) {
                     if (effectiveSignal?.aborted) return { supported: false, reason: 'aborted' };
                     if (error instanceof InvalidDaemonProjectionSection) {
-                        return { supported: false, reason: 'invalid-response', deferredHydrationRejection: error.reason };
+                        return { supported: false, reason: 'invalid-response', deferredHydrationRejection: error.reason,
+                            ...(error.issuePaths ? { deferredProjectionIssuePaths: error.issuePaths } : {}) };
                     }
                     throw error;
                 }

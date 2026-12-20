@@ -10,6 +10,7 @@ import {
     getMachineContributionRegistryProjectionAuthorityRevision,
     getMachineContributionRegistryProjectionRevision,
     subscribeMachineContributionRegistryProjectionInvalidation,
+    type DaemonProjectionHydrationDiagnostic,
     type MachineContributionRegistryProjectionFailureReason,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -28,6 +29,7 @@ import {
     type DaemonMergedProjectionSummary,
     type DaemonProjectionSectionDemand,
 } from './loadDaemonMergedProjectionInputs';
+import type { ProjectionCacheEntry } from './daemonMergedProjectionCache';
 
 /**
  * Why the merged projection is not currently authoritative. `unsupported` is
@@ -41,7 +43,20 @@ export type DaemonMergedProjectionInputsState = Readonly<{
     inputs: DaemonMergedProjectionInputs | null;
     /** Present with `phase: 'error'`: the classified reason the read failed. */
     failureReason?: MachineContributionRegistryProjectionFailureReason;
-}>;
+}> & DaemonProjectionHydrationDiagnostic;
+
+function presentProjectionFailure(
+    entry: Extract<ProjectionCacheEntry, { kind: 'error' }>,
+    previousInputs: DaemonMergedProjectionInputs | null = null,
+): DaemonMergedProjectionInputsState {
+    return {
+        phase: 'error',
+        inputs: entry.inputs ?? previousInputs,
+        failureReason: entry.reason,
+        ...(entry.deferredHydrationRejection ? { deferredHydrationRejection: entry.deferredHydrationRejection } : {}),
+        ...(entry.deferredProjectionIssuePaths ? { deferredProjectionIssuePaths: entry.deferredProjectionIssuePaths } : {}),
+    };
+}
 
 function normalizeKeyPart(value: string | null | undefined): string {
     return String(value ?? '').trim();
@@ -170,6 +185,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         if (cached.kind === 'ready') {
             return { phase: 'ready', inputs: cached.inputs };
         }
+        if (cached.kind === 'error') return presentProjectionFailure(cached);
         return { phase: cached.kind, inputs: null };
     });
     const replaceState = React.useCallback((update: React.SetStateAction<DaemonMergedProjectionInputsState>) => {
@@ -181,7 +197,9 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         replaceState(previous => {
             const next = typeof update === 'function' ? update(previous) : update;
             return previous.phase === next.phase && previous.inputs === next.inputs
-                && previous.failureReason === next.failureReason ? previous : next;
+                && previous.failureReason === next.failureReason
+                && previous.deferredHydrationRejection === next.deferredHydrationRejection
+                && previous.deferredProjectionIssuePaths === next.deferredProjectionIssuePaths ? previous : next;
         });
     }, [replaceState]);
     // A response is never visible under a successor Account. The effect below
@@ -197,7 +215,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         // A failed read is observable state, never an answer that suppresses
         // renewed demand. All mounted readers must withdraw its old authority.
         if (cached?.kind === 'error') {
-            return { phase: 'error', inputs: cached.inputs ?? null, failureReason: cached.reason };
+            return presentProjectionFailure(cached);
         }
         return null;
     }, [accountLifetime, machineId, serverId, staleMs, sections]);
@@ -348,11 +366,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
                 } else if (entry.kind === 'ready') {
                     publishState({ phase: 'ready', inputs: entry.inputs });
                 } else if (entry.kind === 'error') {
-                    publishState((previous) => ({
-                        phase: 'error',
-                        inputs: entry.inputs ?? previous.inputs,
-                        failureReason: entry.reason,
-                    }));
+                    publishState(previous => presentProjectionFailure(entry, previous.inputs));
                 } else {
                     publishState({ phase: entry.kind, inputs: null });
                 }

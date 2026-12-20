@@ -1,7 +1,7 @@
 import type {
     MachineContributionRegistryProjectionFailureReason,
     DeferredDaemonProjection,
-    DaemonProjectionHydrationRejection,
+    DaemonProjectionHydrationDiagnostic,
     DaemonProjectionSectionCache,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import {
@@ -54,7 +54,6 @@ export type ProjectionCacheEntry = Readonly<{
     /** Daemon content identity of the held full answer; never a freshness authority. */
     projectionDigest?: string;
     deferredProjection?: DeferredDaemonProjection;
-    deferredHydrationRejection?: DaemonProjectionHydrationRejection;
     sectionHolding?: ProjectionSectionHolding;
     accountScope?: ServerAccountScope | null;
     /** The Home this answer was read from; null is the focused Home. */
@@ -66,7 +65,7 @@ export type ProjectionCacheEntry = Readonly<{
     accountCurrentness?: Pick<ActiveServerAccountScopeLifetime, 'isCurrent' | 'onRetire'> & Readonly<{
         retainReader(reader: ActiveServerAccountScopeLifetime): void;
     }>;
-}> & ProjectionCacheResult;
+}> & ProjectionCacheResult & DaemonProjectionHydrationDiagnostic;
 export type ProjectionCatalogRead<T> = {
     readonly promise: Promise<T>;
     readers: number;

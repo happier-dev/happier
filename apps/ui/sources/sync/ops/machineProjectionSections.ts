@@ -15,7 +15,9 @@ export type DeferredDaemonProjection = Readonly<{
     loadedSections: readonly string[];
 }>;
 export class InvalidDaemonProjectionSection extends Error {
-    constructor(readonly reason: DaemonProjectionHydrationRejection) { super(reason); }
+    constructor(readonly reason: DaemonProjectionHydrationRejection, readonly issuePaths?: readonly string[]) {
+        super(reason);
+    }
 }
 
 /** Account/locale-qualified bytes only; each Machine still admits its own manifest. */
@@ -379,19 +381,24 @@ export async function readDeferredProjection(params: Readonly<{
     const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
     if (idle) await idle;
     params.signal?.throwIfAborted();
-    let parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+    let issuePaths: readonly string[] | undefined;
+    const recordIssues = (paths: readonly string[]) => { issuePaths = paths; };
+    let parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response, recordIssues);
     if (params.admittedInstalledPackages) {
         if (!parsed) {
             // Protocol repair of a malformed optional family consults the
             // plugin's installed source to produce a typed diagnostic.
             projection.installedPackagesById = params.admittedInstalledPackages;
-            parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+            parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response, recordIssues);
         }
         if (parsed) parsed = Object.freeze({ ...parsed, projection: Object.freeze({
             ...parsed.projection, installedPackagesById: params.admittedInstalledPackages,
         }) });
     }
-    if (!parsed || parsed.projectionDigest !== params.manifest.projectionDigest) throw new InvalidDaemonProjectionSection('projection-admission');
+    if (!parsed) throw new InvalidDaemonProjectionSection('projection-parse', issuePaths);
+    if (parsed.projectionDigest !== params.manifest.projectionDigest) {
+        throw new InvalidDaemonProjectionSection('projection-digest-mismatch');
+    }
     // Only an admitted answer's bodies are stored; nothing new, nothing written.
     if (params.store && fetched.size) {
         void params.store.retain({ projectionDigest: params.manifest.projectionDigest, used: [...bodies.keys()], fetched });

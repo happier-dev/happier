@@ -49,7 +49,7 @@ import { queryRanges } from '@/components/ui/text/queryRanges';
 import { Typography } from '@/constants/Typography';
 import type { Theme } from '@/theme';
 import { t, usePreferredLanguage } from '@/text';
-import type { MachineContributionRegistryProjectionFailureReason } from '@/sync/ops/machineContributionRegistryProjection';
+import type { DaemonProjectionHydrationDiagnostic, MachineContributionRegistryProjectionFailureReason } from '@/sync/ops/machineContributionRegistryProjection';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -861,6 +861,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     projectionPhase?: 'loading' | 'ready' | 'unsupported' | 'error';
     /** Why the projection read failed, with `projectionPhase: 'error'`. */
     projectionFailureReason?: MachineContributionRegistryProjectionFailureReason;
+    projectionDiagnostic?: DaemonProjectionHydrationDiagnostic;
     browseCapabilityAvailable?: boolean;
     /** The machine scope; see {@link ExternalSessionBrowseScope}. Absent means ready. */
     scope?: ExternalSessionBrowseScope;
@@ -1047,6 +1048,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
         ? resolveBrowseProjectionFailureCopy({
             phase: projectionPhase,
             failureReason: props.projectionFailureReason,
+            diagnostic: props.projectionDiagnostic,
             machineName: props.machineLabel?.trim() || null,
             machineShared: props.machineShared,
         })
@@ -1151,6 +1153,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             title={projectionFailureCopy?.title ?? ''}
             reason={projectionFailureCopy?.reason}
             diagnosticCode={projectionFailureCopy?.diagnosticCode}
+            diagnosticDetail={projectionFailureCopy?.diagnosticDetail}
             action={retry}
         />
     ) : props.browseCapabilityAvailable === false ? (

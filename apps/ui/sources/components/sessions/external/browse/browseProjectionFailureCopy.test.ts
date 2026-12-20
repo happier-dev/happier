@@ -23,6 +23,21 @@ describe('resolveBrowseProjectionFailureCopy', () => {
         expect(titleFor(undefined)).toBe(titleFor('error'));
     });
 
+    it.each([
+        { deferredHydrationRejection: 'projection-parse', deferredProjectionIssuePaths: ['projection.agentsById.*.connectedAccounts[]'] },
+        { deferredHydrationRejection: 'projection-digest-mismatch' },
+    ] as const)('carries $deferredHydrationRejection in Browse Details', diagnostic => {
+        expect(resolveBrowseProjectionFailureCopy({
+            phase: 'error', failureReason: 'invalid-response', machineName: 'Devin box', diagnostic,
+        })).toMatchObject({
+            title: titleFor('invalid-response'),
+            diagnosticCode: 'invalid-response',
+            diagnosticDetail: diagnostic.deferredHydrationRejection === 'projection-parse'
+                ? 'projection-parse\nprojection.agentsById.*.connectedAccounts[]'
+                : 'projection-digest-mismatch',
+        });
+    });
+
     it('never claims the Machine has nothing, names it, and keeps the typed reason out of the sentence', () => {
         const copy = resolveBrowseProjectionFailureCopy({ phase: 'error', failureReason: 'access-denied', machineName: null });
         expect(copy.title).toContain('this machine');

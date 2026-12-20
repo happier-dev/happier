@@ -1,6 +1,6 @@
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
-import type { MachineContributionRegistryProjectionFailureReason } from '@/sync/ops/machineContributionRegistryProjection';
+import type { DaemonProjectionHydrationDiagnostic, MachineContributionRegistryProjectionFailureReason } from '@/sync/ops/machineContributionRegistryProjection';
 import { t } from '@/text';
 
 export type BrowseProjectionFailureCopy = Readonly<{
@@ -8,6 +8,7 @@ export type BrowseProjectionFailureCopy = Readonly<{
     reason: string;
     /** The typed projection reason, for the card's collapsed Details only. */
     diagnosticCode: string | null;
+    diagnosticDetail?: string;
 }>;
 
 /**
@@ -18,6 +19,7 @@ export type BrowseProjectionFailureCopy = Readonly<{
 export function resolveBrowseProjectionFailureCopy(input: Readonly<{
     phase: 'unsupported' | 'error';
     failureReason?: MachineContributionRegistryProjectionFailureReason;
+    diagnostic?: DaemonProjectionHydrationDiagnostic;
     /** The Machine's name, or null for "this machine". */
     machineName: string | null;
     /** Someone else's Machine: only its owner can confirm an encryption change there. */
@@ -59,12 +61,17 @@ export function resolveBrowseProjectionFailureCopy(input: Readonly<{
                 diagnosticCode,
             };
         case 'invalid-response':
-        case 'encryption-unavailable':
+        case 'encryption-unavailable': {
+            const { deferredHydrationRejection, deferredProjectionIssuePaths } = input.diagnostic ?? {};
             return {
                 title: t('externalSessions.browseUnreadableTitle', { machine }),
                 reason: t('externalSessions.browseUnreadableBody'),
                 diagnosticCode,
+                ...(deferredHydrationRejection ? {
+                    diagnosticDetail: [deferredHydrationRejection, ...(deferredProjectionIssuePaths ?? [])].join('\n'),
+                } : {}),
             };
+        }
         default:
             return {
                 title: t('externalSessions.browseCantReachTitle', { machine }),

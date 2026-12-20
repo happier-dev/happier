@@ -4,7 +4,7 @@ import {
     machineContributionRegistryProjectionDescribe,
     type MachineContributionRegistryProjectionFailureReason,
     type DeferredDaemonProjection,
-    type DaemonProjectionHydrationRejection,
+    type DaemonProjectionHydrationDiagnostic,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -563,12 +563,13 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     let revealManifest!: (manifest: DaemonProjectionDeferredSectionsResponse) => void;
     const manifestSeen = new Promise<DaemonProjectionDeferredSectionsResponse>(resolve => { revealManifest = resolve; });
     const publishFailure = (reason: MachineContributionRegistryProjectionFailureReason,
-        deferredHydrationRejection?: DaemonProjectionHydrationRejection) => {
+        { deferredHydrationRejection, deferredProjectionIssuePaths }: DaemonProjectionHydrationDiagnostic = {}) => {
         const previous = currentProjectionCacheEntry(cacheKey);
         const retryAttempt = params.shareRetryCadence && previous?.kind === 'error' && matchesRequest(previous)
             ? previous.retryAttempt + 1 : 0;
         return publish({ kind: 'error', projectionRevision: requestRevision, reason, retryAttempt,
             ...(deferredHydrationRejection ? { deferredHydrationRejection } : {}),
+            ...(deferredProjectionIssuePaths ? { deferredProjectionIssuePaths } : {}),
             // An answered malformed/mismatched body or a second build replacement
             // is not a transport blip.
             // Keep its typed failure; real invalidation or explicit fresh
@@ -673,7 +674,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             return res.reason === 'not-supported'
                 ? publish({ kind: 'unsupported', projectionRevision: requestRevision,
                     ...(res.deferredHydrationRejection ? { deferredHydrationRejection: res.deferredHydrationRejection } : {}) })
-                : publishFailure(res.reason, res.deferredHydrationRejection);
+                : publishFailure(res.reason, res);
         }
 
         // A hydrated machine-wide projection can still need JSON adoption and
