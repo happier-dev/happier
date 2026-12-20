@@ -49,6 +49,35 @@ test('historical sweep keeps shared service bindings while expiring adjacent job
   }
 });
 
+test('a private commit-tree root owned by another user does not block adjacent scratch cleanup', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'sweep-foreign-' });
+  const parent = join(root, 'tmp');
+  const proc = join(root, 'proc');
+  const foreign = join(parent, 'happier-commit-tree');
+  const expired = join(parent, 'hstack-completed');
+  await mkdir(foreign, { recursive: true });
+  await mkdir(expired);
+  await mkdir(proc);
+  const old = new Date(Date.now() - 48 * 3600000);
+  await utimes(expired, old, old);
+
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (path, ...args) => {
+    if (path === join(foreign, 'trees')) {
+      throw Object.assign(new Error('Cannot traverse the private directory of another user'), { code: 'EACCES' });
+    }
+    const info = lstat(path, ...args);
+    if (path === foreign) info.uid++;
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const result = reapHistoricalTempRoots(parent, proc);
+  assert.deepEqual(result.reclaimedNames, ['hstack-completed']);
+  await access(foreign);
+});
+
 test('historical sweep uses exactly two real process censuses independent of candidate count', async t => {
   for (const count of [1, 32, 1024]) {
     await t.test(`${count} candidates`, async t => {

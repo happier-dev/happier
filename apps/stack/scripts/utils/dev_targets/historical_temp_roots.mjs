@@ -289,10 +289,13 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   const expandCommitTrees = !registeredDirectories && (!candidateNames || candidateNames.includes('happier-commit-tree'));
   if (expandCommitTrees) {
     try {
-      const container = lstatSync(dirname(commitTrees)), trees = lstatSync(commitTrees);
-      if (container.isDirectory() && container.uid === ownerUid && trees.isDirectory() && trees.uid === ownerUid) {
-        for (const name of readdirSync(commitTrees)) {
-          if (isChildName(name) && name.startsWith('tree-')) directories.push(join(commitTrees, name));
+      const container = lstatSync(dirname(commitTrees));
+      if (container.isDirectory() && container.uid === ownerUid) {
+        const trees = lstatSync(commitTrees);
+        if (trees.isDirectory() && trees.uid === ownerUid) {
+          for (const name of readdirSync(commitTrees)) {
+            if (isChildName(name) && name.startsWith('tree-')) directories.push(join(commitTrees, name));
+          }
         }
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
