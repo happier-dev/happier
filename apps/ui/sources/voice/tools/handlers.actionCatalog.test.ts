@@ -24,7 +24,9 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
-import { listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { listActionSpecs, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { PROJECT_DEFINITION_ACTION_SPECS } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { MACHINE_ADMIN_ACCESS_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { PROJECT_READINESS_ACTION_SPECS_V1 } from '@happier-dev/protocol/actions/specs/projectReadiness';
@@ -69,6 +71,35 @@ const { createDefaultActionExecutor, executeDefaultActionInCapturedAccount } = a
 describe('Voice Action reference catalog', () => {
   beforeEach(async () => { await home.reset(); });
   afterEach(async () => { await home.reset(); });
+  it('uses the Folder tools on the selected Home and honors its Voice Action policy', async () => {
+    const serverId = await home.addHome({ name: 'Folders Home', serverUrl: 'https://voice-folders.test',
+      accountId: 'alice', currentAccount: true });
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => null });
+    const folderTools = listVoiceToolActionSpecs().filter(spec => isSessionSectionActionIdV1(spec.id));
+    const folderIds = listActionSpecs().map(spec => spec.id).filter(isSessionSectionActionIdV1);
+    expect(folderTools.map(spec => spec.id)).toEqual(expect.arrayContaining(folderIds));
+    for (const spec of folderTools) {
+      expect(handlers[spec.bindings!.voiceClientToolName!], spec.id).toBeTypeOf('function');
+    }
+
+    const folder = (folderId: string, name: string, parentFolderId: string | null) => ({
+      folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId,
+      sortKey: null, display: { t: 'plain', v: { name, icon: null } },
+      archivedAt: null, createdAt: 1, updatedAt: 1,
+    });
+    home.answer(serverId, 'GET /v2/session-organization', { body: { snapshot: {
+      schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1,
+      folders: [folder('release', 'Release', null), folder('hotfixes', 'Hotfixes', 'release')],
+      pins: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+    } } });
+    const readFolders = () => handlers.session_folders_list!({}, { serverId });
+    const listed = JSON.parse(await readFolders());
+    expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, folders: expect.arrayContaining([
+      expect.objectContaining({ folderId: 'hotfixes', parentId: 'release' }),
+    ]) });
+    await home.setActionPolicy(serverId, 'session.folders.list', 'voice', 'off');
+    expect(JSON.parse(await readFolders())).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  });
   it('returns canonical generic results without decoding them again and retains current policy', async () => {
     const serverId = await home.addHome({ name: 'Voice result processing', serverUrl: 'https://voice-result-processing.test',
       accountId: 'alice', currentAccount: true });

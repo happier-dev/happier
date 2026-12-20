@@ -8,7 +8,7 @@ import {
 import { SessionOrganizationSnapshotResponseSchema } from '../../sessions/organization/snapshot.js';
 import { SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENTS_DEFAULT } from '../../sessions/organization/constants.js';
 import { ResourceSpaceMembershipMutationV1Schema, ResourceSpaceMembershipMutationResultV1Schema } from '../../collections/spaces/resourceSpaceMembershipV1.js';
-import { SessionSectionRefV1Schema, SessionSectionsCreateInputV1Schema, SessionSectionsUpdateInputV1Schema,
+import { isSessionSectionActionIdV1, SessionSectionRefV1Schema, SessionSectionsCreateInputV1Schema, SessionSectionsUpdateInputV1Schema,
   SessionSectionsReorderInputV1Schema, SessionSectionsListResultV1Schema, SessionSectionResultV1Schema,
   SessionSectionsReorderResultV1Schema, SessionSectionsDeleteResultV1Schema, SessionSectionsArchiveResultV1Schema } from '../sessionFolders.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
@@ -26,6 +26,8 @@ function row<
 >(spec: Parameters<typeof homeDomainActionRow<TActionId, TInputSchema, TOutputSchema>>[0] &
   Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput'>) {
   const declared = homeDomainActionRow(spec);
+  const voice = spec.id.startsWith('session.tags.') || isSessionSectionActionIdV1(spec.id);
+  const toolName = spec.id.replaceAll('.', '_');
   // Keep this literal family's schema/authority projection exact. The shared
   // row's broad registry type also permits unrelated surface-schema overrides;
   // those are not authored by these resource rows.
@@ -36,9 +38,8 @@ function row<
     serverTransport: declared.serverTransport, inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
     requiredAuthority: declared.requiredAuthority, executionPlacement: declared.executionPlacement,
     ...(spec.requesterAccountContentDemandForInput ? { requesterAccountContentDemandForInput: spec.requesterAccountContentDemandForInput } : {}),
-    surfaces: { ui: true, voice: spec.id.startsWith('session.tags.'), agent: true, mcp: true, cli: true, rpc: false },
-    bindings: { mcpToolName: spec.id.replaceAll('.', '_'),
-      ...(spec.id.startsWith('session.tags.') ? { voiceClientToolName: spec.id.replaceAll('.', '_') } : {}) } } as const;
+    surfaces: { ui: true, voice, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: toolName, ...(voice ? { voiceClientToolName: toolName } : {}) } } as const;
 }
 
 function createSessionOrganizationResourceActionSpecs() {
