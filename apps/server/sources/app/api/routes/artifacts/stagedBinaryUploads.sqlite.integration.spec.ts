@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { getHappierTempRoot, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
@@ -157,10 +157,16 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
                     await verify(await db.discussionAttachment.findMany({ where: { blobId } }), openDiscussionAttachmentBytes);
                 }
                 expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
-                const root = join(tmpdir(), 'happier', 'file-transfers');
-                for (const dir of (await fs.readdir(root)).filter(dir => dir.startsWith(process.pid + '-'))) {
-                    expect(await fs.readdir(join(root, dir))).toEqual([]);
-                }
+                const root = getHappierTempRoot();
+                const transferDirectories = (await fs.readdir(root, { withFileTypes: true }))
+                    .filter(entry => entry.isDirectory())
+                    .map(entry => join(root, entry.name))
+                    .filter(directory => {
+                        const owner = readHappierTempDirOwner(directory);
+                        return owner?.pid === process.pid && owner.purpose === 'file-transfers';
+                    });
+                expect(transferDirectories.length).toBeGreaterThan(0);
+                for (const directory of transferDirectories) expect(await fs.readdir(directory)).toEqual([]);
                 expect(staging.fullReads).toBe(0);
             } finally {
                 await app.close();

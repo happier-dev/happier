@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,25 +19,32 @@ describe('TransferSessionStore temp-root ownership', () => {
     }));
   });
 
-  it('removes a dead-process root while preserving live-process and unowned roots', async () => {
-    const baseRoot = await mkdtemp(join(tmpdir(), 'happier-transfer-store-ownership-'));
-    rootsToRemove.push(baseRoot);
-    const deadProcessRoot = join(baseRoot, '2147483647-11111111-1111-4111-8111-111111111111');
-    const liveProcessRoot = join(baseRoot, `${process.pid}-22222222-2222-4222-8222-222222222222`);
-    const legacyUnownedRoot = join(baseRoot, '33333333-3333-4333-8333-333333333333');
-    await Promise.all([deadProcessRoot, liveProcessRoot, legacyUnownedRoot].map(async (root) => {
-      await mkdir(root, { recursive: true });
-      await writeFile(join(root, 'partial.upload'), 'partial', 'utf8');
-    }));
-
-    const store = new TransferSessionStore({ ttlMs: 30_000, tempRoot: baseRoot });
-    await store.ensureTempRoot();
-
-    await expect(access(deadProcessRoot)).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(access(liveProcessRoot)).resolves.toBeUndefined();
-    await expect(access(legacyUnownedRoot)).resolves.toBeUndefined();
-
-    await store.dispose();
+  it('stages uploads when the legacy shared temp path belongs to another service', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-transfer-private-root-'));
+    rootsToRemove.push(directory);
+    const sharedRoot = join(directory, 'happier');
+    await writeFile(sharedRoot, 'owned by another service');
+    vi.stubEnv('TMPDIR', directory);
+    vi.stubEnv('TMP', directory);
+    vi.stubEnv('TEMP', directory);
+    const store = new TransferSessionStore({ ttlMs: 30_000 });
+    try {
+      const upload = store.createUploadSession({
+        destPath: join(directory, 'dest.bin'), destDisplayPath: 'dest.bin', expectedSizeBytes: 4, overwrite: false,
+        finalizeUpload: async () => ({ success: true, path: 'dest.bin', sizeBytes: 4 }),
+        chunkSizeBytes: 4, hash: createHash('sha256'),
+      });
+      await expect(upload).resolves.toMatchObject({ uploadId: expect.any(String) });
+      const session = await upload;
+      await session.file.writeFile('data');
+      expect(await readFile(session.tempPath, 'utf8')).toBe('data');
+      await store.dispose();
+      await expect(access(session.tempPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(sharedRoot, 'utf8')).toBe('owned by another service');
+    } finally {
+      vi.unstubAllEnvs();
+      await store.dispose();
+    }
   });
 
   it('reports the refreshed earliest inactive session expiry and ignores stale deadlines', async () => {
