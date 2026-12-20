@@ -647,7 +647,13 @@ function RedesignFlowSheet({
     setSending(true);
     setHandoff(undefined);
     void onRedesign(source)
-      .then(setHandoff, (error) =>
+      .then((answer) => {
+        // The new Session's composer holds the request now, so the sheet makes way for it.
+        if (answer.newDraftOpened) {
+          if (source.kind === 'url') setDraft('');
+          onOpenChange(false);
+        } else setHandoff(answer);
+      }, (error) =>
         setHandoff({ delivered: false, outcome: errorText(error, 'The request could not be sent.') }),
       )
       .finally(() => setSending(false));
@@ -655,7 +661,8 @@ function RedesignFlowSheet({
   return (
     <FlowSheet
       open={open}
-      onOpenChange={onOpenChange}
+      // A request on its way keeps its sheet, as the disabled Cancel says: its answer lands here.
+      onOpenChange={(next) => { if (!sending) onOpenChange(next); }}
       title="Redesign a live page"
       subtitle="A URL, an image or an app window. Your configured Session rebuilds it as editable frames."
       testID="design.home.redesign.sheet"
@@ -722,6 +729,7 @@ function RedesignFlowSheet({
             setDraft(value);
             setHandoff(undefined);
           }}
+          disabled={sending}
           testID="design.home.redesign.url"
         /> : null}
       </Stack>

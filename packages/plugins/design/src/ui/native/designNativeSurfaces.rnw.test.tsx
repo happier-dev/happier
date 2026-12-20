@@ -227,6 +227,9 @@ const artifactDoc = (artifactId: string, kind: string, title: string, body: unkn
     revision: { headerVersion: 1, bodyVersion: 1 },
   },
 });
+const redesignUrl = () => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+  '[data-testid="design.home.redesign.url"] input, input[data-testid="design.home.redesign.url"], [data-testid="design.home.redesign.url"] textarea, textarea[data-testid="design.home.redesign.url"]',
+)!;
 const testIds = (prefix: string) =>
   [...document.querySelectorAll('[data-testid]')]
     .map((node) => node.getAttribute('data-testid')!)
@@ -861,7 +864,9 @@ describe('Design Home (native)', () => {
     expect((handoff?.input as { input: { text: string } }).input.text).toBe(
       'Redesign https://example.com/pricing as frames in a new Design work.',
     );
-    expect(view.text()).toContain('Opened for you to finish and send.');
+    expect(testIds('design.home.redesign.')).toEqual([]);
+    await view.pressStarting('Redesign a live page');
+    expect(redesignUrl().value).toBe('');
   });
 
   it.each([
@@ -911,6 +916,28 @@ describe('Design Home (native)', () => {
     expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe(outcome);
     expect((await view.page.getAllByRole('button')).some((button) => button.name === 'Open Session')).toBe(false);
     expect(document.querySelector('[data-testid="design.home.redesign.url"] input, input[data-testid="design.home.redesign.url"], [data-testid="design.home.redesign.url"] textarea')).toHaveProperty('value', 'acme.dev/pricing');
+  });
+
+  it('keeps the Redesign sheet and its page as they were sent until the answer arrives', async () => {
+    const answer = Promise.withResolvers<unknown>();
+    const view = await mount(renderHome, (id, input) => {
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+      if (id === 'session.input.handoff') return answer.promise;
+      return catalog(id, input);
+    });
+    await view.press('New design');
+    await view.pressStarting('Redesign a live page', 'menuitem');
+    await view.type('design.home.redesign.url', 'acme.dev/pricing');
+    await view.press('Redesign');
+    expect(redesignUrl().disabled || redesignUrl().readOnly).toBe(true);
+    await view.press('Close');
+    expect(redesignUrl().value).toBe('acme.dev/pricing');
+    await act(async () => answer.resolve({ kind: 'cancelled' }));
+    await view.settle();
+    expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe('Not sent.');
+    expect(redesignUrl().value).toBe('acme.dev/pricing');
+    await view.press('Close');
+    expect(testIds('design.home.redesign.')).toEqual([]);
   });
 
   describe('your folders', () => {
