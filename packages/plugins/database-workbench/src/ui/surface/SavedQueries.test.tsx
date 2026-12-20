@@ -7,7 +7,7 @@ import { act, isValidElement, Profiler, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -666,7 +666,7 @@ describe('saved queries in the Console', () => {
     });
   });
 
-  it('creates and edits a chart from an exact saved query revision and reopens the same View', async () => {
+  it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
     const sql = "SELECT day AS period, ?1 AS orders, ?1 * 2 AS total, 'unknown' AS description FROM report_days";
@@ -871,6 +871,12 @@ describe('saved queries in the Console', () => {
               expect(input).toEqual({ artifactId });
               return projectNativeJsonValueForTransport(readArtifact());
             }
+            if (typeof action === 'object'
+              && action.pluginId === SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId
+              && action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+              expect(input).toEqual({ ownerAccountId: owner, rowId: query.rowId, revision: query.revision });
+              return remote.invoke(action.localId, input).then(projectNativeJsonValueForTransport);
+            }
             if (typeof action !== 'object' || action.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID) {
               throw new Error('Expected a View Action');
             }
@@ -891,7 +897,14 @@ describe('saved queries in the Console', () => {
     const edit = await editor.queryByRole('button', { name: 'Edit chart' });
     expect(edit, 'Edit chart is reachable on the loaded saved View').toBeDefined();
     if (!edit) throw new Error('Expected the chart editor entry point');
+    const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of ?1"]')]
+      .find(input => !consoleInputs.has(input));
     await editor.press(edit);
+    await vi.waitFor(() => {
+      expect(mountedParameter()?.value,
+        'The standalone editor should open with the saved View parameter').toBe('4');
+    });
+    await act(async () => typeInto('Value of ?1', '6', consoleInputs));
     await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Read columns' })).toBeDefined());
     await editor.press(await editor.getByRole('button', { name: 'Read columns' }));
     await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Measure column: orders' })).toBeDefined());
@@ -899,10 +912,16 @@ describe('saved queries in the Console', () => {
     await settle();
     await editor.press(await editor.getByRole('menuitemradio', { name: 'total' }));
     await settle();
+    const previewReadCount = reads.length;
     await editor.press(await editor.getByRole('button', { name: 'Preview' }));
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="workbench-saved-query-view-preview"]')).not.toBeNull();
+    await vi.waitFor(() => expect(reads).toHaveLength(previewReadCount + 1));
+    await expect(reads[previewReadCount]).resolves.toMatchObject({
+      chart: { rows: [
+        expect.objectContaining({ value: 12, partial: false }),
+        expect.objectContaining({ value: 12, partial: true }),
+      ] },
     });
+    await vi.waitFor(() => expect(viewControl.presentation('Save changes')?.disabled).toBe(false));
     expect(writes).toHaveLength(1);
     await act(async () => viewControl.press('Save changes'));
     await vi.waitFor(() => expect(writes).toHaveLength(2));
@@ -910,21 +929,26 @@ describe('saved queries in the Console', () => {
     expect(saved && JSON.parse(saved.body)).toMatchObject({
       source: { kind: 'database-query', savedQuery: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision } },
       presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } },
-      parameters: [{ type: 'integer', value: '4' }],
+      parameters: [{ type: 'integer', value: '6' }],
     });
 
     await editor.dispose();
-    const { payload: reopened } = await mountSavedView('reopened-orders-view');
+    const { surface: reopenedView, payload: reopened } = await mountSavedView('reopened-orders-view');
     expect(reopened).toMatchObject({
       detail: { chartSelection: { measure: 'total' } },
       document: { root: { children: expect.arrayContaining([expect.objectContaining({
         kind: 'chart', label: 'total', data: { kind: 'value', value: {
           rows: [
-            { key: '2026-12-09T00:00:00.000Z', value: 8, partial: false },
-            { key: '2026-12-10T00:00:00.000Z (to date)', value: 8, partial: true },
+            { key: '2026-12-09T00:00:00.000Z', value: 12, partial: false },
+            { key: '2026-12-10T00:00:00.000Z (to date)', value: 12, partial: true },
           ],
         } },
       })]) } },
+    });
+    await reopenedView.press(await reopenedView.getByRole('button', { name: 'Edit chart' }));
+    await vi.waitFor(() => {
+      expect(mountedParameter()?.value,
+        'The same View should reopen with the edited parameter').toBe('6');
     });
   });
 

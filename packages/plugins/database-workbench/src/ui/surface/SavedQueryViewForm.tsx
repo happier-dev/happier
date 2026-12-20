@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AnalyticsViewChartPreviewV1Schema,
+  SAVED_DATABASE_QUERY_READ_ACTION_V1,
+  SavedDatabaseQueryReadResultV1Schema,
   type AnalyticsViewChartPreviewV1,
   type AnalyticsViewDefinitionInputV1,
   type AnalyticsViewSeriesMappingV1,
@@ -12,12 +14,13 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
-import { Action, Button, Field, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, Field, LoadingState, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Chart } from '@happier-dev/plugin-ui/components';
 import {
   isPluginActionConfirmationDeclined,
   projectPluginActionControlExecutionV1,
   projectPluginActionRejectionV1,
+  useExecutePluginAction,
   usePluginHostApi,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
@@ -61,9 +64,42 @@ type FormProps = ({ query: SavedQuery } | { edit: SavedQueryViewChartEdit }) & {
 
 /** Authors presentation for a pinned saved query through the Analytics Views Actions. */
 export function SavedQueryViewForm(props: Readonly<FormProps>) {
+  if ('query' in props) return <SavedQueryViewEditor query={props.query} onDone={props.onDone} />;
+  const { edit, onDone } = props;
+  return <SavedQueryViewEdit key={JSON.stringify(edit.source.savedQuery)} edit={edit} onDone={onDone} />;
+}
+
+function SavedQueryViewEdit({ edit, onDone }: Readonly<{ edit: SavedQueryViewChartEdit; onDone(): void }>) {
+  const t = usePluginTranslation();
+  const { execute, execution } = useExecutePluginAction(SAVED_DATABASE_QUERY_READ_ACTION_V1);
+  const [attempt, setAttempt] = useState(0);
+  const { ownerAccountId, rowId, revision } = edit.source.savedQuery;
+  const read = useCallback((signal?: AbortSignal) =>
+    execute({ ownerAccountId, rowId, revision }, { signal }), [execute, ownerAccountId, rowId, revision]);
+  useEffect(() => {
+    const request = new AbortController();
+    void read(request.signal);
+    return () => request.abort();
+  }, [read, attempt]);
+  if (execution.status === 'idle' || execution.status === 'pending') {
+    return <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />;
+  }
+  const query = execution.status === 'success' ? SavedDatabaseQueryReadResultV1Schema.safeParse(execution.result) : null;
+  if (query?.success) return <SavedQueryViewEditor query={query.data} edit={edit} onDone={onDone} />;
+  return (
+    <Stack gap="small">
+      {execution.status === 'success'
+        ? <ErrorState title={t('plugins.database.savedQuery.viewParametersUnavailable', 'Couldn’t open query parameters')} />
+        : <Action.Failure execution={execution} />}
+      <Button title={t('plugins.database.savedQuery.retryViewParameters', 'Retry')} onPress={() => setAttempt(value => value + 1)} />
+    </Stack>
+  );
+}
+
+function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; edit?: SavedQueryViewChartEdit; onDone(): void }>) {
   const t = usePluginTranslation();
   const host = usePluginHostApi();
-  const edit = 'edit' in props ? props.edit : undefined;
+  const { edit, query } = props;
   const [kind, setKind] = useState<'table' | 'chart'>(edit ? 'chart' : 'table');
   const [draftParameters, setDraftParameters] = useState<readonly ConsoleParameterInput[] | null>(null);
   const [columns, setColumns] = useState<readonly string[]>([]);
@@ -77,22 +113,18 @@ export function SavedQueryViewForm(props: Readonly<FormProps>) {
   const activeRead = useRef<AbortController | null>(null);
   useEffect(() => () => activeRead.current?.abort(), []);
 
-  const slots = 'query' in props ? props.query.parameters.map(({ name, defaultValue }, index) => ({
-    index: index + 1, placeholder: name, defaultInput: defaultValue ? parameterInput(defaultValue) : blankParameter,
-  })) : [];
+  const slots = query.parameters.map(({ name, defaultValue }, index) => {
+    const value = edit?.parameters?.[index] ?? defaultValue;
+    return { index: index + 1, placeholder: name, defaultInput: value === undefined ? blankParameter : parameterInput(value) };
+  });
   const values = draftParameters?.map(readConsoleParameter) ?? [];
   const parameters = values.filter((value): value is DatabaseValueV1 => value !== undefined);
   const invalidParameters = parameters.length !== values.length;
+  const submittedParameters = draftParameters === null ? edit?.parameters : parameters;
   const table = {
-    ...('query' in props ? {
-      title: props.query.label,
-      source: { kind: 'database-query' as const, savedQuery: savedQueryRef(props.query) },
-      ...(draftParameters === null ? {} : { parameters }),
-    } : {
-      title: props.edit.title,
-      source: props.edit.source,
-      ...(props.edit.parameters === undefined ? {} : { parameters: props.edit.parameters }),
-    }),
+    title: edit?.title ?? query.label,
+    source: edit?.source ?? { kind: 'database-query', savedQuery: savedQueryRef(query) },
+    ...(submittedParameters === undefined ? {} : { parameters: submittedParameters }),
     presentation: { kind: 'table' },
   } satisfies AnalyticsViewDefinitionInputV1;
   const definition: AnalyticsViewDefinitionInputV1 = kind === 'table' ? table : {
@@ -179,7 +211,7 @@ export function SavedQueryViewForm(props: Readonly<FormProps>) {
 
   return (
     <Stack gap="small">
-      {!edit ? <>
+      {!edit ? (
         <Field label={presentationLabel}>
           <Select presentation="field" label={presentationLabel} value={kind} options={[
             { value: 'table', label: t('plugins.database.savedQuery.viewTable', 'Table') },
@@ -190,13 +222,13 @@ export function SavedQueryViewForm(props: Readonly<FormProps>) {
             setKind(value);
           }} />
         </Field>
-        <ConsoleParameters slots={slots} inputs={draftParameters ?? slots.map(slot => slot.defaultInput)}
-          onChange={(next) => {
-            resetResult();
-            setColumns([]);
-            setDraftParameters(next);
-          }} />
-      </> : null}
+      ) : null}
+      <ConsoleParameters slots={slots} inputs={draftParameters ?? slots.map(slot => slot.defaultInput)}
+        onChange={(next) => {
+          resetResult();
+          setColumns([]);
+          setDraftParameters(next);
+        }} />
       {chartMode ? (
         <Stack gap="small">
           <Button title={t('plugins.database.savedQuery.readColumns', 'Read columns')} busy={pendingRead === 'columns'}
