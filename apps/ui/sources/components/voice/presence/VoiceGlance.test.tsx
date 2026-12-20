@@ -11,6 +11,7 @@ import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/u
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 
 import { VoiceGlance } from './VoiceGlance';
+import { VoiceBrowserControls } from './VoiceBrowserControls';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -135,6 +136,13 @@ afterEach(async () => {
 });
 
 describe('VoiceGlance', () => {
+    it.each([false, true])('mounts Browser sharing only when the live carrier supports its tools (%s)', async canUseBrowserTools => {
+        screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+            ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
+        }, { providerLabel: canUseBrowserTools ? null : 'Voice service' })} />);
+        expect(screen.findAllByType(VoiceBrowserControls)).toHaveLength(canUseBrowserTools ? 1 : 0);
+    });
+
     describe('Global Voice hold', () => {
         const previousSettings = storage.getState().localSettings;
         afterEach(async () => {

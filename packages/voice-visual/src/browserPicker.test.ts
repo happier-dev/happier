@@ -8,6 +8,7 @@ function setup() {
     const attempt = new AbortController();
     const feature = createVoiceVisualFeature({
         attemptId: 'voice', signal: attempt.signal, readAccountScope: () => scope,
+        createBrowserViewId: () => 'new-view',
         accountScopesEqual: (a, b) => a?.accountId === b.accountId && a.serverId === b.serverId,
         readBrowserAction: id => id === 'browser.automation.snapshot' ? { id, kind: 'snapshot' } : null,
         mergeSignals: ([first, second]) => ({ signal: second ? AbortSignal.any([first, second]) : first, dispose() {} }),

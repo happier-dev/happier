@@ -17,6 +17,20 @@ describe('Standalone Browser Actions on Voice', () => {
     }
   });
 
+  it('uses the mounted share for Browser view Actions and keeps target identity out of their Voice inputs', () => {
+    const list = findVoiceExecutionActionSpec('browser.view.list');
+    const open = findVoiceExecutionActionSpec('browser.view.open');
+    const focus = findVoiceExecutionActionSpec('browser.view.focus');
+    expect(list?.bindings?.voiceActionById).toBe('mounted_client');
+    expect(open?.bindings?.voiceActionById).toBe('mounted_client');
+    expect(focus?.bindings?.voiceActionById).toBe('mounted_client');
+    expect(list?.surfaceBindings?.voice?.inputSchema?.safeParse({}).success).toBe(true);
+    expect(open?.surfaceBindings?.voice?.inputSchema?.safeParse({ url: 'https://example.test/' }).success).toBe(true);
+    expect(open?.surfaceBindings?.voice?.inputSchema?.safeParse({ url: 'https://example.test/', engineOverride: 'userBrowser' }).success).toBe(false);
+    expect(focus?.surfaceBindings?.voice?.inputSchema?.safeParse({ viewId: 'unshared' }).success).toBe(false);
+    expect(focus?.surfaceBindings?.voice?.inputSchema?.safeParse({}).success).toBe(true);
+  });
+
   it.each(['browser.automation.setValue', 'browser.automation.click', 'browser.automation.press'] as const)(
     'requires approval for %s and accepts confirmation for the exact Action',
     actionId => {

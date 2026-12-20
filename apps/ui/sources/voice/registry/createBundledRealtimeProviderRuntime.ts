@@ -161,6 +161,7 @@ export function createBundledRealtimeProviderRuntime(
   config: BundledRealtimeProviderRuntimeConfig,
 ): BundledVoiceRuntimeContribution {
   const providerId = config.providerId;
+  const toolExposure = config.execution.kind === 'direct_media' ? 'voice_assistant' : 'current_ui_only';
   const usesProviderManagedMic = config.microphoneMode === 'provider_managed';
   let runtime: ReturnType<BundledRealtimeProviderRuntimeHost['createConversationController']> | null = null;
   type ResourceAttempt = {
@@ -1554,7 +1555,7 @@ export function createBundledRealtimeProviderRuntime(
       // The controller owns teardown as well as the typed setup presentation.
       onSetupRequired: error => fireAndForget(runtime!.fail(error.reason), { tag: 'VoiceConversation.agentSetupRequired' }),
       adapterId: providerId,
-      exposure: config.execution.kind === 'direct_media' ? 'voice_assistant' : 'current_ui_only',
+      exposure: toolExposure,
       resolveSessionId: (explicitSessionId) => explicitSessionId
         ?? host.resolveConversationSessionId(controlSessionId, providerId),
       async submitResults(_responseId, results, signal) {
@@ -2119,6 +2120,7 @@ export function createBundledRealtimeProviderRuntime(
         controlSessionScope: capability.controlSessionScope,
         requiresVoiceAgentFeature: capability.requiresVoiceAgentFeature,
         bargeInEnabled: capability.bargeInEnabled,
+        ...(toolExposure === 'voice_assistant' ? { canUseBrowserTools: true } : {}),
         cancelResponse: config.protocol.turnControls.cancelResponse,
         ...(capability.interruptionPolicy !== undefined
           ? { interruptionPolicy: capability.interruptionPolicy }

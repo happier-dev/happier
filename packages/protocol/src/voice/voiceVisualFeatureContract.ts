@@ -1,7 +1,10 @@
 import type { ACTION_ID_FAMILIES_V1, ComputerVoiceShareActionId } from '../actions/actionIds.js';
+import type { BrowserVoiceViewActionIdV1 } from '../actions/actionIdsBrowser.js';
 import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { MediaAnnotationActionRequestV1, MediaAnnotationReadResultV1, MediaAnnotationApplyResultV1 } from '../actions/mediaAnnotationAction.js';
 import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
+import type { BrowserCommandV1, DaemonBrowserViewListRequestV1 } from '../browser/control/v1.js';
+import type { BrowserPlatformV1 } from '../browser/view/v1.js';
 import type { ComputerCaptureGeometryV1, ComputerProviderIdV1, ComputerTargetV1 } from '../computer/v1.js';
 import type { ExecutionRunTerminalStatus } from '../execution/runs/waitForTerminal.js';
 import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '../sessions/media/imageMarksV1.js';
@@ -21,6 +24,7 @@ export type VoiceVisualFeatureHost = Readonly<{
     signal: AbortSignal;
     readAccountScope(): AccountScope | null;
     accountScopesEqual(a: AccountScope | null, b: AccountScope): boolean;
+    createBrowserViewId(): string;
     /** @deprecated Browser tool bindings are read from the Action catalog. */
     readBrowserAction?(actionId: string): Readonly<{
         id: VoiceVisualBrowserActionId;
@@ -35,7 +39,7 @@ type BrowserTarget = Readonly<{
     navigationGeneration: number;
 }>;
 type BrowserRow = Readonly<{ key: string; title: string | null; url: string | null }>;
-type BrowserView = BrowserRow & BrowserTarget;
+type BrowserView = BrowserRow & BrowserTarget & Readonly<{ platform?: BrowserPlatformV1 }>;
 
 export type VoiceVisualAccess = 'see' | 'use';
 export type VoiceVisualSelection = Readonly<{
@@ -81,7 +85,9 @@ export type VoiceVisualBrowserCall = Readonly<{
     signal?: AbortSignal;
 }>;
 
-export type VoiceVisualBrowserActionId = typeof ACTION_ID_FAMILIES_V1.browser_automation[number];
+export type VoiceVisualBrowserActionId = typeof ACTION_ID_FAMILIES_V1.browser_automation[number] | BrowserVoiceViewActionIdV1;
+
+type BrowserViewActionRequest = DaemonBrowserViewListRequestV1 | Extract<BrowserCommandV1, { kind: 'openView' | 'focusView' }>;
 
 export type VoiceVisualBrowserActionDispatch<Result> = (
     actionId: VoiceVisualBrowserActionId,
@@ -93,7 +99,7 @@ export type VoiceVisualBrowserActionDispatch<Result> = (
         requesterRef: Readonly<{ kind: 'account'; id: string }>;
         payload: Readonly<Record<string, unknown>>;
         timeoutMs: unknown;
-    }> | Readonly<Pick<BrowserTarget, 'browserSessionId' | 'viewId'> & { actionKind?: never }>,
+    }> | Readonly<(Pick<BrowserTarget, 'browserSessionId' | 'viewId'> | BrowserViewActionRequest) & { actionKind?: never }>,
     context: Readonly<{
         surface: 'voice';
         authority: 'account_automation';

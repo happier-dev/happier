@@ -17,7 +17,7 @@ async function mountedBrowser(access: 'see' | 'use') {
     });
     if (!feature.available) throw new Error('Expected the installed visual feature');
     const rows = ['other', 'draft'].map(viewId => ({
-        key: viewId, browserSessionId: 'browser', viewId, navigationGeneration: 3, url: null, title: viewId,
+        key: viewId, browserSessionId: 'browser', viewId, navigationGeneration: 3, url: null, title: viewId, platform: 'web' as const,
     }));
     const picker = feature.mountVoiceBrowserPicker({
         machineId: 'remote', accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
@@ -29,6 +29,44 @@ async function mountedBrowser(access: 'see' | 'use') {
 }
 
 describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))('mounted Browser Voice', () => {
+    it('binds view commands to the managed share and keeps sibling tabs out of tool results', async () => {
+        const see = await mountedBrowser('see');
+        const use = await mountedBrowser('use');
+        const views = ['draft', 'other'].map(viewId => ({
+            browserSessionId: 'browser', viewId, sourceId: viewId, platform: 'web',
+            target: { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' }, adapterKind: 'streamedBrowserSurface', events: [],
+        }));
+        const dispatch = vi.fn<Parameters<typeof use.feature.bindMountedBrowserTools>[1]>()
+            .mockResolvedValueOnce({ ok: true, result: { protocolVersion: 1, views } })
+            .mockResolvedValue(machineRefusal);
+        const read = see.feature.bindMountedBrowserTools(see.selection, dispatch);
+        const control = use.feature.bindMountedBrowserTools(use.selection, dispatch);
+        try {
+            await expect(read('browser.view.list', {}, 'list')).resolves.toMatchObject({
+                ok: true, result: { views: [expect.objectContaining({ viewId: 'draft' })] },
+            });
+            await expect(read('browser.view.focus', {}, 'focus')).resolves.toMatchObject({ errorCode: 'access_denied' });
+            await expect(control('browser.view.focus', { viewId: 'other' }, 'inject')).resolves.toMatchObject({ errorCode: 'invalid_parameters' });
+            await expect(control('browser.view.focus', {}, 'focus')).resolves.toBe(machineRefusal);
+            await expect(control('browser.view.open', { url: 'https://example.test/' }, 'other')).resolves.toBe(machineRefusal);
+            const openRequest = dispatch.mock.calls[2]?.[1];
+            expect(openRequest).toHaveProperty('viewId', expect.any(String));
+            const newViewId = openRequest && 'viewId' in openRequest ? openRequest.viewId : undefined;
+            expect(['draft', 'other']).not.toContain(newViewId);
+            expect(dispatch.mock.calls.map(([id, input, context]) => [id, input, context.externalActionTarget])).toEqual([
+                ['browser.view.list', { browserSessionId: 'browser' }, { kind: 'machine', machineId: 'remote' }],
+                ['browser.view.focus', { kind: 'focusView', commandId: 'focus', browserSessionId: 'browser', viewId: 'draft' }, { kind: 'machine', machineId: 'remote' }],
+                ['browser.view.open', expect.objectContaining({ kind: 'openView', engineOverride: 'managed',
+                    browserSessionId: 'browser', commandId: 'other', openerViewId: 'draft',
+                    target: { kind: 'externalUrl', targetId: newViewId, url: 'https://example.test/' } }),
+                    { kind: 'machine', machineId: 'remote' }],
+            ]);
+        } finally {
+            see.attempt.abort();
+            use.attempt.abort();
+        }
+    });
+
     it('sends See reads to the shared tab as automation and refuses a write', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const dispatch = vi.fn(async () => machineRefusal);

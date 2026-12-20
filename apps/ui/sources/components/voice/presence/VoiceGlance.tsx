@@ -281,8 +281,8 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       {model.delegatedWork ? (
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />
       ) : null}
-      {voice.live && !voice.targetSessionAddress && model.providerLabel
-        ? <VoiceBrowserControls processor={model.providerLabel} /> : null}
+      {voice.live && !voice.targetSessionAddress && voice.canUseBrowserTools === true
+        ? <VoiceBrowserControls processor={voice.serviceTitle ?? t('voicePresence.title')} /> : null}
       <VoiceTransport
         voice={voice}
         size={sheet ? 'sheet' : 'glance'}

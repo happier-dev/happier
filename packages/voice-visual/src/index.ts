@@ -1,4 +1,5 @@
 import type {
+    VoiceVisualBrowserActionDispatch,
     VoiceVisualBrowserPickerInput,
     VoiceVisualComputerBinding,
     VoiceVisualFeatureHost,
@@ -29,7 +30,7 @@ function refuse(code: VoiceVisualRefusal['errorCode']): VoiceVisualRefusal {
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
     let selected: Readonly<
-        | { kind: 'browser'; binding: VoiceVisualSelection; release(): void }
+        | { kind: 'browser'; binding: VoiceVisualSelection; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; release(): void }
         | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
     > | null = null;
 
@@ -48,6 +49,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         input: VoiceVisualBrowserPickerInput,
         view: Readonly<{ target: VoiceVisualSelection['target']; row: NonNullable<VoiceVisualSelection['source']> }>,
         access: VoiceVisualSelection['access'],
+        platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform'],
     ): boolean {
         const previous = selected;
         const controller = new AbortController();
@@ -59,6 +61,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         selected = {
             kind: 'browser',
             binding,
+            platform,
             release: () => {
                 if (selected?.binding === binding) selected = null;
                 retirement?.dispose();
@@ -212,7 +215,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                                 || current.viewId !== target.viewId || current.navigationGeneration !== target.navigationGeneration) return false;
 
                             shared = true;
-                            return selectVoiceVisualTarget(input, view, access);
+                            return selectVoiceVisualTarget(input, view, access, current.platform);
                         },
                     };
                 },
@@ -225,7 +228,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         async executeBrowserAction(call, execute) {
             const { selection, actionId, actionRequestId, operands } = call;
             if (!selection) return refuse('target_unavailable');
-            if (selection !== selected?.binding || call.signal?.aborted) return refuse('tool_cancelled');
+            if (selected?.kind !== 'browser' || selection !== selected.binding || call.signal?.aborted) return refuse('tool_cancelled');
 
             const action = readBrowserVoiceActionBindingV1(actionId);
             if (!action) return refuse('target_unavailable');
@@ -238,15 +241,38 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             }
 
             const { timeoutMs, ...payload } = operands;
+            const { browserSessionId, viewId } = selection.target;
+            let request: Parameters<VoiceVisualBrowserActionDispatch<unknown>>[1];
+            switch (kind) {
+                case 'listViews':
+                    request = { browserSessionId };
+                    break;
+                case 'focusView':
+                    request = { kind, commandId: actionRequestId, browserSessionId, viewId };
+                    break;
+                case 'openView': {
+                    if (typeof payload.url !== 'string') return refuse('invalid_tool_call');
+                    if (!selected.platform) return refuse('target_unavailable');
+                    const newViewId = host.createBrowserViewId();
+                    request = {
+                        kind, commandId: actionRequestId, browserSessionId, viewId: newViewId, openerViewId: viewId,
+                        target: { kind: 'externalUrl', targetId: newViewId, url: payload.url },
+                        platform: selected.platform, engineOverride: 'managed', focus: true,
+                    };
+                    break;
+                }
+                case 'cancelActive':
+                    request = { browserSessionId, viewId };
+                    break;
+                default:
+                    request = {
+                        v: 1, ...selection.target, actionKind: kind, payload, timeoutMs,
+                        automationRequestId: actionRequestId, requestedBy: 'agent',
+                        requesterRef: { kind: 'account', id: selection.accountScope.accountId },
+                    };
+            }
             const merged = host.mergeSignals([selection.signal, call.signal]);
             try {
-                const request = kind === 'cancelActive'
-                    ? { browserSessionId: selection.target.browserSessionId, viewId: selection.target.viewId }
-                    : {
-                        v: 1 as const, ...selection.target, actionKind: kind, payload, timeoutMs,
-                        automationRequestId: actionRequestId, requestedBy: 'agent' as const,
-                        requesterRef: { kind: 'account' as const, id: selection.accountScope.accountId },
-                    };
                 const result = await execute(action.id, request, {
                     surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
                     serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,

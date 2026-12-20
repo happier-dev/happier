@@ -138,7 +138,7 @@ export function registerBrowserRuntimeControlAdapter(
 export function listRegisteredManagedBrowserViews(scope: ServerAccountScope) {
     function pickerRow(key: string, view: BrowserControlViewState) {
         return { key, browserSessionId: view.browserSessionId, viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration, title: view.title, url: view.currentUrl };
+            navigationGeneration: view.navigationGeneration, platform: view.platform, title: view.title, url: view.currentUrl };
     }
     const views = new Map<string, {
         machineId: string;

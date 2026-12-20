@@ -9,6 +9,7 @@ import type {
   BundledRetiringDirectMediaTranscriptDrain,
   BundledRealtimeProviderRuntimeHost,
 } from '@/voice/registry/bundledConversationRuntimeContract';
+import type { RealtimeToolBarrierResult } from '@/voice/tools/realtimeToolBarrier';
 import type {
   VoiceRealtimeConnection,
   VoiceTurnControlAction,
@@ -850,6 +851,124 @@ describe('createBundledRealtimeProviderRuntime', () => {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
       browser.restore();
+      await environment.dispose();
+    }
+  });
+
+  it('delivers encoded Action results and cancels a held realtime continuation', async () => {
+    const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const lease = createBundledConversationRuntimeHostLease();
+    const pluginId = 'conformance.voice.tool-results';
+    const providerId = `${pluginId}/sdk`;
+    const controlSessionId = lease.host.globalVoiceSessionId;
+    const sent: VoiceRealtimeJsonValue[] = [];
+    const submissions: AbortSignal[] = [];
+    const continuations: AbortSignal[] = [];
+    const completedGroup = createDeferred<RealtimeToolBarrierResult>();
+    const cancelledGroup = createDeferred<RealtimeToolBarrierResult>();
+    const continuationHeld = createDeferred<AbortSignal>();
+    const continuationAborted = createDeferredVoid();
+    const releaseContinuation = createDeferredVoid();
+    const { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema } = await import('@happier-dev/protocol/voice/realtime/events');
+    let receiveControl: Parameters<VoiceSdkHandleConnectionDriver['open']>[0]['onControl'] | undefined;
+    const driver: VoiceSdkHandleConnectionDriver = {
+      async open(input) { receiveControl = input.onControl; },
+      async sendControl(event) { sent.push(event); },
+      async close() {},
+    };
+    const declaration = PluginContributesV2Schema.parse({ voiceProviders: [{
+      id: 'sdk', title: 'Voice tool results SDK', kind: 'conversation', platforms: ['web'],
+      roles: ['conversation_stt', 'conversation_tts', 'realtime_conversation'],
+      capabilities: { turn: { cancelResponse: false, bargeIn: false } },
+      client: { artifactId: 'tool-results-client', exportName: 'activate' },
+    }] }).voiceProviders[0]!;
+    if (declaration.kind !== 'conversation') throw new Error('Expected conversation declaration');
+    const scope = createExternalVoiceProviderActivationScope({
+      pluginId, occurrenceId: 'tool-results-occurrence', declarations: [declaration], hostPlatform: 'web',
+      isRuntimeHostCurrent: () => getCurrentBundledConversationRuntimeHost() === lease.host,
+      runtimeHost: { ...lease.host, createToolBarrier(input) {
+        const barrier = lease.host.createToolBarrier({ ...input, submitResults(responseId, results, signal) {
+          submissions.push(signal);
+          return input.submitResults(responseId, results, signal);
+        } });
+        return { ...barrier, async run(input) {
+          const result = await barrier.run(input);
+          (input.responseId === 'completed' ? completedGroup : cancelledGroup).resolve(result);
+          return result;
+        } };
+      } },
+    });
+    const provider: RealtimeVoiceProviderRuntime = {
+      kind: 'conversation', microphoneMode: 'provider_managed', setInputMuted: () => {}, outputLevelMeter: 'measured',
+      protocol: {
+        async prepare() { return { kind: 'prepared', session: { config: null, safeMetadata: null } }; },
+        decodeControl(event) {
+          const parsed = VoiceRealtimeToolCallV1Schema.safeParse(event);
+          return parsed.success ? [{ type: 'tool_calls', responseId: parsed.data.responseId, calls: [parsed.data] }] : [];
+        },
+        encodeTurnControl: () => null,
+      },
+      async createConnection(input) { return input.media.createSdkHandleConnection({ driver }); },
+      encodeToolResults: results => results.map(result => ({ kind: 'tool_result', result: JSON.stringify(result) })),
+      encodeToolContinuation: responseId => ({ kind: 'tool_continue', response: responseId }),
+      async beforeToolContinuation(responseId, signal) {
+        continuations.push(signal);
+        if (responseId === 'aborted') {
+          signal.addEventListener('abort', () => continuationAborted.resolve(), { once: true });
+          continuationHeld.resolve(signal);
+          await releaseContinuation.promise;
+        }
+      },
+      encodeContextUpdate: () => [],
+      encodeTextTurn: () => [],
+    };
+
+    try {
+      scope.api.voiceProviders.register('sdk', provider);
+      await scope.commit();
+      const adapter = getExternalVoiceProviderRegistration(providerId)?.adapter;
+      if (!adapter) throw new Error('Public Voice tool results provider was not registered');
+      registerVoiceAdapters([adapter]);
+      const voice = environment.persistedAccountSettings.voice;
+      await environment.configureVoice({ ...voice, providerId,
+        privacy: { ...voice.privacy, hostedProcessingAcceptedV1: true },
+        providers: { [providerId]: { schemaVersion: 1, config: {} } } });
+      await adapter.start({ sessionId: controlSessionId, requestedTargetSessionAddress: null });
+      expect(adapter.getSnapshot().status).toBe('connected');
+      expect(receiveControl).toBeTypeOf('function');
+      function runGroup(responseId: string) {
+        receiveControl!({ v: 1, responseId, callId: `${responseId}-action`, order: 0,
+          toolName: 'getActionSpec', arguments: { id: 'session.list' } });
+      }
+
+      runGroup('completed');
+      const completed = await completedGroup.promise;
+      expect(submissions[0]).toBeInstanceOf(AbortSignal);
+      expect(completed.status).toBe('submitted');
+      expect(sent).toContainEqual({ kind: 'tool_continue', response: 'completed' });
+      const encoded = sent[0];
+      if (!encoded || !isControlRecord(encoded) || typeof encoded.result !== 'string') {
+        throw new Error('Expected encoded realtime Action result');
+      }
+      expect(VoiceRealtimeToolResultV1Schema.parse(JSON.parse(encoded.result))).toMatchObject({
+        callId: 'completed-action', status: 'success', output: { actionSpec: { id: 'session.list' } },
+      });
+      expect(continuations[0]).toBe(submissions[0]);
+
+      runGroup('aborted');
+      const heldSignal = await continuationHeld.promise;
+      expect(submissions[1]).toBe(heldSignal);
+      expect(heldSignal.aborted).toBe(false);
+      const stopped = adapter.stop({ sessionId: controlSessionId });
+      await continuationAborted.promise;
+      releaseContinuation.resolve();
+      await stopped;
+      expect((await cancelledGroup.promise).status).toBe('cancelled');
+      expect(sent).not.toContainEqual({ kind: 'tool_continue', response: 'aborted' });
+    } finally {
+      releaseContinuation.resolve();
+      await scope.unwind();
+      lease.revoke();
       await environment.dispose();
     }
   });

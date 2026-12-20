@@ -53,8 +53,21 @@ export type BrowserBridgeActionIdV1 = typeof BROWSER_BRIDGE_ACTION_IDS[number];
 export function isBrowserBridgeActionIdV1(actionId: string): actionId is BrowserBridgeActionIdV1 {
   return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
 }
-/** The picker owns view selection. This binding covers tools for the one disclosed view. */
+const BROWSER_VOICE_VIEW_ACTION_BINDINGS = {
+  'browser.view.list': { kind: 'listViews', access: 'see' },
+  'browser.view.open': { kind: 'openView', access: 'use' },
+  'browser.view.focus': { kind: 'focusView', access: 'use' },
+} as const;
+
+export type BrowserVoiceViewActionIdV1 = keyof typeof BROWSER_VOICE_VIEW_ACTION_BINDINGS;
+
+export function isBrowserVoiceViewActionIdV1(actionId: string): actionId is BrowserVoiceViewActionIdV1 {
+  return Object.hasOwn(BROWSER_VOICE_VIEW_ACTION_BINDINGS, actionId);
+}
+
+/** The picker owns view selection. These tools operate within that disclosure. */
 const BROWSER_VOICE_ACTION_BINDINGS = {
+  ...BROWSER_VOICE_VIEW_ACTION_BINDINGS,
   'browser.automation.status': { kind: 'getStatus', access: 'see' },
   'browser.automation.semanticSnapshot': { kind: 'semanticSnapshot', access: 'see' },
   'browser.automation.queryElements': { kind: 'queryElements', access: 'see' },
@@ -74,7 +87,7 @@ const BROWSER_VOICE_ACTION_BINDINGS = {
   'browser.automation.drag': { kind: 'drag', access: 'use' },
   'browser.automation.cancelActive': { kind: 'cancelActive', access: 'use' },
 } as const satisfies Partial<Record<RuntimeActionIdV1, Readonly<{
-  kind: BrowserAutomationActionKindV1 | 'cancelActive';
+  kind: BrowserAutomationActionKindV1 | 'cancelActive' | typeof BROWSER_VOICE_VIEW_ACTION_BINDINGS[BrowserVoiceViewActionIdV1]['kind'];
   access: 'see' | 'use';
 }>>>;
 

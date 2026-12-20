@@ -37,6 +37,7 @@ export type VoiceAdapterSurfaceCapabilities = Readonly<{
   controlSessionScope: 'surface' | 'global';
   requiresVoiceAgentFeature: boolean;
   bargeInEnabled: boolean;
+  canUseBrowserTools?: boolean;
   /** Omission is treated as unsupported by the host projection. */
   cancelResponse?: 'unsupported' | 'immediate';
   interruptionPolicy?: VoiceInterruptionPolicy;

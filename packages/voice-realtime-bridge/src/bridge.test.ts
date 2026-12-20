@@ -47,7 +47,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
-    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean } = {}) {
+    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
+    partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect' } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -82,7 +83,16 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         prompt_tokens_details: { cached_tokens: 2 } }, choices: [] }) + '\n\n');
       res.end('data: [DONE]\n\n');
     };
-    if (mode === 'tools' && requests.length === 1) {
+    if (options.partialUsageEnd) {
+      res.write('data: ' + JSON.stringify({ usage: {
+        prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 1 },
+      }, choices: [] }) + '\n\n');
+      delta({ content: 'First sentence. Next' });
+      releaseText = () => {
+        res.end(options.partialUsageEnd === 'provider error'
+          ? 'data: {"error":{"message":"stream failed"}}\n\n' : undefined);
+      };
+    } else if (mode === 'tools' && requests.length === 1) {
       const finishTools = () => {
         delta({ tool_calls: [
           { index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } },
@@ -470,6 +480,35 @@ it('reserves an interrupted reply on WebSocket loss and counts it on same-token 
     },
   }));
 });
+
+it.each(['provider error', 'provider EOF', 'client disconnect'] as const)(
+  'settles a partial usage frame when the stream ends with %s',
+  async partialUsageEnd => {
+    const maxLlmOutputTokens = 128;
+    const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, undefined, undefined, false,
+      { partialUsageEnd });
+    const client = f.connect();
+    await client.event('session.created');
+    client.send(user);
+    client.send(create);
+    // Audio becomes observable only after the bridge consumes the earlier usage frame.
+    await client.event('response.output_audio.delta');
+    if (partialUsageEnd === 'client disconnect') {
+      client.ws.terminate();
+    } else {
+      f.release();
+      expect((await client.event('response.done')).response.status).toBe('failed');
+      client.ws.close();
+    }
+    await client.closed;
+    await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+      inputTokens: 10, outputTokens: 2, cachedInputTokens: 1,
+      ...(partialUsageEnd === 'client disconnect'
+        ? { llmUsageIncomplete: false, interruptedOutputTokens: maxLlmOutputTokens - 2 }
+        : { llmUsageIncomplete: true }),
+    }));
+  },
+);
 
 it('finalizes a requested text-only response without synthesis and keeps its text in model history', async () => {
   const f = await fixture();

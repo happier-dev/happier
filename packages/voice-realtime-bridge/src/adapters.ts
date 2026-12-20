@@ -124,6 +124,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
     }, signal);
     const calls = new Map<number, ToolCall>();
     let completedTurn = false;
+    let finishReason = '';
     let incomplete: LlmIncompleteReason | undefined;
     for await (const frame of sse(body)) {
       if (frame === null) { completedTurn = true; break; }
@@ -134,6 +135,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
           cached: number(record(usage.prompt_tokens_details).cached_tokens) } };
       }
       const choice = record(array(frame.choices)[0]);
+      finishReason = string(choice.finish_reason) || finishReason;
       if (choice.finish_reason === 'tool_calls') completedTurn = true;
       if (choice.finish_reason === 'length') incomplete = 'max_output_tokens';
       if (choice.finish_reason === 'content_filter') incomplete = 'content_filter';
@@ -157,6 +159,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
       return;
     }
     if (calls.size && !completedTurn) throw new Error('voice_upstream_invalid_tool_call');
+    if (!completedTurn && !finishReason) throw new Error('voice_upstream_failed');
     const completed = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
     for (const call of completed) {
       if (!call.id || !call.function.name) throw new Error('voice_upstream_invalid_tool_call');

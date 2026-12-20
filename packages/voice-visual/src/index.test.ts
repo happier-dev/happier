@@ -21,6 +21,7 @@ function setup() {
         attemptId: 'attempt',
         signal: attempt.signal,
         readAccountScope: () => scope,
+        createBrowserViewId: () => 'new-view',
         accountScopesEqual: (a, b) => a?.serverId === b.serverId && a.accountId === b.accountId,
         mergeSignals: (signals) => ({ signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), dispose() {} }),
         readBrowserAction(id) {

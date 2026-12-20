@@ -428,8 +428,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         ...(content ? [{ ...output, content: [content] }] : []), ...toolItems,
       ] } });
     } catch {
+      const providerInterrupted = streaming;
       streaming = false;
-      if (active === turn && turn.awaitingUsage) {
+      if (active === turn && (providerInterrupted || turn.awaitingUsage)) {
         usage.llmUsageIncomplete = true;
         if (requireUsage) stop('voice_provider_usage_unavailable');
       }
@@ -678,7 +679,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function dispose() {
     if (closed) return;
     closed = true;
-    if (active?.awaitingUsage && !active.reserveInterruptedUsage()) {
+    if (active && !active.reserveInterruptedUsage() && active.awaitingUsage) {
       usage.llmUsageIncomplete = true;
     }
     active?.abort.abort();

@@ -104,6 +104,7 @@ export function resolveVoiceAdapterSurfaceCapabilities(
       controlSessionScope: capability.controlSessionScope,
       requiresVoiceAgentFeature: capability.requiresVoiceAgentFeature,
       bargeInEnabled: capability.bargeInEnabled && typeof adapter?.bargeIn === 'function',
+      ...(capability.canUseBrowserTools === true ? { canUseBrowserTools: true } : {}),
       cancelResponse: capability.cancelResponse === 'immediate' ? 'immediate' : 'unsupported',
       ...(capability.interruptionPolicy !== undefined
         ? { interruptionPolicy: capability.interruptionPolicy }

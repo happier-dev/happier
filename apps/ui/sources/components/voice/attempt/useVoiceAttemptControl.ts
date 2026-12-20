@@ -230,6 +230,7 @@ export const VOICE_ATTEMPT_IDLE_TARGET_GLOBAL: VoiceAttemptIdleTarget = Object.f
 export const VOICE_ATTEMPT_IDLE_TARGET_DEFAULT: VoiceAttemptIdleTarget = Object.freeze({ kind: 'default' });
 
 export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
+    canUseBrowserTools?: boolean;
     quotaRecovery?: ReturnType<typeof getVoiceSessionSnapshot>['hostedQuotaRecovery'];
     /** Idle Start refusal and remedy, projected from the admission owner. */
     startRefusal?: Readonly<{ reason: string; actionLabel: string; onRecover: () => void }> | null;
@@ -1099,6 +1100,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             onPrimaryAction,
             ...(newConversationOffered ? { onNewConversation } : {}),
             serviceTitle,
+            canUseBrowserTools: snap.status === 'connected' && capabilities?.canUseBrowserTools === true,
             inUseVoice: snap.status === 'connected' ? snap.inUseVoice ?? null : null,
             preparedInstructionsFor: snap.status === 'connected' ? snap.preparedInstructionsFor ?? null : null,
             targetSessionAddress,
@@ -1115,6 +1117,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             publicPresentation,
             statusWord,
             serviceTitle,
+            capabilities?.canUseBrowserTools,
             snap.status,
             snap.inUseVoice,
             snap.inputDeviceLabel,

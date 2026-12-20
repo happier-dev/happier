@@ -8,6 +8,7 @@ import type { PreNormalizedActionSpec, PreNormalizedActionSurfaces } from '../ac
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '../../browser/automation/reverseDispatchV1.js';
 import { BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema } from '../../browser/automation/v1.js';
+import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { RUNTIME_DANGER_ACTION_IDS } from '../danger.js';
 import { runtimeActionSideEffectClass } from '../safety.js';
 import { isRuntimeActionExecutorReal, resolveRuntimeActionSurfaces } from '../surfaces.js';
@@ -19,7 +20,7 @@ import {
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
 import type { RuntimeActionSpecFamily, RuntimeActionSpecTextMap } from './common.js';
-import { isBrowserVoiceActionIdV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
+import { isBrowserVoiceActionIdV1, isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
@@ -199,7 +200,10 @@ function createRuntimeActionSpecFor<
     ...(isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId)
       ? { bindings: { voiceActionById: 'mounted_client' as const } } : {}),
     ...(isBrowserVoiceActionIdV1(actionId) ? { surfaceBindings: { voice: {
-      inputSchema: actionId === 'browser.automation.click'
+      inputSchema: isBrowserVoiceViewActionIdV1(actionId)
+        ? readBrowserVoiceActionBindingV1(actionId)?.kind === 'openView'
+          ? z.strictObject({ url: BrowserHttpUrlV1Schema }) : z.strictObject({})
+        : actionId === 'browser.automation.click'
         ? z.extend(VoiceBrowserAutomationOperandsV1Schema, { payload: BrowserReviewedClickPayloadV1Schema })
         : VoiceBrowserAutomationOperandsV1Schema,
       inputHints: { fields: [] },

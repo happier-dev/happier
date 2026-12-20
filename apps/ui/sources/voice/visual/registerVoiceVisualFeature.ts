@@ -167,23 +167,20 @@ export async function registerVoiceVisualFeature(
         };
     }
 
-    const [{ ACTION_ID_FAMILIES_V1 }, {
-        BrowserAutomationActionKindV1Schema, BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
+    const [{ isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1 }, { findVoiceExecutionActionSpec }, { DaemonBrowserViewListResponseV1Schema }, {
+        BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema,
     }] = await Promise.all([
-        import('@happier-dev/protocol/actions/actionIds'),
+        import('@happier-dev/protocol/actions/actionIdsBrowser'),
+        import('@happier-dev/protocol/actions/actionSpecs'),
+        import('@happier-dev/protocol/browser/control/v1'),
         import('@happier-dev/protocol/browser/automation/v1'),
     ]);
     const registered = feature.createVoiceVisualFeature({
         ...attempt,
         accountScopesEqual: areServerAccountScopesEqual,
+        createBrowserViewId: randomUUID,
         mergeSignals: mergeAbortSignals,
-        readBrowserAction(actionId) {
-            const id = ACTION_ID_FAMILIES_V1.browser_automation.find(candidate => candidate === actionId);
-            if (!id) return null;
-            const kind = BrowserAutomationActionKindV1Schema.safeParse(id.split('.').at(-1));
-            return kind.success ? { id, kind: kind.data } : null;
-        },
     });
     const executeOrderedWorkflow: RegisteredVoiceVisualFeature['executeOrderedWorkflow'] =
         async (steps, signal, ports) => {
@@ -224,6 +221,22 @@ export async function registerVoiceVisualFeature(
     }
     const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] =
         (selection, execute) => async (actionId, input, actionRequestId, signal) => {
+            if (isBrowserVoiceViewActionIdV1(actionId)) {
+                const parsed = findVoiceExecutionActionSpec(actionId, 'mounted_client')?.surfaceBindings?.voice?.inputSchema?.safeParse(input ?? {});
+                if (!parsed?.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                return registered.executeBrowserAction({ actionId, actionRequestId, operands: parsed.data as Record<string, unknown>, selection, signal },
+                    async (id, request, context) => {
+                        const result = await execute(id, request, context);
+                        if (!result.ok || readBrowserVoiceActionBindingV1(id)?.kind !== 'listViews' || !selection) return result;
+                        const listed = DaemonBrowserViewListResponseV1Schema.safeParse(result.result);
+                        if (!listed.success) return { ok: false, errorCode: 'invalid_rpc_response', error: 'invalid_rpc_response' };
+                        const { browserSessionId, viewId } = selection.target;
+                        const views = listed.data.views.some(view => view.browserSessionId === browserSessionId && view.viewId === viewId)
+                            ? [{ viewId, title: selection.source?.title ?? null, url: selection.source?.url ?? null }]
+                            : [];
+                        return { ...result, result: { views } };
+                    });
+            }
             const parsed = VoiceBrowserAutomationOperandsV1Schema.safeParse(input);
             if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
             const { payload, timeoutMs } = parsed.data;
