@@ -16,7 +16,7 @@ const { values } = parseArgs({ options: {
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
   resume: { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
-  'agent-mcp': { type: 'boolean' },
+  'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' },
 } });
 
 let stage = 'preflight';
@@ -47,8 +47,10 @@ async function runJourney() {
   assert.match(serverId, /^srv_[\w-]+$/u);
   const resume = values.resume === true;
   const agentMcp = values['agent-mcp'] === true;
-  assert.ok(!(resume && agentMcp), 'Choose one mounted action');
-  if (resume || agentMcp) assert.match(values.account, /^[\w-]+$/u);
+  const effort = values.effort === true;
+  const mountedActionCount = [resume, agentMcp, effort].filter(Boolean).length;
+  assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
+  if (mountedActionCount) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
     const canonicalFeatures = await fetch(new URL('/v1/features', confirmedAlias), { redirect: 'error' });
@@ -88,6 +90,37 @@ async function runJourney() {
   assert.equal(active.data.session?.active, true);
   const binding = await action('providers.binding.status', { ...session, machineId });
   assert.equal(binding.data.status, 'current');
+
+  if (effort) {
+    const marker = `QAEFFORT${randomUUID().replaceAll('-', '').slice(0, 9).toUpperCase()}`;
+    const prompt = `Reply with the single word ${marker}. Use no tools.`;
+    const before = active.data.observedControls?.model?.reasoningEffort;
+    const desired = before === 'low' ? 'high' : 'low';
+    await withMountedSession(async page => {
+      stage = 'mounted-effort-picker';
+      await page.getByTestId('agent-input-agent-chip').filter({ visible: true }).first().click();
+      const option = page.getByTestId(`model-picker-overlay-selected-option-control-option:reasoning_effort:${desired}`)
+        .filter({ visible: true }).first();
+      await option.click();
+      if (await option.isVisible()) await page.keyboard.press('Escape');
+      stage = 'mounted-effort-send';
+      await sendMountedInput(page, prompt);
+      await readMountedMarker(page, marker);
+    });
+
+    stage = 'signed-effort-readback';
+    const [transcript, current] = await Promise.all([history(), status()]);
+    assert.ok(transcript.data.items.some(row => row.semanticRole === 'user' && row.text?.trim() === prompt));
+    const reply = transcript.data.items.find(row => row.semanticRole === 'assistant' && row.text?.trim() === marker);
+    assert.ok(reply?.id, 'Expected one saved exact reply after changing effort');
+    assert.equal(current.data.session?.machineId, machineId);
+    assert.equal(current.data.observedControls?.model?.id, modelId);
+    assert.equal(current.data.observedControls?.model?.reasoningEffort, desired);
+    console.log(JSON.stringify({ journey: 'providers-managed-effort', appRevision: values['app-revision'],
+      serverId, sessionId, machineId, modelId, replyId: reply.id, value: desired,
+      requestIds: { transcript: transcript.requestId, statusBefore: active.requestId, status: current.requestId } }));
+    return;
+  }
 
   if (agentMcp) {
     stage = 'mounted-agent-mcp';
@@ -212,8 +245,8 @@ async function runJourney() {
           rootDir: resolve('.'), uiUrl: app.origin, homeUrl: home.origin, cdpHttpUrl: seat.cdpHttpUrl,
           targetId: pairingTarget.id, confirmHomeAliasUrl: confirmedAlias, input: process.stdin });
         assert.equal(login.ok, true, 'Pair the browser with the signed fixture Account');
-        if (resume || agentMcp) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
-        const page = resume || agentMcp ? pairingPage : await context.newPage();
+        if (mountedActionCount) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
+        const page = mountedActionCount ? pairingPage : await context.newPage();
         await page.goto(route.href, { waitUntil: 'commit' });
         await exercise(page);
         assert.equal(new URL(page.url()).pathname, route.pathname);
