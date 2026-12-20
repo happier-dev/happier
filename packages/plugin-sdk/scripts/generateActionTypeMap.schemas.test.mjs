@@ -33,6 +33,39 @@ test('plans Actions publish DTOs when a fixture spec declares no output', async 
   assert.equal(results.members[0].type.kind, ts.SyntaxKind.VoidKeyword);
 });
 
+test('Action DTOs derive concrete schema rows when a family maps exported id constants', () => {
+  const repoRoot = process.cwd();
+  const actions = resolve(repoRoot, 'packages/protocol/src/actions');
+  const inputSnapshot = captureActionSchemaInputs(repoRoot);
+  inputSnapshot.set(resolve(actions, 'specs/fixtureIds.ts'), `
+    export const FIXTURE_OPEN_ID = 'fixture.open';
+    export const FIXTURE_ACTION_IDS = [FIXTURE_OPEN_ID] as const;
+  `);
+  inputSnapshot.set(resolve(actions, 'specs/fixture.ts'), `
+    import { z } from 'zod/mini';
+    import { FIXTURE_ACTION_IDS } from './fixtureIds.js';
+    const inputs = { 'fixture.open': z.object({ target: z.string() }) };
+    const outputs = { 'fixture.open': z.object({ opened: z.boolean() }) };
+    export const FIXTURE_ACTION_SPECS = FIXTURE_ACTION_IDS.map(id => ({
+      id, inputSchema: inputs[id], outputSchema: outputs[id],
+    }));
+  `);
+  inputSnapshot.set(resolve(actions, 'actionSpecs.ts'), `
+    import { FIXTURE_ACTION_SPECS } from './specs/fixture.js';
+    export const ACTION_SPECS = [...FIXTURE_ACTION_SPECS];
+  `);
+  const { declarations } = deriveActionDtoBindings({
+    repoRoot, inputSnapshot, keys: ['fixture.open'],
+    bindings: [
+      ['actions/actionSpecs.ts', 'PluginActionInputById', 'FixtureInputs', true],
+      ['actions/actionSpecs.ts', 'PluginActionResultById', 'FixtureResults', false],
+    ],
+  });
+  const result = new Map(declarations);
+  assert.match(result.get('FixtureInputs'), /target: string/u);
+  assert.match(result.get('FixtureResults'), /opened: boolean/u);
+});
+
 test('Action DTO support retains every authored public support export and aliased source name', async () => {
   const repoRoot = process.cwd();
   const sdkRoot = resolve(repoRoot, 'packages/plugin-sdk/src');

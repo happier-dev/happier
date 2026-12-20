@@ -272,8 +272,15 @@ function selectSchemaRows(protocol, keys, readSource) {
       return found ? stringArray(found.path, found.node) : [];
     }
     if (!ts.isArrayLiteralExpression(node)) return [];
-    return node.elements.flatMap(n => ts.isStringLiteral(n) ? [n.text]
-      : ts.isSpreadElement(n) ? stringArray(path, n.expression) : []);
+    return node.elements.flatMap(element => {
+      if (ts.isSpreadElement(element)) return stringArray(path, element.expression);
+      try {
+        const value = catalogReader.evaluate(path, element);
+        return typeof value === 'string' ? [value] : [];
+      } catch {
+        return [];
+      }
+    });
   };
   const tupleStringArray = (path, expression, index) => {
     const node = unwrapped(expression);
