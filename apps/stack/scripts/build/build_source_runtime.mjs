@@ -1,7 +1,7 @@
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { resolveStackSourceRuntimeDir } from '../runtime/shared/runtime_paths.mjs';
+import { resolveStackSourceRuntimeDir, sourceBundleBuildLockPath, sourceRuntimeProducerBuildLockPath } from '../runtime/shared/runtime_paths.mjs';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -464,13 +464,7 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
     dependencyPublication: { ...record.dependencyPublication, ...dependencyPublication } }};
 }
 
-export function sourceBundleBuildLockPath(bundleRoot, fingerprint) {
-  return join(bundleRoot, `build-${fingerprint}.lock`);
-}
-
-export function sourceRuntimeProducerBuildLockPath(stackBaseDir) {
-  return sourceBundleBuildLockPath(join(dirname(stackBaseDir), 'source-bundles'), 'producer');
-}
+export { sourceBundleBuildLockPath, sourceRuntimeProducerBuildLockPath };
 
 /** Runtime connection state never participates in an authored build. Keep the
  * host/tool/dependency environment, and rebase Stack identity to its producer. */

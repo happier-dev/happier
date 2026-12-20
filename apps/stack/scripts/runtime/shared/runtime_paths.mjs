@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 import { pathExists } from '../../utils/fs/fs.mjs';
 
@@ -51,6 +51,14 @@ export function assertRuntimeArtifactFingerprint(value, options) {
 
 export function resolveStackSourceRuntimeDir(stackBaseDir) {
   return join(stackBaseDir, 'source-runtime');
+}
+
+export function sourceBundleBuildLockPath(bundleRoot, fingerprint) {
+  return join(bundleRoot, `build-${fingerprint}.lock`);
+}
+
+export function sourceRuntimeProducerBuildLockPath(stackBaseDir) {
+  return sourceBundleBuildLockPath(join(dirname(stackBaseDir), 'source-bundles'), 'producer');
 }
 
 export function resolveStackDefaultUiBuildDir(stackBaseDir) {

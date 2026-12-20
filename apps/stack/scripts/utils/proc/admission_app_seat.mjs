@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { sourceRuntimeProducerBuildLockPath } from '../../runtime/shared/runtime_paths.mjs';
 
 const appSeatUnit = /^app-seat-([a-z0-9]+(?:-[a-z0-9]+)*)-(?:server|metro)\.service$/u;
 
@@ -10,6 +12,15 @@ export function isAppSeatAdmissionUnit(unit) {
 
 export const APP_SEAT_BINDING_SUFFIX = '.app-seat';
 export const appSeatAdmissionBinding = address => address + APP_SEAT_BINDING_SUFFIX;
+
+// app-seat-admission.mjs uses <target>/app-seats as repoDir. Home and paired
+// launches build their server under the matching <target>/stack-state stack.
+export function appSeatProducerLock({ appSeatUnit, repoDir }) {
+  const suffix = '-server.service';
+  if (!appSeatUnit?.endsWith(suffix)) return;
+  const stack = join(dirname(repoDir), 'stack-state', appSeatUnit.slice(0, -suffix.length));
+  return { kind: 'workspace', path: sourceRuntimeProducerBuildLockPath(stack) };
+}
 
 export function readAppSeatAdmissionUnit(pid) {
   const uid = process.getuid();

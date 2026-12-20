@@ -6171,6 +6171,34 @@ for (const rotational of [true, false]) {
   });
 }
 
+test('a Home blocked on source publication leaves the rotational writer for an App and keeps its arrival', linux, async t => {
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const locks = [{ path: join(root, 'stack-state', 'source-bundles', 'build-producer.lock'), kind: 'workspace' }];
+  const producer = await tryWorkspaceBuildResources({ locks, env: {} });
+  assert.equal(producer.acquired, true);
+  t.after(() => producer.release());
+  const seat = { className: 'runtime-build', repoDir: join(root, 'app-seats'), requiredAdditionalBytes: 7_757_864_960 };
+  await mkdir(seat.repoDir);
+  const server = { ...seat, appSeatUnit: 'app-seat-home-server.service' };
+  const probe = await (await acquire(root, 10, t, { ...server, noWait: true })).next();
+  assert.deepEqual([probe.kind, probe.reason], ['refused', 'HSTACK_WORKSPACE_RESOURCE_BUSY']);
+  const arrivedAt = Date.now() - headReservationDelayMs - 1000;
+  const home = await acquire(root, 10, t, { ...server, arrivedAt });
+  const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(sample.queue.waiting.map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'publication-blocked']]);
+  const metro = await (await acquire(root, 10, t, { ...seat, appSeatUnit: 'app-seat-app-metro.service', noWait: true })).admit();
+  await producer.release();
+  await metro.release();
+  const granted = await home.admit();
+  assert.equal(granted.reserved.diskReservations[0].bytes, seat.requiredAdditionalBytes);
+  assert.match((await (await acquire(root, 10, t, { noWait: true })).next()).cause, /rotational disk/u);
+  const source = await tryWorkspaceBuildResources({ locks, env: {} });
+  assert.equal(source.acquired, true, 'the detached source producer must be free to take its own lock');
+  await source.release();
+  await granted.release();
+});
+
 test('an exact validation yields its rotational write turn while retaining checkout space and compute', linux, async t => {
   const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
     readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true };

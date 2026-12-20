@@ -14,7 +14,7 @@ import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memo
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
+import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, appSeatProducerLock, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
 import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryMarginKiB, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
@@ -2297,12 +2297,15 @@ export function createAdmissionBroker({ root,
         await observe();
         return drain({ memoryObserved: true });
       }
-      if (item.capacityHeadWatch) {
-        if (resources.publicationBlocked) {
+      if (resources.publicationBlocked && (item.capacityHeadWatch || item.appSeatUnit)) {
+        if (item.noWait && !item.capacityHeadWatch) refuse(item, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
+        else {
           item.blocked = item.publicationBlocked = true;
           item.resourceSnapshot = resources.snapshot;
-          continue;
         }
+        continue;
+      }
+      if (item.capacityHeadWatch) {
         // Preserve the turn from edge to fresh acquire. Even a ready watch
         // does not acquire workspace locks, disk reservations or a slot.
         holdReadyWatch(item);
@@ -2969,7 +2972,10 @@ export function createAdmissionBroker({ root,
         item.headPledge = { item, memoryKiB: Math.min(item.heldKiB ?? 0, item.floorOptions?.at(-1).floorKiB ?? item.floorKiB),
           cpuCores: Math.min(item.heldCpuCores ?? 0, minimumCpuCores(item)) };
       }
-      item.observation = createWorkspaceBuildResourceObservation({ locks: item.locks });
+      // Observe a busy Home producer before reserving the only writer. Taking
+      // its lock here would deadlock the detached server that needs to own it.
+      const producer = rotationalDisk && item.appSeatUnit && appSeatProducerLock(item);
+      item.observation = createWorkspaceBuildResourceObservation({ locks: producer ? [...item.locks, producer] : item.locks });
       // The existing client carries its first arrival through reconnects.
       // Connection order breaks ties, but cannot replace that original age.
       const next = waiting.findIndex(other => compareService(Date.now())(item, other) < 0);

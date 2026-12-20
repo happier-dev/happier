@@ -851,6 +851,12 @@ account's checkouts. A finite producer with a measured disk footprint can
 pass its additional write budget to `runHostAdmittedTask` and hold the grant
 until its callback settles.
 
+On rotational Linux workers, a Home or paired App Seat stays queued with its
+original arrival while the shared source producer is busy at the time of the
+offer. An App-only seat can still start. The detached Home service acquires
+the publication lock itself. Once granted, the seat keeps its writer turn
+and disk reservation through startup, including any later lock contention.
+
 In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
 that queue and each slot's lifetime with memory. The broker reads the OS's
