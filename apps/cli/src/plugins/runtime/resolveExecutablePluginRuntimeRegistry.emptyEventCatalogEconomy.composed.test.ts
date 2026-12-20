@@ -189,6 +189,8 @@ describe('shared empty automation event catalog economy', () => {
         const activatedPlugins: string[] = [];
         let revision = '0';
         const presentPluginIds = new Set<string>();
+        let releaseBeta!: () => void;
+        const heldBeta = new Promise<void>(resolve => { releaseBeta = resolve; });
 
         vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId });
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -212,6 +214,7 @@ describe('shared empty automation event catalog economy', () => {
             }
             const request = AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse(body);
             requests.push(request);
+            if (revision === '1' && request.caller.pluginId === 'example.beta-multi') await heldBeta;
             return httpResponse(buildStoredDefinitionsResponse({ request, revision, presentPluginIds }));
         });
 
@@ -276,13 +279,19 @@ describe('shared empty automation event catalog economy', () => {
             // Once a real trigger is created (revision='1'), invalidation clears the empty latch and activates the target plugin.
             revision = '1';
             presentPluginIds.add('example.gamma');
+            const beforeChange = requests.length;
             broker.publishHostEventEnvelope({
                 eventId: '@happier/automation/event-sources-invalidated',
                 scope: { kind: 'account' },
                 payload: {},
             });
+            // After the first nonzero revision, Gamma must not queue behind either Beta transport.
+            await vi.waitFor(() => expect(requests.slice(beforeChange).map(r => r.caller.pluginId).sort())
+                .toEqual(['example.alpha', 'example.beta-multi', 'example.beta-multi', 'example.gamma']));
+            releaseBeta();
             await vi.waitFor(() => expect(activatedPlugins).toContain('example.gamma'));
         } finally {
+            releaseBeta();
             await fixture.dispose();
         }
     });
