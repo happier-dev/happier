@@ -25,6 +25,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { StoreItemMark, type StoreMarkFacts } from './catalog/StoreItemMark';
 import { storeKindWord } from './catalog/storeKindCopy';
+import { storeCuratedRegistryCategories, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
@@ -243,6 +244,8 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
   // The sentence the App's row shows, from the curation the Store already reads (S10 fix 8).
   const curation = useRegistryCuration({ ...(props.scope ? { scope: props.scope } : {}) }, presented);
   const curated = React.useMemo(() => curatedListingSentence(curation.curation, summary), [curation.curation, summary]);
+  const { categoryByIdentity } = React.useMemo(() => storeCuratedRegistryCategories(curation.curation), [curation.curation]);
+  const category = categoryByIdentity.get(storeRegistryCurationIdentity(summary))?.title ?? summary.appMetadata?.category?.trim();
 
   const catalogSource = useRegistrySourceDescriptor(summary.sourceId, presented, props.scope);
   const catalogFacts = appListingCatalogFacts({ version: summary.version, appVersion: app?.data?.version,
@@ -263,7 +266,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
     ? `${current} · ${t('capabilities.store.appPage.updated', { date: formatCalendarDate(summary.updatedAt) })}` : null;
   const prose = appListingProse({ curated, summary: summary.description, about: catalogText(app?.description) });
   // What it is above the name: the kind and, when the catalog files it, its category (S10 fix 7).
-  const kicker = [storeKindWord('app'), summary.appMetadata?.category?.trim()].filter(Boolean).join(' · ');
+  const kicker = [storeKindWord('app'), category].filter(Boolean).join(' · ');
   const website = summary.links?.website ?? app?.documentationUrl;
   const glyph = (icon: IconName) => (
     <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />

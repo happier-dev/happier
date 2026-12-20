@@ -5,7 +5,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
 import { StoreCatalogChips } from './StoreCatalogChips';
 import { storeCommunityFacts } from './catalog/storeCommunityFacts';
-import { storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
+import { storeCuratedRegistryCategories, storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -54,7 +54,6 @@ import {
 import {
   type StoreKindList,
 } from './StoreKindScreen';
-import { storeEditorialGroupKey } from './catalog/storeColumnAdapter';
 import { useStoreFilterFields } from './catalog/useStoreFilterFields';
 import { StoreDirectory as StoreQueryDirectory, StoreSearch, useSourceCatalogOf, type SourceCatalog, type StoreSearchState } from './StoreSearch';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
@@ -670,38 +669,9 @@ export function useRegistryRows(
   const published = React.useRef<Readonly<{ rows: readonly DirectoryRow[]; groups: readonly DirectoryGroup[] }> | null>(null);
   const curatedItems = React.useMemo(() => list.curatedKind ? Array.from(storeCuratedRegistryItems(list.curation, list.curatedKind)) : EMPTY_CURATED,
     [list.curation, list.curatedKind]);
+  const { categories, categoryByIdentity } = React.useMemo(() => storeCuratedRegistryCategories(list.curation), [list.curation]);
   return React.useMemo(() => {
     const curatedByIdentity = new Map(curatedItems.map(item => [storeRegistryCurationIdentity(item), item]));
-    const categories = new Map<
-      string,
-      Readonly<{ title: string; description?: string; members: Set<string>; category: NonNullable<DirectoryGroup['category']> }>
-    >();
-    for (const page of list.curation) {
-      const byId = new Map(
-        page.discovery.items.map((item) => [item.id, item.reference]),
-      );
-      for (const category of page.discovery.categories) {
-        const members = new Set<string>();
-        for (const id of category.items) {
-          const ref = byId.get(id);
-          if (ref?.type === 'registryItem')
-            members.add(storeRegistryCurationIdentity(ref));
-        }
-        categories.set(storeEditorialGroupKey(page.sourceId, category.id), {
-          title: category.title,
-          ...(category.description
-            ? { description: category.description }
-            : {}),
-          members, category: { categoryId: category.id, catalogSourceId: page.sourceId, total: category.items.length },
-        });
-      }
-    }
-    // A source both Discover's and the kind's reads carry keeps the edition set last, members and heading together.
-    // Only then is an item's category looked up once: the first finished category that lists it, in editorial order.
-    const categoryByIdentity = new Map<string, string>();
-    for (const [key, value] of categories) {
-      for (const identity of value.members) if (!categoryByIdentity.has(identity)) categoryByIdentity.set(identity, key);
-    }
     const nativeAppSources = new Set((list.sources ?? []).filter(source =>
       source.format === 'happier-catalog' && source.kinds.includes('app')).map(source => source.id));
     const nativeAppGroups = new Set<string>();
@@ -715,8 +685,7 @@ export function useRegistryRows(
       ...list.items.filter(item => !curatedByIdentity.has(storeRegistryCurationIdentity(item)))];
     const rows = items.map((item): DirectoryRow => {
       const identity = storeRegistryCurationIdentity(item);
-      const categoryKey = item.sourceId === HAPPIER_PICKS_SOURCE_ID ? undefined : categoryByIdentity.get(identity);
-      const category = categoryKey === undefined ? null : [categoryKey, categories.get(categoryKey)!] as const;
+      const category = categoryByIdentity.get(identity);
       const group: DirectoryGroup =
         item.sourceId === HAPPIER_PICKS_SOURCE_ID || (!category && curatedByIdentity.has(identity))
           ? {
@@ -726,11 +695,11 @@ export function useRegistryRows(
             }
           : category
             ? {
-                key: `category:${category[0]}`,
-                title: category[1].title,
-                category: category[1].category,
-                ...(category[1].description
-                  ? { description: category[1].description }
+                key: `category:${category.key}`,
+                title: category.title,
+                category: category.category,
+                ...(category.description
+                  ? { description: category.description }
                   : {}),
               }
             : {
@@ -791,7 +760,7 @@ export function useRegistryRows(
     if (same) return before;
     published.current = { rows, groups: orderedGroups };
     return published.current;
-  }, [list.curation, list.items, list.sources, curatedItems, open, sourceTitle, isAdded, add]);
+  }, [categories, categoryByIdentity, list.items, list.sources, curatedItems, open, sourceTitle, isAdded, add]);
 }
 
 /** Catalog facts and names share the Account's existing source subscription. */

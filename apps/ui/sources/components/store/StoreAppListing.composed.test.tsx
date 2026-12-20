@@ -25,7 +25,7 @@ import {
   DeploymentPublishPrepareResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
-import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { deriveMarketplaceSourceId, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -77,10 +77,12 @@ afterEach(standardCleanup);
 
 let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
-  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean }> = {}) {
+  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
   const catalogUrl = `${serverUrl}/apps.json`;
   const sourceId = deriveMarketplaceSourceId(catalogUrl);
+  const editorialUrl = `${serverUrl}/editorial.json`;
+  const editorialId = deriveMarketplaceSourceId(editorialUrl);
   const catalog = createPromptLibraryCatalogBoundary({
     records: [
       {
@@ -97,6 +99,10 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
               enabled: true,
               addedAt: 1,
             },
+            ...(options.editorialCategory ? [{
+              id: editorialId, title: 'Editorial catalog', url: editorialUrl,
+              format: 'happier-catalog', kinds: ['plugin'], enabled: true, addedAt: 1,
+            }] : []),
           ],
           disabledSourceIds: [],
         },
@@ -183,6 +189,19 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   if (options.teams) {
     homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-ops', name: 'Ops' })], nextCursor: null } });
   }
+  if (options.editorialCategory) {
+    homes.answer(serverId, '/editorial.json', { body: MarketplaceIndexSourceSnapshotV1Schema.parse({
+      source: { id: editorialId, title: 'Editorial catalog', kind: 'user', sourceUrl: editorialUrl },
+      freshness: { state: 'fresh', fetchedAtMs: 1 },
+      entries: [], diagnostics: [],
+      discovery: {
+        items: [{ id: 'kuma', title: 'Uptime Kuma', description: 'Watch service availability.',
+          reference: { type: 'registryItem', kind: 'app', sourceId, itemId: 'uptime-kuma' } }],
+        categories: [{ id: 'monitoring', title: 'Monitoring', items: ['kuma'] }],
+        jobs: [],
+      },
+    }) });
+  }
   for (const path of [
     '/v1/account/entity-rows/prompt-library',
     '/v1/account/entity-rows/prompt-library/registry-sources',
@@ -194,6 +213,14 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   homes.answer(serverId, '/apps.json', {
     select: () => {
       if (options.machineCatalogs) throw new TypeError('Network request failed');
+      if (options.editorialCategory) return { body: {
+        v: 1, kind: 'happier-catalog',
+        items: [{
+          summary: { sourceId, kind: 'app', itemId: 'uptime-kuma', title: app.title, version: '2.0.2',
+            appMetadata: { category: 'monitoring' } },
+          payload: { kind: 'app', state: 'ready', app, ref: { kind: 'version', version: '2.0.2' } },
+        }],
+      } };
       return ({
       body: {
         schemaVersion: 1,
@@ -700,6 +727,22 @@ it.each([null, 'MIT'])('supplies the exact catalog pin, literal image tag and op
     expect(screen.getTextContent()).not.toContain(ref.digest);
     // What it runs leads its section: the image the primary service runs (S10 fix 10).
     expect(screen.findHostByTestId('store.app.listing.image')).toBeTruthy();
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('uses the editorial category title for the selected Store App', async () => {
+  const fixture = await createFixture([], { editorialCategory: true });
+  const screen = await renderScreen(<StoreListingBody presentation="page" onClose={() => {}}
+    reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Watch service availability.'));
+    const text = screen.getTextContent();
+    const kind = t('capabilities.store.kindWord.app');
+    expect(text).toContain(`${kind} · Monitoring`);
+    expect(text).not.toContain(`${kind} · monitoring`);
   } finally {
     await screen.unmount();
     await fixture.dispose();
