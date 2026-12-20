@@ -221,7 +221,7 @@ describe('Authored choices in signed Session and Run ingress', () => {
     expect(await author.readSessionMetadata(sessionId)).toMatchObject({ work: { viewPreferences: { toolCalls: 'grouped' } } });
   });
 
-  it.fails('switches an ordinary live Session to the selected saved Role (F3, PC-SPINE U1)', async () => {
+  it('switches an ordinary live Session to the selected saved Role (F3, PC-SPINE U1)', async () => {
     const sessionId = await startSession({ roleId: 'builder' });
     await completeNativeTurn(sessionId, 'Confirm the Builder Session is ready.');
     expect(await runPersonAction('session.role.set', { sessionId, roleId }, { defaultSessionId: sessionId })).toMatchObject({ updated: true });
