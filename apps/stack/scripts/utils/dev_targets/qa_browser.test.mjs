@@ -17,6 +17,8 @@ import { resolveQaBrowserUrl, runQaBrowserSignin, runQaBrowserSession as runReal
 import { runQaBrowserSigninPage } from './qa_browser_signin_page.mjs';
 import { buildRemoteQaBrowserStopCommand, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 import { runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
+import { createAdmissionBroker } from '../proc/admission_broker.mjs';
+import { requestAdmissionSample } from '../proc/admission_client.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { readStackInfoSnapshot } from '../../stack/stack_info_snapshot.mjs';
@@ -201,6 +203,74 @@ test('managed control EOF retires its browser without requiring a later signal',
   await assert.rejects(access(browser.profile), { code: 'ENOENT' });
 });
 
+test('managed browser waits for its Playwright grant and holds it through cleanup', { timeout: 10_000 }, async t => {
+  const port = await fakeChromeCommandLine(t);
+  const input = new PassThrough();
+  const signals = new EventEmitter();
+  let grant;
+  let announceAdmission;
+  const admissionRequested = new Promise(resolve => { announceAdmission = resolve; });
+  let acquired = false;
+  let browser;
+  const completion = runQaBrowserWorker({ sessionName: 'browser-grant', input,
+    env: { ...process.env, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' },
+    writeReady: value => { browser = value; input.end(); },
+  }, {
+    signalSource: signals,
+    admit: async ({ className, env, signal }, action) => {
+      assert.equal(className, 'playwright-ui');
+      await new Promise(resolve => { grant = resolve; announceAdmission(); });
+      acquired = true;
+      try {
+        await action(env);
+        assert.equal(signal.aborted, false, 'closing the browser cannot interrupt its grant');
+        await assert.rejects(access(browser.profile), { code: 'ENOENT' });
+      } finally {
+        acquired = false;
+      }
+    },
+    capture: async (_command, args) => {
+      assert.equal(acquired, true, 'the browser process must have a Playwright grant');
+      if (args.includes('open')) {
+        await writeFile(join(args[args.indexOf('--profile') + 1], 'DevToolsActivePort'), `${port}\n/devtools/browser/fixture-browser\n`);
+      }
+      return { ok: true, exitCode: 0, out: '', err: '' };
+    },
+  });
+  const cancel = () => { input.end(); grant?.(); signals.emit('SIGTERM'); };
+  t.signal.addEventListener('abort', cancel, { once: true });
+  try {
+    await Promise.race([admissionRequested, completion]);
+    grant();
+    await completion;
+  } finally {
+    cancel();
+    await completion.catch(() => {});
+  }
+  assert.ok(browser, 'the granted operation opened and closed the serving browser');
+});
+
+test('managed control loss cancels queued browser admission without opening Chromium', { timeout: 10_000 }, async t => {
+  const input = new PassThrough();
+  const signals = new EventEmitter();
+  let cancelled = false;
+  const completion = runQaBrowserWorker({ sessionName: 'queued-browser', input,
+    env: { ...process.env, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' },
+  }, {
+    signalSource: signals,
+    admit: async ({ signal }) => {
+      await new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => { cancelled = true; reject(signal.reason); }, { once: true });
+        input.end();
+      });
+    },
+    capture: async () => assert.fail('control loss during admission must not start a browser process'),
+  });
+  t.signal.addEventListener('abort', () => signals.emit('SIGTERM'), { once: true });
+  await completion;
+  assert.equal(cancelled, true);
+});
+
 test('browser retirement does not admit or synchronize a source mirror', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-browser-missing-mirror-' });
   const stackName = 'fixture-missing-mirror';
@@ -310,9 +380,28 @@ test('browser cleanup uses dedicated SSH and never replays an ambiguous disconne
   assert.deepEqual(transports, [true], 'ambiguous loss after dispatch must not replay retirement');
 });
 
+// The SSH fixture runs the real worker. Give it a private broker so the
+// test exercises admission without borrowing the validation worker's host grant.
+async function createBrowserAdmissionFixture(t) {
+  if (process.platform !== 'linux') return { env: {}, activeCount: async () => 0 };
+  const fixture = await createTempFixture(t, { prefix: 'hstack-browser-admission-', registerCleanup: false });
+  const memoryKiB = 64 * 1024 * 1024;
+  const broker = createAdmissionBroker({ root: fixture.root, oldLockPath: join(fixture.root, 'legacy.lock'),
+    sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }) });
+  t.after(async () => { await broker.close(); await fixture.cleanup(); });
+  await broker.start();
+  return {
+    env: { HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: fixture.root, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+      HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
+      HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: '', HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: '' },
+    activeCount: async () => (await requestAdmissionSample(fixture.root)).activeCount,
+  };
+}
+
 for (const ownerSignal of ['SIGINT', 'SIGKILL']) test(`${ownerSignal} owner exit closes detached browser beyond executor cancellation grace`, { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-qa-browser-cancel-', registerCleanup: false });
   const { root } = fixture;
+  const admission = await createBrowserAdmissionFixture(t);
   const chromePort = await fakeChromeCommandLine(t);
   const closeMarker = join(root, 'browser-closed');
   const trustCertPath = join(root, 'leaf.crt');
@@ -364,7 +453,7 @@ await runQaBrowserSession({
       // SSH does not inherit the controller's source preload. A stale
       // installed package must not prevent this source-tool worker loading.
       return spawnProc(label, '/bin/bash', ['-c', args.at(-1)],
-        { ...env, NODE_OPTIONS: ${JSON.stringify(`--experimental-loader=${staleInstalledLoader}`)} }, options);
+        { ...env, ...${JSON.stringify(admission.env)}, NODE_OPTIONS: ${JSON.stringify(`--experimental-loader=${staleInstalledLoader}`)} }, options);
     },
     stopProcess: async child => {
       if (child !== tunnel) return await killProcessTree(child, 'SIGINT');
@@ -503,6 +592,7 @@ test(`SSH exit 255 ${phase} retires its real remote browser worker through lifel
   { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-browser-ssh-loss-', registerCleanup: false });
   const { root } = fixture;
+  const admission = await createBrowserAdmissionFixture(t);
   const chromePort = await fakeChromeCommandLine(t);
   const closeMarker = join(root, 'browser-closed');
   const { binDir } = writeFakeBin({ root, name: 'agent-browser', content: `#!${process.execPath}
@@ -534,7 +624,7 @@ else if(!session.startsWith('hstack-discovery-'))fs.writeFileSync(${JSON.stringi
       }
       // The simulated SSH exit closes the real custody stdin. Keep the peer's
       // child handle so the test can join its cleanup independently of SSH.
-      peer = spawnProc(label, '/bin/bash', ['-c', args.at(-1)], env, {
+      peer = spawnProc(label, '/bin/bash', ['-c', args.at(-1)], { ...env, ...admission.env }, {
         ...options,
         onLine: event => {
           if (event.line.startsWith('HSTACK_QA_BROWSER=')) {
@@ -651,6 +741,7 @@ test('unreadable or malformed explicit trust fails before any remote browser lau
 
 test('remote QA browser worker stays alive with custody stdin closed until its owner signals cleanup', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-qa-browser-worker-'));
+  const admission = await createBrowserAdmissionFixture(t);
   const chromePort = await fakeChromeCommandLine(t);
   let child;
   let completion;
@@ -661,7 +752,7 @@ test('remote QA browser worker stays alive with custody stdin closed until its o
     let stderr = '';
     let ready;
     child = spawn(process.execPath, [fileURLToPath(new URL('./qa_browser.mjs', import.meta.url)), '--worker', 'custody-eof'],
-      { env: { ...process.env, PATH: `${root}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+      { env: { ...process.env, ...admission.env, PATH: `${root}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'] });
     completion = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
     child.stderr.on('data', chunk => { stderr += chunk; });
     await new Promise((resolve, reject) => {
@@ -1355,6 +1446,7 @@ test('file-backed fake audio reaches the remote worker through existing custody 
   const wav = await readFile(new URL('../../../../../packages/tests/fixtures/voice/phrases/short-command.24k.wav', import.meta.url));
   assert.ok(parseVoiceWavContainer(wav).dataBytes.some(byte => byte !== 0), 'the QA speech fixture must contain nonzero PCM energy');
   await writeFile(source, wav);
+  const admission = await createBrowserAdmissionFixture(t);
   const chromePort = await fakeChromeCommandLine(t);
   const observed = join(root, 'observed.json');
   const { binDir } = writeFakeBin({ root, name: 'agent-browser', content: `#!${process.execPath}
@@ -1381,7 +1473,7 @@ fs.writeFileSync(path.join(a[a.indexOf('--profile')+1],'DevToolsActivePort'),${J
   }, {
     signalSource: signals, capture: captureReadyRemote,
     spawnProcess: (label, _command, args, env, options) => label.startsWith('browser-forward:')
-      ? tunnel : spawnProc(label, '/bin/bash', ['-c', args.at(-1)], env, options),
+      ? tunnel : spawnProc(label, '/bin/bash', ['-c', args.at(-1)], { ...env, ...admission.env }, options),
     stopProcess: async child => {
       assert.equal(child, tunnel);
       resolveTunnel({ code: 0 });
@@ -1402,6 +1494,7 @@ test('unpacked extension reaches the remote worker and loads in the managed prof
   await mkdir(extensionPath);
   const manifest = join(extensionPath, 'manifest.json');
   await writeFile(manifest, JSON.stringify({ manifest_version: 3, name: 'Bridge fixture', version: '1.0' }));
+  const admission = await createBrowserAdmissionFixture(t);
   const chromePort = await fakeChromeCommandLine(t);
   const observed = join(root, 'observed.json');
   const { binDir } = writeFakeBin({ root, name: 'agent-browser', content: `#!${process.execPath}
@@ -1418,7 +1511,7 @@ if (args.includes('open')) {
 }
 ` });
   const signals = new EventEmitter();
-  let resolveTunnel, ready;
+  let resolveTunnel, ready, activeAtReady;
   const tunnel = { completion: new Promise(resolve => { resolveTunnel = resolve; }) };
   await runQaBrowserSession({
     target: { name: 'absent', platform: 'posix', ssh: 'fixture',
@@ -1426,11 +1519,16 @@ if (args.includes('open')) {
       remotePath: [binDir, dirname(process.execPath)] },
     stackName: 'agent-qa-browser', stackBaseDir: root, sessionName: 'extension-fixture',
     url: 'http://localhost:3025', extensionPath, env: { ...process.env, TMPDIR: root },
-    onReady: value => { ready = value; signals.emit('SIGINT'); },
+    onReady: value => {
+      ready = value;
+      activeAtReady = admission.activeCount();
+      const close = () => signals.emit('SIGINT');
+      void activeAtReady.then(close, close);
+    },
   }, {
     signalSource: signals, capture: captureReadyRemote,
     spawnProcess: (label, _command, args, env, options) => label.startsWith('browser-forward:')
-      ? tunnel : spawnProc(label, '/bin/bash', ['-c', args.at(-1)], env, options),
+      ? tunnel : spawnProc(label, '/bin/bash', ['-c', args.at(-1)], { ...env, ...admission.env }, options),
     stopProcess: async child => {
       assert.equal(child, tunnel);
       resolveTunnel({ code: 0 });
@@ -1440,6 +1538,8 @@ if (args.includes('open')) {
   assert.deepEqual(JSON.parse(await readFile(observed, 'utf8')), { profile: ready.profile, extension: extensionPath });
   await assert.rejects(access(ready.profile), { code: 'ENOENT' });
   await access(manifest);
+  assert.equal(await activeAtReady, process.platform === 'linux' ? 1 : 0);
+  assert.equal(await admission.activeCount(), 0);
 });
 
 test('unreadable fake-audio file fails before any remote browser allocation', async t => {

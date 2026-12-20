@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import timers from 'node:timers/promises';
 import { appendBoundedTail, redactFailureDiagnostic, runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
+import { runHostAdmittedTask } from '../proc/admission_client.mjs';
+import { PLAYWRIGHT_UI_ADMISSION_CLASS } from './command_resources.mjs';
 import { runDevTargetCommand } from './executor.mjs';
 import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { classifyDevTargetSshDiagnostic, resolveDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
@@ -158,7 +160,7 @@ function workerLoopbackOrigin(value) {
 export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki = '', fakeAudio = '', gpu = false,
   workerLoopbackUrl, input = process.stdin, env = process.env,
   writeReady = value => process.stdout.write(`${READY_MARKER}${JSON.stringify(value)}\n`),
-}, { capture = runCaptureResult, signalSource = process } = {}) {
+}, { capture = runCaptureResult, signalSource = process, admit } = {}) {
   requireSessionName(sessionName);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl ?? env.HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL);
   const extensionPath = env.HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH;
@@ -167,22 +169,6 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     try { await access(join(extensionPath, 'manifest.json')); }
     catch { throw new Error('[dev-targets] browser --extension requires an unpacked extension with manifest.json on the worker'); }
   }
-  const headedArgs = gpu || extensionPath ? ['--headed'] : [];
-  await reclaimScratchBeforeAllocation(tmpdir());
-  const profile = allocateRegisteredScratch('hstack-qa-browser');
-  // Keep the IPC identity bounded independently of the human-readable lane
-  // name. agent-browser uses it in sun_path (103 usable bytes on macOS).
-  // The per-worker nonce keeps concurrent acquisitions of one lane separate.
-  const session = `hstack-${createHash('sha256').update(`${sessionName}-${randomUUID()}`).digest('hex').slice(0, 24)}`;
-  const discoverySession = `hstack-discovery-${randomUUID()}`;
-  const browserEnv = { ...env, AGENT_BROWSER_SESSION: session, AGENT_BROWSER_RESTORE_SAVE: 'never',
-    HAPPIER_QA_BROWSER_PROFILE: profile,
-    // Chromium's singleton socket is rooted in TMPDIR, independently of its
-    // profile. Remote command scratch paths can exceed AF_UNIX's path limit.
-    // Keep the owned profile/custody in place and use POSIX's short temp root
-    // only for Chromium/agent-browser's own temporary IPC files.
-    ...(process.platform === 'win32' ? {} : { TMPDIR: '/tmp' }),
-    AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' };
   let resolveClosed;
   const closed = new Promise(resolve => { resolveClosed = resolve; });
   // agent-browser detaches Chromium; signal listeners and an unresolved Promise
@@ -202,15 +188,64 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     else if (resolveAudio && line.startsWith('fake-audio:')) resolveAudio(Buffer.from(line.slice('fake-audio:'.length), 'base64'));
   });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.on(signal, close);
+  try {
+    const open = browserEnv => runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
+      env: browserEnv, audio, closed, signal: lifetimeAbort.signal, writeReady, capture });
+    if (!admit) return await open(env);
+
+    // Loss of the controller must leave the queue immediately. Once granted,
+    // use the same control signal to close Chromium under the live reservation.
+    const queued = new AbortController();
+    const cancelQueue = () => queued.abort(lifetimeAbort.signal.reason);
+    lifetimeAbort.signal.addEventListener('abort', cancelQueue, { once: true });
+    try {
+      await admit({ className: PLAYWRIGHT_UI_ADMISSION_CLASS, env, signal: queued.signal, handleProcessSignals: false },
+        async admittedEnv => {
+          lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
+          if (!lifetimeAbort.signal.aborted) await open(admittedEnv);
+          return 0;
+        });
+    } catch (error) {
+      if (!queued.signal.aborted || (error !== queued.signal.reason && error?.cause !== queued.signal.reason)) throw error;
+    } finally {
+      lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
+    }
+  } finally {
+    clearInterval(lifetime);
+    control.close();
+    input.off('end', close);
+    input.pause();
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.off(signal, close);
+  }
+}
+
+async function runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
+  env, audio, closed, signal, writeReady, capture }) {
+  const headedArgs = gpu || extensionPath ? ['--headed'] : [];
+  await reclaimScratchBeforeAllocation(tmpdir());
+  const profile = allocateRegisteredScratch('hstack-qa-browser');
+  // Keep the IPC identity bounded independently of the human-readable lane
+  // name. agent-browser uses it in sun_path (103 usable bytes on macOS).
+  // The per-worker nonce keeps concurrent acquisitions of one lane separate.
+  const session = `hstack-${createHash('sha256').update(`${sessionName}-${randomUUID()}`).digest('hex').slice(0, 24)}`;
+  const discoverySession = `hstack-discovery-${randomUUID()}`;
+  const browserEnv = { ...env, AGENT_BROWSER_SESSION: session, AGENT_BROWSER_RESTORE_SAVE: 'never',
+    HAPPIER_QA_BROWSER_PROFILE: profile,
+    // Chromium's singleton socket is rooted in TMPDIR, independently of its
+    // profile. Remote command scratch paths can exceed AF_UNIX's path limit.
+    // Keep the owned profile/custody in place and use POSIX's short temp root
+    // only for Chromium/agent-browser's own temporary IPC files.
+    ...(process.platform === 'win32' ? {} : { TMPDIR: '/tmp' }),
+    AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' };
   let openedSession = null;
   let failure;
   try {
     const audioPath = audio ? join(profile, 'fake-audio.wav') : null;
     if (audio) {
       const wav = await Promise.race([audio, closed.then(() => null)]);
-      if (wav === null || lifetimeAbort.signal.aborted) return;
+      if (wav === null || signal.aborted) return;
       await writeFile(audioPath, wav, { mode: 0o600 });
-      if (lifetimeAbort.signal.aborted) return;
+      if (signal.aborted) return;
     }
     const proxyPort = proxy ? await unusedPort() : null;
     // OpenSSH's reverse SOCKS route resolves destinations on the controller,
@@ -223,6 +258,7 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
       ...(trustSpki ? [`--ignore-certificate-errors-spki-list=${trustSpki}`] : []), ...(proxy ? [
       `--proxy-server=socks5://127.0.0.1:${proxyPort}`, `--proxy-bypass-list=<-loopback>${localOrigin ? `;${localOrigin}` : ''}`,
     ] : [])];
+    if (signal.aborted) return;
     openedSession = discoverySession; // A failed open can still have created its own daemon.
     // agent-browser 0.34's --args parser splits commas even inside a switch.
     // Let its canonical detector select Chromium, observe that executable via
@@ -234,14 +270,14 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     const discovery = await capture('agent-browser', ['--session', discoverySession, '--profile', profile, ...headedArgs,
       '--args', [...launchArgs, '--enable-automation'].join(','), 'open', 'about:blank'], { env: discoveryEnv });
     if (!discovery.ok) throw new Error(`[dev-targets] QA browser launch failed: ${discovery.err || discovery.error?.message || discovery.exitCode}`);
-    if (lifetimeAbort.signal.aborted) return;
+    if (signal.aborted) return;
     let executable;
-    try { executable = await readQaBrowserExecutable(profile, lifetimeAbort.signal); }
-    catch (error) { if (lifetimeAbort.signal.aborted) return; throw error; }
+    try { executable = await readQaBrowserExecutable(profile, signal); }
+    catch (error) { if (signal.aborted) return; throw error; }
     const discoveryClose = await capture('agent-browser', ['--session', discoverySession, 'close'], { env: discoveryEnv });
     if (!discoveryClose.ok) throw new Error(`[dev-targets] QA browser executable discovery cleanup failed: ${discoveryClose.err || discoveryClose.exitCode}`);
     openedSession = null;
-    if (lifetimeAbort.signal.aborted) return;
+    if (signal.aborted) return;
     const wrapper = join(profile, 'chromium-desktop');
     const quote = value => `'${value.replace(/'/g, `'"'"'`)}'`;
     // Keep file paths (including commas) out of agent-browser's --args parser.
@@ -251,23 +287,21 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
       ...(audioPath ? [`--use-file-for-fake-audio-capture=${audioPath}`] : []),
     ];
     await writeFile(wrapper, `#!/bin/sh\nexec ${quote(executable)} "$@" ${executableArgs.map(quote).join(' ')}\n`, { mode: 0o700 });
-    if (lifetimeAbort.signal.aborted) return;
+    if (signal.aborted) return;
     openedSession = session;
     const launch = await capture('agent-browser', ['--session', session, '--profile', profile, ...headedArgs,
       ...(extensionPath ? ['--extension', extensionPath] : []),
       '--executable-path', wrapper, '--args', launchArgs.join(','), 'open', 'about:blank'], { env: browserEnv });
     if (!launch.ok) throw new Error(`[dev-targets] QA browser launch failed: ${launch.err || launch.error?.message || launch.exitCode}`);
+    if (signal.aborted) return;
     const { port, debuggerPath } = await readQaBrowserEndpoint(profile);
+    if (signal.aborted) return;
     writeReady({ port, debuggerPath, profile, session, pid: process.pid, proxyPort });
     await closed;
   } catch (error) {
     failure = error;
     throw error;
   } finally {
-    clearInterval(lifetime);
-    control.close();
-    input.off('end', close);
-    input.pause();
     try {
       await cleanupQaBrowserProfile({ session: openedSession, profile, env: browserEnv }, { capture });
     } catch (error) {
@@ -275,8 +309,6 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
       // Preserve the originating launch/readiness error and retain the cleanup
       // diagnostic without replacing what the caller needs to act on.
       if (failure instanceof Error) failure.cause ??= error;
-    } finally {
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.off(signal, close);
     }
   }
 }
@@ -610,7 +642,8 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--worker') {
-  await runQaBrowserWorker({ sessionName: process.argv[3], proxy: process.argv[4] === 'remote', trustSpki: process.argv[5], fakeAudio: process.argv[6], gpu: process.argv[7] === 'gpu' });
+  await runQaBrowserWorker({ sessionName: process.argv[3], proxy: process.argv[4] === 'remote', trustSpki: process.argv[5], fakeAudio: process.argv[6], gpu: process.argv[7] === 'gpu' },
+    { admit: runHostAdmittedTask });
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--cleanup') {
   requireSessionName(process.argv[3]);

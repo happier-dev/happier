@@ -2,7 +2,7 @@
 export const PREPARATION_ADMISSION_CLASSES = new Set(['native-custody', 'package-dist', 'source-asset', 'dependency-install']);
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
-const PLAYWRIGHT_UI_ADMISSION_CLASS = 'playwright-ui';
+export const PLAYWRIGHT_UI_ADMISSION_CLASS = 'playwright-ui';
 const PLAYWRIGHT_UI_MEMORY_KIB = 8 * 1024 * 1024;
 
 // These browser configurations can start their own Expo web process tree.
