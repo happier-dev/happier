@@ -1595,7 +1595,7 @@ describe('provider spawn authorization resolver', () => {
         credential: { ...credential, transports: [extendedTransport] },
       });
       // Compatibility owns the refusal: an extra companion is a hard credential_transport_unavailable reason.
-      expect(prepare(extended)).toMatchObject({ ok: false, error: { code: 'provider_incompatible_with_agent' } });
+      expect(prepare(extended)).toMatchObject({ ok: false, error: { code: 'provider_credential_transport_unavailable' } });
     }
 
     const claude = readLeasedAgentProviderBindingAdapter({ lease: loadedLease, agentId: 'claude' });

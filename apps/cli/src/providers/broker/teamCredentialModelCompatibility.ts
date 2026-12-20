@@ -5,7 +5,7 @@ import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/pro
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
-import { providerBrokerLocalCredentialRequirement } from './providerBrokerPrivateProtocol';
+import { resolveProviderBrokerLocalCredential } from './providerBrokerPrivateProtocol';
 
 export type TeamCredentialModelCompatibilityInput = Pick<TeamCredentialProviderModelCatalogEntryV1,
   'descriptor' | 'application' | 'sourceFacts'> & Partial<Pick<TeamCredentialProviderModelCatalogEntryV1,
@@ -26,17 +26,17 @@ export async function resolveTeamCredentialModelCompatibility(input: Readonly<{
     || facts.data.endpoint.protocol !== input.model.application.protocol) {
     throw Object.assign(new Error('provider_incompatible_with_agent'), createProviderErrorV1('provider_incompatible_with_agent'));
   }
-  const credential = input.model.deliveryMode === 'brokered'
-    ? providerBrokerLocalCredentialRequirement(input.model.application.protocol, adapter.support) : facts.data.credential;
-  if (input.model.deliveryMode === 'brokered' && !credential) {
-    throw Object.assign(new Error('provider_incompatible_with_agent'), createProviderErrorV1('provider_incompatible_with_agent'));
+  const brokerCredential = input.model.deliveryMode === 'brokered'
+    ? resolveProviderBrokerLocalCredential(input.model.application.protocol, adapter.support) : undefined;
+  if (brokerCredential?.ok === false) {
+    throw Object.assign(new Error(brokerCredential.error.code), brokerCredential.error);
   }
   const runtimeCredentialConfigured = input.model.deliveryMode === 'direct'
     && input.model.availability === 'available' && input.model.direct != null;
   const compatibility = resolveProviderBindingCompatibilityFromSourceFactsV1({
     agentTargetKey: input.model.application.agentTargetKey, agent: adapter.support,
     adapterVersion: adapter.adapter.adapterVersion, endpoints: [facts.data.endpoint],
-    credential: credential ?? undefined,
+    credential: brokerCredential?.credential ?? facts.data.credential,
     runtimeCredentialConfigured,
     compatibilityOverrides: facts.data.compatibilityOverrides, model: input.model.descriptor,
   });

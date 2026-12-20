@@ -3,6 +3,7 @@ import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-ser
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AgentProviderRequirementsV1, ProviderCredentialTransportV1, ProviderWireProtocol } from '@happier-dev/protocol';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema, type TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
@@ -35,19 +36,20 @@ function selectProviderBrokerLocalCredentialTransport(protocol: ProviderWireProt
 }
 
 /** Broker compatibility describes the local consumer credential, independently of upstream auth. */
-export function providerBrokerLocalCredentialRequirement(protocol: ProviderWireProtocol, agent: AgentProviderRequirementsV1): Readonly<{
-  // A fresh value per call; a mutable one-tuple satisfies the canonical
-  // ProviderApiKeyCredentialRequirementV1 consumed by compatibility resolution.
-  kind: 'apiKey'; required: true; slotId: 'apiKey'; transports: [ProviderCredentialTransportV1];
-}> | null {
+export function resolveProviderBrokerLocalCredential(protocol: ProviderWireProtocol, agent: AgentProviderRequirementsV1) {
   const transport = selectProviderBrokerLocalCredentialTransport(protocol, agent);
-  return transport ? { kind: 'apiKey', required: true, slotId: 'apiKey', transports: [transport] } : null;
+  if (!transport) {
+    const code = 'provider_credential_transport_unavailable' as const;
+    return { ok: false as const, error: { ...createProviderErrorV1(code), code } };
+  }
+  const transports: [ProviderCredentialTransportV1] = [transport];
+  return { ok: true as const, credential: { kind: 'apiKey' as const, required: true as const, slotId: 'apiKey' as const, transports } };
 }
 
 export function teamCredentialBrokerLocalCredentialTransport(protocol: ProviderWireProtocol, agent: AgentProviderRequirementsV1): ProviderCredentialTransportV1 {
-  const credential = providerBrokerLocalCredentialRequirement(protocol, agent);
-  if (!credential) throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent');
-  return credential.transports[0];
+  const result = resolveProviderBrokerLocalCredential(protocol, agent);
+  if (!result.ok) throw new SessionTeamCredentialLaunchUnavailableError(result.error.code);
+  return result.credential.transports[0];
 }
 
 /** Host-private members of the existing signed broker application. They are not

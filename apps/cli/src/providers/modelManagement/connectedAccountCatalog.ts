@@ -15,7 +15,7 @@ import type { ResolvedProviderContribution } from '@/plugins/projection/registry
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { resolveProviderConnectionBrokerDownstreamUrl } from '@/providers/broker/providerConnectionBrokerApplication';
 import type { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
-import { providerBrokerLocalCredentialRequirement } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { hasProviderExperimentalConfirmation, resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
@@ -336,14 +336,14 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
     // into account membership. Only the source owner's observation admits rows.
     if (input.agentPurpose && !group.catalogObserved) return [];
     if (input.support && !input.support.acceptsProtocols.includes(group.application.protocol)) return [];
-    const brokerCredential = input.support ? providerBrokerLocalCredentialRequirement(group.application.protocol, input.support) : undefined;
-    if (input.support && !brokerCredential) return [];
+    const brokerCredential = input.support ? resolveProviderBrokerLocalCredential(group.application.protocol, input.support) : undefined;
+    if (brokerCredential?.ok === false) return [];
     const rows = group.rows.flatMap(row => {
       const facts = row.sourceFacts;
       const compatibility = input.support && input.adapterVersion && facts
         ? resolveProviderBindingCompatibilityFromSourceFactsV1({ agentTargetKey: input.request.agentTargetKey,
           agent: input.support, adapterVersion: input.adapterVersion, endpoints: [facts.endpoint],
-          credential: brokerCredential ?? facts.credential, compatibilityOverrides: facts.compatibilityOverrides, model: row.descriptor })
+          credential: brokerCredential?.credential ?? facts.credential, compatibilityOverrides: facts.compatibilityOverrides, model: row.descriptor })
         : row.compatibility;
       return [{ ...row, descriptor: input.support ? projectProviderModelReasoningForAgent(row.descriptor, input.support, group.application.protocol) : row.descriptor,
         application: { ...row.application, agentTargetKey: input.request.agentTargetKey },

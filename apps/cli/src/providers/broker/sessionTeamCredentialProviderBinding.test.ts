@@ -613,7 +613,7 @@ describe('Session Team credential Provider binding', () => {
     await opened.cleanup();
     const changedAdapter = await open(lease({ ...adapter, adapterVersion: 2 }));
     await changedAdapter?.cleanup();
-    await expect(open(lease(adapter, 'anthropic'))).rejects.toMatchObject({ code: 'provider_incompatible_with_agent' });
+    await expect(open(lease(adapter, 'anthropic'))).rejects.toMatchObject({ code: 'provider_credential_transport_unavailable' });
   });
   // The tunnel's HTTP transport is the system boundary; ordinary custody cases
   // receive the same endpoint metadata the broker publishes for Responses.

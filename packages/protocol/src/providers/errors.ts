@@ -162,8 +162,9 @@ export type ProviderErrorV1 = z.infer<typeof ProviderErrorV1Schema>;
 export function providerBindingIncompatibilityCodeV1(
   result: Extract<ProviderBindingCompatibilityV1, { status: 'incompatible' }>,
 ): ProviderErrorCodeV1 {
-  return result.reasons.includes('model_context_window_required')
-    ? 'model_context_window_required' : 'provider_incompatible_with_agent';
+  if (result.reasons.includes('model_context_window_required')) return 'model_context_window_required';
+  if (result.reasons.includes('credential_transport_unavailable')) return 'provider_credential_transport_unavailable';
+  return 'provider_incompatible_with_agent';
 }
 
 export function createProviderErrorV1(

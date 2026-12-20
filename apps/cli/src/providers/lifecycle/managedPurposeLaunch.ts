@@ -25,7 +25,7 @@ import { resolveManagedProviderPurposeBindingSnapshot } from '@/providers/manage
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { acquireBrokerSourceOperation } from '@/providers/broker/brokerSourceOperationAcquisition';
 import { startManagedProviderConsumerApplication, type ExposeManagedProviderConsumerEndpoint } from '@/providers/broker/managedProviderConsumerApplication';
-import { providerBrokerLocalCredentialRequirement } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { composeProviderBindingMaterialization, type ComposedProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
@@ -155,8 +155,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       if (!adapter.support.acceptsProtocols.includes(group.application.protocol)) continue;
       const row = group.rows.find(row => row.descriptor.id === modelId || row.descriptor.aliases?.includes(modelId));
       if (!row?.sourceFacts) continue;
-      const credential = providerBrokerLocalCredentialRequirement(group.application.protocol, adapter.support);
-      if (!credential) continue;
+      const brokerCredential = resolveProviderBrokerLocalCredential(group.application.protocol, adapter.support);
+      if (!brokerCredential.ok) { catalogError ??= refuse(brokerCredential.error.code).error; continue; }
+      const { credential } = brokerCredential;
       const transport = credential.transports[0];
       const compatibility = resolveProviderBindingCompatibilityFromSourceFactsV1({
         agentTargetKey: agentTargetKey, agent: adapter.support, adapterVersion: adapter.adapter.adapterVersion,

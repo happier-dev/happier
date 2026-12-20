@@ -1,3 +1,4 @@
+import { providerBindingIncompatibilityCodeV1 } from '../errors.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -152,8 +153,9 @@ describe('selectProviderRuntimeCredentialTransportV1', () => {
     const admission = { agent: bounded, protocol: 'openai-responses' } as const;
 
     expect(compatibility(bounded, single)).toEqual(compatibility(aggregate, single));
-    expect(compatibility(bounded, multiple).result)
-      .toEqual({ status: 'incompatible', reasons: ['credential_transport_unavailable'] });
+    const excess = compatibility(bounded, multiple).result;
+    if (excess.status !== 'incompatible') throw new Error('Expected companion capacity refusal');
+    expect(providerBindingIncompatibilityCodeV1(excess)).toBe('provider_credential_transport_unavailable');
     expect(compatibility(aggregate, multiple).result).toMatchObject({ status: 'experimental' });
     expect(selectProviderRuntimeCredentialTransportV1({ ...admission, transports: [single] })).toEqual(single);
     expect(selectProviderRuntimeCredentialTransportV1({ ...admission, transports: [multiple] })).toBeNull();
@@ -230,8 +232,8 @@ describe('resolveProviderBindingCompatibilityWithFingerprintV1', () => {
       agent: baseRequirements,
       model: { id: 'model-a', name: 'A' },
     });
-    expect(result.status).toBe('incompatible');
-    expect(result.reasons).toContain('credential_transport_unavailable');
+    if (result.status !== 'incompatible') throw new Error('Expected credential transport refusal');
+    expect(providerBindingIncompatibilityCodeV1(result)).toBe('provider_credential_transport_unavailable');
   });
 
   it('chooses the first verified protocol even when an earlier candidate is experimental', () => {
