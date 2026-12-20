@@ -43,8 +43,20 @@ export function holdApprovalProfileDraft(scope: ServerAccountScope, saved: Appro
     for (const listener of [...listeners]) listener();
 }
 
-export function discardApprovalProfileDraft(scope: ServerAccountScope, profileId: string): void {
-    if (drafts.delete(draftKey(scope, profileId))) for (const listener of [...listeners]) listener();
+export function discardApprovalProfileDraft(scope: ServerAccountScope, profileId: string, expected?: ApprovalProfileDraft): void {
+    const key = draftKey(scope, profileId);
+    if (expected && drafts.get(key) !== expected) return;
+    if (drafts.delete(key)) for (const listener of [...listeners]) listener();
+}
+
+/** A successful Save consumed one draft. Edits made during the write now start from the saved rules. */
+export function acknowledgeSavedApprovalProfileDraft(scope: ServerAccountScope, saved: ApprovalProfileDraft): void {
+    const key = draftKey(scope, saved.profile.id);
+    const current = drafts.get(key);
+    if (!current || !haveSameApprovalProfileRules(current.base, saved.base)) return;
+    if (haveSameApprovalProfileRules(current.profile, saved.profile)) drafts.delete(key);
+    else drafts.set(key, { base: saved.profile, profile: current.profile });
+    for (const listener of [...listeners]) listener();
 }
 
 export function useApprovalProfileDraft(scope: ServerAccountScope | null, profileId: string | null): ApprovalProfileDraft | null {

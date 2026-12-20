@@ -132,6 +132,27 @@ describe('a profile’s page', () => {
         expect(storedVersion()).toBe(before);
     });
 
+    it('keeps a second rule edit made while the first Save is in flight', async () => {
+        const screen = await openPage(FIVE);
+        const before = storedVersion();
+        if (before === undefined) throw new Error('Expected the saved profile revision');
+        await screen.pressByTestIdAsync(`${row('session.stop')}:mode:off`);
+        const editDuringWrite = vi.fn(async () => {
+            expect(storedVersion()).toBe(before);
+            screen.pressByTestId(`${row('session.list')}:reset`);
+        });
+        account.artifacts.beforeNextUpdate(editDuringWrite);
+        await screen.pressByTestIdAsync(`${DRAFT}:save`);
+        await vi.waitFor(() => expect(storedVersion()).toBe(before + 1));
+        expect(editDuringWrite).toHaveBeenCalledOnce();
+        expect(stored().actions).toHaveProperty(['session.list']);
+        expect(screen.findByTestId(`${DRAFT}:save`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${DRAFT}:save`);
+        await vi.waitFor(() => expect(storedVersion()).toBe(before + 2));
+        expect(stored().actions).not.toHaveProperty(['session.list']);
+        expect(stored().actions?.['session.stop']?.disabledSurfaces).toContain('agent');
+    });
+
     it('asks before Save lets more run, and a refusal keeps the draft', async () => {
         const screen = await openPage({ ...FIVE, actions: { 'session.stop': { disabledSurfaces: ['agent', 'mcp', 'api', 'cli', 'voice', 'plugin', 'ui'] } } });
         const before = storedVersion();

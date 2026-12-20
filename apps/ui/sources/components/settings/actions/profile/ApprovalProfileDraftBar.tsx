@@ -19,7 +19,7 @@ import type { ApprovalProfileWriter } from '../approvalProfileWrites';
 import { buildActionSettingsEntry, type ActionSettingsContributedAction } from '../buildActionSettingsEntries';
 import { useActionSettingsAvailability } from '../useActionSettingsAvailability';
 import { resolveApprovalProfileActionChoice } from './approvalProfileActionChoice';
-import { discardApprovalProfileDraft, haveSameApprovalProfileRules, listApprovalProfileDraftChanges, useApprovalProfileDraft,
+import { acknowledgeSavedApprovalProfileDraft, discardApprovalProfileDraft, haveSameApprovalProfileRules, listApprovalProfileDraftChanges, useApprovalProfileDraft,
     type ApprovalProfileDraft } from './approvalProfileDrafts';
 
 const NAMED_ACTIONS = 3;
@@ -41,13 +41,16 @@ export const ApprovalProfileDraftBar = React.memo(function ApprovalProfileDraftB
     const settled = draft !== null && haveSameApprovalProfileRules(draft.profile, props.profileRow.profile);
     // The saved profile already says this (saved here, or the same change made elsewhere): nothing is left to save.
     React.useEffect(() => {
-        if (settled && scope) discardApprovalProfileDraft(scope, props.profileRow.id);
-    }, [props.profileRow.id, scope, settled]);
+        if (settled && scope) discardApprovalProfileDraft(scope, props.profileRow.id, draft);
+    }, [draft, props.profileRow.id, scope, settled]);
     const hasScope = useOptionalApiTokenSettingsScopeController() !== null;
     const affectsCredentials = React.useMemo(() => draft !== null && !approvalProfileCredentialRulesEqualV1(
         toApprovalProfileContentV1(draft.base), toApprovalProfileContentV1(draft.profile)), [draft]);
     if (!draft || settled || !scope) return null;
-    const notice = { ...props, draft, discard: () => discardApprovalProfileDraft(scope, props.profileRow.id) };
+    const notice = { ...props, draft,
+        discard: () => discardApprovalProfileDraft(scope, props.profileRow.id, draft),
+        acknowledgeSave: () => acknowledgeSavedApprovalProfileDraft(scope, draft),
+    };
     // Only a change to an owned profile's credential rules can affect its connections.
     if (props.profileRow.access !== 'owner' || !affectsCredentials) return <DraftNotice {...notice} reach={NO_REACH} />;
     // An Action's page acquires the key list when the draft can affect credentials.
@@ -82,6 +85,7 @@ function ConnectedDraftNotice(props: Omit<React.ComponentProps<typeof DraftNotic
 function DraftNotice(props: Readonly<React.ComponentProps<typeof ApprovalProfileDraftBar> & {
     draft: ApprovalProfileDraft;
     discard: () => void;
+    acknowledgeSave: () => void;
     reach: DraftReach;
 }>) {
     const { draft, profileRow, reach } = props;
@@ -139,7 +143,7 @@ function DraftNotice(props: Readonly<React.ComponentProps<typeof ApprovalProfile
             // A rename saved while the draft was open keeps its name; only the rules come from the draft.
             const result = await props.write({ profileChange: { kind: 'update', id: profileRow.id, expectedRevision: profileRow.revision,
                 profile: toApprovalProfileContentV1({ ...draft.profile, name }) } });
-            if (result.ok) props.discard();
+            if (result.ok) props.acknowledgeSave();
         } finally {
             setSaving(false);
         }
