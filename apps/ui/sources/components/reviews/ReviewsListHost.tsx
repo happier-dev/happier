@@ -16,6 +16,7 @@ import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/lau
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { CollectionList, CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
@@ -59,11 +60,6 @@ const passThrough = (children: React.ReactNode) => children;
 type ReviewRow = ReviewListResponseV1['items'][number];
 const EMPTY_ITEMS: readonly ReviewRow[] = Object.freeze([]);
 const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
-/**
- * Home's Reviews section is a glance, not the collection: the first rows that wait on the person, then the whole
- * collection one press away (U8 G2). It matches the other short Home lists' preview length.
- */
-const HOME_REVIEWS_PREVIEW_ROWS = 5;
 /** The Reviews destination's glyph (its rail entry), so the empty page reads as Reviews rather than an Inbox. */
 const REVIEWS_GLYPH = 'check-square';
 const REVIEWS_ROUTE = '/reviews';
@@ -76,7 +72,13 @@ const latestOpenReview = (items: readonly ReviewRow[]): ReviewRow | null => item
  * saved views. The title chevron is the view menu, the strip holds the spaces and + New space, a dragged Review joins
  * a space by dropping on its tab, and search waits behind its icon. Rows open their Review.
  */
-export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home' | 'column' | 'hub' }> = {}): React.ReactElement {
+export type ReviewsListHostProps = Readonly<{
+    surface?: 'home' | 'column' | 'hub';
+    /** Home's section menu, beside the section's title. */
+    hubMenu?: React.ReactNode;
+}>;
+
+export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostProps = {}): React.ReactElement | null {
     const focused = useIsFocused();
     const { theme } = useUnistyles();
     const glyphColor = theme.colors.text.secondary;
@@ -89,7 +91,10 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const besideColumn = surface === 'home' && columnVisible;
     const overview = surface === 'hub';
     const pathname = usePathname();
-    const view = useReviewsCollectionView(focused, surface === 'home', besideColumn || surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE);
+    const view = useReviewsCollectionView(focused, surface === 'home', {
+        homePreview: overview,
+        openLatest: besideColumn || surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE,
+    });
     const { list } = view;
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -114,20 +119,15 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const reviewLabel = t('detailsSurface.review.title');
     const moreLabel = t('common.more');
     const searching = view.searchQuery.trim().length > 0;
-    const loaded = view.items ?? EMPTY_ITEMS;
-    // P02's per-person result owns attention; aggregate pending counts do not say who must decide. Needs you leads.
-    const attention = React.useMemo(() => overview ? [
-        ...loaded.filter(item => item.needsYou.needsYou),
-        ...loaded.filter(item => !item.needsYou.needsYou && item.state === 'running'),
-    ] : loaded, [loaded, overview]);
-    const items = React.useMemo(() => surface === 'hub' ? attention.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : attention, [attention, surface]);
+    const { matchingCount } = view;
+    const items = view.items ?? EMPTY_ITEMS;
     const openAll = React.useCallback(() => router.push(REVIEWS_ROUTE as never), [router]);
     const window = React.useMemo((): HappierCollectionWindow => surface === 'hub'
-        ? (attention.length > items.length || list.cursor ? { kind: 'partial', continuations: [{ key: 'all',
-            label: t('reviewWalkthrough.collection.showAll', { count: attention.length }), load: openAll }] } : { kind: 'complete' })
+        ? (matchingCount > items.length || list.cursor ? { kind: 'partial', continuations: [{ key: 'all',
+            label: matchingCount > 0 ? t('reviewWalkthrough.collection.showAll', { count: matchingCount }) : moreLabel, load: openAll }] } : { kind: 'complete' })
         : list.cursor ? { kind: 'partial', continuations: [{ key: 'more', label: moreLabel,
             load: list.loadMore, busy: list.status === 'loading_more' }] } : { kind: 'complete' },
-    [attention.length, items.length, list.cursor, list.loadMore, list.status, moreLabel, openAll, surface]);
+    [matchingCount, items.length, list.cursor, list.loadMore, list.status, moreLabel, openAll, surface]);
     const open = React.useCallback((key: string | null) => {
         if (key !== null) router.push(artifactViewRoute(key) as never);
     }, [router]);
@@ -212,13 +212,14 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const failure = list.error ? <ReviewReadFailure testID="reviews:list-failed" actionId="review.list" failure={list.error}
         onRetry={list.refresh} note={t('reviewWalkthrough.collection.listFailedNote')}
         {...(list.items?.length ? { size: 'line' as const } : { replacesContent: true })} /> : null;
+    const loading = list.items === null && list.error === null;
     const collection = <ReviewRowActionsContext.Provider value={rowSecondaryActions}><Collection model={model} anatomy={anatomy} presentation="list" detail="none"
         accessibilityLabel={t('homeSettings.groups.reviews')} useRowActions={useReviewRowActions}
         scroll={surface === 'column' ? 'collection' : groups ? 'page-virtualized' : 'page'} minListWidth={0} minDetailWidth={0} preferredListRatio={1}
-        loading={list.items === null && list.error === null} testID={surface === 'hub' ? 'reviews:home' : surface === 'column' ? 'reviews:column' : 'reviews:list'}
+        loading={loading} testID={surface === 'hub' ? 'reviews:home' : surface === 'column' ? 'reviews:column' : 'reviews:list'}
         empty={failure ?? (searching ? <SurfaceStateCard kind="empty" title={t('ui.pluginUi.empty')} replacesContent />
-            : overview && list.items?.length ? <SurfaceStateCard kind="empty"
-                title={t('reviewWalkthrough.collection.caughtUp')} replacesContent />
+            : overview ? (window.kind === 'complete' && list.items?.length ? <SurfaceStateCard kind="empty"
+                title={t('reviewWalkthrough.collection.caughtUp')} replacesContent /> : null)
             // The column beside the page says one line; the page owns the invitation and its Start a review (lab list-empty).
             : surface === 'column' ? <SurfaceStateCard testID="reviews:empty" kind="empty" size="line" layout="inline"
                 title={t('reviewWalkthrough.collection.columnEmpty')} />
@@ -233,6 +234,12 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const startWithReviews = scope && list.items?.length ? startReview : undefined;
     if (surface === 'column') return <CoreCollectionScope>
         <ReviewsColumnList view={view} add={add} notices={<>{homeNotice}{list.items?.length ? failure : null}</>}>{collection}</ReviewsColumnList>
+    </CoreCollectionScope>;
+    // Keep a partial result or a read failure reachable. The first Review invitation belongs to /reviews (U7b D-7).
+    if (surface === 'hub') return loading || view.isFirstRun ? null : <CoreCollectionScope>
+        <ItemGroup title={t('homeSettings.groups.reviews')} action={hubMenu} density="compact">
+            {list.items?.length ? failure : null}{collection}
+        </ItemGroup>
     </CoreCollectionScope>;
     if (surface !== 'home') return <CoreCollectionScope>
         {homeNotice}{list.items?.length ? failure : null}{collection}

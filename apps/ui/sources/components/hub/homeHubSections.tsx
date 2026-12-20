@@ -5,7 +5,6 @@ import { AutomationsLatestRunsSection } from '@/components/automations/home/Auto
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMeasuredNearViewport, type NearViewportTracker } from '@/components/widgets/nearViewport';
@@ -17,6 +16,7 @@ import { HubComposerSection, type HubComposerSuggestionsPresentation } from './c
 import { HubSetupSection } from './HubSetupSection';
 import type { HubSectionProps } from './hubSectionProps';
 import { HOME_HUB_BUILTIN_DEFINITIONS, type HomeHubBuiltinDefinition } from './layout/homeHubLayout';
+import type { ReviewsListHostProps } from '@/components/reviews/ReviewsListHost';
 
 /**
  * The app home's built-in section renderers and Customize metadata, in default order.
@@ -44,11 +44,12 @@ const builtin = (id: string): HomeHubBuiltinDefinition => {
     if (!definition) throw new Error(`Unknown Home builtin: ${id}`);
     return definition;
 };
-const HomeReviewsList = retryableLazy(async () => ({
+// The props are named: the host's optional parameter would otherwise widen them to `object`.
+const HomeReviewsList = retryableLazy<ReviewsListHostProps>(async () => ({
     default: (await import('@/components/reviews/ReviewsListHost')).ReviewsListHost,
 }));
 
-function HomeReviewsPreview({ viewport }: Readonly<{ viewport: NearViewportTracker }>) {
+function HomeReviewsPreview({ viewport, menu }: Readonly<{ viewport: NearViewportTracker; menu: React.ReactNode }>) {
     const arrived = useHasHomeArrived();
     const presented = useLayoutPresentationActive();
     const previewRef = React.useRef<View>(null);
@@ -62,10 +63,11 @@ function HomeReviewsPreview({ viewport }: Readonly<{ viewport: NearViewportTrack
     }, [visible, opened]);
 
     // The preview has no rows to measure until it opens. Keep its anchor measurable,
-    // then retain the rendered rows so scrolling away does not collapse the layout.
+    // then retain the rendered rows so scrolling away does not collapse the layout. The list owns its title: an
+    // Account with no Reviews gets no section on Home (U7b D-7).
     return <View ref={previewRef} collapsable={false} testID={id} onLayout={opened ? undefined : measure} style={{ minHeight: 1 }}>
         {opened || visible ? <React.Suspense fallback={null}>
-            <HomeReviewsList surface="hub" />
+            <HomeReviewsList surface="hub" hubMenu={menu} />
         </React.Suspense> : null}
     </View>;
 }
@@ -92,9 +94,7 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
         ...builtin('reviews'),
         icon: 'check-circle',
         description: () => t('homeSettings.groups.reviews'),
-        render: ({ menu, viewport }) => <ItemGroup title={t('homeSettings.groups.reviews')} action={menu} density="compact">
-            <HomeReviewsPreview viewport={viewport} />
-        </ItemGroup>,
+        render: ({ menu, viewport }) => <HomeReviewsPreview viewport={viewport} menu={menu} />,
     },
     {
         ...builtin('setup'),

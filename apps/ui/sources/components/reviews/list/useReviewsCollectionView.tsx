@@ -20,11 +20,11 @@ import type {
   ReviewListItemV1,
   ReviewListRequestV1,
 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewArtifactHeaderV1Schema, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ResourceSpaceMembershipMutationV1 } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useArtifactTitleProjections, useOpenedArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
-import { ReviewArtifactHeaderV1Schema, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { COLLECTION_SPACE_KIND_PRESENTATION } from '@/components/settings/session/collectionSpaceKindPresentation';
 import { projectActionOutcome } from '@/components/sessions/shell/dropPreview/sessionListActionOutcome';
@@ -64,6 +64,8 @@ export { reviewSubjectLabel } from './reviewSubjectLabel';
 type ReviewSpace = CollectionSpaceV1<'review'>;
 const MEMBERSHIP_ACTION = 'collection.space.membership.set';
 const REVIEW_DRAG_KINDS = ['artifact'] as const;
+const HOME_REVIEWS_PREVIEW_ROWS = 5;
+const EMPTY_REVIEW_IDS: readonly string[] = Object.freeze([]);
 const REVIEW_SPACE_ICON = createDefaultCollectionSpaceV1('review').icon;
 /** One Reviews draft for every mounted Reviews list. */
 const reviewsListDraft = createCollectionSpaceDraftStore<'review'>();
@@ -101,7 +103,11 @@ export function reviewRowWords(item: ReviewListItemV1, title: string | null | un
  * Review query (filters are server-readable metadata; manual members are the Account's own associations). Search
  * narrows only the loaded rows, and says so.
  */
-export function useReviewsCollectionView(focused: boolean, commandOwner = true, openLatest = false) {
+export function useReviewsCollectionView(
+  focused: boolean,
+  commandOwner = true,
+  { openLatest = false, homePreview = false }: Readonly<{ openLatest?: boolean; homePreview?: boolean }> = {},
+) {
   const lifetime = useActiveServerAccountScopeLifetime();
   const binding = useCollectionSpaceFilter('review', {
     lifetime,
@@ -132,7 +138,22 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
   const isFirstRun = list.status === 'ready' && list.items?.length === 0 && list.cursor === null
     && !filtersActive && !binding.searchQuery.trim();
   const setMembership = useReviewSpaceMembership();
-  const artifactIds = React.useMemo(() => list.items?.map(item => item.reviewId) ?? [], [list.items]);
+  const { searchQuery, setSearchQuery } = binding;
+  const needle = searchQuery.trim().toLowerCase();
+  const candidates = React.useMemo(() => {
+    const loaded = list.items;
+    if (!loaded || !homePreview) return loaded;
+    // The person's attention result leads, then in-progress Reviews, in the list's existing order.
+    return [
+      ...loaded.filter(item => item.needsYou.needsYou),
+      ...loaded.filter(item => !item.needsYou.needsYou && item.state === 'running'),
+    ];
+  }, [homePreview, list.items]);
+  const artifactIds = React.useMemo(() => {
+    if (!candidates) return EMPTY_REVIEW_IDS;
+    const relevant = homePreview && !needle ? candidates.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : candidates;
+    return relevant.map(item => item.reviewId);
+  }, [candidates, homePreview, needle]);
   const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused, openLatest ? artifactIds[0] : undefined);
   const openedSubjects = useOpenedArtifactHeaderProjections(list.scope, artifactIds, artifact => {
     const subject = ReviewArtifactHeaderV1Schema.shape.comparisonSubjectKind.safeParse(artifact.rawHeader?.comparisonSubjectKind);
@@ -148,7 +169,6 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     });
     return subjects;
   }, [artifactIds, openedSubjects]);
-  const { searchQuery, setSearchQuery } = binding;
   useCurrentUiContextLocalCommands(focused && commandOwner ? [{
     key: 'reviews.query',
     title: t('common.search'),
@@ -166,18 +186,19 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
       return filters.success && binding.setFilters(filters.data);
     },
   }] : []);
-  const needle = searchQuery.trim().toLowerCase();
-  const items = React.useMemo(() => {
-    const loaded = list.items ?? null;
-    if (!loaded || !needle) return loaded;
-    return loaded.filter((item) =>
+  const filtered = React.useMemo(() =>
+    candidates && needle ? candidates.filter(item =>
       reviewRowWords(item, titles.get(item.reviewId)).toLowerCase().includes(needle),
-    );
-  }, [list.items, needle, titles]);
+    ) : candidates,
+  [candidates, needle, titles]);
+  const items = React.useMemo(() => homePreview && filtered
+    ? filtered.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : filtered, [filtered, homePreview]);
+  const matchingCount = filtered?.length ?? 0;
   return React.useMemo(() => ({
     focused,
     list,
     items,
+    matchingCount,
     titles,
     comparisonSubjects,
     searchQuery,
@@ -193,7 +214,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     spacesReady: binding.spacesReady,
     spaceSettingsScope: binding.spaceSettingsScope,
     setMembership,
-  }), [focused, list, items, titles, comparisonSubjects, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
+  }), [focused, list, items, matchingCount, titles, comparisonSubjects, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
     binding.spaces, binding.selectedSpaceId, binding.selectedSpace, activeSpace, binding.spacesEnabled,
     binding.spacesReady, binding.spaceSettingsScope, setMembership]);
 }

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkCollectionFilterValue, readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -173,38 +174,29 @@ describe('/reviews live host', () => {
             expectContent();
         } finally { await screen.unmount(); await connection.dispose(); }
     });
-    it('opens actionable Reviews after Home arrival without a second toolbar or automatic page drain', async () => {
+    /** Home's Reviews section mounted as Home mounts it, over the real Reviews list read for these items. */
+    /** `failedReads`: how many first list reads the server refuses before it answers with `items`. */
+    async function mountHomeReviews(serverUrl: string, items: ReviewListResponseV1['items'], cursor: string | null, failedReads = 0) {
         const section = findHomeHubBuiltinSection('reviews');
         expect(section, 'Home registers the Reviews consumer').not.toBeNull();
-        expect(resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections)
-            .toContainEqual(expect.objectContaining({ id: 'reviews', hidden: false }));
-        const serverId = await homes.addHome({ serverUrl: 'https://home-reviews.example', name: 'Reviews', accountId: 'alice' });
+        const serverId = await homes.addHome({ serverUrl, name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previousScope = storage.getState().profileScope;
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         storage.setState({ profileScope: { serverId, accountId: 'alice' } });
-        const items: ReviewListResponseV1['items'] = ['needs', 'running', 'finished'].map(reviewId => ({
-            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
-            state: reviewId === 'running' ? 'running' : 'completed', currentRoundOrdinal: 1,
-            startedAt: 1, finishedAt: reviewId === 'running' ? null : 2, createdAt: 1, updatedAt: 2,
-            // An aggregate pending count does not make a Review need this person's decision.
-            counts: { total: 8, needsDecision: 8 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you',
-                needsYou: reviewId === 'needs', requestedVerdict: reviewId === 'needs', pendingDecisions: false,
-                canSubmitVerdict: reviewId === 'needs' },
-        }));
-        let reads = 0;
+        const state = { reads: 0 };
         homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
-            reads++;
-            return { body: { items, cursor: 'next-page' } };
+            state.reads++;
+            return state.reads <= failedReads ? { status: 500, body: { error: 'internal_error' } } : { body: { items, cursor } };
         } });
         for (const item of items) homes.artifacts(serverId).replaceStoredRow({ id: item.reviewId, ownerAccountId: 'alice', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
             createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}` }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://home-reviews.example', accountId: 'alice', request: homes.request });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
         const viewport = createNearViewportTracker({ quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX, initialViewportHeight: Dimensions.get('window').height });
         // Test Renderer has no native coordinates; only the physical span measurement is stubbed.
@@ -214,15 +206,46 @@ describe('/reviews live host', () => {
                 viewport })}
         </PluginSurfaceFocusEligibilityProvider>);
         let withdrawHome: (() => void) | undefined;
+        return {
+            screen, state,
+            arrive: async () => { await act(async () => { withdrawHome = presentReadyHome(); }); },
+            dispose: async () => {
+                await screen.unmount();
+                withdrawHome?.();
+                await connection.dispose();
+                storage.setState({ profileScope: previousScope });
+                publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+            },
+        };
+    }
+    it('opens actionable Reviews after Home arrival without a second toolbar or automatic page drain', async () => {
+        expect(resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections)
+            .toContainEqual(expect.objectContaining({ id: 'reviews', hidden: false }));
+        const items: ReviewListResponseV1['items'] = ['needs', 'running', 'finished'].map(reviewId => ({
+            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: reviewId === 'running' ? 'running' : 'completed', currentRoundOrdinal: 1,
+            startedAt: 1, finishedAt: reviewId === 'running' ? null : 2, createdAt: 1, updatedAt: 2,
+            // An aggregate pending count does not make a Review need this person's decision.
+            counts: { total: 8, needsDecision: 8 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you',
+                needsYou: reviewId === 'needs', requestedVerdict: reviewId === 'needs', pendingDecisions: false,
+                canSubmitVerdict: reviewId === 'needs' },
+        }));
+        const home = await mountHomeReviews('https://home-reviews.example', items, 'next-page');
+        const { screen, state } = home;
         try {
-            expect(reads).toBe(0);
+            expect(state.reads).toBe(0);
             expect(screen.findHostByTestId('reviews:home')).toBeNull();
-            await act(async () => { withdrawHome = presentReadyHome(); });
+            await home.arrive();
             await vi.waitFor(() => expect(screen.findByTestId('reviews:home')).not.toBeNull());
             await reportCollectionLayout(screen, 'reviews:home');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:home:row:needs')).not.toBeNull());
             expect(screen.findHostByTestId('reviews:home:row:running')).not.toBeNull();
             expect(screen.findHostByTestId('reviews:home:row:finished')).toBeNull();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Exact needs'));
+            const serverId = getActiveServerSnapshot().serverId;
+            const artifactReads = () => homes.requests.filter(request => request.path === '/v1/artifacts/read'
+                && request.serverId === serverId).map(request => request.input);
+            expect(artifactReads()).toEqual([{ artifactIds: ['needs', 'running'], projection: 'headers' }]);
             const runningBodyReads = homes.requests.filter(request => request.serverId === serverId && (
                 request.path === '/v1/artifacts/running'
                 || (request.path === '/v1/artifacts/read'
@@ -231,22 +254,89 @@ describe('/reviews live host', () => {
             ));
             expect(runningBodyReads).toHaveLength(0);
             // Home's section is one short list under its own title (U8 G2): no bands, the whole collection one press away.
+            expect(screen.getTextContent()).toContain(t('homeSettings.groups.reviews'));
             expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.collection.needsYourDecision'));
             expect(screen.findByTestId('reviews:scope-line')).toBeNull();
-            expect(reads).toBe(1);
+            expect(state.reads).toBe(1);
             await screen.pressByTestIdAsync('reviews:home:row:needs');
             expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('needs'));
             expect(screen.findHostByTestId('reviews:home:continuation:all')?.props.accessibilityLabel)
                 .toBe(t('reviewWalkthrough.collection.showAll', { count: 2 }));
             await screen.pressByTestIdAsync('reviews:home:continuation:all');
             expect(routerPush).toHaveBeenLastCalledWith('/reviews');
-            expect(reads).toBe(1);
+            expect(state.reads).toBe(1);
+            // The Reviews list producer now marks the previously finished Review as needing this person's decision.
+            homes.answer(serverId, 'POST /v1/reviews/list', { body: { cursor: null, items: items.map(item =>
+                item.reviewId === 'finished' ? { ...item, needsYou: { ...item.needsYou, needsYou: true,
+                    requestedVerdict: true, canSubmitVerdict: true } } : item,
+            ) } });
+            await act(async () => publishHomeAccountChange(serverId, ['finished'], {
+                changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
+            }));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Exact finished'));
+            expect(artifactReads()).toEqual([
+                { artifactIds: ['needs', 'running'], projection: 'headers' },
+                { artifactIds: ['finished'], projection: 'headers' },
+            ]);
         } finally {
-            await screen.unmount();
-            withdrawHome?.();
-            await connection.dispose();
-            storage.setState({ profileScope: previousScope });
-            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+            await home.dispose();
+        }
+    });
+    it('draws no Reviews section on Home for an Account with no Reviews: the invitation belongs to /reviews (U7b D-7)', async () => {
+        const home = await mountHomeReviews('https://home-reviews-empty.example', [], null);
+        const { screen, state } = home;
+        try {
+            await home.arrive();
+            await vi.waitFor(() => expect(state.reads).toBe(1));
+            await flushHookEffects();
+            expect(screen.findHostByTestId('reviews:home')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('homeSettings.groups.reviews'));
+            expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.emptyTitle'));
+        } finally {
+            await home.dispose();
+        }
+    });
+    it('keeps the Home Reviews section when an empty page has a continuation', async () => {
+        const home = await mountHomeReviews('https://home-reviews-partial.example', [], 'next-page');
+        const { screen, state } = home;
+        try {
+            await home.arrive();
+            await vi.waitFor(() => expect(state.reads).toBe(1));
+            await flushHookEffects();
+            expect(screen.findHostByTestId('reviews:home')).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.emptyTitle'));
+            await screen.pressByTestIdAsync('reviews:home:continuation:all');
+            expect(routerPush).toHaveBeenLastCalledWith('/reviews');
+        } finally {
+            await home.dispose();
+        }
+    });
+    it('keeps the Reviews section on Home when its first read fails, with the failure and its Retry (U7b D-7 control)', async () => {
+        const items: ReviewListResponseV1['items'] = [{
+            reviewId: 'needs', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 1, needsDecision: 1 }, needsYou: { reviewId: 'needs', roundOrdinal: 1, reason: 'review_needs_you',
+                needsYou: true, requestedVerdict: true, pendingDecisions: false, canSubmitVerdict: true },
+        }];
+        const home = await mountHomeReviews('https://home-reviews-failed.example', items, null, 1);
+        const { screen, state } = home;
+        try {
+            await home.arrive();
+            await vi.waitFor(() => expect(state.reads).toBe(1));
+            await flushHookEffects();
+            // A failed read is not an empty Account: the section stays, says so, and offers Retry.
+            expect(screen.findHostByTestId('reviews:home')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('homeSettings.groups.reviews'));
+            expect(screen.getTextContent()).toContain(t('common.error'));
+            const retryLabel = t('common.retry');
+            const retry = screen.root.findAll(node => typeof node.props.onPress === 'function' && (node.props.accessibilityLabel === retryLabel
+                || node.findAll(child => child.children.includes(retryLabel)).length > 0)).at(-1);
+            expect(retry, 'the failure offers Retry').toBeDefined();
+            await act(async () => { await retry!.props.onPress(); });
+            await vi.waitFor(() => expect(state.reads).toBe(2));
+            await vi.waitFor(() => expect(screen.findHostByTestId('reviews:home:row:needs')).not.toBeNull());
+        } finally {
+            await home.dispose();
         }
     });
     it.each([true, false])('beside the column at 1440 opens the latest Review in place and keeps the view controls on the column (Reviews=%s)', async hasReviews => {
