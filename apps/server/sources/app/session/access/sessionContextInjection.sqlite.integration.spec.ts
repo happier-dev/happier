@@ -296,6 +296,13 @@ describe("ordinary authenticated Follow context admission", () => {
         expect(await inTx(tx => contextInjection.mayInjectSessionContextInTx(tx, {
             configuringAccountId: owner.id, authentication, sourceSessionId: session.id, destinationSessionId: session.id,
         }))).toEqual({ ok: false, reason: 'same_session' });
+        const otherDestination = await createSession(owner.id);
+        const follow = await inTx(tx => contextInjection.mayInjectSessionContextForDestinationsInTx(tx, {
+            configuringAccountId: owner.id, authentication, sourceSessionId: session.id,
+            destinationSessionIds: [session.id, otherDestination.id],
+        }));
+        expect(follow.get(session.id)).toEqual({ ok: false, reason: 'same_session' });
+        expect(follow.get(otherDestination.id)).toEqual({ ok: true, destinationRuntimeAccountId: owner.id });
         await db.publicSessionShare.create({ data: {
             sessionId: session.id, tokenHash: randomBytes(32), createdByUserId: owner.id,
         } });

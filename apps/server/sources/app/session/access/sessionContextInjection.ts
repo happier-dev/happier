@@ -6,6 +6,7 @@ import {
     resolveStructuralSessionAccess,
     resolveStructuralSessionAccessForAccountsInTx,
     resolveStructuralSessionAccessForSessionsInTx,
+    type EffectiveSessionAccess,
 } from "./sessionAccess";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -38,8 +39,14 @@ export async function mayInjectResourceContextInTx(tx: Tx, input: Readonly<{
     source: ContextDisclosureResource;
     destination: ContextDisclosureResource;
 }>): Promise<ResourceContextInjectionDecision> {
-    return evaluateResourceContextInTx(tx, { source: input.source, destination: input.destination,
-        configurer: { accountId: input.configuringAccountId, authentication: input.authentication } });
+    if (input.destination.kind === 'session') {
+        const decisions = await mayInjectContextForSessionDestinationsInTx(tx, {
+            ...input, sources: [input.source], destinationSessionIds: [input.destination.sessionId],
+        });
+        const decision = decisions.get(input.destination.sessionId)!;
+        return decision.ok ? { ok: true } : decision;
+    }
+    return evaluateResourceDestinationInTx(tx, { ...input, destination: input.destination });
 }
 
 /** Re-admit disclosure over existing bindings in one transaction. The caller has already admitted the operation. */
@@ -70,74 +77,44 @@ export async function evaluateCurrentResourceContextForSessionsInTx(tx: Tx, inpu
     return { ok: true };
 }
 
-async function evaluateResourceContextInTx(tx: Tx, input: Readonly<{
+async function evaluateResourceDestinationInTx(tx: Tx, input: Readonly<{
     source: ContextDisclosureResource;
-    destination: ContextDisclosureResource;
-    configurer?: Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>;
+    destination: Extract<ContextDisclosureResource, { kind: 'resource' }>;
+    configuringAccountId: string;
+    authentication: SessionAccessAuthentication;
 }>): Promise<ResourceContextInjectionDecision> {
-    // A content disclosure can use its own Session as destination (for example
-    // its trusted Discussion publisher). Follow self-links remain forbidden by
-    // the Follow entry point; same-Session content still checks all facts below.
-    if (input.source.kind === 'session' && input.destination.kind === 'session'
-        && input.source.sessionId !== input.destination.sessionId) {
-        const pair = { sourceSessionId: input.source.sessionId, destinationSessionId: input.destination.sessionId };
-        const decision = input.configurer
-            ? await mayInjectSessionContextInTx(tx, { ...pair, configuringAccountId: input.configurer.accountId,
-                authentication: input.configurer.authentication })
-            : await evaluateCurrentSessionContextPairInTx(tx, pair);
-        return decision.ok ? { ok: true } : decision;
-    }
-    const sourceSessionId = input.source.kind === 'session' ? input.source.sessionId : null;
-    const destinationSessionId = input.destination.kind === 'session' ? input.destination.sessionId : null;
-    const sessionIds = [...new Set([sourceSessionId, destinationSessionId].filter((id): id is string => id !== null))];
-    const [sourceResource, destinationResource, sessions] = await Promise.all([
-        input.source.kind === 'resource' ? input.source.adapter.readAccessFactsInTx(tx, input.source.resourceId) : null,
-        input.destination.kind === 'resource' ? input.destination.adapter.readAccessFactsInTx(tx, input.destination.resourceId) : null,
-        sessionIds.length ? tx.session.findMany({ where: { id: { in: sessionIds } },
-            select: { id: true, accountId: true, publicShare: { select: { expiresAt: true } } } }) : [],
+    const { source, destination, authentication, configuringAccountId: accountId } = input;
+    const [sourceResource, destinationResource, sourceSession] = await Promise.all([
+        source.kind === 'resource' ? source.adapter.readAccessFactsInTx(tx, source.resourceId) : null,
+        destination.adapter.readAccessFactsInTx(tx, destination.resourceId),
+        source.kind === 'session' ? tx.session.findUnique({ where: { id: source.sessionId }, select: { id: true } }) : null,
     ]);
-    const sourceSession = sessions.find(session => session.id === sourceSessionId);
-    const destinationSession = sessions.find(session => session.id === destinationSessionId);
-    if ((input.source.kind === 'resource' ? !sourceResource : !sourceSession)
-        || (input.destination.kind === 'resource' ? !destinationResource : !destinationSession)) return { ok: false, reason: 'unavailable' };
+    if (!destinationResource || (!sourceResource && !sourceSession)) return { ok: false, reason: 'unavailable' };
 
-    if (input.configurer) {
-        const { accountId, authentication } = input.configurer;
-        const configuringSessionAccess = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
-            accountId, sessionIds, authentication,
-        });
-        const [sourceAccess, destinationAccess] = await Promise.all([
-            input.source.kind === 'resource' ? input.source.adapter.resolveConfigurerAccessInTx(tx, {
-                resourceId: input.source.resourceId, actorAccountId: accountId, authentication,
-            }) : null,
-            input.destination.kind === 'resource' ? input.destination.adapter.resolveConfigurerAccessInTx(tx, {
-                resourceId: input.destination.resourceId, actorAccountId: accountId, authentication,
-            }) : null,
-        ]);
-        const configurerMayRead = sourceResource ? sourceAccess !== null
-            : sourceSession !== undefined && configuringSessionAccess.get(sourceSession.id)?.capabilities.readTranscript === true;
-        const configurerMayWrite = destinationResource ? destinationAccess !== null && destinationAccess.level !== 'view'
-            : destinationSession !== undefined && configuringSessionAccess.get(destinationSession.id)?.capabilities.submitAgentInput === true;
-        if (!configurerMayRead || !configurerMayWrite) return { ok: false, reason: 'configurer_not_allowed' };
+    const configuringSessionAccess = sourceSession ? await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+        accountId, sessionIds: [sourceSession.id], authentication,
+    }) : null;
+    const [sourceAccess, destinationAccess] = await Promise.all([
+        source.kind === 'resource' ? source.adapter.resolveConfigurerAccessInTx(tx, {
+            resourceId: source.resourceId, actorAccountId: accountId, authentication,
+        }) : null,
+        destination.adapter.resolveConfigurerAccessInTx(tx, {
+            resourceId: destination.resourceId, actorAccountId: accountId, authentication,
+        }),
+    ]);
+    const configurerMayRead = sourceResource ? sourceAccess !== null
+        : sourceSession !== null && configuringSessionAccess?.get(sourceSession.id)?.capabilities.readTranscript === true;
+    if (!configurerMayRead || !destinationAccess || destinationAccess.level === 'view') {
+        return { ok: false, reason: 'configurer_not_allowed' };
     }
 
-    const audience = destinationResource ? resolveResourceGrantAudienceFromFacts(destinationResource)
-        : destinationSession ? (await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [destinationSession.id] }))
-            .get(destinationSession.id) ?? [] : [];
-    const runtimeAccountId = destinationSession?.accountId;
-    const destinationPublic = input.destination.kind === 'resource'
-        ? await input.destination.adapter.hasPublicAudienceInTx?.(tx, input.destination.resourceId) ?? false
-        : destinationSession !== undefined && isPublicSessionShareActive(destinationSession.publicShare);
-    if (sourceResource) return evaluateResourceSourceDisclosure(sourceResource, audience, destinationPublic, runtimeAccountId);
+    const audience = resolveResourceGrantAudienceFromFacts(destinationResource);
+    const destinationPublic = await destination.adapter.hasPublicAudienceInTx?.(tx, destination.resourceId) ?? false;
+    if (sourceResource) return evaluateResourceSourceDisclosure(sourceResource, audience, destinationPublic);
     if (!sourceSession) return { ok: false, reason: 'unavailable' };
-    const accounts = [...new Set([...audience, ...(runtimeAccountId ? [runtimeAccountId] : [])])];
-    const sourceAccess = await resolveStructuralSessionAccessForAccountsInTx(tx, { sessionId: sourceSession.id, accountIds: accounts });
-    const canReadSource = (accountId: string) => sourceAccess.get(accountId)?.capabilities.readTranscript === true;
-    return evaluateContextDisclosurePair({
-        runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
-        destinationPublic,
-        audienceMayReadSource: audience.every(canReadSource),
-    });
+    const structural = await resolveStructuralSessionAccessForAccountsInTx(tx, { sessionId: sourceSession.id, accountIds: audience });
+    return evaluateContextDisclosurePair({ runtimeMayReadSource: true, destinationPublic,
+        audienceMayReadSource: audience.every(accountId => structural.get(accountId)?.capabilities.readTranscript === true) });
 }
 
 function evaluateResourceSourceDisclosure(source: ResourceGrantAccessFacts, audience: readonly string[],
@@ -404,13 +381,7 @@ async function readSessionContextSourcesInTx(tx: Tx, input: Readonly<{
     if (requestedIds.includes(input.destinationSessionId)) decisions.set(input.destinationSessionId, { ok: false, reason: 'same_session' });
     const sourceIds = requestedIds.filter(id => id !== input.destinationSessionId);
     if (!sourceIds.length) return decisions;
-    const sessions: DestinationSession[] = [];
-    // Session ids plus Prisma's OFFSET bind stay below the portable provider boundary.
-    for (const ids of portableQueryChunks({ values: [...sourceIds, input.destinationSessionId], bindingsPerValue: 1, fixedBindings: 1 })) {
-        sessions.push(...await tx.session.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, accountId: true, publicShare: { select: { expiresAt: true } } } }));
-    }
-    const byId = new Map(sessions.map(session => [session.id, session]));
+    const byId = await readContextSessionsByIdsInTx(tx, [...sourceIds, input.destinationSessionId]);
     const destination = byId.get(input.destinationSessionId);
     const accountId = input.admission.kind === 'authoring' ? input.admission.accountId
         : input.admission.principal.kind === 'destination_runtime'
@@ -424,7 +395,7 @@ async function readSessionContextSourcesInTx(tx: Tx, input: Readonly<{
         : await resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.admission.principal);
     const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
         accountId, authentication, sessionIds: input.admission.kind === 'authoring'
-            ? sessions.map(session => session.id) : sourceIds.filter(id => byId.has(id)),
+            ? [...byId.keys()] : sourceIds.filter(id => byId.has(id)),
     });
     const admittedIds: string[] = [];
     for (const id of sourceIds) {
@@ -467,50 +438,112 @@ export async function assertSessionFollowSourceReadsInTx(tx: Tx, input: Readonly
     return readSessionContextSourcesInTx(tx, { ...input, admission: { kind: 'runtime', principal: input.principal } });
 }
 
-/** Authoring page admission shares source facts and the complete canonical audience census. */
+async function readContextSessionsByIdsInTx(tx: Tx, sessionIds: readonly string[]): Promise<ReadonlyMap<string, DestinationSession>> {
+    const byId = new Map<string, DestinationSession>();
+    // Session ids plus Prisma's OFFSET bind stay below the portable provider boundary.
+    for (const ids of portableQueryChunks({ values: [...new Set(sessionIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const sessions = await tx.session.findMany({ where: { id: { in: [...ids] } },
+            select: { id: true, accountId: true, publicShare: { select: { expiresAt: true } } } });
+        for (const session of sessions) byId.set(session.id, session);
+    }
+    return byId;
+}
+
+/** Admit these sources in order, sharing the current destination facts and audience across them. */
+export async function mayInjectContextForSessionDestinationsInTx(tx: Tx, input: Readonly<{
+    configuringAccountId: string;
+    sources: readonly [ContextDisclosureResource, ...ContextDisclosureResource[]];
+    destinationSessionIds: readonly string[];
+    authentication: SessionAccessAuthentication;
+}>): Promise<ReadonlyMap<string, SessionContextInjectionDecision>> {
+    const decisions = new Map<string, SessionContextInjectionDecision>();
+    const destinationIds = [...new Set(input.destinationSessionIds)];
+    if (destinationIds.length === 0) return decisions;
+
+    const { authentication, configuringAccountId: accountId } = input;
+    const sourceSessionIds = input.sources.flatMap(source => source.kind === 'session' ? [source.sessionId] : []);
+    const [sessions, sourceResources] = await Promise.all([
+        readContextSessionsByIdsInTx(tx, [...sourceSessionIds, ...destinationIds]),
+        Promise.all(input.sources.map(source => source.kind === 'resource'
+            ? source.adapter.readAccessFactsInTx(tx, source.resourceId) : null)),
+    ]);
+    const pending = new Map<string, DestinationSession>();
+    for (const id of destinationIds) {
+        const session = sessions.get(id);
+        if (session) pending.set(id, session);
+        else decisions.set(id, { ok: false, reason: 'unavailable' });
+    }
+    let configuringSessionAccess: ReadonlyMap<string, EffectiveSessionAccess> | undefined;
+    let audiences: ReadonlyMap<string, readonly string[]> | undefined;
+    for (const [index, source] of input.sources.entries()) {
+        if (pending.size === 0) break;
+        const sourceResource = sourceResources[index];
+        const sourceSession = source.kind === 'session' ? sessions.get(source.sessionId) : undefined;
+        if (!sourceResource && !sourceSession) {
+            for (const id of pending.keys()) decisions.set(id, { ok: false, reason: 'unavailable' });
+            return decisions;
+        }
+
+        configuringSessionAccess ??= await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+            accountId, sessionIds: [...sessions.keys()], authentication,
+        });
+        const configurerMayRead = source.kind === 'resource'
+            ? await source.adapter.resolveConfigurerAccessInTx(tx, { resourceId: source.resourceId, actorAccountId: accountId, authentication }) !== null
+            : configuringSessionAccess.get(source.sessionId)?.capabilities.readTranscript === true;
+        if (!configurerMayRead) {
+            for (const id of pending.keys()) decisions.set(id, { ok: false, reason: 'configurer_not_allowed' });
+            return decisions;
+        }
+        if (!audiences) {
+            for (const id of pending.keys()) {
+                if (configuringSessionAccess.get(id)?.capabilities.submitAgentInput === true) continue;
+                decisions.set(id, { ok: false, reason: 'configurer_not_allowed' });
+                pending.delete(id);
+            }
+            if (pending.size === 0) return decisions;
+            // Later sources can only narrow the remaining destinations.
+            audiences = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [...pending.keys()] });
+        }
+        const currentAudiences = audiences;
+        const structural = sourceSession ? await resolveStructuralSessionAccessForAccountsInTx(tx, {
+            sessionId: sourceSession.id,
+            accountIds: [...new Set([...pending.values()].flatMap(destination => [destination.accountId, ...(currentAudiences.get(destination.id) ?? [])]))],
+        }) : null;
+        for (const destination of pending.values()) {
+            const audience = currentAudiences.get(destination.id) ?? [];
+            const decision = sourceResource
+                ? evaluateResourceSourceDisclosure(sourceResource, audience, isPublicSessionShareActive(destination.publicShare), destination.accountId)
+                : evaluateSessionContextPair(destination, {
+                    runtimeMayReadSource: structural?.get(destination.accountId)?.capabilities.readTranscript === true,
+                    audienceMayReadSource: audience.every(id => structural?.get(id)?.capabilities.readTranscript === true),
+                });
+            if (!decision.ok) {
+                decisions.set(destination.id, decision);
+                pending.delete(destination.id);
+            }
+        }
+    }
+    for (const destination of pending.values()) {
+        decisions.set(destination.id, { ok: true, destinationRuntimeAccountId: destination.accountId });
+    }
+    return decisions;
+}
+
+/** Session Follow disallows self-links. Quoted content may use the same Session. */
 export async function mayInjectSessionContextForDestinationsInTx(tx: Tx, input: Readonly<{
     configuringAccountId: string;
     sourceSessionId: string;
     destinationSessionIds: readonly string[];
     authentication: SessionAccessAuthentication;
 }>): Promise<ReadonlyMap<string, SessionContextInjectionDecision>> {
-    const decisions = new Map<string, SessionContextInjectionDecision>();
-    const requestedIds = [...new Set(input.destinationSessionIds)];
-    if (requestedIds.includes(input.sourceSessionId)) decisions.set(input.sourceSessionId, { ok: false, reason: "same_session" });
-    const destinationIds = requestedIds.filter(id => id !== input.sourceSessionId);
-    if (destinationIds.length === 0) return decisions;
-    const sessions = await tx.session.findMany({
-        where: { id: { in: [...new Set([input.sourceSessionId, ...destinationIds])] } },
-        select: { id: true, accountId: true, publicShare: { select: { expiresAt: true } } },
+    const { sourceSessionId, destinationSessionIds } = input;
+    const decisions = await mayInjectContextForSessionDestinationsInTx(tx, {
+        ...input, sources: [{ kind: 'session', sessionId: sourceSessionId }],
+        destinationSessionIds: destinationSessionIds.filter(id => id !== sourceSessionId),
     });
-    const source = sessions.find(({ id }) => id === input.sourceSessionId);
-    if (!source) {
-        for (const id of destinationIds) decisions.set(id, { ok: false, reason: "unavailable" });
-        return decisions;
-    }
-    const byId = new Map(sessions.map(session => [session.id, session]));
-    const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
-        accountId: input.configuringAccountId, sessionIds: sessions.map(session => session.id), authentication: input.authentication,
-    });
-    const admitted: DestinationSession[] = [];
-    for (const id of destinationIds) {
-        const destination = byId.get(id);
-        if (!destination) decisions.set(id, { ok: false, reason: "unavailable" });
-        else if (access.get(source.id)?.capabilities.readTranscript !== true || access.get(id)?.capabilities.submitAgentInput !== true) {
-            decisions.set(id, { ok: false, reason: "configurer_not_allowed" });
-        } else admitted.push(destination);
-    }
-    if (admitted.length === 0) return decisions;
-    const audiences = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: admitted.map(session => session.id) });
-    const sourceAccess = await resolveStructuralSessionAccessForAccountsInTx(tx, {
-        sessionId: source.id,
-        accountIds: [...new Set(admitted.flatMap(destination => [destination.accountId, ...(audiences.get(destination.id) ?? [])]))],
-    });
-    for (const destination of admitted) decisions.set(destination.id, evaluateSessionContextPair(destination, {
-        runtimeMayReadSource: sourceAccess.get(destination.accountId)?.capabilities.readTranscript === true,
-        audienceMayReadSource: (audiences.get(destination.id) ?? []).every(id => sourceAccess.get(id)?.capabilities.readTranscript === true),
-    }));
-    return decisions;
+    return destinationSessionIds.includes(sourceSessionId)
+        ? new Map<string, SessionContextInjectionDecision>([[sourceSessionId, { ok: false, reason: 'same_session' }], ...decisions])
+        : decisions;
 }
 
 /**

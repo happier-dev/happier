@@ -28,8 +28,8 @@ import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicatio
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { resolveDiscussionContextInTx, discussionContextStorageAdapter } from '@/app/discussions/access';
 import { readDiscussionMessageInTx } from '@/app/discussions/queries';
-import { admitDiscussionSecondOpinionSourceInTx } from '@/app/discussions/secondOpinion';
-import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
+import { readReadyDiscussionSecondOpinionSourceInTx } from '@/app/discussions/secondOpinion';
+import { mayInjectContextForSessionDestinationsInTx, type ContextDisclosureResource } from '@/app/session/access/sessionContextInjection';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from '@prisma/client';
 
@@ -77,21 +77,18 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
             throw new WorkflowRunAccessError('run_access_denied');
         }
     }
+    const quote = await readReadyDiscussionSecondOpinionSourceInTx(tx, {
+        actorAccountId: input.accountId, authentication, anchor: row.anchorV1,
+    });
+    if (!quote.ok) throw new WorkflowRunAccessError('run_access_denied');
+    const discussion: ContextDisclosureResource = { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter };
+    const disclosure = await mayInjectContextForSessionDestinationsInTx(tx, {
+        configuringAccountId: input.accountId, authentication,
+        sources: quote.value ? [quote.value, discussion] : [discussion],
+        destinationSessionIds: uniqueTargetSessionIds,
+    });
     for (const sessionId of uniqueTargetSessionIds) {
-        const source = await admitDiscussionSecondOpinionSourceInTx(tx, {
-            actorAccountId: input.accountId,
-            authentication,
-            anchor: row.anchorV1,
-            destination: { kind: 'session', sessionId },
-        });
-        if (!source.ok) throw new WorkflowRunAccessError('run_access_denied');
-        const disclosure = await mayInjectResourceContextInTx(tx, {
-            configuringAccountId: input.accountId,
-            authentication,
-            source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
-            destination: { kind: 'session', sessionId },
-        });
-        if (!disclosure.ok) throw new WorkflowRunAccessError('run_access_denied');
+        if (!disclosure.get(sessionId)?.ok) throw new WorkflowRunAccessError('run_access_denied');
     }
     const runtime = await resolveDiscussionContextInTx(tx, {
         discussionId,
