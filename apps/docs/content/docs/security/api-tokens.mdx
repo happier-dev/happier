@@ -88,6 +88,20 @@ Keep the complete compound credential in your secret manager: it grants access
 to Account-encrypted content, and revocation cannot make already opened keys or
 data unknown again.
 
+## Scope a guest token to a session
+
+In the 0.3 development source, a guest uses a token from their own Account.
+For session input, limit its grant to the exact session and `session.message.send`.
+The guest's existing access still applies. Sending to someone else's session
+requires at least [Can steer](/accounts/session-sharing#can-steer). Using an encrypted
+session also requires the protected request path and that session's content key.
+
+Grant access to the input's result separately if the integration needs to
+read the reply. A missing grant or unavailable protected content can prevent
+the call from taking effect. If a Send returns `client_required`, continue
+from an authorized signed-in app so Happier can evaluate the private rules
+that apply to that session.
+
 ## Deploy from CI
 
 In the development preview, a deployment token can be limited to one Environment,

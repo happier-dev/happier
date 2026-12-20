@@ -126,7 +126,7 @@ const SHARE_GROUPS = [
       note: 'A shared profile carries references to secrets and refuses a pasted value. Sharing the secret itself is a separate choice.' },
     { id: 'source', g: 'folder', name: 'Project setups', levels: 'Can use', head: 'folder', item: 'northstar/web', sub: 'Project source · ports, scripts, presets',
       rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'Teammates import the repo’s setup by link onto the clone they have, keep their own choices and review each update. Each worktree gets its own ports.' },
+      note: 'A Team can own a Project Source. Teammates accept the shared setup on their own clone, keep their own choices and review each update.' },
     { id: 'bot', g: 'sparkle', name: 'Bot templates', levels: 'Make my own', head: 'sparkle', item: 'Visual review', sub: 'Bot template · triggers start paused',
       rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
       note: 'Teammates make their own copy and connect their own accounts: a template carries no credentials.' },

@@ -730,7 +730,7 @@ export default {
           id: 'one-job-keys',
           eyebrow: 'API keys',
           title: 'Keys that can only do what you wrote down',
-          text: 'An API key can be as broad as your account or as narrow as one Action on one machine. A key can’t answer approval requests unless you allow that for it, and no key can change your security settings, your account-level keys or plugin trust.',
+          text: 'Scope an API key to the Action and session or machine it needs. A guest uses their own key within their existing access. Approval access is a separate choice.',
           points: [
             '<span><strong>Ask first still asks.</strong> A key never skips an Action you set to Ask first or Off.</span>',
             '<span><strong>Quick revocation.</strong> The next request is refused; a machine’s local cache holds at most 60 seconds.</span>',
