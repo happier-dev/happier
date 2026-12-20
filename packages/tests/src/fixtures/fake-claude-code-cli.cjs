@@ -1203,6 +1203,12 @@ async function runSdkStreamUntilEof() {
     }
 
     if (scenario === 'review-json') {
+      const hold = process.env.HAPPIER_E2E_FAKE_CLAUDE_REVIEW_HOLD_FILE;
+      if (hold && fs.existsSync(hold)) {
+        safeAppendJsonl(logPath, { type: 'review_held', invocationId });
+        await waitForRuntimeContinuityReleaseFile();
+      }
+      const findingsJson = process.env.HAPPIER_E2E_FAKE_CLAUDE_REVIEW_FINDINGS;
       const assistant = createAssistantMessage([
         {
           type: 'text',
@@ -1212,7 +1218,7 @@ async function runSdkStreamUntilEof() {
             overviewMarkdown: 'Synthetic native Review fixture.',
             questions: [],
             assumptions: [],
-            findings: [
+            findings: findingsJson === undefined ? [
               {
                 id: `f_${turn}_1`,
                 title: 'Fake finding',
@@ -1224,7 +1230,7 @@ async function runSdkStreamUntilEof() {
                 endLine: 1,
                 suggestion: 'No-op',
               },
-            ],
+            ] : JSON.parse(findingsJson),
           }),
         },
       ]);
