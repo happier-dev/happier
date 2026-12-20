@@ -244,7 +244,7 @@ export class ServerFetchReadTimeoutError extends Error {
 }
 
 export function readHomeTransportFailure(error: unknown) {
-    if (error instanceof ServerScopedTransportUnavailableError) return 'transport_unavailable';
+    if (error instanceof ServerScopedTransportUnavailableError) return error.code;
     if (error instanceof ServerFetchReadTimeoutError) return 'read_timeout';
     return readServerUnreachableFetchCode(error);
 }

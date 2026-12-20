@@ -168,6 +168,13 @@ describe('waitForInitialAppUi', () => {
         expect(page.reloadCalls).toBe(0);
     });
 
+    it('recognizes signed-in Home before any Machine or Session exists', async () => {
+        const page = createFakePage({ testIdCounts: { 'home-hub': [1] } });
+
+        await expect(waitForInitialAppUi({ page, timeoutMs: 50, reloadOnFailure: false })).resolves.toBeUndefined();
+        expect(page.reloadCalls).toBe(0);
+    });
+
     it('returns when an authenticated session list row is visible', async () => {
         const page = createFakePage({
             selectorCounts: { '[data-testid^="session-list-item-"]': [1] },
