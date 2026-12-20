@@ -4,6 +4,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { APP_CONTEXT_PLUGIN } from '@happier-dev/plugins-app-context/manifest';
 import { TranscriptAnnotationV1Schema, buildTranscriptAnnotationPresentationV1 } from '@happier-dev/protocol/plugins/ui/transcriptAnnotation';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
@@ -39,6 +40,31 @@ function renderPromptContext(
     transformedUserText: '',
   });
 }
+
+it.each([
+  [{ kind: 'pack_asset', packId: 'private-pack', assetId: 'stamp', version: '1', label: 'Ship it' }, ':Ship it:'],
+  [{ kind: 'linked_gif', providerId: 'fixture', vendorId: 'gif-2', label: 'A wave', attribution: 'Fixture' }, 'A wave'],
+] as const)('dispatches a textless core expression as readable provider input (%j)', async (expression, fallback) => {
+  const attachment = {
+    v: 1,
+    instanceId: 'expression-1',
+    attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+    key: 'expression-1',
+    value: expression,
+    presentation: { label: expression.label, typeLabel: 'Expression' },
+  };
+  const localId = 'expression-message';
+  const prepared = await prepareSessionInputForProviderDispatch({
+    prompt: { text: '', localId, structuredInput: envelope({ composerAttachments: [attachment] }) },
+    transformedUserText: '',
+    providerNativeCommand: false,
+    localId,
+    signal: new AbortController().signal,
+    services: { sessionId: 'session-1' },
+  });
+  expect(prepared.requiredPrompt).toContain(`context=${JSON.stringify(fallback)}`);
+  expect(prepared.structuredInput?.resolvedComposerAttachments).toEqual([attachment]);
+});
 
 it('prepares and dispatches real app-context annotations into the shared reference block before the user instruction', async () => {
   const identity = { pluginId: 'happier.app-context', localId: 'transcript-annotation' };
@@ -471,9 +497,17 @@ describe('resolveStructuredInputProviderContext', () => {
     });
     const signal = new AbortController().signal;
 
+    const sticker = {
+      v: 1,
+      instanceId: 'sticker-between-plugin-attachments',
+      attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+      key: 'private-pack-stamp-v1',
+      value: { kind: 'pack_asset', packId: 'private-pack', assetId: 'stamp', version: '1', label: 'Ship it' },
+      presentation: { label: 'Ship it', typeLabel: 'Sticker' },
+    };
     const result = await resolveStructuredInputProviderDispatchContext({
       structuredInput: envelope({
-        composerAttachments: [COMPOSER_ATTACHMENT, OTHER_COMPOSER_ATTACHMENT, SECOND_COMPOSER_ATTACHMENT],
+        composerAttachments: [COMPOSER_ATTACHMENT, sticker, OTHER_COMPOSER_ATTACHMENT, SECOND_COMPOSER_ATTACHMENT],
       }),
       catalogs: { listSkills },
       composerAttachments: {
@@ -511,13 +545,17 @@ describe('resolveStructuredInputProviderContext', () => {
       v: 1,
       resolvedComposerAttachments: [
         { ...COMPOSER_ATTACHMENT, data: { refreshedKey: 'comment-1' } },
+        sticker,
         { ...OTHER_COMPOSER_ATTACHMENT, data: { refreshedKey: 'issue-42' } },
         { ...SECOND_COMPOSER_ATTACHMENT, data: { refreshedKey: 'comment-2' } },
       ],
     });
     const contextBlock = renderPromptContext(result);
     expect(contextBlock).toContain('attachment_instance_id="review-comment-1"');
+    expect(contextBlock).toContain('context=":Ship it:"');
     expect(contextBlock.indexOf('attachment_instance_id="review-comment-1"'))
+      .toBeLessThan(contextBlock.indexOf('attachment_instance_id="sticker-between-plugin-attachments"'));
+    expect(contextBlock.indexOf('attachment_instance_id="sticker-between-plugin-attachments"'))
       .toBeLessThan(contextBlock.indexOf('attachment_instance_id="issue-1"'));
     expect(contextBlock.indexOf('attachment_instance_id="issue-1"'))
       .toBeLessThan(contextBlock.indexOf('attachment_instance_id="review-comment-2"'));
@@ -748,7 +786,7 @@ describe('resolveStructuredInputProviderContext', () => {
     expect(renderPromptContext(resolved)).toContain('source-session');
   });
 
-  it('prepares eight mixed mention kinds and a long instruction without dropping resolved context', async () => {
+  it('prepares mixed built-in and contributed mentions and a long instruction without dropping resolved context', async () => {
     const mentions = Object.values(MENTION_KIND_V1).map(kind => ({
       kind,
       ref: kind === MENTION_KIND_V1.skill ? SKILL_REF
@@ -758,7 +796,6 @@ describe('resolveStructuredInputProviderContext', () => {
       token: `@${kind}`,
     }));
     const structuredInput = envelope({ mentions: [...mentions, COMPOSER_MENTION] });
-    expect(structuredInput.mentions).toHaveLength(8);
     const text = 'Keep this complete user instruction. '.repeat(150);
     const context = 'Selected issue facts. '.repeat(120);
     const prepared = await prepareSessionInputForProviderDispatch({
