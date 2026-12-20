@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -8,7 +9,6 @@ import {
   type SurfaceStateSize,
 } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
-import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 
 export {
   CheckoutReachabilityScope,
@@ -23,8 +23,7 @@ export {
   type CheckoutReachability,
 } from './checkoutReachabilityModel';
 import {
-  describeCheckoutUnreachable,
-  retryMachineReachability,
+  presentCheckoutUnreachable,
   useCheckoutReachability,
   type CheckoutMachineScope,
   type CheckoutReachability,
@@ -52,6 +51,7 @@ export function CheckoutReachabilityLineView(
   const shownRef = React.useRef(reachability);
   if (reachability.unreachable) shownRef.current = reachability;
   const shown = shownRef.current;
+  const outage = shown.unreachable ? presentCheckoutUnreachable(shown) : null;
   return (
     <ExpandableItem
       expanded={reachability.unreachable}
@@ -59,15 +59,11 @@ export function CheckoutReachabilityLineView(
       header={renderNoHeader}
       showDivider={false}
     >
-      {shown.unreachable ? (
+      {outage ? (
         <SurfaceFreshnessLine
           testID={props.testID ?? 'checkout-reachability'}
-          reason={shown.reachedThrough && shown.runtime.status === 'offline'
-            ? t('projects.checkouts.reachedThroughOffline', { machine: shown.machineName })
-            : shown.runtime.nextAction === 'retry' && !shown.reachedThrough ? ''
-            : shown.runtime.label}
-          machineUnreachable={shown.runtime.nextAction === 'retry' && !shown.reachedThrough
-            ? { name: shown.machineName, lastSeenAt: shown.runtime.lastSeenAt, retry: retryMachineReachability } : undefined}
+          reason={joinHappierFacts(outage.cause, outage.lastSeen)}
+          action={outage.retry ? { label: t('common.retry'), onPress: outage.retry } : undefined}
         />
       ) : null}
     </ExpandableItem>
@@ -107,18 +103,8 @@ export function CheckoutUnreachableState(
       />
     );
   }
-  // A machine that can be asked again is "out of reach": named in the title, when it was last seen and
-  // what comes back in the reason, Try again beneath (lab p5 files). A managed machine's own state
-  // (stopped, starting) is its title as it stands.
-  const outOfReach = reachability.runtime.nextAction === 'retry';
-  const reason = outOfReach
-    ? [
-        reachability.lastSeenAt
-          ? t('projects.checkouts.lastSeen', { when: formatLastSeen(reachability.lastSeenAt) })
-          : null,
-        props.returns ?? null,
-      ].filter(Boolean).join(' ') || undefined
-    : props.returns;
+  const outage = presentCheckoutUnreachable(reachability);
+  const reason = outage.lastSeen && props.returns ? `${outage.lastSeen} ${props.returns}` : outage.lastSeen ?? props.returns;
   const replacesContent = widget && !props.silent && props.size !== 'line';
   return (
     <SurfaceStateCard
@@ -128,9 +114,9 @@ export function CheckoutUnreachableState(
       size={props.size ?? (widget && !replacesContent ? 'line' : undefined)}
       iconName="wifi-slash"
       scene="homeOffline"
-      title={describeCheckoutUnreachable(reachability)}
+      title={outage.cause}
       reason={reason}
-      action={outOfReach ? { label: t('surfaceState.tryAgain'), onPress: retryMachineReachability } : undefined}
+      action={outage.retry ? { label: t('surfaceState.tryAgain'), onPress: outage.retry } : undefined}
     />
   );
 }

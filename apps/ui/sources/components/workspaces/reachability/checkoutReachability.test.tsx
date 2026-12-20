@@ -16,8 +16,8 @@ const home = createHomeGovernanceHarness();
 const serverId = 'srv_checkout_reachability';
 installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { CheckoutReachabilityLine, CheckoutUnreachableState, useCheckoutReachability } = await import('./checkoutReachability');
-const { checkoutMachineScopeOfProject } = await import('./checkoutReachabilityModel');
+const { CheckoutReachabilityLine, CheckoutReachabilityLineView, CheckoutUnreachableState, useCheckoutReachability } = await import('./checkoutReachability');
+const { checkoutMachineScopeOfProject, useCheckoutReachabilityPresentation } = await import('./checkoutReachabilityModel');
 const { t } = await import('@/text');
 const { formatLastSeen } = await import('@/utils/sessions/sessionUtils');
 
@@ -121,8 +121,9 @@ describe('checkout reachability', () => {
     });
 
     it('an announced wait among sibling sections is one visible line naming the Machine it shows with (owner P1 11-15)', async () => {
-        const reachability = { unreachable: true, machineName: 'NLDW3-5-36-33', lastSeenAt: null, announced: true,
-            runtime: { online: false, status: 'offline' as const, label: '', nextAction: null, showStatus: true } };
+        const reachability = { unreachable: true, machineName: 'NLDW3-5-36-33', announced: true,
+            runtime: { online: false, status: 'offline' as const, label: '', nextAction: null, showStatus: true,
+                unreachableFromHome: false, lastSeenAt: null } };
         const line = t('projects.checkouts.shownWhenReachable', { machine: 'NLDW3-5-36-33' });
         const section = await renderScreen(<CheckoutUnreachableState reachability={reachability} silent testID="section" />);
         try {
@@ -138,8 +139,9 @@ describe('checkout reachability', () => {
     });
 
     it('an announced wait is one quiet line in a body of its own', async () => {
-        const reachability = { unreachable: true, machineName: 'devbox', lastSeenAt: null, announced: true,
-            runtime: { online: false, status: 'offline' as const, label: '', nextAction: null, showStatus: true } };
+        const reachability = { unreachable: true, machineName: 'devbox', announced: true,
+            runtime: { online: false, status: 'offline' as const, label: '', nextAction: null, showStatus: true,
+                unreachableFromHome: false, lastSeenAt: null } };
         const waiting = t('projects.checkouts.waiting', { machine: 'devbox' });
         const body = await renderScreen(<CheckoutUnreachableState reachability={reachability} testID="body" />);
         expect(body.getTextContent()).toContain(waiting);
@@ -150,8 +152,9 @@ describe('checkout reachability', () => {
     it('uses the outage scene when a widget owns the checkout notice', async () => {
         const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
         const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
-        const reachability = { unreachable: true, machineName: 'devbox', lastSeenAt: null, announced: false,
-            runtime: { online: false, status: 'offline' as const, label: '', nextAction: 'retry' as const, showStatus: true } };
+        const reachability = { unreachable: true, machineName: 'devbox', announced: false,
+            runtime: { online: false, status: 'offline' as const, label: '', nextAction: 'retry' as const, showStatus: true,
+                unreachableFromHome: false, lastSeenAt: null } };
         const screen = await renderScreen(
             <SurfaceStateSizeProvider size="pane" actions="quiet">
                 <WidgetFrameBodyRowsContext.Provider value={2}>
@@ -163,25 +166,46 @@ describe('checkout reachability', () => {
         expect(screen.getTextContent()).toContain(t('surfaceState.tryAgain'));
     });
 
-    it('an unannounced offline checkout is the shared out-of-reach state: when it was seen, what returns, and Try again', async () => {
-        const lastSeenAt = Date.now() - 3 * 60 * 60 * 1000;
-        const reachability = { unreachable: true, machineName: 'leeroy-mbp', lastSeenAt, announced: false,
-            runtime: { online: false, status: 'offline' as const, label: 'Offline · last seen 3 hours ago', nextAction: 'retry' as const, showStatus: true } };
-        const screen = await renderScreen(<CheckoutUnreachableState reachability={reachability}
-            returns={t('projects.checkouts.filesReturn')} testID="files" />);
-        try {
-            const text = screen.getTextContent();
-            expect(text).toContain(t('projects.checkouts.outOfReach', { machine: 'leeroy-mbp' }));
-            expect(text).toContain(t('projects.checkouts.lastSeen', { when: formatLastSeen(lastSeenAt) }));
-            expect(text).toContain(t('projects.checkouts.filesReturn'));
-            // One message: the bare presence label is not the headline.
-            expect(text).not.toContain('Offline · last seen');
-            await screen.pressByTestIdAsync('files-action');
-            await waitForHomeGovernance(() => expect(refreshMachinesThrottled).toHaveBeenCalledWith({ staleMs: 0, force: true }));
-        } finally {
-            await screen.unmount();
-        }
-    });
+    it.each(['offline', 'unreachable from this Home', 'no heartbeat'] as const)(
+        'keeps one reason and the same heartbeat in the Project line and standalone Files card (%s)',
+        async (state) => {
+            const heartbeat = Date.now() - 3 * 60 * 60 * 1000;
+            const presence = {
+                name: 'devbox', sentenceName: 'devbox', homeDir: null,
+                reachability: 'unreachable' as const,
+                presenceOnline: state === 'unreachable from this Home',
+                lastSeenAt: state === 'no heartbeat' ? 0 : heartbeat,
+            };
+            const checkout = await renderHook(() => useCheckoutReachabilityPresentation(null, presence));
+            const reachability = checkout.getCurrent();
+            const page = await renderScreen(<CheckoutReachabilityLineView reachability={reachability} testID="project" />);
+            const files = await renderScreen(<CheckoutUnreachableState reachability={reachability}
+                returns={t('projects.checkouts.filesReturn')} testID="files" />);
+            try {
+                const cause = t('projects.checkouts.outOfReach', { machine: 'devbox' });
+                const age = t('projects.checkouts.lastSeen', { when: formatLastSeen(heartbeat) });
+                const unknownAge = t('projects.checkouts.lastSeen', { when: t('status.unknown') });
+                for (const screen of [page, files]) {
+                    const text = screen.getTextContent();
+                    expect(text.split(cause)).toHaveLength(2);
+                    expect(text).not.toContain(unknownAge);
+                    if (state === 'offline') expect(text.split(age)).toHaveLength(2);
+                    else expect(text).not.toContain(age);
+                }
+                expect(page.getTextContent()).toContain(t('common.retry'));
+                expect(files.getTextContent()).toContain(t('projects.checkouts.filesReturn'));
+                expect(files.getTextContent()).toContain(t('surfaceState.tryAgain'));
+                refreshMachinesThrottled.mockClear();
+                await files.pressByTestIdAsync('files-action');
+                await waitForHomeGovernance(() => expect(refreshMachinesThrottled)
+                    .toHaveBeenCalledExactlyOnceWith({ staleMs: 0, force: true }));
+            } finally {
+                await files.unmount();
+                await page.unmount();
+                await checkout.unmount();
+            }
+        },
+    );
     it('names the Machine in its sentences only once its name is known', async () => {
         // A Machine whose details are still loading has a placeholder title, never a name for a sentence
         // ("Reading it from Loading…"): the sentence says "this machine" until the name arrives.

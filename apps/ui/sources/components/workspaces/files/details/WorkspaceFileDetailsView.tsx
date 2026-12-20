@@ -1753,7 +1753,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             {freshnessShown ? (
                 <SurfaceFreshnessLine
                     testID="file-details-freshness"
-                    asOf={staleSince ?? checkoutReachability.lastSeenAt}
+                    asOf={staleSince ?? checkoutReachability.runtime.lastSeenAt}
                     reason={checkoutReachability.unreachable ? '' : (error ?? unavailableReason)}
                     machineUnreachable={checkoutReachability.unreachable
                         ? { name: checkoutReachability.machineName, retry: retryFreshness } : undefined}
