@@ -54,7 +54,7 @@ import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageAppsNothingRecorded } from './UsageAppsNothingRecorded';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
+import { UsageDrillProvider, useUsagePageDrill } from './usageDrill';
 import { SessionRetentionNotice } from '@/components/sessions/info/SessionRetentionNotice';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import {
@@ -537,10 +537,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const clearSession = React.useCallback((context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
     void selectFilter(USAGE_SESSION_CLEAR_COMMAND.field, USAGE_SESSION_CLEAR_COMMAND.id, context, invocation);
   }, [selectFilter]);
-  const drill = React.useMemo(() => ({
-    ...usageDrillFromPageFilters(admittedFilters),
-    selectLayout: session ? undefined : selectPublishedLayout,
-  }), [admittedFilters, selectPublishedLayout, session]);
+  const drill = useUsagePageDrill(scopeFilters, selectFilter, session ? undefined : selectPublishedLayout);
   const agentFilterOptions = scopeFilters.find(filter => filter.field === 'agents')?.options;
   const { theme } = useUnistyles();
   const agentPopulation = React.useMemo(() => [

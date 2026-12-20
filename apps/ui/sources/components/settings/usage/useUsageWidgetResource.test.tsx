@@ -37,13 +37,13 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
-import { CurrentUiContextCommandsProvider, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { CurrentUiContextCommandsProvider } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { useUsageWidgetPageContext, usePublishUsageWidgetPageContext } from './useUsageWidgetPageContext';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { t } from '@/text';
 import { useUsageWidgetPageFilters } from './useUsageWidgetPageFilters';
-import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
+import { UsageDrillProvider, useUsagePageDrill, useUsageDrill } from './usageDrill';
 import { UsageDailyWidget } from './widgets/UsageDailyWidget';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 
@@ -244,10 +244,9 @@ describe('Usage widget shared Resource selection', () => {
             })));
             const published = usePublishUsageWidgetPageContext({ authority, page, costBasisOptions: [],
                 filterCommands: commands, retryRead: model.error ? async context => (await model.refresh(context))! : undefined });
-            const admitted = filters.map(filter => ({ ...filter,
-                select: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => published.selectFilter(filter.field, id, context, invocation) }));
+            const drill = useUsagePageDrill(filters, published.selectFilter);
             mounted.reader = useOptionalCurrentUiContextReader();
-            return <>{published.publication}{model.slice ? <UsageDrillProvider value={usageDrillFromPageFilters(admitted)}>
+            return <>{published.publication}{model.slice ? <UsageDrillProvider value={drill}>
                 <UsageDailyWidget id="usage_daily" query={selectedQuery} slice={model.slice} model={model}
                     serverId={home!.homes.a!.id} testID="held-origin" />
             </UsageDrillProvider> : null}</>;
@@ -437,9 +436,24 @@ describe('Usage widget shared Resource selection', () => {
         const authority = captureActiveServerAccountScopeLifetime();
         const query = normalizeUsageQuery({ period: { relative: '7days' }, includeSessionEvidence: false, includeWorkEvidence: false });
         let filters: ReturnType<typeof useUsageWidgetPageFilters>;
+        let drillRenders = 0;
+        function DrillProbe() {
+            const drill = useUsageDrill(query);
+            expect(drill.available('agents')).toBe(true);
+            drillRenders += 1;
+            return null;
+        }
+        const probe = <DrillProbe />;
         function Observe(props: Readonly<{ page: ReturnType<typeof useUsageWidgetPageContext> }>) {
             filters = useUsageWidgetPageFilters(props.page, [], false, home!.homes.a!.id);
-            return null;
+            const commands = filters.flatMap(filter => filter.options.map(option => ({
+                field: filter.field, id: option.id, title: option.label,
+                invoke: (context?: ActionExecutorContext) => filter.select(option.id, context),
+            })));
+            const published = usePublishUsageWidgetPageContext({ authority, page: props.page,
+                costBasisOptions: [], filterCommands: commands });
+            const drill = useUsagePageDrill(filters, published.selectFilter);
+            return <>{published.publication}<UsageDrillProvider value={drill}>{probe}</UsageDrillProvider></>;
         }
         function Page() {
             const page = useUsageWidgetPageContext({ authority,
@@ -449,7 +463,9 @@ describe('Usage widget shared Resource selection', () => {
                 <Observe page={page} />
             </UsageWidgetBatchProvider>;
         }
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Page /></InjectedAuthProvider>);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <CurrentUiContextCommandsProvider authority={authority}><Page /></CurrentUiContextCommandsProvider>
+        </InjectedAuthProvider>);
         const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query');
         const fields = ['sources', 'agents', 'machines', 'projects'];
         try {
@@ -457,11 +473,14 @@ describe('Usage widget shared Resource selection', () => {
             expect(filters!.map(({ field, optionsPending }) => [field, optionsPending]))
                 .toEqual(fields.map(field => [field, true]));
             expect(filters!.find(filter => filter.field === 'projects')?.options).toHaveLength(1);
+            const readsBeforeAnswer = drillRenders;
+            expect(readsBeforeAnswer).toBeGreaterThan(0);
             gate.resolve();
             await expect.poll(() => filters!.map(({ field, optionsPending }) => [field, optionsPending]))
                 .toEqual(fields.map(field => [field, false]));
             expect(filters!.find(filter => filter.field === 'agents')?.options.slice(1).map(option => option.id))
                 .toEqual(outcome === 'with options' ? ['codex'] : []);
+            expect(drillRenders).toBe(readsBeforeAnswer);
         } finally {
             gate.resolve();
             await screen.unmount();
