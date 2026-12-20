@@ -96,6 +96,7 @@ function withoutIndex(
  * host's draft in `review.start`'s step schema, and the host owns participant discovery and submission.
  */
 export function ReviewStartSteps(props: ReviewStartStepsProps) {
+  const { theme } = useUnistyles();
   const { steps, onStepsChange } = props;
   const [open, setOpen] = React.useState<ReadonlySet<number>>(
     () => new Set([0]),
@@ -172,9 +173,10 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
       ))}
       <Item
         testID="review-start-add-step"
-        icon={<Icon name="plus" size={ICON_SIZE.sm} />}
         title={t('reviewWalkthrough.start.addStep')}
         subtitle={t('reviewWalkthrough.start.addStepLine', { n: steps.length })}
+        // Its words stand on the step titles' edge; the plus takes the steps' chevron column.
+        rightElement={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
         onPress={() => { void commands.invoke('review.start.steps.add'); }}
         disabled={props.disabled}
         showChevron={false}

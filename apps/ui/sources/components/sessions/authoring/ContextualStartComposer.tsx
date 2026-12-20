@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { useExecutableParticipantSections, useExecutableParticipantDiscovery, useExecutableParticipantSectionsFromDiscovery,
@@ -18,7 +18,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
-import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { ContextualStartLabel } from './ContextualStartLabel';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
@@ -477,22 +477,20 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         <View>
             {/* The label's own actions slot keeps Change and the accessory together at its end, on its line. Add an agent
                 is the list's own last row (lab presets-crews-final pcWho), so the label never offers it twice. */}
-            <View style={styles.hang}>
-                <CollectionListGroupLabel title={whoLabel ?? t('agentStart.chips.engineTitle')} presentation="menu"
-                    actions={whoHint || whoAccessory ? <View style={styles.groupActions}>
-                        {whoHint ? <Text style={styles.groupNote} numberOfLines={1}>{whoHint}</Text> : null}
-                        {/* The role is a value picked from a menu: the bordered field select (U8 R2 E2). */}
-                        {whoAccessory ? <View ref={accessoryAnchorRef} collapsable={false}><HappierPressable
-                            testID="contextual-start-who-accessory" accessibilityRole="button"
-                            accessibilityLabel={whoAccessory.label} expanded={accessoryOpen} hasPopup="menu"
-                            disabled={busy} onPress={() => setAccessoryOpen(value => !value)} style={styles.fieldTrigger}>
-                            {renderDropdownItemTriggerRightElement({ detail: whoAccessory.label, open: accessoryOpen,
-                                detailColor: theme.colors.text.secondary, chevronColor: theme.colors.text.secondary,
-                                field: resolveFieldBoxColors(theme, 'idle'), fieldSpan: 'intrinsic' })}
-                        </HappierPressable></View> : null}
-                    </View> : undefined} />
-            </View>
-            {/* Tiles stand on the form's edge, with the search over them (lab qa-1216); only the label hangs. */}
+            <ContextualStartLabel title={whoLabel ?? t('agentStart.chips.engineTitle')}
+                actions={whoHint || whoAccessory ? <View style={styles.groupActions}>
+                    {whoHint ? <Text style={styles.groupNote} numberOfLines={1}>{whoHint}</Text> : null}
+                    {/* The role is a value picked from a menu: the bordered field select (U8 R2 E2). */}
+                    {whoAccessory ? <View ref={accessoryAnchorRef} collapsable={false}><HappierPressable
+                        testID="contextual-start-who-accessory" accessibilityRole="button"
+                        accessibilityLabel={whoAccessory.label} expanded={accessoryOpen} hasPopup="menu"
+                        disabled={busy} onPress={() => setAccessoryOpen(value => !value)} style={styles.fieldTrigger}>
+                        {renderDropdownItemTriggerRightElement({ detail: whoAccessory.label, open: accessoryOpen,
+                            detailColor: theme.colors.text.secondary, chevronColor: theme.colors.text.secondary,
+                            field: resolveFieldBoxColors(theme, 'idle'), fieldSpan: 'intrinsic' })}
+                    </HappierPressable></View> : null}
+                </View> : undefined} />
+            {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>
                 <SelectionList testID="contextual-start-who" rootStep={choosingStep}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
@@ -517,9 +515,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 content={() => whoAccessory.render(closeAccessory)} /> : null}
             {whoContent}
         </View>
-        {changing ? null : question ?? (source.question ? <FieldItem label={<View style={styles.hang}>
-            <CollectionListGroupLabel title={t('session.collaboration.discussion.secondOpinion.question')} presentation="menu" />
-        </View>}>
+        {changing ? null : question ?? (source.question ? <FieldItem label={<ContextualStartLabel title={t('session.collaboration.discussion.secondOpinion.question')} />}>
             <FieldTextInput testID="second-opinion.question" value={source.question.value} onChangeText={source.question.onChange}
                 editable={!busy}
                 accessibilityLabel={t('session.collaboration.discussion.secondOpinion.question')} />
@@ -542,9 +538,6 @@ function formatRecipeSummary(launch: ModelSelection['launch'], machines: readonl
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s12 },
     groupActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, flexShrink: 1, minWidth: 0 },
-    // Headings, the question and the row marks share the form's one edge, so menu rows and their
-    // group labels hang their own inset into the gutter and a chosen row's tint reaches past it.
-    hang: { marginHorizontal: -HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx },
     groupNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1 },
     fieldTrigger: { justifyContent: 'center' },
 }));

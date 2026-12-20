@@ -15,6 +15,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { ContextualStartLabel } from '@/components/sessions/authoring/ContextualStartLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
@@ -437,9 +438,7 @@ function LockedChoices(props: Readonly<{
   return (
     <>
       <View>
-        <View style={styles.hang}>
-          <CollectionListGroupLabel title={t('agentStart.chips.engineTitle')} presentation="menu" />
-        </View>
+        <ContextualStartLabel title={t('agentStart.chips.engineTitle')} />
         <View testID="second-opinion.locked-choices" style={styles.locked}>
           {props.reviewers.map((selection, index) => (
             <LockedChoice key={`r${index}`} selection={selection} serverId={props.serverId} />
@@ -448,9 +447,7 @@ function LockedChoices(props: Readonly<{
         </View>
       </View>
       <View>
-        <View style={styles.hang}>
-          <CollectionListGroupLabel title={t('session.collaboration.discussion.secondOpinion.question')} presentation="menu" />
-        </View>
+        <ContextualStartLabel title={t('session.collaboration.discussion.secondOpinion.question')} />
         <Text style={styles.question}>{props.question}</Text>
       </View>
     </>
