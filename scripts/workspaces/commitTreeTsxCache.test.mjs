@@ -84,6 +84,20 @@ test('a trim protects transforms written or read in the last two hours even abov
   assert.deepEqual(readdirSync(cache).sort(), ['b', 'c'].map(id => `20000-${id.repeat(40)}`));
 });
 
+test('recent transforms at the start of the directory do not hide old transforms from every trim', { skip: process.platform !== 'linux' }, t => {
+  const root = fixtureRoot(t);
+  const cache = join(root, `tsx-${process.geteuid()}`);
+  mkdirSync(cache);
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) {
+    writeFileSync(join(cache, `20000-${id.repeat(40)}`), 'fixture');
+  }
+  const [first, second, third, fourth, ...expired] = readdirSync(cache);
+  const recent = [first, second, third, fourth];
+  for (const file of expired) utimesSync(join(cache, file), 1, 1);
+  scratch.trimTsxTransformCache(root, { maxEntries: 2 });
+  assert.deepEqual(readdirSync(cache).sort(), recent.sort());
+});
+
 test('one-shot Action routing produces the ordinary projections without retaining transforms', { skip: process.platform !== 'linux' }, t => {
   const root = fixtureRoot(t);
   const cache = join(root, `tsx-${process.geteuid()}`);
