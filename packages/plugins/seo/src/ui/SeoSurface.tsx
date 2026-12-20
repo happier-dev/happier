@@ -202,14 +202,23 @@ export function SeoSiteSurface(
         .map((item) => item.crawlId) ?? []),
     };
   }, [historyResource.value]);
-  // The initial history revision is the baseline for these reads. Starting earlier
-  // can issue both requests again as soon as the first snapshot arrives.
-  const historyReady = historyResource.value !== undefined || historyResource.error !== undefined;
   const latestCrawlId = latest?.crawlId ?? null;
   const syncedAt = crawls?.searchSyncedAt ?? null;
+  const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
+    syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
+  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
+    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
+    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
+    const changed = historyBaseline.siteId === siteId && historyBaseline.seen;
+    const auditChanged = changed && (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
+    const reportChanged = auditChanged || (changed && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds);
+    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
+      auditRevision: historyBaseline.auditRevision + Number(auditChanged),
+      reportRevision: historyBaseline.reportRevision + Number(reportChanged) });
+  }
 
   const [reportRead, retryReport] = useSeoRead(
-    site && historyReady
+    site
       ? (signal) =>
           exec<SeoReport>(
             SEO_ACTION_IDS.gscReport,
@@ -217,21 +226,21 @@ export function SeoSiteSurface(
             signal,
           )
       : null,
-    [exec, site?.id, syncedAt, latestCrawlId, deploymentCrawlIds],
+    [exec, site?.id, historyBaseline.reportRevision],
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
-    site && historyReady && connectedAccount && (device !== 'all' || country)
+    site && connectedAccount && (device !== 'all' || country)
       ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
           ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}) }, signal)
       : null,
-    [exec, site?.id, connectedAccount?.accountId, device, country, syncedAt, latestCrawlId, deploymentCrawlIds],
+    [exec, site?.id, connectedAccount?.accountId, device, country, historyBaseline.reportRevision],
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
-    site && historyReady
+    site
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
-    [exec, site?.id, syncedAt, latestCrawlId],
+    [exec, site?.id, historyBaseline.auditRevision],
   );
   const [diffRead, retryDiff] = useSeoRead(
     site && tab === 'audit' && auditMode === 'diff' && diffCrawlId

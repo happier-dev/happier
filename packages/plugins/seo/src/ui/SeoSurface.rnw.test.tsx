@@ -839,8 +839,8 @@ describe('the site surface', () => {
     expect(readResource).toHaveBeenCalledTimes(1);
     const count = (localId: string) => executeAction.mock.calls.filter(([call]) =>
       (call.action as { localId: string }).localId === localId).length;
-    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(0);
-    expect.soft(count(SEO_ACTION_IDS.audit)).toBe(0);
+    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(1);
+    expect.soft(count(SEO_ACTION_IDS.audit)).toBe(1);
     await act(async () => { readHistory.resolve(history); });
     await settle(mounted, '11.7k');
     expect(mounted.text()).toContain('11.7k');
