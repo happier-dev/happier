@@ -1,5 +1,6 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { resolveAgentCliManagedCommandPathForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import axios from 'axios';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, encryptSecretStringV1, ProviderConnectionIdSchema, setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol';
@@ -115,8 +116,13 @@ it.each([
   { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'codex', login: 'explicit Machine' },
   { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'claude', login: 'explicit Machine' },
   { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'codex', login: 'saved Provider' },
+  { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'codex', login: 'missing executable' },
+  ...(process.platform !== 'win32' ? [
+    { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'claude', login: 'required launch arguments' } as const,
+  ] : []),
 ] as const)('runs $login $runner login through the registered $engineId host path', async ({ engineId, plugin, runner, login }) => runWithRealGitScmRuntime(async () => {
   const usesSavedProvider = login === 'saved Provider';
+  const usesManagedCodex = runner === 'codex' && login !== 'missing executable';
   const modelId = usesSavedProvider ? providerModelId : 'machine-login-model';
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-native-review-login-' });
   onTestFinished(() => rm(repository.rootPath, { recursive: true, force: true }));
@@ -130,23 +136,58 @@ it.each([
   await writeFile(join(claudeHome, 'settings.json'), JSON.stringify({ fixtureLogin: 'machine-claude' }));
   const callsPath = join(bin, 'calls.jsonl');
   const scriptPath = join(bin, 'native-review.cjs');
+  const runnerBin = join(repository.rootPath, 'selected runner bin');
+  await mkdir(runnerBin);
+  const windows = process.platform === 'win32';
+  const knownRunnerPath = login === 'required launch arguments'
+    ? join(runnerBin, 'claude.js')
+    : join(runnerBin, windows ? `${runner}.exe` : runner);
+  const expectedRunnerVersion = windows ? process.version : 'selected-runner';
+  if (login === 'required launch arguments') {
+    await writeFile(knownRunnerPath, 'process.exitCode = 25;');
+    vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', process.execPath);
+  } else if (!usesManagedCodex && login !== 'missing executable') {
+    if (windows) await copyFile(process.execPath, knownRunnerPath);
+    else writeExecutableShimSync({ dir: runnerBin, fileName: runner, contents: '#!/bin/sh\nprintf "selected-runner\\n"\n' });
+  }
+  vi.stubEnv(resolveAgentCliOverrideEnvKey(runner), usesManagedCodex ? undefined : knownRunnerPath);
   const nativeReview = structuredClone(selectedNativeReview);
   nativeReview.structured_output.findings = [];
   // Physical external executables replace vendors, preserving the real Exec
   // resolver, spawn, environment inheritance and finite lifecycle beneath the host.
   await writeFile(scriptPath, `const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 const readLogin = (root, file) => { try { return JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')).fixtureLogin; } catch { return null; } };
 // Native clawpatch isolates Claude by default; its documented host mode is required to consume Machine login.
 const usesHostClaude = ${JSON.stringify(engineId)} !== 'clawpatch' || args[args.indexOf('--provider') + 1] !== 'claude' || process.env.CLAWPATCH_CLAUDE_AUTH_CONTEXT === 'host';
-fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ args, home: process.env.HOME, codexHome: process.env.CODEX_HOME,
+const call = { args, home: process.env.HOME, codexHome: process.env.CODEX_HOME,
   claudeHome: process.env.CLAUDE_CONFIG_DIR, codexLogin: readLogin(process.env.CODEX_HOME, 'auth.json'),
   claudeLogin: usesHostClaude ? readLogin(process.env.CLAUDE_CONFIG_DIR, 'settings.json') : null,
   hasWorkloadIdentityMarker: Object.hasOwn(process.env, 'OPENAI_FEDERATION_RULE_ID'),
   hasSelectedCredential: process.env.HAPPIER_CODEX_PROVIDER_API_KEY === ${JSON.stringify(selectedCredential)},
-  hasAmbientCredential: ['OPENAI_API_KEY', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].some(key => Boolean(process.env[key])) }) + '\\n');
+  hasAmbientCredential: ['OPENAI_API_KEY', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].some(key => Boolean(process.env[key])) };
 const output = value => process.stdout.write(JSON.stringify(value));
+if (args[0] === 'review') {
+  const engine = ${JSON.stringify(engineId)};
+  const runner = ${JSON.stringify(runner)};
+  let command = runner;
+  if (engine === 'roborev') {
+    const config = fs.readFileSync(path.join(process.env.ROBOREV_DATA_DIR, 'config.toml'), 'utf8');
+    const key = runner === 'codex' ? 'codex_cmd' : 'claude_code_cmd';
+    const setting = config.split('\\n').find(line => line.startsWith(key + ' = '));
+    if (setting) command = JSON.parse(setting.slice(key.length + 3));
+  } else if (runner === 'claude') command = process.env.CLAWPATCH_CLAUDE_BIN ?? runner;
+  const nestedArgs = ${usesManagedCodex && windows} ? ['-p', 'process.execPath'] : ['--version'];
+  const nested = spawnSync(command, nestedArgs, { encoding: 'utf8' });
+  call.nestedRunner = nested.stdout?.trim();
+  if (nested.error || nested.status !== 0 || (!${usesManagedCodex} && call.nestedRunner !== ${JSON.stringify(expectedRunnerVersion)})) {
+    console.error(nested.error?.message ?? 'unexpected nested executable');
+    process.exit(23);
+  }
+}
+fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(call) + '\\n');
 if (args.includes('--version')) process.stdout.write(${JSON.stringify(engineId === 'roborev' ? '0.75.0' : '0.8.4')});
 else if (${JSON.stringify(engineId)} === 'roborev') {
   if (args[0] === 'job' && args[1] === 'list') output([{ id: 3 }]);
@@ -175,7 +216,8 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     await writeFile(join(packageRoot, 'native-review.cjs'), await readFile(scriptPath));
     vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', process.execPath);
   }
-  vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
+  const originalPath = `${bin}${delimiter}${process.env.PATH ?? ''}`;
+  vi.stubEnv('PATH', originalPath);
   vi.stubEnv('HOME', machineHome);
   vi.stubEnv('USERPROFILE', machineHome);
   vi.stubEnv('CODEX_HOME', codexHome);
@@ -220,6 +262,22 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       resolveAgentIdentity: id => engineRegistry.contributions.agentDefinitionsById.get(id)?.identity ?? null,
     });
     const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: `happier.agent.${runner}`, localId: runner } };
+    let managedRunnerPath: string | undefined;
+    if (usesManagedCodex) {
+      const runtimeSpec = (await engineRegistry.resolveForAgentTarget(runnerAgentTarget))?.agent.runtimeSpec;
+      if (!runtimeSpec) throw new Error('Expected the admitted Codex CLI declaration');
+      managedRunnerPath = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv: process.env });
+      await mkdir(dirname(managedRunnerPath), { recursive: true });
+      const pathRunner = join(bin, basename(managedRunnerPath));
+      if (windows) {
+        await Promise.all([copyFile(process.execPath, managedRunnerPath), copyFile(process.execPath, pathRunner)]);
+      } else {
+        for (const command of [managedRunnerPath, pathRunner]) {
+          writeExecutableShimSync({ dir: dirname(command), fileName: basename(command), contents: '#!/bin/sh\nprintf "%s\\n" "$0"\n' });
+        }
+      }
+      vi.stubEnv('HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON', JSON.stringify({ codex: 'managed-first' }));
+    }
     const selection = ReviewStartInputSchema.parse(applyExecutionRunChildSelection({ instructions: 'Review the tracked file change',
       scope: engineId === 'roborev' ? 'changes' : 'repository', changeType: 'uncommitted', base: { kind: 'none' },
       reviewers: [{ kind: 'engine', engineId, runnerAgentTarget }],
@@ -247,10 +305,21 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       intentInput: selection });
     await bridge.waitForTerminal(started.runId);
     const calls = (await readFile(callsPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
-      args: string[]; home: string; codexHome: string; claudeHome: string; codexLogin: string; claudeLogin: string; hasAmbientCredential: boolean;
+      args: string[]; nestedRunner?: string; home: string; codexHome: string; claudeHome: string; codexLogin: string; claudeLogin: string; hasAmbientCredential: boolean;
     });
-    expect(bridge.getPublic(started.runId), JSON.stringify({ run: bridge.getPublic(started.runId), calls })).toMatchObject({ status: 'succeeded' });
+    const run = bridge.getPublic(started.runId);
+    expect(process.env.PATH).toBe(originalPath);
+    if (login === 'missing executable' || login === 'required launch arguments') {
+      expect(run).toMatchObject({ status: 'failed', error: { code: 'agent_cli_missing' } });
+      if (login === 'required launch arguments') {
+        expect(run?.error?.failureCause).toMatchObject({ nativeErrorReason: 'runner_launch_arguments_required' });
+      }
+      expect(calls).toEqual([]);
+      return;
+    }
+    expect(run, JSON.stringify({ run, calls })).toMatchObject({ status: 'succeeded' });
     const review = calls.find(call => call.args[0] === 'review');
+    if (managedRunnerPath) expect(review?.nestedRunner).toBe(managedRunnerPath);
     if (usesSavedProvider) {
       expect(review?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--model', providerModelId]));
       expect(review).toMatchObject({ hasSelectedCredential: true });

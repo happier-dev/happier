@@ -94,11 +94,15 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           } };
           const access = roborevRunnerAccess(request, agent ?? 'codex', options?.panel ?? 'none');
           if (access.status === 'unsupported') return { status: 'failed', diagnostic: { code: access.code, severity: 'error', message: access.message } };
+          const runner = await request.resolveRunnerExecutable?.();
+          const runnerConfig = runner
+            ? `${agent === 'claude-code' ? 'claude_code_cmd' : 'codex_cmd'} = ${JSON.stringify(runner.command)}\n`
+            : '';
           const effort = readProviderReasoningEffortSelection(request.configuration?.options) ?? options?.reasoning;
           const result = await runRoborevReview(context.services, {
             runId: request.runId, cwd: request.cwd, executable: { kind: 'managedDependency', id: 'review-executable' }, signal,
             instructions: input.instructions,
-            env: access.env, unsetEnvKeys: request.launchEnvironment?.unset, configuration: access.config,
+            env: access.env, unsetEnvKeys: request.launchEnvironment?.unset, configuration: runnerConfig + access.config,
             reviewArgs: [...scopeArgs, '--panel', options?.panel ?? 'none', '--type', options?.reviewType ?? 'exhaustive',
               ...(agent ? ['--agent', agent] : []), ...(effort ? ['--reasoning', effort] : []),
               ...(access.model ? ['--model', access.model] : [])],

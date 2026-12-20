@@ -1120,6 +1120,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     const launchEnvironment = buildLaunchEnvironment(params.options);
     const configuration = resolveNativeExecutionRunConfiguration(params.options);
     const boundedOpenInputs = Object.freeze({
+        ...(params.options.resolveRunnerExecutable ? { resolveRunnerExecutable: params.options.resolveRunnerExecutable } : {}),
         ...(params.options.runnerAgentTarget ? { runnerAgentTarget: params.options.runnerAgentTarget } : {}),
         ...(params.options.runnerConnectedAccountPurposes ? { runnerConnectedAccountPurposes: params.options.runnerConnectedAccountPurposes } : {}),
         ...(params.options.runnerConnectedAccountMaterialization ? { runnerConnectedAccountMaterialization: params.options.runnerConnectedAccountMaterialization } : {}),

@@ -45,6 +45,12 @@ export type AgentExecutionRunOpenRequest =
     profile: PluginContributionRef;
     /** Admitted Agent whose existing credential binding this engine drives. */
     runnerAgentTarget?: AgentExecutionTargetV1;
+    /** Process-local launch for the exact selected runner. Throws a typed diagnostic if the nested vendor cannot launch it. */
+    resolveRunnerExecutable?: (pathCommand?: string) => Promise<Readonly<{
+      command: string;
+      /** Child-only environment overlay for a vendor that spawns pathCommand by name. */
+      environment?: Readonly<Record<string, string>>;
+    }>>;
     /** Host-produced model-source purposes, independent of inherited environment contents. */
     runnerConnectedAccountPurposes?: readonly string[];
     /** Runner Agent-owned translation of those selected credentials for the engine. */

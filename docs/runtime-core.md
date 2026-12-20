@@ -5397,6 +5397,16 @@ own runner. No live catalog lookup substitutes for a missing retained runner.
 The host-private snapshot request and response reload together in development;
 older strict daemons refuse the new selector rather than ignore it.
 
+In 0.3 development source, native review adapters resolve an explicitly selected
+runner through the host's Agent CLI launch owner, using the prepared member
+identity for member Runs. RoboRev writes the executable
+to the run-local command configuration. Clawpatch passes an explicit executable
+to Claude and puts the selected Codex directory first on the reviewer child's
+PATH. The daemon keeps its own PATH. A missing executable or a launch that needs
+leading arguments, such as a JavaScript entry point or a Windows shell shim,
+produces `agent_cli_missing` before the review starts. The failure cause
+identifies when the executable requires launch arguments.
+
 In unreleased 0.3 source, engine Runs receive the materializer's selected runner
 Connected Account purposes alongside the runner Agent owner's translated launch
 material. Machine login is used only without a selected runner account. An

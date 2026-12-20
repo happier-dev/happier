@@ -69,6 +69,9 @@ import {
 import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
 import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
+import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 /**
@@ -613,6 +616,29 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 backendId: engineResolution.backendId,
                 backendTarget: opts.backendTarget,
                 runnerAgentTarget: opts.runnerAgentTarget,
+                ...(opts.runnerAgentTarget ? {
+                    resolveRunnerExecutable: async (pathCommand?: string) => {
+                        const native = opts.runId
+                            ? await opts.projectLaunchContext?.prepareNativeOperation?.(opts.cwd, signal, opts.runId)
+                            : undefined;
+                        const member = native?.memberIdentity ? createMemberAgentCliLaunchContext({
+                            material: { memberIdentity: native.memberIdentity, runtimeHome: native.materialTarget.runtimeHome },
+                            managedHappierBinaryPath: native.agentIsolation.managedHappierBinaryPath,
+                            signal,
+                        }) : undefined;
+                        return await resolveNestedRunnerExecutable({
+                            runtimeSpec: credentialResolution.agent.runtimeSpec,
+                            cwd: native?.workingDirectory ?? opts.cwd,
+                            hostEnvironment: createAgentCliHostResolutionEnvironment({
+                                processEnv: sessionProcessEnvironment(), happyHomeDir: opts.happyHomeDir ?? configuration.happyHomeDir,
+                            }),
+                            childEnvironment: isolationEnv,
+                            unsetEnvKeys: isolationUnsetEnvKeys,
+                            pathCommand,
+                            member,
+                        });
+                    },
+                } : {}),
                 modelId: opts.modelId,
                 ...(boundedOpenInputs?.modelSelection
                     ? { modelSelection: boundedOpenInputs.modelSelection }
