@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useAccountInventoryDemand, useStorage } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
@@ -26,8 +26,11 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
     demand?: Readonly<{ workspaceRefs: boolean }>) {
     const readWorkspaces = demand?.workspaceRefs !== false;
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
-    const useActiveMemory = accountLifetime === undefined;
-    useAccountInventoryDemand(['authoringMemory'], useActiveMemory);
+    const activeLifetime = useActiveServerAccountScopeLifetime(accountLifetime != null);
+    const useActiveMemory = accountLifetime === undefined || (accountLifetime?.isCurrent() === true
+        && areServerAccountScopesEqual(activeLifetime?.scope, accountLifetime.scope));
+    useAccountInventoryDemand(readWorkspaces && accountLifetime != null
+        ? ['authoringMemory', 'projectRows'] : ['authoringMemory'], useActiveMemory);
     const activeRecent = useStorage(
         state => useActiveMemory ? state.authoringMemory.recentMachinePaths : authoringMemoryDefaults.recentMachinePaths,
         useActiveMemory ? RECENT_MACHINE_PATHS_SCOPE : EMPTY_STORAGE_SCOPE,
@@ -47,7 +50,7 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
     const [workspaces, setWorkspaces] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime;
         refs: readonly WorkspaceRefV1[] }> | null>(null);
     React.useEffect(() => {
-        if (!accountLifetime?.isCurrent()) return;
+        if (useActiveMemory || !accountLifetime?.isCurrent()) return;
         let disposed = false;
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
@@ -72,18 +75,18 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
             if (isCurrent()) setOwner({ lifetime: accountLifetime, memory });
         })().catch(() => { /* A failed memory read never borrows the focused Account's placement. */ });
         return () => { disposed = true; controller.abort(); retirement.dispose(); account?.dispose(); };
-    }, [accountLifetime, readWorkspaces]);
+    }, [accountLifetime, readWorkspaces, useActiveMemory]);
     const remember = React.useCallback(async (delta: AuthoringMemoryDelta): Promise<void> => {
-        if (accountLifetime === undefined) return applyActive(delta);
+        if (useActiveMemory && (accountLifetime === undefined || accountLifetime?.isCurrent())) return applyActive(delta);
         // An unavailable addressed owner cannot borrow the focused Account's writer.
         if (!accountLifetime?.isCurrent() || owner?.lifetime !== accountLifetime) {
             throw new Error('Workflow authoring memory is unavailable for this Account');
         }
         await owner.memory.applyDelta(delta);
-    }, [accountLifetime, applyActive, owner]);
+    }, [accountLifetime, applyActive, owner, useActiveMemory]);
     const memory = state.lifetime === accountLifetime ? state.memory : authoringMemoryDefaults;
-    return accountLifetime === undefined
+    return useActiveMemory
         ? { recentMachinePaths: activeRecent, workflowProjectTargetsByDefinitionId: activeProjects, workspaceRefs: readWorkspaces ? activeWorkspaceRefs : EMPTY_WORKSPACES, remember }
         : { recentMachinePaths: memory.recentMachinePaths, workflowProjectTargetsByDefinitionId: memory.workflowProjectTargetsByDefinitionId,
-            workspaceRefs: readWorkspaces && workspaces?.lifetime === accountLifetime ? workspaces.refs : EMPTY_WORKSPACES, remember };
+            workspaceRefs: readWorkspaces && workspaces && workspaces.lifetime === accountLifetime ? workspaces.refs : EMPTY_WORKSPACES, remember };
 }

@@ -35,6 +35,7 @@ import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, 
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 
 const counters = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
 const transcriptList = vi.hoisted(() => ({ state: null as null | Readonly<{ props: unknown }> }));
@@ -157,6 +158,7 @@ afterEach(async () => {
 async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void, options?: Readonly<{
     losePost?: boolean;
     projectRows?: Parameters<typeof createPlainProjectAccountRowListFixture>[0];
+    recentMachinePaths?: Array<{ machineId: string; path: string }>;
     e2ee?: Readonly<{ secret: Uint8Array }>;
 }>) {
     // Each fixture is a cold Home. Reusing an identity also reuses retained
@@ -183,6 +185,11 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
     }
     if (options?.projectRows) homes.answer(serverId, 'POST /v1/account/project-rows/list', {
         body: createPlainProjectAccountRowListFixture(options.projectRows),
+    });
+    if (options?.recentMachinePaths) homes.answer(serverId, `GET ${AUTHORING_MEMORY_ROUTE_V1}`, {
+        body: AuthoringMemoryListResponseV1Schema.parse({
+            rows: [{ key: 'recentMachinePaths', revision: 1, content: { t: 'plain', v: options.recentMachinePaths } }],
+        }),
     });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(serverId, '/v1/features', { body: features });
@@ -1264,14 +1271,27 @@ it('catches up replies when a retained Discussion is reopened without a reload',
         && typeof row.message === 'object' && 'id' in row.message && row.message.id === 'message-301')).toBe(true));
 });
 
-it('keeps the workspace census demanded by real Workflow editors', async () => {
+it('reuses observed authoring memory when a Workflow editor addresses the focused Account', async () => {
     const workspace = { id: 'editor-checkout', serverId: 'workspace-home', machineId: 'editor-machine',
         rootPath: '/projects/editor', label: 'Editor checkout', createdAtMs: 1 } satisfies WorkspaceRefV1;
-    const { accountLifetime } = await prepareLongDiscussion(undefined, { projectRows: { workspaceRefs: [workspace] } });
+    const focusedPath = { machineId: 'editor-machine', path: '/projects/editor' };
+    const { serverId } = await prepareDiscussionHome(undefined, {
+        projectRows: { workspaceRefs: [workspace] }, recentMachinePaths: [focusedPath],
+    });
+    const focusedMemory = await renderHook(() => useWorkflowEditorAccountMemory());
+    await vi.waitFor(() => expect(focusedMemory.getCurrent().recentMachinePaths).toEqual([focusedPath]));
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    await vi.waitFor(() => expect(binding.getCurrent().get(serverId)?.scope.accountId).toBe('alice'));
+    const accountLifetime = binding.getCurrent().get(serverId)!;
+    await flushHookEffects();
+    const before = homes.requestsFor(AUTHORING_MEMORY_ROUTE_V1).length;
     const memory = await renderHook(() => useWorkflowEditorAccountMemory(accountLifetime));
-    // The Account row owner may already hold the bootstrap census. The editor must
-    // consume its real rows whether this mount needs HTTP or reuses that owner.
-    await vi.waitFor(() => expect(memory.getCurrent().workspaceRefs).toEqual([workspace]));
+    await vi.waitFor(() => {
+        expect(memory.getCurrent().recentMachinePaths).toEqual([focusedPath]);
+        expect(memory.getCurrent().workspaceRefs).toEqual([workspace]);
+    });
+    await flushHookEffects();
+    expect(homes.requestsFor(AUTHORING_MEMORY_ROUTE_V1).slice(before).map(request => request.serverId)).toEqual([]);
 });
 
 it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['reply', 'secondary']] as const)
