@@ -13669,6 +13669,12 @@ Account-wide or Team list. On upgrade, restart pagination from its first page
 if a retained cursor belongs to the old Collection contract. Use matching
 Workbench UI, daemon, and bundled Action and Collection declarations.
 
+The unreleased 0.3 saved-query Collection v3 writer adds an optional
+server-readable executable-supersession marker. It retains v1 and v2 reads.
+Existing rows have no marker, and their saved SQL, parameters and trust events
+keep their existing shapes. Use matching Workbench, bundled Collection and
+Home builds so hosted admission can consume markers from new executable edits.
+
 The unreleased 0.3 `database.statement.run` result includes optional
 `durationMs` for each statement. The executor measures the statement call
 before projecting its rows. Console can still display results that omit the

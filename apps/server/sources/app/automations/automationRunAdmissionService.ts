@@ -57,6 +57,7 @@ import {
     type AutomationActionTriggerColumns,
 } from "./automationActionTriggerConfiguration";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
+import { invalidateHostedSavedQueryEditsInTx } from "@/app/dataViews/hostedSavedQueryConsent";
 import { automationPullRequestWatchDeadlineId, isPullRequestWatchDeadlineId } from "./automationPullRequestWatch";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { matchScopedAutomationConversationTriggersBatchTx } from "./automationConversationTargetVerificationService";
@@ -1301,11 +1302,13 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const dataViews = dataViewIds.length === 0 ? [] : await collectTxChunks(
         automationPortableQueryChunks({ values: dataViewIds, bindingsPerValue: 1, fixedBindings: 1 }),
         chunk => params.tx.dataView.findMany({ where: { id: { in: [...chunk] }, accountId: params.accountId },
-            select: { id: true, revision: true, sourceKind: true, invalidatedAt: true } }),
+            select: { id: true, revision: true, sourceKind: true, sourceRef: true, invalidatedAt: true } }),
     );
+    const editedDataViews = await invalidateHostedSavedQueryEditsInTx(params.tx, dataViews);
     const dataViewAdmissionsById = new Map(dataViews.map(view => [view.id, {
         revision: view.revision,
-        refusal: view.invalidatedAt !== null ? 'data_view_revision_invalidated' : readHostedDataViewAdmissionRefusal(view.sourceKind),
+        refusal: view.invalidatedAt !== null || editedDataViews.has(view.id)
+            ? 'data_view_revision_invalidated' : readHostedDataViewAdmissionRefusal(view.sourceKind),
     }] as const));
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));

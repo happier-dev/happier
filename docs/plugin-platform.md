@@ -9429,6 +9429,12 @@ Verified revision and approval for its existing login. Publishing a cloud-hosted
 Product Analytics chart uses the chart's saved analytics operation with source consent.
 Views pinned to a Machine collector are unavailable for hosted enrollment.
 
+On the 0.3 development path, saving an executable change to a Workbench query
+marks the exact predecessor in the same Account collection write as the new
+draft. Hosted admission uses that marker to stop the next run of any affected
+consent. An explicit publication of an already-historical revision keeps its
+pin. A label-only edit preserves existing consent.
+
 Database Workbench Activity starts its first sample while the Account refresh
 cadence loads. When the cadence arrives it schedules subsequent samples.
 Each sample uses the finite read Action's standalone connection.

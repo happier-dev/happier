@@ -9,6 +9,7 @@ import { HostedDataViewDeliveryBindingV1Schema, type HostedDataViewPublishInputV
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
 import { HOSTED_DATA_VIEW_LIMITS } from './hostedDataViewEffect';
+import { hostedSavedQueryPublicationKey, readHostedSavedQueryConsentMetadataInTx } from './hostedSavedQueryConsent';
 
 type DatabaseSource = Readonly<{
     kind: 'database_query';
@@ -78,13 +79,6 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
     if (input.source.kind === 'database_query' && sourceContentDigest !== input.source.contentDigest) {
         return { ok: false, code: 'data_view_revision_conflict' };
     }
-    const sourceRef = {
-        ...(input.source.kind === 'database_query'
-            ? { kind: 'saved_database_query', ...input.source.savedQuery }
-            : { kind: 'analytics_view' }),
-        ...(deliveryBinding === undefined ? {} : { deliveryBinding }),
-        ...(input.deliveryIntent === 'digest' ? { deliveryIntent: 'digest' } : {}),
-    };
     return inTx(async tx => {
         const confirmPublication = async (): Promise<PublicationResult> => {
             if (input.source.kind === 'database_query') {
@@ -115,6 +109,14 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
         if (existing && existing.viewArtifactId !== input.viewArtifactId) {
             return { ok: false, code: 'data_view_revision_conflict' };
         }
+        const sourceRef = {
+            ...(input.source.kind === 'database_query'
+                ? { kind: 'saved_database_query', ...input.source.savedQuery,
+                    ...await readHostedSavedQueryConsentMetadataInTx(tx, input.source.savedQuery) }
+                : { kind: 'analytics_view' }),
+            ...(deliveryBinding === undefined ? {} : { deliveryBinding }),
+            ...(input.deliveryIntent === 'digest' ? { deliveryIntent: 'digest' } : {}),
+        };
         if (existing?.invalidatedAt === null && input.expectedRevision === undefined) {
             if (existing.revision !== input.viewRevision
                 || existing.visibleTeamId !== (input.visibleTeamId === undefined ? existing.visibleTeamId : input.visibleTeamId)
@@ -170,8 +172,10 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
 }
 
 function publicHostedDataViewSourceRef(sourceRef: Awaited<ReturnType<typeof db.dataView.findUniqueOrThrow>>['sourceRef']) {
-    if (!sourceRef || typeof sourceRef !== 'object' || Array.isArray(sourceRef) || !('deliveryBinding' in sourceRef)) return sourceRef;
-    const { deliveryBinding: _deliveryBinding, deliveryIntent: _deliveryIntent, ...publicSourceRef } = sourceRef;
+    if (!sourceRef || typeof sourceRef !== 'object' || Array.isArray(sourceRef)) return sourceRef;
+    const { [hostedSavedQueryPublicationKey]: _consentMetadata, ...withoutConsentMetadata } = sourceRef;
+    if (!('deliveryBinding' in withoutConsentMetadata)) return withoutConsentMetadata;
+    const { deliveryBinding: _deliveryBinding, deliveryIntent: _deliveryIntent, ...publicSourceRef } = withoutConsentMetadata;
     return publicSourceRef;
 }
 
