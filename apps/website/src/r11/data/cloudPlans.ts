@@ -133,7 +133,7 @@ export function catalogWithPublicLimits(raw: unknown) {
         return published ? [{
           ...plan,
           limits: published.limits,
-          prices: published.prices.length > 0 ? published.prices : plan.prices,
+          prices: published.prices,
         }] : [];
       }),
       teams: teamOffer,
@@ -208,7 +208,7 @@ export interface CloudPlanColumn {
   id: CloudPlanId;
   name: string;
   qualifier?: string;
-  priceMinor: number;
+  priceMinor: number | null;
   /** What the price is per. */
   per: string;
   limits: AccountLimitsV1;
@@ -226,12 +226,7 @@ const plan = (id: string) => {
 };
 const monthly = (
   prices: readonly { interval: string; amountMinor: number }[],
-) => {
-  const price = prices.find((p) => p.interval === CATALOG.billingInterval);
-  if (!price)
-    throw new Error('Happier Cloud catalog plan has no monthly price');
-  return price.amountMinor;
-};
+) => prices.find((price) => price.interval === CATALOG.billingInterval)?.amountMinor ?? null;
 
 const teams = CATALOG.config.teams;
 const team = CATALOG.team;
@@ -413,8 +408,8 @@ export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
 
 /** Monthly prices for page copy and the navigation island's props. */
 export function planTeaserPrice(id: PaidCloudPlanId, locale?: string) {
-  const column = CLOUD_PLAN_COLUMNS.find(column => column.id === id);
-  return column ? money(column.priceMinor, locale) : null;
+  const price = CLOUD_PLAN_COLUMNS.find(column => column.id === id)?.priceMinor ?? null;
+  return price === null ? null : money(price, locale);
 }
 
 export const PLUS_PRICE = planTeaserPrice('plus');

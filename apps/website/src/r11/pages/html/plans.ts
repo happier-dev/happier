@@ -12,6 +12,7 @@ import {
     CATALOG,
     CLOUD_PLAN_COLUMNS,
     planFacts,
+    planTeaserPrice,
     PLANS_AVAILABILITY_URL,
     type CloudAnalyticsAllowances,
     type PlanFact,
@@ -84,9 +85,10 @@ export function renderPlans(
 
     const column = (c: CloudPlanColumn, facts: readonly PlanFact[]) => {
         const cta = CTA[c.id];
+        const price = c.priceMinor === null ? '' : `<span data-price>${money(c.priceMinor)}</span><small>${esc(c.id === 'free' ? copy.forever : c.id === 'team' ? copy.aSeatAMonth : copy.aMonth)}</small>`;
         return `<article class="cc cc--${c.id}" data-plan-col="${c.id}" aria-labelledby="cc-${c.id}">
           <div class="cc__head"><canvas class="cc__mark" data-plan="${c.id}" aria-hidden="true"></canvas><h3 id="cc-${c.id}">${esc(c.id === 'free' ? copy.free : c.name)}${c.qualifier ? ` <span class="cc__q">· ${c.qualifier}</span>` : ''}</h3></div>
-          <p class="cc__price"><span data-price>${money(c.priceMinor)}</span><small>${esc(c.id === 'free' ? copy.forever : c.id === 'team' ? copy.aSeatAMonth : copy.aMonth)}</small></p>
+          <p class="cc__price">${price}</p>
           <p class="cc__blurb">${BLURB[c.id]}</p>
           <div class="cc__cta"${c.id === 'free' ? '' : ` data-plan-cta="${c.id}"`}>${cta.ask ? `<p class="cc__ask">${cta.ask}</p>` : ''}<a class="btn btn--${c.id === 'free' ? 'solid' : 'ghost'}" ${link(cta.href)}${ext(cta.href)}>${cta.label}</a></div>
           <dl class="cc__facts">${factRows(c, facts)}</dl>
@@ -142,6 +144,9 @@ export function renderPlans(
 
     /* ── When Happier runs it for you: each service, Happier Cloud's way and your own way, equal ── */
     const proServers = pro?.managedServers ?? 0;
+    const plusPrice = planTeaserPrice('plus', locale);
+    const proPrice = planTeaserPrice('pro', locale);
+    const onPro = proPrice ? substitute(copy.aMonthOn, { plan: PRO_PLAN_NAME }) : PRO_PLAN_NAME;
     const analyticsValues = {
         events: number.format(CATALOG.analytics.pro.eventsPerMonth),
         retention: retention(CATALOG.analytics.pro.retentionDays),
@@ -149,17 +154,17 @@ export function renderPlans(
     };
     const RUNS = [
         ...(plus ? [{
-            name: esc(copy.longerHistory), price: money(plus.priceMinor), per: esc(copy.aMonthOnPlus),
+            name: esc(copy.longerHistory), price: plusPrice, per: esc(plusPrice ? copy.aMonthOnPlus : plus.name),
             cloud: esc(substitute(copy.cloudHistoryKeptForAnd, { retention: retention(plus.limits.sessionRetentionDays), storage: storage(plus.limits.artifactStorageBytes) })),
             self: esc(copy.selfHostYourOwnHome),
         }] : []),
         ...(pro ? [{
-            name: 'Always-On', href: '/features/always-on', price: money(pro.priceMinor), per: esc(substitute(copy.aMonthOn, { plan: PRO_PLAN_NAME })),
+            name: 'Always-On', href: '/features/always-on', price: proPrice, per: esc(onPro),
             cloud: esc(substitute(copy.webhooksChatEmailAndSchedules, { servers: proServers })),
             self: esc(copy.runYourOwnAlwaysOn),
         }] : []),
         ...(pro ? [{
-            name: esc(copy.hostedProductAnalytics), href: '/features/insights', price: money(pro.priceMinor), per: esc(substitute(copy.aMonthOn, { plan: PRO_PLAN_NAME })),
+            name: esc(copy.hostedProductAnalytics), href: '/features/insights', price: proPrice, per: esc(onPro),
             cloud: esc(teamAnalytics && teamAnalytics.eventsPerMonthPooled > 0
                 ? substitute(copy.teamAnalytics, { ...analyticsValues, pooled: number.format(teamAnalytics.eventsPerMonthPooled) })
                 : substitute(copy.proAnalytics, analyticsValues)),
