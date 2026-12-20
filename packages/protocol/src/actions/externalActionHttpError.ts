@@ -48,6 +48,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'session_input_target_update_required',
   // The owner's typed cap refusal: the requester was admitted to ask, and the answer is about their own Preset.
   'preset_limit_reached',
+  'provider_authorization_changed',
 ] as const;
 const EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES = [
   'invalid_token',
@@ -208,6 +209,7 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
     : { ok: false, errorCode: code, error: code === PQ_ACCOUNT_FOREIGN_MACHINE ? PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE : code,
         ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
+            || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
@@ -292,6 +294,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || code === 'approval_stale'
     || code === 'session_input_target_update_required'
     || code === 'preset_limit_reached'
+    || code === 'provider_authorization_changed'
   ) return 409;
   return 400;
 }

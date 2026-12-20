@@ -139,7 +139,7 @@ type MachineResolution =
     | "available"
     | "not_owned"
     /** A grant holder's refusal; the admission owner decided its cause may be shown. */
-    | Readonly<{ kind: 'not_owned'; failureCause: ActionFailureCauseV1 }>
+    | Readonly<{ kind: 'not_owned'; failureCause: ActionFailureCauseV1; refusalCode?: 'provider_authorization_changed' }>
     | "unavailable"
     | Readonly<{ kind: 'unavailable'; diagnostic: MachineAvailabilityDiagnosticV1 }>
     | "external_action_update_required"
@@ -468,7 +468,8 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
             if (admission?.diagnostic) return { kind: 'unavailable', diagnostic: admission.diagnostic };
             if (admission?.code === 'machine_unavailable') return 'unavailable';
             const failureCause = admission && projectExternalActionMachineAdmissionRefusalCause(admission);
-            return failureCause ? { kind: 'not_owned', failureCause } : 'not_owned';
+            return failureCause ? { kind: 'not_owned', failureCause,
+                ...(admission?.code === 'provider_authorization_changed' ? { refusalCode: admission.code } : {}) } : 'not_owned';
         }
         if (admission.custodianAccountId !== machine.accountId || admission.installationId !== machine.installationId) return 'unavailable';
         const { kind: _kind, ...context } = admission;
@@ -1027,6 +1028,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             ? machine.value.diagnostic : undefined;
         const admissionRefusalCause = typeof machine.value !== 'string' && machine.value.kind === 'not_owned'
             ? machine.value.failureCause : undefined;
+        const admissionRefusalCode = typeof machine.value !== 'string' && machine.value.kind === 'not_owned'
+            ? machine.value.refusalCode : undefined;
         const acknowledgeUnavailableAcquire = (managedId: string,
             diagnostic: MachineAvailabilityDiagnosticV1 | undefined): ExternalActionDaemonDispatchResult =>
             request.envelope.v === 1
@@ -1052,7 +1055,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     machineId, availability });
             }
             return createPlacementError({
-                code: target.kind === 'machine' && availability === 'not_owned' ? 'target_not_local' : 'target_unavailable',
+                code: admissionRefusalCode ?? (target.kind === 'machine' && availability === 'not_owned' ? 'target_not_local' : 'target_unavailable'),
                 refusalBranch: availability === 'not_owned' ? 'machine_not_owned' : 'machine_unavailable',
                 requestId: request.envelope.requestId, machineId, availability, machineAvailabilityDiagnostic,
                 failureCause: admissionRefusalCause,

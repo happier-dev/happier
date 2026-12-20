@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionHttpErrorSchema, ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions';
+import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionHttpErrorSchema, ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -16,8 +16,11 @@ import { createMachinePresenceDeadlineOwner, stopLocalMachinePresenceTimeout } f
 import { startTeamCredentialActionSocketPresence } from '@/testkit/teamCredentialActionSocketPresence.testkit';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { auth } from '@/app/auth/auth';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 let harness: LightSqliteHarness;
@@ -46,7 +49,8 @@ async function createActionRelayFixture(options: Readonly<{
     const installationId = crypto.randomUUID();
     const keys = tweetnacl.sign.keyPair();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
-        metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux' }),
+        metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         installationId: options.withoutInstallation ? null : installationId, installationPublicKey: keys.publicKey,
         active: options.active ?? false,
@@ -96,6 +100,45 @@ async function createActionRelayFixture(options: Readonly<{
 
 const offline = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
 const missingInstallation = { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' };
+
+it('refuses force-refresh before handing a shared Machine to the granted requester', async () => {
+    await withActionRelayFixture({ active: true }, async ({ account, app, token, machine, connectDaemon, delivered }) => {
+        const actionId = 'providers.models.refresh';
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(account.id, requester.id);
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: account.id, machineId: machine.id, principal: { kind: 'account', accountId: requester.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await connectDaemon();
+        const envelope = (requestId: string) => ({ v: 1, requestId, target: { kind: 'machine', machineId: machine.id },
+            input: { machineId: machine.id, connectionId: 'saved-provider', forceRefresh: true } });
+        const mint = (accountToken: string, requestId: string) => app.inject({ method: 'POST',
+            url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId), headers: { authorization: `Bearer ${accountToken}` },
+            payload: { v: 1, machineId: machine.id, envelope: envelope(requestId) } });
+        const relay = (accountToken: string, requestId: string) => app.inject({ method: 'POST',
+            url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${accountToken}` }, payload: envelope(requestId) });
+
+        const ownerRequestId = crypto.randomUUID();
+        const ownerAdmission = await mint(token, ownerRequestId);
+        expect(ownerAdmission.statusCode, ownerAdmission.body).toBe(200);
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(ownerAdmission.json()).binding)
+            .toMatchObject({ actionId, accountId: account.id, custodianAccountId: account.id });
+        const ownerRelay = await relay(token, ownerRequestId);
+        expect(ownerRelay.statusCode, ownerRelay.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(ownerRelay.json()).execution).toMatchObject({ ok: true });
+
+        const requesterRequestId = crypto.randomUUID();
+        const refusedMint = await mint(requesterToken, requesterRequestId);
+        const refusedRelay = await relay(requesterToken, requesterRequestId);
+        expect.soft(refusedMint.statusCode).toBe(409);
+        expect.soft(refusedMint.json()).toMatchObject({ code: 'provider_authorization_changed', requestId: requesterRequestId,
+            failureCause: { phase: 'execution_authorization', errorCode: 'provider_authorization_changed' } });
+        expect.soft(refusedRelay.json()).toMatchObject({ execution: { ok: false, errorCode: 'provider_authorization_changed' } });
+        expect(delivered).toEqual([ownerRequestId]);
+        expect(await db.artifact.count({ where: { accountId: requester.id, approvalState: { not: null } } })).toBe(0);
+    });
+});
 
 it.each<{
     entry: string;

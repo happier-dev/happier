@@ -4237,7 +4237,8 @@ operands use the shared dangerous-Action approval default for agents. Explicit
 approval preferences still apply. A connection without a
 supported source refresh returns typed unavailable rather than reporting success
 from its cached metadata. A connection belongs to the Machine owner's
-Account, so a person using a shared Machine gets `provider_authorization_changed`.
+Account, so Home returns `provider_authorization_changed` to a person using a
+shared Machine before it sends work to the daemon or opens an approval.
 
 In 0.3 development, a saved managed Gateway can register models from its bound
 Connected Account's observed catalog. The Gateway probe carries each observed

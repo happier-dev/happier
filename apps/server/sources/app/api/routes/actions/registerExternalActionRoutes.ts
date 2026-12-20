@@ -475,6 +475,9 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
             machineId: root.machineId, actionId: root.actionId, executionBinding: root, envelope: body.envelope,
             retainDisconnectedDiagnostic: true,
             authentication: { authenticationAuthority: current.authority, authenticationEvidence: current.authenticationEvidence } });
+    if (admission?.kind === 'denied' && admission.code === 'provider_authorization_changed') {
+        return { kind: 'refused', refusalCode: admission.code, failureCause: projectExternalActionMachineAdmissionRefusalCause(admission) };
+    }
     if (!admission || admission.kind !== 'admitted' || admission.installationId !== root.installationId
         || admission.custodianAccountId !== root.custodianAccountId) return refuseRootRelay('machine_admission_after_principal');
     // A person-presented start, restart or retry is new work: it passes the same
@@ -1142,8 +1145,10 @@ export function registerExternalActionRoutes(
                 app.log.warn({ event: 'external_action_machine_admission_refused',
                     actionId: actionId.data, reasonCode: admission?.code ?? 'machine_unavailable' });
                 const failureCause = admission ? projectExternalActionMachineAdmissionRefusalCause(admission) : undefined;
-                if (admission?.code === PQ_ACCOUNT_FOREIGN_MACHINE) return sendExternalActionHttpError(reply,
-                    PQ_ACCOUNT_FOREIGN_MACHINE, body.data.envelope.requestId, undefined, undefined, undefined, undefined, failureCause);
+                if (admission?.code === PQ_ACCOUNT_FOREIGN_MACHINE || admission?.code === 'provider_authorization_changed') {
+                    return sendExternalActionHttpError(reply, admission.code, body.data.envelope.requestId,
+                        undefined, undefined, undefined, undefined, failureCause);
+                }
                 if (admission?.code === 'invalid_envelope') return sendExternalActionHttpError(reply,
                     admission.code, body.data.envelope.requestId, undefined, undefined, undefined, undefined, failureCause);
                 if (admission?.requiredRole === 'manage' && !admission.diagnostic) return sendExternalActionHttpError(reply,

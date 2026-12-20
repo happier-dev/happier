@@ -13174,6 +13174,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, Home's signed Action HTTP refusal can carry the existing
+Provider error `provider_authorization_changed` for a forced refresh on a
+shared Machine. The 409 refusal carries the existing request ID and typed
+cause before a daemon or approval is involved. Load matching 0.3 Home and
+Action readers because earlier strict development readers cannot display
+this code. There is no stored format or released 0.2 transition.
+
 In unreleased 0.3, the closed public Action request accepts an optional `surface`
 of `api` or `mcp`. Standalone PAT MCP supplies `mcp` and Home records it on
 the admitted PAT context for policy evaluation. Earlier strict 0.3 development

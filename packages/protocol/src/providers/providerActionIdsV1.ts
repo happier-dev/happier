@@ -43,6 +43,7 @@ export const PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 = 'providers.connections.
 /** Removing a Provider connection; its confirmation names the one verb its UI uses. */
 export const PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 = 'providers.connections.delete' as const satisfies ProviderActionIdV1;
 export const PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 = 'providers.models.projection' as const satisfies ProviderActionIdV1;
+export const PROVIDER_MODEL_REFRESH_ACTION_ID_V1 = 'providers.models.refresh' as const satisfies ProviderActionIdV1;
 export function selectedProviderConnectionInputKeyV1(actionId: string): 'connectionId' | 'sourceConnectionId' | undefined {
   if (actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1) return 'sourceConnectionId';
   if (actionId === 'providers.models.list' || actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load) return 'connectionId';

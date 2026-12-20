@@ -216,6 +216,7 @@ import { readSessionAgentReadinessChildActionV1, readSessionOperationGetRpcMetho
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, readBackupReceiverMachineIdV1,
     readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import type { MachineAdmission, SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { PROVIDER_MODEL_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityReadRequestV1Schema, ManagedAdmissionDrainConfirmRequestV1Schema,
     type ManagedActivityRpcRequestV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -538,7 +539,8 @@ type InvalidExternalActionMachineEnvelope = Readonly<{
     requiredRole?: never;
 }>;
 type ExternalActionExecutionMachineAdmission = Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>
-    & ExternalActionExecutionMachineAdmissionFacts;
+    & ExternalActionExecutionMachineAdmissionFacts
+    | Readonly<{ kind: 'denied'; code: 'provider_authorization_changed'; diagnostic?: never; requiredRole?: never }>;
 
 export function resolveExternalActionExecutionMachineAdmissionInTx(
     reader: Tx, input: ExternalActionExecutionMachineAdmissionInput & Required<Pick<ExternalActionExecutionMachineAdmissionInput, 'nativePurpose'>>,
@@ -550,7 +552,12 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
     reader: Tx, input: ExternalActionExecutionMachineAdmissionInput,
 ): Promise<ExternalActionExecutionMachineAdmission | InvalidExternalActionMachineEnvelope> {
     const admission = await resolveExternalActionExecutionMachineAccessInTx(reader, input);
-    if (admission.kind !== 'admitted' || !input.carrier) return admission;
+    if (admission.kind !== 'admitted') return admission;
+    // Machine Use allows catalog browsing. Forced refresh can contact the Provider under the connection owner's Account.
+    if (input.actionId === PROVIDER_MODEL_REFRESH_ACTION_ID_V1 && admission.actorAccountId !== admission.custodianAccountId) {
+        return { kind: 'denied', code: 'provider_authorization_changed' };
+    }
+    if (!input.carrier) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
     if (isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
         custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin,
@@ -580,10 +587,10 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
  * missing Machine; `machine_unavailable` keeps its own unavailability result.
  */
 export function projectExternalActionMachineAdmissionRefusalCause(
-    denial: Extract<MachineAdmission, { kind: 'denied' }> | InvalidExternalActionMachineEnvelope,
+    denial: Extract<ExternalActionExecutionMachineAdmission, { kind: 'denied' }> | InvalidExternalActionMachineEnvelope,
 ): ActionFailureCauseV1 | undefined {
     if (denial.code === 'invalid_envelope') return denial.failureCause;
-    if (!isMachineAdmissionDenialAfterAccess(denial)) return undefined;
+    if (denial.code !== 'provider_authorization_changed' && !isMachineAdmissionDenialAfterAccess(denial)) return undefined;
     return { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
         errorCode: denial.requiredRole === 'manage' ? 'machine_manage_required' : denial.code };
 }
