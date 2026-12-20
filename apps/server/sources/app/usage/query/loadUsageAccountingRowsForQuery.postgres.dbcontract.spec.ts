@@ -1,15 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
+import { admitTeamCredentialUsageInTx } from '@/app/teams/credentials/teamCredentialUsageAdmission';
 import { prismaRuntime } from '@/storage/prisma';
 import { loadUsageAccountingRowsForQuery } from './loadUsageAccountingRowsForQuery';
 import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 import { legacyUsageReportAgentId } from '../legacyUsageReportSchema';
-import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '../usageSourceClassifier';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
-import { recordNativeUsageEventBatch } from '../usageWriteService';
+import { recordLegacyUsageReport, recordNativeUsageEventBatch } from '../usageWriteService';
 import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 
 function sumWindowMembershipRows(plan: unknown): number {
@@ -307,11 +309,36 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const machineIds = [randomUUID(), randomUUID()];
         const sessionId = randomUUID();
-        const today = Date.UTC(2026, 11, 14);
         const hour = 3_600_000;
+        const today = Date.now() - 2 * hour;
+        const team = await db.team.create({ data: { name: 'Mixed capture' } });
         try {
             await db.machine.createMany({ data: machineIds.map(id => ({ id, accountId: account.id, metadata: '{}' })) });
             await db.session.create({ data: { id: sessionId, accountId: account.id, tag: sessionId, metadata: '{}' } });
+            // Settle retention before writing the historical bodies that the mixed queries still need.
+            const retainedSubject = {
+                kind: 'native' as const, machineId: machineIds[0]!, sourceRootKey: 'retained-root',
+                nativeSessionKey: 'a'.repeat(64), agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            };
+            const retainedEvents = [3, 26].map(offset => ({
+                subject: retainedSubject, observedAt: today + offset * hour, agentId: 'codex', source: 'codex-native',
+                scope: 'turn_delta' as const, isCumulative: false as const, externalKey: `retained-${offset}`,
+                accounting: { nativeSessionKey: retainedSubject.nativeSessionKey, status: 'available' as const },
+                tokens: { input: 11, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 11 },
+                cost: { reportedUsd: 0.1, estimatedUsd: null, currency: 'USD' as const },
+            }));
+            await expect(recordNativeUsageEventBatch(account.id, retainedEvents, () => false, retainedEvents.length))
+                .resolves.toEqual({ acknowledgedCount: retainedEvents.length });
+            const retentionPolicy = readRetentionPolicyFromEnv({});
+            await createUsageEventRetentionRule().run({
+                policy: { ...retentionPolicy, enabled: true,
+                    domains: { ...retentionPolicy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+                now: new Date(today + 51 * hour), batchSize: retainedEvents.length,
+                maxDeletesPerRulePerRun: retainedEvents.length, dryRun: false,
+            });
+            const retention = await db.usageEvent.findFirstOrThrow({ where: {
+                accountId: account.id, observedAt: new Date(today + 26 * hour), scope: usageRetentionBoundaryScope,
+            } });
             for (const [group, machineId] of machineIds.entries()) {
                 const agentId = group === 0 ? 'codex' : 'claude';
                 const modelId = group === 0 ? 'gpt-5.4' : 'claude-sonnet-4-5';
@@ -341,19 +368,25 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                         { ...sourceCoverage, sequence: 2, status: 'complete' });
                 }
             }
-            await db.usageReport.create({ data: { accountId: account.id, sessionId, key: 'retained-report',
-                data: { tokens: { total: 4 }, cost: { total: 0.1 } }, updatedAt: new Date(today + 2 * hour) } });
-            const [team, retention, malformed] = await Promise.all([
-                db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today + hour),
-                    agentId: 'codex', source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, scope: 'turn_delta', totalTokens: 10_000 } }),
-                db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today + 26 * hour),
-                    agentId: 'codex', source: 'codex-native', scope: usageRetentionBoundaryScope,
-                    metadata: { retentionAffectedSinceMs: today + 3 * hour } } }),
-                db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today - 2 * hour),
+            const legacy = await recordLegacyUsageReport({ accountId: account.id, sessionId, key: 'retained-report',
+                tokens: { total: 4 }, cost: { total: 0.1 } });
+            if (!legacy.ok || !legacy.usageEventId) throw new Error('Expected the legacy report bridge to write a delta');
+            const resource = await db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: account.id, displayName: 'Mixed capture resource', sourceBindingJson: '{}',
+                disclosureCeiling: 'brokered_only', sessionUsePolicy: 'team_context_required', allMembersDeliveryMode: 'brokered',
+            } });
+            const admission = await inTx(tx => admitTeamCredentialUsageInTx(tx, {
+                storageAccountId: account.id, sessionId, turnId: 'team-turn', observedAt: new Date(today + hour),
+                requestId: randomUUID(), modelId: 'gpt-5.4', usageRoute: 'agent_runtime_session_turn',
+                authority: { kind: 'teamCredentialAdmission', requestingAccountId: account.id, resourceId: resource.id,
+                    externalApiKeyId: null, sourceCredentialId: null, workerMachineId: null, brokerMachineId: 'broker',
+                    deliveryMode: 'brokered', executionRunId: null },
+            }));
+            if (!admission.ok) throw new Error('Expected the Team credential request to be admitted');
+            const malformed = await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today - 2 * hour),
                     agentId: 'codex', source: 'codex-native', scope: 'turn_delta', totalTokens: 250,
                     metadata: { usageAccounting: { path: 'native', status: 'available', historyComplete: true,
-                        responseKey: 'invalid-hex' } } } }),
-            ]);
+                        responseKey: 'invalid-hex' } } } });
             const queries = [
                 { dateRange: { startMs: today, endMs: today + 24 * hour } },
                 { dateRange: { startMs: today + hour, endMs: today + 6 * hour }, filters: { modelIds: ['gpt-5.4'] } },
@@ -362,20 +395,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             const capture = await captureUsageAnalyticsBatch(account.id, queries);
             const snapshot = [...capture.snapshots.values()][0];
             const ids = [...(snapshot?.rows ?? []), ...(snapshot?.rawEvidenceRows ?? [])].map(row => row.id);
-            expect(ids).toEqual(expect.arrayContaining([retention.id, malformed.id]));
-            expect(ids).not.toContain(team.id);
-            expect(snapshot?.legacyReports).toHaveLength(1);
+            expect(ids).toEqual(expect.arrayContaining([retention.id, malformed.id, legacy.usageEventId]));
+            expect(ids).not.toContain(admission.usageEventId);
             const batch = await projectUsageAnalyticsBatch(capture, queries, false);
             const values = batch.results.map(result => {
                 if (!('value' in result) || !result.value.coverage) throw new Error('Expected bounded totals and coverage');
-                const { totals, series, breakdowns, coverage } = result.value;
-                const machineLabel = (machineId: string | undefined) => machineId === undefined
-                    ? undefined : `machine-${machineIds.indexOf(machineId)}`;
-                const sources = coverage.sources.map(source => source.machineId
-                    ? { ...source, machineId: machineLabel(source.machineId) } : source);
-                // Only source and reason order may change at equal earliest observed milliseconds.
-                return { totals, series, breakdowns, coverage: { ...coverage, reasons: [...coverage.reasons].sort(),
-                    sources: sources.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } };
+                return { ...result.value, coverage: result.value.coverage };
             });
             expect(values.map(value => value.totals.tokens.total)).toEqual([396, 120, 150]);
             expect(values[0]?.coverage.reasons).toEqual(expect.arrayContaining(['incomplete_history', 'unknown_source']));
@@ -383,9 +408,22 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 expect.objectContaining({ source: 'codex-native', historyComplete: true, eventCount: 32 }),
                 expect.objectContaining({ source: 'claude-native', historyComplete: false, eventCount: 32 }),
             ]));
-            // The exact-tree runner executes this scenario on both query versions. Compare their receipts.
-            console.info(`NEON_MIXED_FINGERPRINT=${createHash('sha256').update(JSON.stringify(values)).digest('hex')}`);
+            const totalsBy = (dimension: 'model' | 'source') => values.map(value =>
+                Object.fromEntries((value.breakdowns?.[dimension] ?? []).map(row => [row.key, row.tokens.total])));
+            expect(totalsBy('source')).toEqual([
+                { 'codex-native': 192, 'claude-native': 200, legacy_usage_report: 4 },
+                { 'codex-native': 120 },
+                { 'claude-native': 150 },
+            ]);
+            expect(totalsBy('model')).toEqual([
+                { 'gpt-5.4': 192, 'claude-sonnet-4-5': 200, unknown: 4 },
+                { 'gpt-5.4': 120 },
+                { 'claude-sonnet-4-5': 150 },
+            ]);
         } finally {
+            await db.usageEvent.deleteMany({ where: { accountId: account.id } });
+            await db.teamCredentialResource.deleteMany({ where: { teamId: team.id } });
+            await db.team.delete({ where: { id: team.id } });
             await db.usageReport.deleteMany({ where: { accountId: account.id } });
             await db.session.deleteMany({ where: { accountId: account.id } });
             await db.machine.deleteMany({ where: { accountId: account.id } });
