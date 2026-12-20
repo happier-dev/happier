@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import { createProviderRedactionLease, PROVIDER_REDACTION_REPLACEMENT } from '@/providers/spawn/redaction';
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -159,6 +160,34 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
     expect(result.options.environmentVariables).toEqual({ EXPLICIT: 'caller' });
     expect(result.options).not.toHaveProperty('modelSelection');
     expect(result.options).not.toHaveProperty('transcriptStorage');
+  });
+
+  it('starts a Preset with a saved-secret placeholder and still redacts literal secrets', () => {
+    const { existingSessionId: _sessionId, ...options } = baseOptions;
+    const requirements = [{ name: 'SAVED_TOKEN', required: true }];
+    const admittedPreset = { requirements, bindings: { SAVED_TOKEN: { ref: 'saved-token' } } };
+    const profiles = readProfilesFromAccountSettings({ profiles: [{
+      ...profile,
+      extraEnvironmentVariables: [
+        { name: 'SAVED_TOKEN', value: '', isSecret: true },
+        { name: 'LITERAL_TOKEN', value: '  literal-test-value  ', isSecret: true },
+      ],
+      envVarRequirements: requirements.map(requirement => ({ ...requirement, kind: 'secret' })),
+    }] });
+    const result = projectAdmittedSpawnProfileValues(options, admittedPreset, profiles);
+    expect(result).toMatchObject({
+      ok: true, admittedPreset, environment: { SAVED_TOKEN: '', LITERAL_TOKEN: '  literal-test-value  ' },
+    });
+    if (!result.ok || !result.admittedEnvironment) throw new Error('Expected the admitted Preset environment');
+    const { literalSecretValues } = result.admittedEnvironment;
+    expect(() => {
+      const redaction = createProviderRedactionLease({ values: literalSecretValues });
+      try {
+        expect(redaction.redact('value=  literal-test-value  ')).toBe(`value=${PROVIDER_REDACTION_REPLACEMENT}`);
+      } finally {
+        redaction.close();
+      }
+    }).not.toThrow();
   });
 
   it('allows an unspecified native target and applies its profile environment', async () => {

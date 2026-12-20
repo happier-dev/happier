@@ -64,7 +64,8 @@ function projectValues(profile: AccountSettingsProfilesSnapshot['visibleProfiles
     environment: mergeProjectLaunchLayers(undefined, values, options.environmentVariables),
     admittedEnvironment: {
       ...declaration, extraEnvironmentVariables,
-      literalSecretValues: extraEnvironmentVariables.filter(entry => entry.isSecret).map(entry => entry.value),
+      literalSecretValues: extraEnvironmentVariables.filter(entry => entry.isSecret && entry.value.length > 0)
+        .map(entry => entry.value),
     },
   };
 }
