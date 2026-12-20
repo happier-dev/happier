@@ -186,9 +186,12 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   const roster = [...agentItems, ...configuredItems]
     .filter(item => !allowedEngineIds || allowedEngineIds.has(item.engineId) || allowedEngineIds.has(item.value));
   const readiness = params.requireNativeStartReadiness !== false && roster.length > 0
-    ? await params.readReadiness?.(roster.map(item => item.value)) : null;
+    ? await params.readReadiness?.(roster.map(item => item.value)) : undefined;
+  // A null reply records an unavailable observation. An omitted read leaves
+  // launch readiness outside this request, for example when listing decoders.
+  const readinessUnreadable = readiness === null;
   const visible = roster
-    .map((item, index) => ({ item, state: readiness?.[index] }))
+    .map((item, index) => ({ item, state: readinessUnreadable ? 'unknown' as const : readiness?.[index] }))
     .filter(({ item }) => includeDisabled || item.enabled);
   const items = limit ? visible.slice(0, limit) : visible;
   let offeredModelReaderPromise: Promise<typeof import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission')> | undefined;
@@ -198,7 +201,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const selection = resolveExecutionRunAgentDefaultSelection({ backendTarget, accountSettings });
     const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
-      : !item.enabled ? 'account_disabled' : isAgentStartReadinessBlockingV1(state) ? state : undefined;
+      : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
     let model: AgentModelDescriptor | undefined;
     if (!unavailableCode && params.includeNarrationCapabilities !== false) {
       try {

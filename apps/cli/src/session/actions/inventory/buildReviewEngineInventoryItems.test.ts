@@ -294,25 +294,37 @@ describe('buildReviewEngineInventoryItems', () => {
       reviewScopes: ['worktree', 'paths', 'repository'] })]);
   });
 
-  it('retains every executable reviewer while consuming one Machine readiness projection and setup reason', async () => {
+  it.each([false, true])('reports actual Machine prerequisites and distinguishes an unreadable observation (%s)', async unreadable => {
     const agents = ['ready-agent', 'setup-agent'].map(id => projectManifestAgentContribution({
       pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
       definition: PluginAgentContributionV2Schema.parse({ id, title: id, primary: 'sessions', runtime: { kind: 'custom' },
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
     }));
-    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>(async () => ({ items: agents.map((agent, index) => ({
-      agentId: agent.id, title: agent.id, installed: index === 0, version: null, latestVersion: null,
-      update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
-      platform: { supported: true }, install: { available: true, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
-    })) }));
-    const items = await buildReviewEngineInventoryItems({
-      registrySnapshot: { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] },
-      readReadiness: targets => readAgentTargetReadinessV1({ machinesAgentsList }, 'machine-1', targets.map(parseBackendTargetKeyV2), {}),
+    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>(async () => {
+      if (unreadable) throw new Error('Machine readiness reply unavailable');
+      return { items: agents.map((agent, index) => ({
+        agentId: agent.id, title: agent.id, installed: index === 0, version: null, latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: true, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+      })) };
     });
-    expect(items).toEqual([
+    const inventoryInput = {
+      registrySnapshot: { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] },
+      readReadiness: (targets: readonly string[]) => readAgentTargetReadinessV1({ machinesAgentsList }, 'machine-1', targets.map(parseBackendTargetKeyV2), {}),
+    };
+    const executor = createActionExecutor({ reviewEnginesList: args => buildReviewEngineInventory({ ...inventoryInput, ...args }) });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const result = await executor.execute('review.engines.list', { sessionId: 'review-session', includeDisabled: true }, context);
+    expect(result).toMatchObject({ ok: true, result: { items: unreadable ? agents.map(agent => ({
+      engineId: agent.id, enabled: false, available: false, readiness: 'unknown', unavailableCode: 'unknown',
+    })) : [
       expect.objectContaining({ engineId: agents[0]!.id, available: true, readiness: 'ready' }),
       expect.objectContaining({ engineId: agents[1]!.id, available: false, readiness: 'notInstalled', unavailableCode: 'notInstalled' }),
-    ]);
+    ] } });
+    const decoderInventory = await executor.execute('review.engines.list', {
+      sessionId: 'review-session', requireNativeStartReadiness: false,
+    }, context);
+    expect(decoderInventory).toMatchObject({ ok: true, result: { items: agents.map(agent => ({ engineId: agent.id, enabled: true })) } });
     expect(machinesAgentsList).toHaveBeenCalledTimes(1);
   });
 
