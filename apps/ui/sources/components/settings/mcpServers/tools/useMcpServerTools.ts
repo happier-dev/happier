@@ -211,7 +211,7 @@ export function useMcpServerTools(serverId: string | null, catalogRevision: numb
     const errorCode = current.status === 'unavailable' ? state.errorCode ?? null : null;
     const loading = current.list?.loading ?? resolveMcpToolLoadingV1(undefined);
     const settledTokensPerTurn = current.status === 'ready' ? current.list?.tokens ?? null : null;
-    const effectiveTokensPerTurn = (codeMode ? current.list?.effectivePromptTokens : current.list?.tokens) ?? null;
+    const effectiveTokensPerTurn = (codeMode ? current.list?.effectivePromptTokens : undefined) ?? current.list?.tokens ?? null;
     return React.useMemo(() => ({ status: current.status, list: current.list, errorCode, loading, settledTokensPerTurn, effectiveTokensPerTurn, set, setLoading, reload }),
         [current.list, current.status, errorCode, loading, settledTokensPerTurn, effectiveTokensPerTurn, reload, set, setLoading]);
 }

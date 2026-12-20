@@ -356,8 +356,8 @@ export function useSessionCapabilitiesDetail(
   const startSignIn = React.useRef(signIn.start);
   startSignIn.current = signIn.start;
   React.useEffect(() => { if (signInRequest) void startSignIn.current({ stepUp: signInRequest.stepUp }); }, [signInRequest]);
-  // With Code Mode on this Home, an On demand server's tools are searched when needed and add nothing to a turn.
-  const codeMode = useFeatureEnabled('sessions.codeMode');
+  // A draft previews configured delivery. An existing Session has no observed delivery reading here.
+  const previewConfiguredLoading = useFeatureEnabled('sessions.codeMode') && target.draft !== undefined;
   const freshCost = React.useCallback((kind: 'skill' | 'mcp_server', id: string): CapabilityCost | null => {
     if (kind === 'skill') {
       const cost = skills.get(id)?.cost;
@@ -377,12 +377,10 @@ export function useSessionCapabilitiesDetail(
       toolCount += 1;
       baselineTokens += tool.tokens;
     }
-    const delivery = projectMcpToolPromptDeliveryV1(
-      codeMode ? resolveMcpToolLoadingV1(entry.tools) : 'every_turn',
-      baselineTokens,
-    );
+    if (!previewConfiguredLoading) return { toolCount, tokensPerTurn: baselineTokens };
+    const delivery = projectMcpToolPromptDeliveryV1(resolveMcpToolLoadingV1(entry.tools), baselineTokens);
     return { onDemand: delivery.loading === 'on_demand', toolCount, tokensPerTurn: delivery.effectivePromptTokens ?? undefined };
-  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, codeMode]);
+  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, previewConfiguredLoading]);
   const detail = React.useMemo<Detail>(
     () => ({
       rules,
