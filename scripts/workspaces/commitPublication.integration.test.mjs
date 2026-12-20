@@ -1049,6 +1049,7 @@ test('only a single bundled plugin source change can share quick preparation cap
   assert.equal(await scope([harness, 'apps/cli/assets/bundled-plugin-manifests/design.json']), 'full');
   assert.equal(await scope(['packages/plugins/design/src/vitest.config.ts']), 'scoped');
   assert.equal(await scope([source, source.replace('.ts', '.test.ts')]), 'scoped');
+  assert.equal(await scope([source, 'docs/triage-sources.md']), 'scoped');
   assert.equal(await scope([source, manifest]), 'full');
   assert.equal(await scope([source, source.replace('design', 'other')]), 'full');
   assert.equal(await scope([source, 'packages/protocol/src/index.ts']), 'full');

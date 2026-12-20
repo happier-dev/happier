@@ -744,7 +744,7 @@ function onlyWorkspaceScriptsChanged(git, base, path, workspaces) {
 }
 
 export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges, observe }) {
-  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
+  const { selected, sharedRoots, generatorChanged, changedPaths } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
@@ -761,8 +761,7 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
         !root.startsWith('packages/plugins/') && graph.commitInputs.workspaceRoots.test(root)).map(([name]) => name);
       const manifestAffects = names => packageManifests.size && [...workspaceSourcePackageClosure(workspaces, names)]
         .some(name => packageManifests.has(workspaces.get(name)?.root));
-      const sharedSources = paths.filter(path => !TEST_OR_DOC.test(path)
-        && sharedRoots.has(path.split('/').slice(0, 2).join('/')));
+      const sharedSources = changedPaths.filter(path => sharedRoots.has(path.split('/').slice(0, 2).join('/')));
       let affected = [];
       if (generatorChanged || manifestAffects(generatorPackages)) {
         affected = bundled.keys();
@@ -1561,8 +1560,8 @@ export const isRollingDeferredProductOutput = path => isActionDtoOutput(path) &&
 
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
-  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
-  if (selected.size === 1 && paths.every(isPluginSource)) {
+  const { selected, sharedRoots, generatorChanged, changedPaths: sources } = selectBundledManifestChecks(paths);
+  if (selected.size === 1 && sources.every(isPluginSource)) {
     // Ask the renderer's own membership resolver. A retired or unbundled
     // workspace can fall back to a full projection even with one source edit.
     const publication = await planBundledManifestPublication({ repo, base, tree, paths, selection: { selected } });
@@ -1575,7 +1574,7 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   if (protocolExports) {
     // Keep the Protocol exports writer for type edits. A single shared runtime-
     // equivalent edit can borrow capacity when it selects no inline writer.
-    return scope === 'none' && paths.length === 1 && await sameSharedSourceRuntime(git, base, tree, paths[0])
+    return scope === 'none' && sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0])
       ? 'scoped' : 'full';
   }
   // A shared edit can reach a plugin through an import. Use scoped admission

@@ -43,7 +43,7 @@ export function selectBundledManifestChecks(paths, { includeOutputChanges = true
     if (!path.startsWith('packages/') && !BUNDLED_MANIFEST_ASSET.test(path)
       && BUNDLED_MANIFEST_GRAPH.commitInputs.paths.some(matches => matches.test(path))) generatorChanged = true;
   }
-  return { selected, sharedRoots, generatorChanged };
+  return { selected, sharedRoots, generatorChanged, changedPaths };
 }
 
 async function indexedDecoder(git, tree) {

@@ -853,6 +853,10 @@ test('type-only Protocol and plugin UI packets render Protocol exports in scoped
   for (const [path, runtime] of [[protocol, ''], [ui, component]]) {
     const typeEdit = change(path, props.replace('string', 'string | number') + runtime);
     assert.equal(await publicationRenderScope(typeEdit), 'scoped', path);
+    const testEdit = change(path.replace(/\.tsx?$/, '.test.ts'), 'export {};\n');
+    const packet = { ...testEdit, paths: [path, ...testEdit.paths] };
+    assert.equal(await publicationRenderScope(packet), 'scoped', path);
+    assert.deepEqual((await renderRegisteredProductOutputs({ ...packet, scopedOnly: true })).entries.map(([key]) => key), [output]);
     assert.deepEqual((await renderBundledProductOutputs({ ...typeEdit, scopedOnly: true })).files, []);
     const rendered = await renderRegisteredProductOutputs({ ...typeEdit, scopedOnly: true });
     assert.deepEqual(rendered.entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
