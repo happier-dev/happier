@@ -71,6 +71,8 @@ const CODEX_RUNTIME_DESCRIPTOR_READER_PROJECTION = {
 
 export const AGENT_DEFINITION = Object.freeze({
   id: CODEX_AGENT_ID,
+  // Live/retained accounting shares response IDs. Source attribution requires the bound transcript.
+  nativeUsageAccounting: { publication: 'response', source: 'bound', projectOpaqueRuntimeIdentity: false } as const,
   acpRegistryIds: ['codex-acp'] as const,
   core: {
     id: CODEX_AGENT_ID,

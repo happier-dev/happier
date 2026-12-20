@@ -1,5 +1,7 @@
 import { z } from 'zod/mini';
 
+import { SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCapabilityAgentFactsV1Schema } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
@@ -55,6 +57,13 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     modelId: z.string().check(z.minLength(1)),
     activeSelectionV1: z.nullable(asHostProtocolZod(SessionActiveModelSelectionSchema)),
     sessionBindingMetadata: z.nullable(asHostProtocolZod(SessionProviderBindingMetadataV1Schema)),
+  })),
+  /** Native observations are merged against the retained owner catalog at the writer. */
+  nativeModes: z.optional(z.strictObject({
+    agentId: asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.agentId),
+    modes: z.nullable(asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.availableModes)),
+    currentModeId: z.optional(asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.currentModeId)),
+    observedAt: z.optional(asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.updatedAt)),
   })),
   capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilityAgentFactsV1Schema)),
   agentRuntimeCapabilitiesV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeCapabilitiesV1._zod.def.innerType))),
@@ -208,6 +217,7 @@ export function applySessionOwnerRuntimeFacts(current: Metadata, facts: SessionO
     ...(facts.terminal ? { terminal: facts.terminal } : {}),
     ...(facts.catalog ?? {}),
   };
+  if (facts.nativeModes) next = applySessionRuntimeModes(next, facts.nativeModes.agentId, facts.nativeModes);
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
   if (facts.activityHeadline) next = applySessionActivityHeadlines(next, facts.activityHeadline);

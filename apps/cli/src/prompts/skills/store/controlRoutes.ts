@@ -9,6 +9,7 @@ import { configuration } from '@/configuration';
 import { registerExternalSessionIdentity } from '@/daemon/sessions/onHappySessionWebhook';
 import type { SkillUsageRecorder } from './skillUsage';
 import type { TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { DAEMON_CONTROL_HOME_PROFILE_HEADER } from '@/daemon/controlHttp';
 
 export const SKILL_SESSION_DIR_PATH = '/skills/session-dir';
 export const SKILL_SESSION_DIR_RELEASE_PATH = '/skills/session-dir/release';
@@ -47,7 +48,11 @@ export function registerSkillControlRoutes(app: FastifyInstance, input: Readonly
         preHandler: input.requireAuth,
     }, async (request, reply) => {
         if (input.isShuttingDown() || !input.skillUsageRecorder) return reply.code(503).send({ errorCode: 'skills_unavailable' });
-        await input.skillUsageRecorder.recordSkillUse(request.body);
+        const serverId = request.headers[DAEMON_CONTROL_HOME_PROFILE_HEADER];
+        if (serverId === undefined) await input.skillUsageRecorder.recordSkillUse(request.body);
+        else if (typeof serverId === 'string') await input.skillUsageRecorder.recordSkillUse({
+            ...request.body, account: { ...request.body.account, serverId },
+        });
         return { ok: true as const };
     });
     app.withTypeProvider<ZodTypeProvider>().post(SKILL_SESSION_DIR_PATH, {

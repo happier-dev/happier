@@ -33,6 +33,7 @@ import { createCurrentRunnerManagedProviderRunServices } from '@/agent/runtime/s
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import type { TrackedSession } from '@/daemon/types';
 import type { AgentRuntimeDaemonServiceRoutes, startDaemonControlServer } from '@/daemon/controlServer';
@@ -251,6 +252,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       }),
       connectedServiceRuntimeRegistry,
       skillStore: daemonSkillStore,
+      skillUsageRecorder: createSkillUsageRecorder({ credentials }),
       openAccountConnectionManagedConsumerSource: async (context, admittedRequester) => {
         sourceDiagnostics.stage = 'opening_source';
         try {

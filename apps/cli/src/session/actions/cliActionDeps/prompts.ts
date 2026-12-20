@@ -217,6 +217,7 @@ export function createCliPromptsActionDeps(
             if (accountId) {
               const { recordDaemonSkillUse } = await import("@/daemon/controlClient");
               await recordDaemonSkillUse({ skillIds: [selected.skillId], account: { accountId,
+              serverId: params.serverId,
               serverHttpBaseUrl: normalizeServerHttpBaseUrl(params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()),
             } }, { ...(signal ? { signal } : {}) }).catch(() => {});
             }

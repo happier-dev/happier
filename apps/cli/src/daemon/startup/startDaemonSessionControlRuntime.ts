@@ -14137,6 +14137,14 @@ export async function startDaemonSessionControlRuntime(
                   retryable: error.code === 'preparation_pending', failureCause: projectActionFailureCauseV1(error) } };
               }
             }
+            if (demand.kind === 'record_skill_use') {
+              const recorder = params.skillUsageRecorder;
+              if (!recorder) return unavailable;
+              await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => recorder.recordSkillUse({
+                skillIds: demand.skillIds, account: { accountId: bootstrap.attribution.accountId, serverHttpBaseUrl },
+              }, { operationContext: bootstrap.savedSecretOperationContext, signal: context.signal }));
+              return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind } } };
+            }
             if (demand.kind === 'selected_skill_body') {
               const signal = context.signal;
               if (!signal || !trackedSession.hostedSession) return unavailable;

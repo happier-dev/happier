@@ -4,9 +4,15 @@ import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
-import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
+import { createEmptyBackendExecutionSurfaces, type NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createNativeSessionBoundary } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
+import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
+import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
+import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
+import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAttachedManagedRunControlTransport, createAttachedManagedRunFixture } from '@/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.testkit';
@@ -16,7 +22,7 @@ import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -55,6 +61,7 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
   const artifactsOf = (actor: string) => [artifact, ...projectArtifacts]
     .filter(row => row.ownerAccountId === (actor === guestAuthorization ? 'guest' : 'owner'));
   const skillReaders: string[] = [];
+  const skillUsageWrites: Array<{ actor: string; input: unknown }> = [];
   const promptReaders: string[] = [];
   const journalServerId = 'release-journal';
   const journalServerName = 'release_journal';
@@ -66,6 +73,10 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
   const projectReaders = new Set<string>();
   homePost.mockImplementation(async (url: string, input, config) => {
     const { pathname } = new URL(url);
+    if (pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-usage`) {
+      skillUsageWrites.push({ actor: String(config?.headers?.Authorization ?? ''), input });
+      return { status: 200, data: { status: 'updated', revision: 2, cursor: 1 } };
+    }
     if (pathname.startsWith(PROJECT_ACCOUNT_ROWS_ROUTE_V1)) {
       const actor = String(config?.headers?.Authorization ?? '');
       projectReaders.add(actor);
@@ -156,13 +167,19 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     },
     readDaemonPluginToolCatalog: async () => [],
   } });
-  const registration = registerSessionClientRuntimeHandlers({
+  const environment = { ...process.env };
+  const permissions = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Protected Run fixture]' });
+  const registration = hostedSessionScope.run({
+    environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+    protectedRequesterLaunch: { projection: { accountId: requester.bootstrap.attribution.accountId,
+      serverId: 'home', sessionId, versionFloor: 0 } },
+  }, () => registerSessionClientRuntimeHandlers({
     rpcHandlerManager: session.rpcHandlerManager,
     token,
     serverId: 'home',
     serverUrl: 'https://home.test',
     session,
-    sessionRuntimeControls: { resolveAccountSettingsSnapshot: protectedResolver },
+    sessionRuntimeControls: { resolveAccountSettingsSnapshot: protectedResolver, readPermissionHandler: () => permissions },
     readOwnerAccountCredentials: async () => fixture.credentials,
     metadataPath: fixture.directory,
     metadata,
@@ -176,7 +193,7 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
     persistVoiceAgentRunMetadataFromPublicRun: () => {},
     socketEmitExecutionRunUpdated: () => {},
-  });
+  }));
   const agentId = 'opencode';
   const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
   if (!agent?.catalogEntry) throw new Error('Missing bundled OpenCode catalog entry');
@@ -189,6 +206,7 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     runId: candidateRunId,
     agentId,
     agentCatalogEntry: agent.catalogEntry,
+    requesterAccountId: requester.bootstrap.attribution.accountId,
     workDepth: 0,
     cwd: fixture.directory,
     capabilitySelection: selection,
@@ -227,7 +245,6 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
       expect(promptReaders).toEqual([guestAuthorization]);
       expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
       expect(binding.mcpServers).toHaveProperty(journalServerName);
-      const permissions = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Protected Run fixture]' });
       const runPermission = createRunScopedExecutionPermissionHandler({
         runId, controllerOccurrenceId: 'protected-occurrence', handler: permissions,
         toolPolicy: { permissionMode: 'read-only' },
@@ -292,6 +309,82 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
         openLifetime.abort();
         await opened.dispose();
       }
+    }
+    const claude = readAgentCatalogSnapshot({ agentId: 'claude' }).agentDefinitionsById.get('claude');
+    if (!claude?.catalogEntry || !claude.identity || !claude.pluginId) throw new Error('Missing bundled Claude catalog entry');
+    const backend = projectEngineRuntimeContributionFromAgent(claude, claude.id);
+    const provider = createNativeSessionBoundary();
+    const core = await resolveBackendRuntimeCore({
+      backend, agent: claude, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: resolveBackendRuntimeOwner({ backend, agent: claude, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false }),
+      runtimeRegistry: null,
+      nativeAgentRuntime: { sessions: { async open(request) {
+        const session = await provider.open(request);
+        return {
+          ...session,
+          async updateConfiguration() { return { status: 'applied' as const, changed: [] }; },
+          async compact() { throw new Error('Unexpected native compaction in the Skill fixture'); },
+        };
+      } } },
+      nativeAgentRuntimeIdentity: { pluginId: claude.pluginId, pluginVersion: '1.0.0', agentId: claude.id,
+        localAgentId: claude.identity.localId, occurrenceId: 'protected-occurrence', isCurrent: () => true },
+    });
+    if (!core) throw new Error('Expected the bundled native Run backend');
+    const openAgentRequestedRun = async (id: string, requesterAccountId: string) => {
+      const active = new AbortController();
+      const request = requestFor(id, active.signal);
+      const requesterSession = { serverId: 'home', sessionId };
+      const runtime = core.runtimeCore.createExecutionRunBackend({
+        cwd: fixture.directory, runId: id, controllerOccurrenceId: 'protected-occurrence', scope: 'session_owned',
+        backendId: claude.id, permissionMode: 'read_only',
+        start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response', capabilitySelection },
+        actionRequestAttributionV1: {
+          requestRef: 'parent-agent-turn', persona: requesterSession,
+          requester: { serverId: 'home', accountId: requesterAccountId },
+          origin: { kind: 'session', session: requesterSession, messageId: 'parent-agent-message' },
+        },
+        sessionInteractionHost: host,
+        sessionOwnedRunScope: {
+          actionInvocation: { caller: { kind: 'host' }, surface: 'agent', authority: 'account_automation' },
+          requesterAccountId, runId: id, workDepth: 1, sidechainId: 'protected-sidechain',
+          readCurrentRunOccurrence: request.readCurrentRunOccurrence,
+          publishSupportedSessionReadActions() {}, retainInheritedProject() {},
+          projectRunTranscriptSession: () => ({
+            sessionId, requiresDurableTurnCompletionMarker: true,
+            updateMetadata: session.updateMetadata.bind(session),
+            enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted.bind(session),
+          }),
+        },
+      });
+      if (!runtime) throw new Error('Expected the native Run from Session admission');
+      try {
+        await runtime.provisionRuntime({ initialPrompt: 'Use the admitted guide' });
+        return { async dispose() { active.abort(); await runtime.dispose(); } };
+      } catch (error) {
+        active.abort();
+        await runtime.dispose();
+        throw error;
+      }
+    };
+    const foreign = await openAgentRequestedRun('foreign-skill-run', 'another-person');
+    try {
+      expect(provider.opens.at(-1)?.skills).toBeUndefined();
+    } finally {
+      await foreign.dispose();
+    }
+    const native = await openAgentRequestedRun('native-skill-run', requester.bootstrap.attribution.accountId);
+    try {
+      const item = provider.opens.at(-1)?.skills?.items.find(candidate => candidate.skillId === skillId);
+      if (!item) throw new Error('Requester Skill was not delivered to native Run');
+      expect(skillUsageWrites).toEqual([]);
+      provider.emit({ kind: 'skill-usage', skills: [{ name: item.name, path: `${item.directory}/SKILL.md` }] });
+      await vi.waitFor(() => expect(skillUsageWrites).toEqual([{ actor: guestAuthorization, input: {
+        expectedRevision: 1, content: { t: 'plain', v: { key: 'skill-usage', value: { v: 1,
+          lastUsedAt: { [skillId]: expect.any(Number) },
+        } } },
+      } }]));
+    } finally {
+      await native.dispose();
     }
     expect(new Set([...projectReaders, ...promptReaders, ...skillReaders])).toEqual(new Set([guestAuthorization]));
     // The Home stops returning the Session to this requester; the next Run admission sees it.

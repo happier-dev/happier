@@ -64,8 +64,9 @@ import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, 
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, SessionInputCausalPermissionAuthorityV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, AgentStartSessionCallerV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import {
-    areSameAgentRoutingIdentity,
     getAgentLocalControlCapability,
+    getAgentCatalogDefinition,
+    normalizeBundledAgentRoutingId,
     readEffectiveAgentSessionCompactionCapability,
     parsePermissionIntentAlias,
     resolvePermissionIntentFromSessionMetadata,
@@ -1506,6 +1507,7 @@ export function createNativeAgentSessionUsageObserver(
     isCurrent: () => boolean,
     runtimeIncarnationId = randomUUID(),
 ) {
+    const accountingPolicy = getAgentCatalogDefinition(normalizeBundledAgentRoutingId(usagePublisher.provider))?.nativeUsageAccounting;
     let fallbackUsagePublicationKey: string | undefined;
     return (event: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>, attribution?: UsageRequestAttribution): void => {
         if (!isCurrent()) return;
@@ -1519,37 +1521,34 @@ export function createNativeAgentSessionUsageObserver(
                 const witnessed = witness && nativeSessionId === witness.nativeSessionId ? witness : undefined;
                 const replayObservationId = event.accounting?.replayObservationId;
                 const replayable = replayObservationId === event.observationId;
-                // Claude's existing Home lookup uses the transcript record ID. Other
-                // producers declare replayability here and still publish with opaque keys.
-                const claudeReplay = replayable && areSameAgentRoutingIdentity(usagePublisher.provider, 'claude');
+                const publishesTranscriptRecord = replayable && accountingPolicy?.replayPublication === 'transcriptRecord';
                 if ((nativeSessionId || inferenceId || replayObservationId) && !witnessed) {
                     logger.debug('[NativeAgentSession] failed to publish usage observation (non-fatal)');
                     // A later cumulative reading or the producer's next presentation can recover the measurement.
                     if (event.scope !== 'turn_delta' || replayable) return;
                 }
-                const codex = areSameAgentRoutingIdentity(usagePublisher.provider, 'codex');
                 const accountingIdentity = witnessed?.sourceKey
                     ? deriveNativeUsageAccountingIdentity({ ...witnessed, sourceKey: witnessed.sourceKey, inferenceId })
                     : null;
                 const deviceIdentity = witnessed && nativeSessionId
                     ? deriveNativeUsageOverlapIdentity({ ...witnessed, nativeSessionId,
                         inferenceId, observationId: event.observationId,
-                        ...(!codex ? { publication: 'observation' as const } : {}),
+                        ...(accountingPolicy?.publication === 'response' ? {} : { publication: 'observation' as const }),
                     })
                     : undefined;
                 const overlap = deviceIdentity ? { nativeSessionKey: deviceIdentity.nativeSessionKey,
                     ...(event.scope === 'turn_delta' && deviceIdentity.responseKey ? { responseKey: deviceIdentity.responseKey } : {}),
                 } : undefined;
-                const opaqueRuntimeAccounting = !codex && deviceIdentity ? {
+                const opaqueRuntimeAccounting = accountingPolicy?.projectOpaqueRuntimeIdentity !== false && deviceIdentity ? {
                     nativeSessionId: deviceIdentity.nativeSessionKey,
                     ...(deviceIdentity.responseKey ? { inferenceId: deviceIdentity.responseKey } : {}),
                 } : undefined;
-                const replayAccounting = claudeReplay && deviceIdentity;
+                const replayAccounting = publishesTranscriptRecord && deviceIdentity;
                 const runtimeAccounting = {
                     ...counterSemantics,
                     runtimeEventOrder: { runtimeIncarnationId, sequence: event.sequence },
                 };
-                const externalKey = claudeReplay ? event.observationId
+                const externalKey = publishesTranscriptRecord ? event.observationId
                     : deviceIdentity?.publicationKey
                         ?? (nativeSessionId || inferenceId
                             // Preserve repeated delivery when device custody is unavailable without exposing an observation's native IDs.
@@ -1573,8 +1572,8 @@ export function createNativeAgentSessionUsageObserver(
                                 ...runtimeAccounting,
                                 status: event.accounting?.historyComplete === false || !accountingIdentity.externalKey ? 'partial' : 'available',
                                 ...opaqueRuntimeAccounting,
-                                // The existing Claude lookup can still recognize a formerly bound write.
-                                ...(claudeReplay && accountingIdentity.externalKey ? { inferenceId: accountingIdentity.externalKey } : {}),
+                                // The legacy transcript lookup also recognizes a formerly source-bound write.
+                                ...(publishesTranscriptRecord && accountingIdentity.externalKey ? { inferenceId: accountingIdentity.externalKey } : {}),
                                 ...overlap,
                             },
                         },
@@ -5382,10 +5381,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         if (identityRecordedFor === nativeSessionId) identityRecordedFor = null;
                     });
                 };
+                const accountingPolicy = getAgentCatalogDefinition(normalizeBundledAgentRoutingId(params.agent.id))?.nativeUsageAccounting;
                 resolveAccountingSourceKey = async (nativeSessionId) => {
                     const resolveRoot = boundExternalSessionSource
                         ? boundExternalSessionSource.remoteSessionId === nativeSessionId
-                        : !areSameAgentRoutingIdentity(params.agent.id, 'codex');
+                        : accountingPolicy?.source !== 'bound';
                     if (!resolveRoot) return undefined;
                     const target = await (await readExternalSessions())?.resolveSourceIdentity({
                         agentId: params.agent.id,

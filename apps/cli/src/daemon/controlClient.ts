@@ -140,8 +140,10 @@ export async function recordDaemonSkillUse(input: RecordSkillUseInput, options: 
     RecordSkillUseInputSchema,
     RecordSkillUseResultSchema,
   } = await import('@/prompts/skills/store/controlRoutes');
-  const response = RecordSkillUseResultSchema.safeParse(await daemonPost(SKILL_USAGE_PATH, RecordSkillUseInputSchema.parse(input), {
-    ...options, mutation: true,
+  const { serverId, ...account } = input.account;
+  // Keep the existing request body readable by a daemon running older code.
+  const response = RecordSkillUseResultSchema.safeParse(await daemonPost(SKILL_USAGE_PATH, RecordSkillUseInputSchema.parse({ ...input, account }), {
+    ...options, mutation: true, homeProfileId: serverId,
   }));
   if (!response.success) throw Object.assign(new Error('Skill usage recording is unavailable'), { code: 'skills_unavailable' });
 }

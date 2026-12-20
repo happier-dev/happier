@@ -40,6 +40,8 @@ const CLAUDE_SDK_COMPACTION_CAPABILITY = {
 // IMPORTANT: this must stay JSON-serializable (data-only).
 export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
   id: CLAUDE_AGENT_ID,
+  // Home's existing replay lookup addresses this Agent's transcript record ID.
+  nativeUsageAccounting: { replayPublication: 'transcriptRecord' } as const,
   acpRegistryIds: ['claude-acp'] as const,
   core: {
     id: CLAUDE_AGENT_ID,

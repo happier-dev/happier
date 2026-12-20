@@ -1376,6 +1376,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "safe-yolo": "auto",
     "yolo": "bypassPermissions"
   },
+  "nativeUsageAccounting": {
+    "replayPublication": "transcriptRecord"
+  },
   "releasedOutputTranscriptRecordReader": {
     "nonTranscriptRecordTypes": [
       "file-history-snapshot",
@@ -1867,6 +1870,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "dynamicProbe": "auto",
     "nonAcpApplyScope": "next_prompt",
     "supportsSelection": true
+  },
+  "nativeUsageAccounting": {
+    "projectOpaqueRuntimeIdentity": false,
+    "publication": "response",
+    "source": "bound"
   },
   "releasedExternalTranscriptResetCursors": [
     {

@@ -36,11 +36,13 @@ export function applySessionRuntimeModes(metadata: Metadata, agentId: string, sn
 export function createSessionRuntimeModesPublisher(params: Readonly<{
   agentId: string;
   source: AgentSessionModesSource;
+  publishToDaemon?: (snapshot: AgentSessionModesSnapshot) => Promise<void>;
   session: Readonly<{
     getMetadataSnapshot(): Metadata | null;
     updateMetadataAsCurrentPublisher(updater: (current: Metadata) => Metadata): Promise<void> | void;
   }>;
 }>): Readonly<{ flush(): Promise<void>; stopAndDrain(): Promise<void>; dispose(): void }> {
+  let lastDaemonObservation: string | undefined;
   let stopped = false;
   let pending = Promise.resolve();
   let terminalError: unknown = null;
@@ -55,6 +57,14 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
     if (stopped) return;
     pending = pending.then(async () => {
       if (stopped || terminalError !== null) return;
+      if (params.publishToDaemon) {
+        if (snapshot.modes === null && !snapshot.currentModeId) return;
+        const observation = JSON.stringify(snapshot);
+        if (lastDaemonObservation === observation) return;
+        await params.publishToDaemon(snapshot);
+        lastDaemonObservation = observation;
+        return;
+      }
       const metadata = params.session.getMetadataSnapshot();
       if (metadata
         ? applySessionRuntimeModes(metadata, params.agentId, snapshot) === metadata

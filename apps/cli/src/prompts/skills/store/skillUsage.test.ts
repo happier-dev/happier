@@ -8,6 +8,9 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSkillUsageRecorder } from './skillUsage';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { recordDaemonSkillUse } from '@/daemon/controlClient';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -58,6 +61,33 @@ function fixture(options?: { deferAccountPublication?: boolean }) {
 }
 
 describe('daemon Account skill-use writer', () => {
+    it('records a Skill observed through the same Home on a different carrier', async () => {
+        const f = fixture();
+        const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine-one',
+            stopSession: async () => ({ status: 'not_found' as const }),
+            spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
+            requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'skill-control-fixture',
+            skillUsageRecorder: createSkillUsageRecorder({ credentials: f.credentials }) });
+        try {
+            await app.listen({ host: '127.0.0.1', port: 0 });
+            const address = app.server.address();
+            if (!address || typeof address === 'string') throw new Error('Missing daemon loopback address');
+            const target = { pid: process.pid, httpPort: address.port, controlToken: 'skill-control-fixture' };
+            const runner = { ...f.account, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://127.0.0.1:38791' };
+            await recordDaemonSkillUse({ skillIds: ['other-person-guide'], account: { ...runner, accountId: 'other-person' } }, { target });
+            expect(f.writes).toEqual([]);
+
+            await recordDaemonSkillUse({ skillIds: ['guide'], account: runner }, { target });
+            expect(f.read().value.lastUsedAt).toEqual({ guide: expect.any(Number) });
+
+            const otherHome = { ...f.account, serverId: 'different-home-profile' };
+            await recordDaemonSkillUse({ skillIds: ['other-home-guide'], account: otherHome }, { target });
+            expect(f.writes).toHaveLength(1);
+        } finally {
+            await app.close();
+        }
+    });
+
     it('records fresh use after the daemon starts before its first Account settings publication', async () => {
         const f = fixture({ deferAccountPublication: true });
         const recorder = createSkillUsageRecorder({ credentials: f.credentials });

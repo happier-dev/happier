@@ -762,6 +762,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   mcpServerIdentities?: Readonly<Record<string, import('@/mcp/runtime/assignMcpWireNames').McpServerIdentity>>;
   skillDelivery?: AgentSessionSkillDelivery;
   usageAccount?: SkillUsageAccount;
+  recordAdmittedSkillUse?: (skillIds: readonly string[]) => Promise<void>;
 }>): Promise<RuntimeTranscriptProjectionResult> {
   const bound = bindSessionTranscriptProjection(params);
   const parsed = AgentSessionRuntimeEventSchema.safeParse(params.event);
@@ -867,14 +868,16 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...closedReply };
   }
   if (event.kind === 'skill-usage') {
-    if (!params.usageAccount) return { projected: false, reason: 'unsupported_event' };
+    if (!params.usageAccount && !params.recordAdmittedSkillUse) return { projected: false, reason: 'unsupported_event' };
     const skillIds = [...new Set(event.skills.flatMap(skill => {
       const id = resolveHappierSkillIdentity(skill, params.skillDelivery, configuration.happyHomeDir);
       return id === null ? [] : [id];
     }))];
     if (!skillIds.length) return { projected: false, reason: 'unsupported_event' };
-    try { await recordDaemonSkillUse({ skillIds, account: params.usageAccount }); }
-    catch { return { projected: false, reason: 'unsupported_event' }; }
+    try {
+      if (params.recordAdmittedSkillUse) await params.recordAdmittedSkillUse(skillIds);
+      else if (params.usageAccount) await recordDaemonSkillUse({ skillIds, account: params.usageAccount });
+    } catch { return { projected: false, reason: 'unsupported_event' }; }
     return { projected: true, kind: event.kind };
   }
   if (event.kind === 'mcp-tool-usage') {

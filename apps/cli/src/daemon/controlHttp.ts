@@ -3,6 +3,7 @@ import { loadUndici } from '@/utils/loadUndici';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
 export const DAEMON_CONTROL_TOKEN_HEADER = 'x-happier-daemon-token';
+export const DAEMON_CONTROL_HOME_PROFILE_HEADER = 'x-happier-home-profile';
 
 // Only this client can report that it never dispatched the request.
 export const DAEMON_CONTROL_NOT_SENT_NO_DAEMON = Object.freeze({ status: 'not_sent', reason: 'no_daemon' } as const);
@@ -15,6 +16,7 @@ export type DaemonControlRequestOptions = {
 
 type DaemonPostOptions = DaemonControlRequestOptions & {
   authorityCeiling?: 'account_automation';
+  homeProfileId?: string;
   mutation?: boolean;
   authScope?: 'daemon-control' | 'connected-service-run-materialize';
   authTokenOverride?: string;
@@ -257,6 +259,7 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     const response = await readDaemonControlHttpResponse({ httpPort: state.httpPort, path, body: body || {}, headers: {
         ...buildDaemonControlHttpHeaders(authToken),
         ...authorityHeaders,
+        ...(options.homeProfileId !== undefined ? { [DAEMON_CONTROL_HOME_PROFILE_HEADER]: options.homeProfileId } : {}),
         ...(options.onJsonLine ? { Accept: 'application/x-ndjson' } : {}),
       },
       ...(signal ? { signal } : {}),

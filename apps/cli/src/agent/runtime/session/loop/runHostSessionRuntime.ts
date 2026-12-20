@@ -4129,7 +4129,8 @@ async function runHostedSessionRuntime(
 
       await traceStartupAuthority('active_model_readback', claimedSession,
         () => modelTransitionCoordinator!.reconcileRuntimeModel());
-      if (claimedSession.canWriteOwnerMetadata()) {
+      const writesOwnerMetadata = claimedSession.canWriteOwnerMetadata();
+      if (writesOwnerMetadata) {
         const activeTarget =
           modelTransitionCoordinator!.readActiveTarget();
         const activeSelection = latestExactActiveSelectionFact;
@@ -4157,17 +4158,6 @@ async function runHostedSessionRuntime(
           const publisher = runtimeModelsPublisher;
           await traceStartupAuthority('models_publication', claimedSession, () => publisher.flush());
         }
-        if (!runtimeModesPublisher && hookRuntime.modes) {
-          runtimeModesPublisher = createSessionRuntimeModesPublisher({
-            agentId: config.policyAgentId,
-            session: currentLifecycleSession,
-            source: hookRuntime.modes,
-          });
-        }
-        if (runtimeModesPublisher) {
-          const publisher = runtimeModesPublisher;
-          await traceStartupAuthority('modes_publication', claimedSession, () => publisher.flush());
-        }
       } else if (publishOwnerRuntimeFacts && initialActiveTarget.sessionBindingMetadata
         && modelTransitionCoordinator!.readActiveTarget() === initialActiveTarget
         && latestExactActiveSelectionFact === null) {
@@ -4175,6 +4165,25 @@ async function runHostedSessionRuntime(
         // coordinator confirms an applied model.
         await traceStartupAuthority('active_model_facts', claimedSession, () =>
           writeActiveModelFacts(initialActiveTarget, null));
+      }
+      if (!runtimeModesPublisher && hookRuntime.modes && (writesOwnerMetadata
+        || (publishOwnerRuntimeFacts && claimedSession.hasOwnerMetadataAuthority()))) {
+        runtimeModesPublisher = createSessionRuntimeModesPublisher({
+          agentId: config.policyAgentId,
+          session: currentLifecycleSession,
+          source: hookRuntime.modes,
+          ...(!writesOwnerMetadata && publishOwnerRuntimeFacts ? {
+            publishToDaemon: async snapshot => {
+              await publishOwnerRuntimeFacts({
+                nativeModes: { ...snapshot, agentId: config.policyAgentId, modes: snapshot.modes && [...snapshot.modes] },
+              });
+            },
+          } : {}),
+        });
+      }
+      if (runtimeModesPublisher) {
+        const publisher = runtimeModesPublisher;
+        await traceStartupAuthority('modes_publication', claimedSession, () => publisher.flush());
       }
       return publisherAuthority;
     } finally {
@@ -4615,6 +4624,7 @@ async function runHostedSessionRuntime(
         skillUsageAccount: runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials
           && readAccountIdFromToken(runtimeAuthority.accountCredentials.token)
           ? { accountId: readAccountIdFromToken(runtimeAuthority.accountCredentials.token)!,
+              serverId: currentLifecycleSession.getServerBinding().serverId,
               serverHttpBaseUrl: currentLifecycleSession.getServerBinding().serverUrl }
           : undefined,
         onRuntimeStopReady: (stop) => {

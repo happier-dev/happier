@@ -871,6 +871,12 @@ export function registerSessionClientRuntimeHandlers(
                         && await runAccountOperationContext.isCurrent(request.signal),
                 }) : null;
                 if (runSkills) await publishRunnerSkillNotice(parentSessionForTools, runSkills);
+                const skillDelivery = runSkills?.delivery;
+                const recordAdmittedSkillUse = admittedSkills?.delivery && readAdmittedFacts
+                    ? async (skillIds: readonly string[]) => {
+                        await readAdmittedFacts({ kind: 'record_skill_use', skillIds: [...skillIds] }, request.signal);
+                    }
+                    : undefined;
                 const inheritedProject = admittedSkills ? admittedSkills.inheritedProject : runSkills?.reach?.inheritedProject;
                 const skillIndex = runSkills?.plan.plan === 'index'
                     ? renderSkillIndexV1(runSkills.indexItems, params.sessionId) : '';
@@ -898,14 +904,19 @@ export function registerSessionClientRuntimeHandlers(
                             return unsubscribe;
                         },
                     } : {}),
-                    ...(runSkills?.delivery ? { skills: runSkills.delivery } : {}),
-                    ...(runSkills?.delivery && runAccountOperationContext && runtimeAccountId ? {
+                    ...(skillDelivery ? { skills: skillDelivery } : {}),
+                    ...(skillDelivery && (recordAdmittedSkillUse || runAccountOperationContext && runtimeAccountId) ? {
                         observeSkillUse: async (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
-                            if (!request.isCurrent() || request.signal.aborted || !runSkills?.delivery
-                                || !await runAccountOperationContext.isCurrent(request.signal)) return;
-                            await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
-                                skillDelivery: runSkills.delivery,
-                                usageAccount: { accountId: runtimeAccountId, serverHttpBaseUrl: approvalServerApiUrl } });
+                            if (!request.isCurrent() || request.signal.aborted) return;
+                            if (recordAdmittedSkillUse) {
+                                await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
+                                    skillDelivery, recordAdmittedSkillUse });
+                            } else if (runAccountOperationContext && runtimeAccountId
+                                && await runAccountOperationContext.isCurrent(request.signal)) {
+                                await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
+                                    skillDelivery, usageAccount: { accountId: runtimeAccountId, serverId: params.serverId,
+                                        serverHttpBaseUrl: approvalServerApiUrl } });
+                            }
                         },
                     } : {}),
                     ...(skillIndex ? { skillIndex } : {}),

@@ -22,7 +22,8 @@ import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/re
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
 ) {
-    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string };
+    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string }
+        | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
     const inputWaiters: Array<Readonly<{ count: number; resolve(): void }>> = [];
@@ -60,7 +61,9 @@ export function createNativeSessionBoundary(
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
                     ? { ...base(), kind: 'tool-call', turnId, toolCallId: 'fixture-tool', toolName: 'Read', input: { path: output.path } }
-                    : { ...base(), ...output, turnId, channel: 'assistant' });
+                    : output.kind === 'skill-usage'
+                        ? { ...base(), ...output, turnId }
+                        : { ...base(), ...output, turnId, channel: 'assistant' });
             };
             completeCurrent = (text, modelId) => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');

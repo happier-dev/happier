@@ -14,6 +14,14 @@ type DeepReadonly<T> = T extends (...args: never[]) => unknown
 
 export type AgentDefinitionCliMetadata = DeepReadonly<PluginAgentCliMetadata>;
 
+/** Selects the publication and source semantics for native usage accounting. */
+export type NativeUsageAccountingPolicy = Readonly<{
+  replayPublication?: 'transcriptRecord';
+  publication?: 'response';
+  projectOpaqueRuntimeIdentity?: false;
+  source?: 'bound';
+}>;
+
 type ReleasedFlatSessionMetadataRuntimeDescriptorReaderDefinition = Readonly<{
   kind: 'providerRuntimeDescriptorReader';
   providerId: 'codex' | 'opencode';
@@ -35,6 +43,7 @@ export type AgentDefinition = Readonly<{
   sessionModesKind: AgentSessionModesKind;
   /** Agent-owned native permission labels, projected from the same mapping used at launch. */
   nativePermissionModes?: Readonly<Record<string, string>>;
+  nativeUsageAccounting?: NativeUsageAccountingPolicy;
   /** Runtime-owned equivalence facts for replacement permission requests. */
   requestCoverage?: AgentStateRequestCoverageOptions;
   /**

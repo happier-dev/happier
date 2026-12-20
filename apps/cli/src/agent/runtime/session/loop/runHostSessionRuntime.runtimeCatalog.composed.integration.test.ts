@@ -52,7 +52,7 @@ import type { SessionModelTransitionProviderTargetAuthorizer } from '@/providers
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
-import { createSessionModelIntentCandidate, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, createSessionModelIntentCandidate, SessionOwnerRuntimeFactsSchema, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { codexNativeStartupAuthFailureCases, withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import * as daemonControl from '@/daemon/controlClient';
@@ -11569,6 +11569,37 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
+
+  it('retains the initial and pushed native modes through the protected Session daemon writer', async () => {
+    const harness = createHarness('protected-native-modes');
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    let metadata = harness.session.getMetadataSnapshot();
+    harness.session.getMetadataSnapshot = () => metadata;
+    const modes = [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }];
+    let snapshot: { modes: typeof modes | null; currentModeId: string; observedAt: number } = { modes, currentModeId: 'build', observedAt: 10 };
+    let publishMode: ((value: typeof snapshot) => void) | undefined;
+    harness.runtime.modes = {
+      read: () => snapshot,
+      subscribe: listener => {
+        publishMode = listener;
+        return { dispose: () => { publishMode = undefined; } };
+      },
+    };
+    harness.config.createSessionRuntime = () => ({
+      operations: harness.runtime,
+      nativeRuntime: harness.runtime,
+      publishOwnerRuntimeFacts: async facts => {
+        metadata = applySessionOwnerRuntimeFacts(metadata, SessionOwnerRuntimeFactsSchema.parse(facts));
+      },
+    });
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      expect(metadata.sessionModesV2).toMatchObject({ currentModeId: 'build', updatedAt: 10, availableModes: modes });
+      snapshot = { modes: null, currentModeId: 'plan', observedAt: 20 };
+      publishMode?.(snapshot);
+      await vi.waitFor(() => expect(metadata.sessionModesV2).toMatchObject({ currentModeId: 'plan', updatedAt: 20, availableModes: modes }));
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+  });
 
   it.each(['runtime_apply', 'runtime_readback'] as const)('hands a protected Session active model to its daemon and keeps input open (%s)', async evidence => {
     const harness = createHarness(`protected-model-${evidence}`);
