@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+
+import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
+import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+
+const statement = 'SELECT label FROM public.dbw_invoices WHERE id = 1';
+const supabase = { pluginId: 'happier.deploy.supabase', localId: 'supabase' };
+const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
+const readInput = target => ({ operation: 'statement.run', target, mode: 'read', statement: { sql: statement, parameters: [] } });
+const assertMarker = (output, marker) => {
+    const result = DatabaseOperationResultV1Schema.parse(output);
+    assert(result.ok && result.operation === 'statement.run', 'Expected the signed database statement to succeed');
+    const [selected] = result.results;
+    assert.deepEqual(selected.columns.map(column => column.name), ['label']);
+    assert.deepEqual(selected.rows.map(row => row.cells), [[{ type: 'text', value: marker }]]);
+};
+
+/** Mount the selected Supabase Link with its retained direct login, bind the
+ * supplied Saved Secret via the product, and prove that the same signed target
+ * subsequently reads the selected fixture. The caller owns the Account and Link. */
+async function replaySupabaseReadRebind(resources, fixture) {
+    const { accountId, home, browserStep, action } = resources;
+    const { environmentId, projectSourceId, linkId, target, poolerSecretName, marker } = fixture;
+    assert.equal(target.targetLinkId, linkId);
+    assert.equal(target.environment.environmentId, environmentId);
+    let step = 'selected signed Account';
+    try {
+        await browserStep(async (page, open) => {
+            const id = name => page.getByTestId(name).filter({ visible: true }).last();
+            const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+            const [profile] = await Promise.all([
+                page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
+                    && new URL(response.url()).pathname === '/v1/account/profile'),
+                open('/deployments/' + encodeURIComponent(projectSourceId), {
+                    deploymentEnvironment: environmentId, deploymentService: linkId,
+                }),
+            ]);
+            assert.equal((await profile.json()).id, accountId);
+            step = 'selected managed Link opens Workbench';
+            await id('project-deployments.database').getByTestId('project-deployments.database.query').click();
+            const attach = button('Use existing read-only login');
+            const consoleButton = button('Console');
+            step = 'retained direct selection offers Rebind';
+            await consoleButton.or(attach).first().waitFor();
+            if (await consoleButton.isVisible()) await consoleButton.click();
+            await attach.click();
+
+            step = 'attach the saved pooler login';
+            await page.getByText(poolerSecretName, { exact: true }).filter({ visible: true }).last().click();
+            await button('Use this login').click();
+            const editor = page.locator('.monaco-editor,.cm-editor').filter({ visible: true }).last();
+            const approve = id('approvals.approve');
+            const review = button('Review');
+            await consoleButton.or(editor).or(approve).or(review).first().waitFor();
+            if (await review.isVisible() && !await approve.isVisible()) await review.click();
+            if (await approve.isVisible()) await approve.click();
+            await consoleButton.or(editor).first().waitFor();
+            if (!await editor.isVisible()) await consoleButton.click();
+
+            step = 'mounted pooler returns the fixture marker';
+            await focusMonacoEditor(page.locator('body'));
+            await page.keyboard.press('ControlOrMeta+a');
+            await page.keyboard.insertText(statement);
+            await button('Run').click();
+            await id('database-result').getByText(marker, { exact: true }).waitFor();
+        });
+
+        step = 'signed readback of the same selected Link after mounted attach';
+        assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
+    } catch (error) {
+        const name = /^[A-Za-z0-9_]{1,60}$/u.test(error?.name ?? '') ? error.name : 'Error';
+        throw new Error('R2 ' + step + ' failed (' + name + ')');
+    }
+}
+
+function connectedAccount(resources, command) {
+    const root = new URL('../../../../../', import.meta.url);
+    const register = fileURLToPath(new URL('packages/cli-common/registerSourceRuntime.mjs', root));
+    const driver = fileURLToPath(new URL('./databaseWorkbench.supabaseConnect.child.mjs', import.meta.url));
+    return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--conditions=happier-source', '--import', register, driver], {
+            cwd: fileURLToPath(root), env: { ...resources.env,
+                TSX_TSCONFIG_PATH: fileURLToPath(new URL('apps/cli/tsconfig.runtime.json', root)) }, stdio: ['pipe', 'pipe', 'ignore'],
+        });
+        let output = '';
+        child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+        child.stdin.on('error', reject);
+        child.on('error', reject);
+        child.on('close', code => {
+            if (code !== 0) return reject(new Error('Disposable Supabase Account connection failed'));
+            try { resolve(JSON.parse(output.trim().split('\n').at(-1))); }
+            catch { reject(new Error('Disposable Supabase Account connection returned no receipt')); }
+        });
+        child.stdin.end(JSON.stringify({ ...command, home: resources.home, accountId: resources.accountId,
+            profile: resources.signed.serverId, machineId: resources.signed.machineId, service: supabase }));
+    });
+}
+
+async function replay(resources, fixture, rebindOnly) {
+    const { accountId, homeId: serverId, signed, reviewed, cli } = resources;
+    const { machineId } = signed;
+    const { projectRef, providerAccountId, marker, token, writer, directReader, poolerReader } = fixture;
+    const owned = { environmentId: null, projectSourceId: null, linkId: null, connection: null };
+    const name = 'DBW Supabase replay ' + randomUUID();
+    const address = () => ({ serverId, environmentId: owned.environmentId });
+    const action = (id, input, options = {}) => reviewed(id,
+        resources.action(id, input, options).then(unwrap), args => Object.entries(input).every(([key, value]) =>
+            typeof value === 'object' || args?.[key] === value));
+    const update = { change: true };
+    const homeOnly = { onMachine: false };
+    const updateHome = { ...update, ...homeOnly };
+    const environment = async () => {
+        const current = await action('deployments.environments.get', address(), homeOnly);
+        assert.equal(current.environment.projectSourceId, owned.projectSourceId);
+        assert.equal(current.environment.controllerMachineId, machineId);
+        return current;
+    };
+    const saveSecret = async (label, value) => {
+        const title = name + ' ' + label;
+        await reviewed('secrets.create', cli('create private fixture login', ['actions', 'invoke', 'secrets.create',
+            '--server-id', signed.serverId, '--name', title, '--yes'], value).then(unwrap), input => input?.name === title);
+        const { secrets } = await action('secrets.list', {}, homeOnly);
+        const matches = secrets.filter(item => item.name === title);
+        assert.equal(matches.length, 1);
+        const secret = matches[0];
+        assert(secret.secretRef && (secret.resourceRevision ?? secret.updatedAt));
+        return { title, source: { kind: 'secret', ref: secret.secretRef, resourceRevision: secret.resourceRevision ?? secret.updatedAt } };
+    };
+    const bind = async (role, source) => action('deployments.bindings.set', { ...address(),
+        expectedRevision: (await environment()).environment.revision,
+        set: [{ purpose: 'dataRole', targetLinkId: owned.linkId, role, source }], remove: [] }, update);
+    const retire = async () => {
+        if (owned.environmentId) {
+            let current = await environment();
+            const link = current.targetLinks.map(row => row.targetLink ?? row).find(row => row.id === owned.linkId && !row.deletedAtMs);
+            if (link) {
+                await action('deployments.targets.unlink', { ...address(), expectedRevision: current.environment.revision,
+                    targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(), detachKeepRunning: true }, update);
+                current = await environment();
+            }
+            await action('deployments.environments.delete', { ...address(), expectedRevision: current.environment.revision,
+                requestKey: randomUUID(), detachKeepRunning: true }, updateHome);
+        }
+        if (owned.projectSourceId) {
+            const scope = { serverId, sourceId: owned.projectSourceId };
+            const { source } = await action('projects.sources.read', scope, homeOnly);
+            assert.equal(source.owner.accountId, accountId);
+            await action('projects.sources.delete', { ...scope, expectedRevision: source.revision }, updateHome);
+        }
+    };
+
+    let failed = false;
+    try {
+        ({ connection: owned.connection } = await connectedAccount(resources, { operation: 'connect', providerAccountId, token }));
+        assert.deepEqual(owned.connection.service, supabase);
+        const created = await action('deployments.environments.create', { serverId, name, requestKey: randomUUID(),
+            newProject: { name, requestKey: randomUUID(), owner: { kind: 'account', accountId } },
+            definition: { from: 'compose', document: JSON.stringify({ services: { placeholder: { image: 'postgres:17' } } }),
+                services: ['placeholder'], profiles: [] },
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', retainPreviousDeployments: 1,
+            controllerMachineId: machineId, buildMachineId: machineId }, update);
+        Object.assign(owned, { environmentId: created.environmentId, projectSourceId: created.projectSourceId });
+        assert(owned.environmentId && owned.projectSourceId);
+        const { pluginId } = supabase;
+        const principal = { kind: 'account', accountId,
+            purpose: { consumer: { pluginId, localId: 'projects-link' }, purpose: 'deploy-manage' },
+            target: { kind: 'account', account: owned.connection } };
+        const expectedRevision = (await environment()).environment.revision;
+        const prepared = await action(pluginId + '/actions/projects-link', { ...address(), v: 1, expectedRevision,
+            projectRef, providerAccountId, providerEnvironment: { kind: 'native', selection: { branchId: projectRef } },
+            credentialRef: owned.connection, credentialPrincipal: principal }, update);
+        assert(prepared.ready && prepared.providerIdentity.providerResourceId === projectRef);
+        const linked = await action('deployments.targets.link', { ...address(), expectedRevision, requestKey: randomUUID(),
+            role: 'data', machines: [], targetId: 'supabase-database', targetKind: 'supabase',
+            source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } }, provider: {
+                credentialPrincipal: principal, providerIdentity: prepared.providerIdentity, providerEnvironment: prepared.providerEnvironment,
+                data: { engine: 'postgres', providerConsole: prepared.providerConsole } } }, update);
+        owned.linkId = linked.targetLinkId;
+        assert(owned.linkId);
+        const { targets } = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'environment',
+            environment: { ...address(), projectSourceId: owned.projectSourceId }, selection: { kind: 'managed_link', targetLinkId: owned.linkId } } });
+        const matches = targets.map(row => row.target).filter(target => target.kind === 'managed_deployment' && target.targetLinkId === owned.linkId
+            && target.platformProjectId === projectRef && target.branchId === projectRef && target.database === 'postgres');
+        assert.equal(matches.length, 1);
+        const target = matches[0];
+
+        await bind('write', (await saveSecret('writer', writer)).source);
+        if (!rebindOnly) {
+            assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
+            console.log('PASS Supabase selected writer-only read');
+        }
+        await bind('readOnlyPassword', (await saveSecret('previous direct reader', directReader)).source);
+        const pooler = await saveSecret('pooler reader', poolerReader);
+        await replaySupabaseReadRebind({ ...resources, action }, { environmentId: owned.environmentId,
+            projectSourceId: owned.projectSourceId, linkId: owned.linkId, target, poolerSecretName: pooler.title, marker });
+        console.log('PASS Supabase mounted Rebind and selected signed readback');
+    } catch (error) {
+        failed = true;
+        throw error;
+    } finally {
+        const cleanup = [retire()];
+        if (owned.connection) cleanup.push(cleanup[0].catch(() => undefined).then(() => connectedAccount(resources, {
+            operation: 'revoke', connection: owned.connection,
+        })));
+        const results = await Promise.allSettled(cleanup);
+        if (results.some(result => result.status === 'rejected')) {
+            console.error('Owned Supabase link, Environment, Project or Account connection retirement incomplete');
+            if (!failed) throw new Error('Disposable Supabase fixture retirement failed');
+        }
+    }
+}
+
+const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' } });
+assert(config.values['fixture-file'], 'Pass the private read-only Supabase fixture description');
+if (config.values['check-config']) console.log('config parsed');
+else {
+    const fixture = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
+    assert([fixture.projectRef, fixture.providerAccountId, fixture.token, fixture.writer, fixture.directReader, fixture.poolerReader, fixture.marker]
+        .every(value => typeof value === 'string' && value.trim()), 'Supply the fixture credentials and expected marker');
+    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, config.values['rebind-only']));
+}
