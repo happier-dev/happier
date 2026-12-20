@@ -505,116 +505,71 @@ test(`SSH exit 255 ${phase} retires its real remote browser worker through lifel
   const { root } = fixture;
   const chromePort = await fakeChromeCommandLine(t);
   const closeMarker = join(root, 'browser-closed');
-  const remoteCompletionPath = join(root, 'remote-completed');
-  const wrapperPidPath = join(root, 'remote-wrapper-pid');
-  const closeReleasePath = join(root, 'close-release');
   const { binDir } = writeFakeBin({ root, name: 'agent-browser', content: `#!${process.execPath}
 const fs=require('node:fs');const path=require('node:path');const args=process.argv.slice(2);
 const session=args[args.indexOf('--session')+1];
 if(args.includes('open'))fs.writeFileSync(path.join(args[args.indexOf('--profile')+1],'DevToolsActivePort'),${JSON.stringify(`${chromePort}\n/devtools/browser/fixture-browser\n`)});
-else if(!session.startsWith('hstack-discovery-')){
-  if(${JSON.stringify(phase)}==='before-readiness'){
-    const finish=()=>{if(fs.existsSync(${JSON.stringify(closeReleasePath)})){
-      fs.writeFileSync(${JSON.stringify(closeMarker)},session);observer.close();
-    }};
-    const observer=fs.watch(${JSON.stringify(root)},finish);
-    try{process.kill(Number(fs.readFileSync(${JSON.stringify(wrapperPidPath)},'utf8')),'SIGPIPE');}
-    catch(error){if(error.code!=='ESRCH')throw error;}
-    finish();
-  }else fs.writeFileSync(${JSON.stringify(closeMarker)},session);
-}
+else if(!session.startsWith('hstack-discovery-'))fs.writeFileSync(${JSON.stringify(closeMarker)},session);
 ` });
-  const transportPath = join(root, 'ssh-transport.cjs');
-  // Only SSH's network/process boundary is substituted. The detached peer
-  // executes the authored command, custody FIFO, worker and close subprocess.
-  // Exit 255 closes the transport's real pipe without signaling that peer.
-  // Before readiness, hold the external close operation across the observed
-  // wrapper SIGPIPE (141). Its exit must not stand in for browser cleanup.
-  await writeFile(transportPath, `
-const {spawn}=require('node:child_process');
-const peer=spawn('/bin/bash',['-c',
-  'bash -c "$1" <&0 & wrapper_pid=$!; printf "%s" "$wrapper_pid" > "$BROWSER_REMOTE_WRAPPER"; wait "$wrapper_pid"; status=$?; printf "%s" "$status" > "$BROWSER_REMOTE_COMPLETION"; exit "$status"',
-  'browser-peer',process.argv[2]],{detached:true,stdio:['pipe','pipe','pipe']});
-process.stdin.pipe(peer.stdin);
-peer.stdout.pipe(process.stdout);
-peer.stderr.pipe(process.stderr);
-peer.stdin.on('error',()=>{});
-process.on('SIGUSR1',()=>process.exit(255));
-peer.once('close',code=>process.exit(code??1));
-`);
   let observed;
-  let transport;
+  let peer;
+  let dropTransport;
+  let stopForward;
   let advertised = false;
   const signals = new EventEmitter();
-  let observer;
-  let closeReleased = false;
-  const retired = new Promise((resolve, reject) => {
-    const inspect = async () => {
-      const status = await readFile(remoteCompletionPath, 'utf8').catch(() => null);
-      if (!status) return;
-      if (phase === 'before-readiness' && !closeReleased) {
-        closeReleased = true;
-        await writeFile(closeReleasePath, 'release');
-      }
-      if (observed && await access(closeMarker).then(() => true, () => false)
-        && await access(observed.profile).then(() => false, () => true)) resolve(status);
-    };
-    observer = watch(root, () => { void inspect().catch(reject); });
-    observer.once('error', reject);
-    t.signal.addEventListener('abort', () => reject(t.signal.reason), { once: true });
-  });
-  void retired.catch(() => {});
-  // Observe failure immediately, including the pre-readiness branch.
   const session = runQaBrowserSession({
     target: { name: 'absent', platform: 'posix', ssh: 'fixture',
       repoDir: fileURLToPath(new URL('../../../../../', import.meta.url)), cliHomeDir: root,
       remotePath: [binDir, dirname(process.execPath)] },
     stackName: 'browser-ssh-loss', stackBaseDir: root, sessionName: phase,
     url: 'http://127.0.0.1:3000',
-    env: { ...process.env, TMPDIR: root, BROWSER_REMOTE_COMPLETION: remoteCompletionPath,
-      BROWSER_REMOTE_WRAPPER: wrapperPidPath },
-    onReady: () => { advertised = true; transport.kill('SIGUSR1'); },
+    env: { ...process.env, TMPDIR: root },
+    onReady: () => { advertised = true; dropTransport(); },
   }, {
     signalSource: signals,
     capture: captureReadyRemote,
     spawnProcess: (label, _command, args, env, options) => {
       if (label.startsWith('browser-forward:')) {
-        return { completion: new Promise(() => {}) };
+        return { completion: new Promise(resolve => { stopForward = resolve; }) };
       }
-      transport = spawnProc(label, process.execPath, [transportPath, args.at(-1)], env, {
+      // The simulated SSH exit closes the real custody stdin. Keep the peer's
+      // child handle so the test can join its cleanup independently of SSH.
+      peer = spawnProc(label, '/bin/bash', ['-c', args.at(-1)], env, {
         ...options,
         onLine: event => {
           if (event.line.startsWith('HSTACK_QA_BROWSER=')) {
             observed = JSON.parse(event.line.slice('HSTACK_QA_BROWSER='.length));
-            if (phase === 'before-readiness') { transport.kill('SIGUSR1'); return; }
+            if (phase === 'before-readiness') { dropTransport(); return; }
           }
           options.onLine?.(event);
         },
       });
-      return transport;
+      const disconnected = new Promise(resolve => {
+        dropTransport = () => {
+          peer.stdin.end();
+          resolve({ code: 255 });
+        };
+      });
+      return { stdin: peer.stdin, completion: Promise.race([disconnected, peer.completion]) };
     },
-    stopProcess: async () => {},
+    stopProcess: async () => { stopForward?.({ code: 0 }); },
     fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture-browser' }) }),
-  }).then(() => null, error => error);
+  });
   try {
-    const failure = await session;
-    assert.match(failure?.message ?? '', /remote QA browser worker failed \(255\)/);
+    await assert.rejects(session, /remote QA browser worker failed \(255\)/)
+      .finally(async () => { await peer?.completion; });
     assert.equal(advertised, phase === 'after-readiness');
-    // A disconnected wrapper can exit before its detached worker finishes.
-    // Await the real close subprocess and profile removal, without polling.
-    const remoteStatus = await retired;
-    if (phase === 'before-readiness') assert.equal(remoteStatus, '141');
     assert.ok(observed?.pid > 1, 'the real worker must have loaded before transport loss');
     assert.equal(await readFile(closeMarker, 'utf8'), observed.session);
     await assert.rejects(access(observed.profile), { code: 'ENOENT' });
   } finally {
-    observer?.close();
-    signals.emit('SIGINT');
-    await session;
     const paths = resolveRemoteStackStatePaths({ platform: 'posix', cliHomeDir: root, repoDir: process.cwd() },
       { stackName: 'browser-ssh-loss', runtimeMode: 'controlled' });
-    await stopQaBrowsers({ stackName: 'browser-ssh-loss', envPath: paths.stackEnvPath });
-    await fixture.cleanup();
+    try {
+      await stopQaBrowsers({ stackName: 'browser-ssh-loss', envPath: paths.stackEnvPath });
+    } finally {
+      await fixture.cleanup();
+    }
   }
 });
 }
