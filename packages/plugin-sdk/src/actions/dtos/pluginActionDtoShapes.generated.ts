@@ -1216,9 +1216,6 @@ export type ActionDtoShape_04c136ccad735910 = [
 export type ActionDtoShape_04c2f30571f9fe3b = [
     undefined | ActionDtoShape_17fa3d2dd034ed89
 ][0];
-export type ActionDtoShape_04cd43c01842d809 = [
-    undefined | ActionDtoShape_a8c606d7c61f2aad
-][0];
 export type ActionDtoShape_04cfd626e602df5f = [
     {
         status: 'applied' | 'conflict' | 'unchanged';
@@ -15626,6 +15623,37 @@ export type ActionDtoShape_40f690892d2f1886 = [
         database: string;
     }
 ][0];
+export type ActionDtoShape_40fbf102b924a9b8 = [
+    {
+        sourceId: string;
+        kind: 'agent' | 'app' | 'approvalProfile' | 'asset' | 'board' | 'botTemplate' | 'browserExtension' | 'designSystem' | 'designTemplate' | 'launchProfile' | 'mcpServer' | 'pet' | 'plugin' | 'projectSetup' | 'prompt' | 'promptBundle' | 'role' | 'skill' | 'starter' | 'theme' | 'widget' | 'workflow';
+        itemId: string;
+        title: string;
+        description?: string | undefined;
+        version?: string | undefined;
+        iconUrl?: string | undefined;
+        iconDarkUrl?: string | undefined;
+        iconMonochrome?: true | undefined;
+        publisher?: ActionDtoShape_4eb73196d86f61ed;
+        updatedAt?: number | undefined;
+        installs?: number | undefined;
+        license?: string | undefined;
+        links?: ActionDtoShape_72e066d62a670093;
+        flags?: ActionDtoShape_4239d1bee8611eeb;
+        problem?: ActionDtoShape_f171bb6d85bd1b7f;
+        appMetadata?: ActionDtoShape_797640571507d138;
+        agentDistribution?: ActionDtoShape_3ef591870b551eea;
+        starterDeploy?: ActionDtoShape_9709e55dd155d4fd;
+        pluginListing?: ActionDtoShape_6a8468c20697f973;
+        pluginGit?: ActionDtoShape_f03555069bbdd371;
+        vendorPlugin?: ActionDtoShape_9af1d14b0c91d183;
+        browserExtensionListing?: ActionDtoShape_6a9c3dd722550bcd;
+        themeMetadata?: ActionDtoShape_49a4f24ee76e23bc;
+        petMetadata?: ActionDtoShape_b57fbd0147425e38;
+        assetPackMetadata?: ActionDtoShape_00f0ceee3c1e9df5;
+        adoption?: ActionDtoShape_33857b5134f9735f;
+    }
+][0];
 export type ActionDtoShape_40fd00b71b31cdd8 = [
     {
         event: 'parentTurnCancelled' | 'parentTurnCompleted' | 'parentTurnFailed' | 'parentTurnStarted';
@@ -21255,6 +21283,17 @@ export type ActionDtoShape_58cfeca742ca838b = [
         width: number;
         height: number;
         label?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_58d38ac09c79508e = [
+    {
+        category?: string | undefined;
+        tags?: string[] | undefined;
+        catalogTemplateLicense?: string | undefined;
+        upstreamIcon?: string | undefined;
+        upstreamMinimumVersion?: string | undefined;
+        containerPort?: number | undefined;
+        architectures?: ('amd64' | 'arm64')[] | undefined;
     }
 ][0];
 export type ActionDtoShape_58d4dadcc5e1d4d7 = [
@@ -29007,6 +29046,9 @@ export type ActionDtoShape_797130a1952e74e9 = [
 ][0];
 export type ActionDtoShape_79736953715c2df4 = [
     undefined | ActionDtoShape_2213bb250db16386
+][0];
+export type ActionDtoShape_797640571507d138 = [
+    undefined | ActionDtoShape_58d38ac09c79508e
 ][0];
 export type ActionDtoShape_79781bbd9aae905b = [
     undefined | {
@@ -40033,16 +40075,6 @@ export type ActionDtoShape_a8bbd057217e9b0c = [
         failureCause: ActionFailureCauseV1;
     }
 ][0];
-export type ActionDtoShape_a8c606d7c61f2aad = [
-    {
-        category?: string | undefined;
-        tags?: string[] | undefined;
-        upstreamIcon?: string | undefined;
-        upstreamMinimumVersion?: string | undefined;
-        containerPort?: number | undefined;
-        architectures?: ('amd64' | 'arm64')[] | undefined;
-    }
-][0];
 export type ActionDtoShape_a8d1f4609bc2ae25 = [
     undefined | ActionDtoShape_e680026a73aa4535
 ][0];
@@ -50294,37 +50326,6 @@ export type ActionDtoShape_d31d73bff6a0cf24 = [
     {
         serverId: string;
         refId: string;
-    }
-][0];
-export type ActionDtoShape_d31e9d3ff3add170 = [
-    {
-        sourceId: string;
-        kind: 'agent' | 'app' | 'approvalProfile' | 'asset' | 'board' | 'botTemplate' | 'browserExtension' | 'designSystem' | 'designTemplate' | 'launchProfile' | 'mcpServer' | 'pet' | 'plugin' | 'projectSetup' | 'prompt' | 'promptBundle' | 'role' | 'skill' | 'starter' | 'theme' | 'widget' | 'workflow';
-        itemId: string;
-        title: string;
-        description?: string | undefined;
-        version?: string | undefined;
-        iconUrl?: string | undefined;
-        iconDarkUrl?: string | undefined;
-        iconMonochrome?: true | undefined;
-        publisher?: ActionDtoShape_4eb73196d86f61ed;
-        updatedAt?: number | undefined;
-        installs?: number | undefined;
-        license?: string | undefined;
-        links?: ActionDtoShape_72e066d62a670093;
-        flags?: ActionDtoShape_4239d1bee8611eeb;
-        problem?: ActionDtoShape_f171bb6d85bd1b7f;
-        appMetadata?: ActionDtoShape_04cd43c01842d809;
-        agentDistribution?: ActionDtoShape_3ef591870b551eea;
-        starterDeploy?: ActionDtoShape_9709e55dd155d4fd;
-        pluginListing?: ActionDtoShape_6a8468c20697f973;
-        pluginGit?: ActionDtoShape_f03555069bbdd371;
-        vendorPlugin?: ActionDtoShape_9af1d14b0c91d183;
-        browserExtensionListing?: ActionDtoShape_6a9c3dd722550bcd;
-        themeMetadata?: ActionDtoShape_49a4f24ee76e23bc;
-        petMetadata?: ActionDtoShape_b57fbd0147425e38;
-        assetPackMetadata?: ActionDtoShape_00f0ceee3c1e9df5;
-        adoption?: ActionDtoShape_33857b5134f9735f;
     }
 ][0];
 export type ActionDtoShape_d324d779c7b92039 = [
