@@ -9,8 +9,12 @@ import {
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { createSessionRuntimeModelsPublisher } from '../../../../../../../../apps/cli/src/agent/runtime/controls/sessionRuntimeModelsPublisher.js';
+import { createNativeAgentSessionOperations } from '../../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSession.js';
+import { createExternalContributionFixtures } from '../../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit.js';
 import { createNativeAgentSessionPublications } from '../../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications.js';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '../../../../../../../../apps/cli/src/agent/runtime/sessionConfigOptionOverrideSync.js';
+import { createNativeAgentHostSessionRuntimePlan } from '../../../../../../../../apps/cli/src/plugins/runtime/runtimeCore/plugin/session.js';
+import { buildPluginSessionBindingInput } from '../../../../../../../../apps/cli/src/plugins/runtime/runtimeCore/plugin/sessionLaunch.js';
 import { applyActiveModelFacts } from '../../../../../../../../apps/cli/src/providers/sessions/applyActiveModelFacts.js';
 import { createMutableApiSessionClientFixture } from '../../../../../../../../apps/cli/src/testkit/backends/sessionFixtures.js';
 import { createTestMetadata } from '../../../../../../../../apps/cli/src/testkit/backends/sessionMetadata.js';
@@ -58,15 +62,31 @@ it('reads observed low effort after a retained Claude SDK turn with a high catal
     initialEffort: resolveClaudeEffortForModel({ modelId: model.id, providerModel: model,
       effort: configuration.options.reasoning_effort?.value }),
   });
+  const signal = new AbortController().signal;
   const publications = createNativeAgentSessionPublications({
-    agentId: 'claude', session: null, signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false,
+    agentId: 'claude', session: null, signal, isCurrent: () => true, supportsInFlightSteer: false,
   });
-  const context = { session: { services: publications.services } } as unknown as AgentSessionRuntimeContext;
+  const context = { signal, session: { services: publications.services } } as unknown as AgentSessionRuntimeContext;
   const session = createClaudeNativeSessionRuntimeFromOperations({ ...operations, supportsEffort: true }, {
     kind: 'resume', sessionId, cwd: '/tmp/claude-project', providerSessionId: nativeSessionId, providerBinding, configuration,
   }, context);
   const storedSession = createMutableApiSessionClientFixture({ sessionId, metadata });
-  const publisher = createSessionRuntimeModelsPublisher({ agentId: 'claude', session: storedSession, source: publications.modelsSource });
+  const runtime = createNativeAgentSessionOperations(session, sessionId, undefined, undefined, undefined, undefined, undefined, {
+    context, cwd: '/tmp/claude-project', connectedAccounts: [], capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  }, publications);
+  const contribution = createExternalContributionFixtures('claude');
+  const plan = await createNativeAgentHostSessionRuntimePlan({
+    backend: contribution.backend, agent: contribution.agent, policyAgentId: 'claude',
+    sessionInput: buildPluginSessionBindingInput({ credentials: { token: 'test-home', encryption: null } }),
+    createSessionRuntime: async () => runtime,
+  });
+  const createRuntime = plan.config.createSessionRuntime;
+  if (!createRuntime) throw new Error('Missing native Session runtime factory');
+  const opened = await createRuntime({ session: storedSession } as Parameters<typeof createRuntime>[0]);
+  const source = opened.nativeRuntime?.models;
+  if (!source) throw new Error('Missing native Session model source');
+  const publisher = createSessionRuntimeModelsPublisher({ agentId: 'claude', session: storedSession, source });
   const readOwner = () => {
     const snapshot = storedSession.getMetadataSnapshot();
     if (!snapshot) throw new Error('The retained Session metadata was removed');
@@ -96,10 +116,11 @@ it('reads observed low effort after a retained Claude SDK turn with a high catal
       beforeTurn: { model: { id: model.id } },
       afterTurn: { model: { id: model.id, reasoningEffort: 'low' } },
     });
+    expect(source.read().currentModelEvidence).toBe('provider_observed');
     expect(ownerAfterTurn.providerBindingV1?.model.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
   } finally {
     publisher.dispose();
-    await session.dispose();
+    await opened.operations.resetOrDisposeRuntime('session_end');
     publications.dispose();
     await storedSession.close();
   }

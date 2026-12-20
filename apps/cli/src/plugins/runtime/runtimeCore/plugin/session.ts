@@ -243,6 +243,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const models = bindCatalog<AgentSessionModelsSnapshot>(() => currentOperations.models, { models: null }, (snapshot) => ({
         models: snapshot.models,
         ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
+        ...(snapshot.currentModelEvidence === undefined ? {} : { currentModelEvidence: snapshot.currentModelEvidence }),
+        ...(snapshot.currentReasoningEffort === undefined ? {} : { currentReasoningEffort: snapshot.currentReasoningEffort }),
     }));
     const modes = bindCatalog<AgentSessionModesSnapshot>(() => currentOperations.modes, { modes: null });
     const stableModels: AgentSessionModelsSource | undefined = models.source;
