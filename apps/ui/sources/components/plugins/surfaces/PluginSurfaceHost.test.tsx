@@ -18946,6 +18946,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
     });
 
     it('recovers database discovery in the mounted Session rail when its Machine returns', async () => {
+        const { stubBrowserHTMLElementForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        stubBrowserHTMLElementForTests();
         const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
         const { createDatabaseDescriptorV1Fixture } = await import('@happier-dev/database-protocol/testing/v1');
         const { action, render } = await mountedCiReadFixture('session', databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1));

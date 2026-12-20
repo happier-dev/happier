@@ -7,6 +7,11 @@ export function stubBrowserEventWindowForTests(url: string): void {
     vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL(url) }));
 }
 
+/** Supplies the browser ref type when a web component is mounted by the non-DOM renderer. */
+export function stubBrowserHTMLElementForTests(): void {
+    if (typeof HTMLElement === 'undefined') vi.stubGlobal('HTMLElement', class TestHostElement {});
+}
+
 /** A real DOM/event/storage port for browser fixtures; no Home or UI decisions are substituted. */
 export async function installBrowserRuntimeForTests(options: Readonly<{ url: string; userAgent?: string; onNavigate?: (url: string) => void }>) {
     const { JSDOM } = await import('jsdom');
