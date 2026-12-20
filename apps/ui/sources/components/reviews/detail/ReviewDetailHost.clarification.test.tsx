@@ -39,7 +39,7 @@ it('retains partial results and question states through an unavailable refresh, 
       { roundOrdinal: 2, reviewerId: 'second', runId: 'second-current', sessionId }] });
   const payloadFor = (runId: string): ReviewFindingsV2 => ({
     runRef: { runId, callId: `${runId}-call`, backendId: 'claude', retentionPolicy: 'resumable' },
-    summary: 'Finding', overviewMarkdown: 'Finding', generatedAtMs: 1, reviewOutcome: 'partial',
+    summary: 'Finding', overviewMarkdown: `${runId} overview prose`, generatedAtMs: 1, reviewOutcome: 'partial',
     questions: [
       { id: `${runId}-question`, text: `${runId} retained question`, status: 'open' },
       { id: `${runId}-answered`, text: `${runId} answered question`, status: 'answered' },
@@ -94,6 +94,10 @@ it('retains partial results and question states through an unavailable refresh, 
       expect(screen.getTextContent()).toContain('second-current retained question');
     });
     expect(screen.findByTestId('review-detail:quality')).not.toBeNull();
+    // Each reviewer's overview closes the tab below the findings it explains, never above them (J5 D2).
+    const page = screen.getTextContent();
+    expect(page).toContain('first-current overview prose');
+    expect(page.indexOf('first-current overview prose')).toBeGreaterThan(page.indexOf('Persisted finding'));
     for (const runId of ['first-current', 'second-current']) {
       expect(screen.findByTestId(`review-question-answer:${runId}-question`)).not.toBeNull();
       expect(screen.getTextContent()).toContain(`${runId} answered question`);

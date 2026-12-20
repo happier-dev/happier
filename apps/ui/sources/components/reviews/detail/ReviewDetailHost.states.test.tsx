@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionActorV1';
@@ -126,6 +127,14 @@ it('omits the requester byline on the viewer\'s own Review instead of "Requested
     const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
     await vi.waitFor(() => expect(getReviewDetailSnapshot(reviewDetailKey({ serverId: fixture!.scope.serverId, accountId: 'alice' }, 'own-review')).status).toBe('error'));
     expect(principalReads).toEqual([]);
+  } finally { await screen.unmount(); }
+});
+
+it('says a single round once, in the header facts, not again as the round section title (J5 D4)', async () => {
+  const screen = await renderReview({ reviewId: 'single-round', state: 'completed', comments: [] });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('review-detail:round')).not.toBeNull());
+    expect(screen.getTextContent().split(t('reviewWalkthrough.detail.round', { round: 1 })).length - 1).toBe(1);
   } finally { await screen.unmount(); }
 });
 

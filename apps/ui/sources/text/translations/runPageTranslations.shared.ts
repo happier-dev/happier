@@ -186,6 +186,7 @@ export const runPageTranslationsEnglish = { en: {
             findingsCount: ({ count }) => `${count}`,
             highCount: ({ count }) => `${count} high`,
             severity: { blocker: 'Blocker', high: 'High', medium: 'Medium', low: 'Low', nit: 'Nit' },
+            severityGroup: { blockers: 'Blockers', shouldFix: 'Should fix', nits: 'Nits' },
             triageLabel: 'What to do with this finding',
             reviewerAsks: 'The reviewer asks',
             answer: 'Answer',

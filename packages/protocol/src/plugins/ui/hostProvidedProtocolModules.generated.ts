@@ -2577,6 +2577,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/reviews/reviewCreationAudienceV1': () => import('../../reviews/reviewCreationAudienceV1.js'),
     '@happier-dev/protocol/reviews/reviewEngines': () => import('../../reviews/reviewEngines.js'),
     '@happier-dev/protocol/reviews/reviewFindingClassification': () => import('../../reviews/reviewFindingClassification.js'),
+    '@happier-dev/protocol/reviews/reviewFindingSeverityGroup': () => import('../../reviews/reviewFindingSeverityGroup.js'),
     '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1': () => import('../../reviews/reviewFindingsApplyInputV1.js'),
     '@happier-dev/protocol/reviews/reviewFollowUp': () => import('../../reviews/reviewFollowUp.js'),
     '@happier-dev/protocol/reviews/reviewHumanTransportV1': () => import('../../reviews/reviewHumanTransportV1.js'),

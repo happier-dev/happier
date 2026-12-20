@@ -174,9 +174,9 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         // No fact, no lead: an empty lead would still draw its separator.
         const factOf = (item: ReviewRow) => rowFactOf(item)
             ? <ReviewRowFactText item={item} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
-        // A fact that already says the state ("Couldn't finish") is not repeated in the byline.
-        const bylineOf = (item: ReviewRow) => [reviewSubjectLabel(item.subjectKind),
-            rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
+        // A fact that already says the state ("Couldn't finish") is not repeated in the byline. The glyph shows the kind,
+        // so the visible byline leads with the state ("Running · Round 3"); the row's name still says the kind (J5 D6).
+        const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
             .filter(Boolean).join(' · ');
         return {
             wrapItem: (item, children) => <WorkspaceDestinationRow href={artifactViewRoute(item.reviewId)} existingMenu
@@ -190,7 +190,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
             titlePending: item => titles.has(item.reviewId) && titles.get(item.reviewId) === undefined,
             columnTitles: { title: reviewLabel },
-            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, bylineOf(item), ageOf(item)]
+            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, reviewSubjectLabel(item.subjectKind), bylineOf(item), ageOf(item)]
                 .filter(Boolean).join(' · '),
             byline: item => narrowRows && rowFactOf(item) ? null : bylineOf(item),
             ...(narrowRows ? { bylineLead: factOf } : { reason: factOf }),

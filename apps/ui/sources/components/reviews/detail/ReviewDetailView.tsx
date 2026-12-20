@@ -377,7 +377,7 @@ const GROUP_STATUS_ICON: Record<ReviewDetailRoundGroup['status'], IconName> = {
 };
 
 /**
- * The round: one page section (a round picker in its title once there are several), one row per group
+ * The round: one page section (untitled for a single round, a round picker in its title once there are several), one row per group
  * of reviewers naming each participant with its own mark and what it did in this round.
  */
 function ReviewDetailRoundSection(props: Readonly<{
@@ -402,7 +402,8 @@ function ReviewDetailRoundSection(props: Readonly<{
             testIDPrefix="review-detail:rounds"
             accessibilityLabel={t('reviewWalkthrough.detail.rounds')}
         />
-    ) : t('reviewWalkthrough.detail.round', { round: props.round.ordinal });
+    // A single round is already named by the header's facts ("Round 1"); its section needs a title only to pick a round.
+    ) : undefined;
     return (
         <ItemGroup testID="review-detail:round" title={title}>
             {props.round.groups.map(group => (

@@ -187,6 +187,8 @@ type ReviewRoundPreparationInputV1 = Omit<ReviewPrepareRoundInputV1, 'reviewRoun
 );
 
 const FULL_OID = /^[0-9a-f]{40,64}$/i;
+/** "HEAD", "@" and their ancestors ("HEAD~1", "@^") name no branch: only the resolved commit tells them apart. */
+const HEAD_RELATIVE_REF = /^(?:HEAD|@)(?:[~^]\d*)*$/;
 
 /** A full commit id reads as its short form, as the Review subject fact shows it. */
 function shortReviewRefV1(ref: string): string {
@@ -214,9 +216,13 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
     return title ? `${title} · ${address}` : address;
   }
   if (explicitTitle) return explicitTitle;
+  // A symbolic ref ("HEAD", "main") names the commit the capture resolved, so commit Reviews stay distinguishable.
+  const resolved = comparison?.endpoints.after;
   switch (source?.kind) {
-    case 'branch': return shortReviewRefV1(source.head);
-    case 'commit': return shortReviewRefV1(source.commit);
+    case 'branch': return resolved && HEAD_RELATIVE_REF.test(source.head) ? shortReviewRefV1(resolved) : shortReviewRefV1(source.head);
+    case 'commit': return !resolved || FULL_OID.test(source.commit) ? shortReviewRefV1(source.commit)
+      : HEAD_RELATIVE_REF.test(source.commit) || resolved.toLowerCase().startsWith(source.commit.toLowerCase())
+        ? shortReviewRefV1(resolved) : `${source.commit} @ ${shortReviewRefV1(resolved)}`;
     case 'revisionRange': return `${shortReviewRefV1(source.baseOid)} → ${shortReviewRefV1(source.headOid)}`;
     case 'workingTree': return 'Working tree changes';
     case 'session': return 'Session changes';

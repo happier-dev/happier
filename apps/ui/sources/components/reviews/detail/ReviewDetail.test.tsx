@@ -6,7 +6,7 @@ import { renderScreen } from '@/dev/testkit';
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
-import { reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
+import { t } from '@/text';
 
 import {
   ReviewFindingsList,
@@ -80,7 +80,7 @@ describe('ReviewFindingsList', () => {
       Reflect.set(Array.prototype, Symbol.iterator, originalIterator);
     }
     try {
-      expect(groupOrder(screen!)).toEqual(['high']);
+      expect(groupOrder(screen!)).toEqual(['shouldFix']);
       expect(rowVisits).toBe(rows.length * 2);
     } finally { await screen?.unmount(); }
   });
@@ -105,19 +105,23 @@ describe('ReviewFindingsList', () => {
       expect(screen.findHostByTestId('review-findings:select:high')?.props.checked).toBe(false);
     } finally { await screen.unmount(); }
   });
-  it('groups rows by severity, most severe first, and filters them by decision in one press', async () => {
+  it('groups rows into Blockers, Should fix and Nits with counts, and filters them by decision in one press', async () => {
     const screen = await renderScreen(
       <ReviewFindingsList
-        rows={ROWS}
+        rows={[...ROWS, { rowId: 'medium', severity: 'medium', decision: 'undecided' }]}
         renderRow={(rowId) => <RowProbe rowId={rowId} />}
       />,
     );
-    expect(groupOrder(screen)).toEqual(['blocker', 'high', 'nit']);
+    // High and medium form one Should fix group (lab decision 3), most severe first within it.
+    expect(groupOrder(screen)).toEqual(['blockers', 'shouldFix', 'nits']);
+    expect(screen.tree.root.findAll(node => node.props.testID?.startsWith?.('row:')).map(node => node.props.testID)
+      .filter((value, index, all) => all.indexOf(value) === index))
+      .toEqual(['row:blocker-a', 'row:blocker-b', 'row:high', 'row:medium', 'row:nit']);
     expect(screen.findByTestId('row:blocker-a')).not.toBeNull();
     // A decision nobody took offers no filter; the ones taken do.
     expect(screen.findByTestId('review-findings:filter:defer')).toBeNull();
     await screen.pressByTestIdAsync('review-findings:filter:accept');
-    expect(groupOrder(screen)).toEqual(['blocker', 'high']);
+    expect(groupOrder(screen)).toEqual(['blockers', 'shouldFix']);
     expect(screen.findByTestId('row:blocker-a')).toBeNull();
     expect(screen.findByTestId('row:blocker-b')).not.toBeNull();
     await screen.unmount();
@@ -202,8 +206,8 @@ const SelectionProbe = 'SelectionProbe' as unknown as React.ComponentType<{
 function groupOrder(
   screen: Awaited<ReturnType<typeof renderScreen>>,
 ): string[] {
-  const severities = ['blocker', 'high', 'nit'] as const;
-  const byLabel = new Map(severities.map(severity => [reviewSeverityLabel(severity), severity]));
+  const groups = ['blockers', 'shouldFix', 'nits'] as const;
+  const byLabel = new Map(groups.map(group => [t(`runPage.review.severityGroup.${group}`), group]));
   return screen.tree.root
     .findAll(
       (node) =>

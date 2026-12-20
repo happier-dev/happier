@@ -33,12 +33,16 @@ const FULL_OID = /^[0-9a-f]{40,64}$/i;
 
 /**
  * What a Review read, as its page's facts line says it: a branch, commit or revision-range comparison by its refs
- * ("04996b5 vs main", in the code face, a full sha shortened), through the comparison label owner; anything else
+ * ("04996b5 vs main", in the code face, a full sha shortened; "vs main" when the title already names the branch),
+ * through the comparison label owner; anything else
  * (a working tree, a Session, the whole repository, a pull request) by its subject word.
  */
 export function reviewSubjectFact(kind: ReviewSubjectKindV1, source: ScmComparisonSource | undefined): Readonly<{ text: string; mono: boolean }> {
   if (kind === 'comparison' && source && (source.kind === 'branch' || source.kind === 'commit' || source.kind === 'revisionRange')) {
-    const named = source.kind === 'branch' && FULL_OID.test(source.head) ? { ...source, head: formatCodeCommitShortOid(source.head) } : source;
+    // A named head ("billing/fix", "HEAD") is the Review's title already, and the record keeps no resolved head id:
+    // the fact says only the base it was compared with. A head that is a commit id reads short ("04996b5 vs main").
+    if (source.kind === 'branch' && !FULL_OID.test(source.head)) return { text: t('scmComparison.scope.againstBase', { base: source.base }), mono: true };
+    const named = source.kind === 'branch' ? { ...source, head: formatCodeCommitShortOid(source.head) } : source;
     return { text: resolveSessionScmReviewComparisonLabel(named), mono: true };
   }
   return { text: reviewSubjectLabel(kind), mono: false };

@@ -455,8 +455,9 @@ describe('/reviews live host', () => {
             expect(input?.sourceIds?.slice().sort()).toEqual(sourceNames.map(([id]) => id).sort());
         } finally { await screen.unmount(); await connection.dispose(); }
     });
-    it.each([{ width: 390, round: 1 }, { width: 390, round: 3 }, { width: 1440, round: 3 }])(
-        'names and searches loaded Reviews from their exact Artifact headers and shows later rounds ($width, round $round)', async ({ width, round }) => {
+    it.each([{ width: 390, round: 1, state: 'completed' }, { width: 390, round: 3, state: 'completed' },
+        { width: 1440, round: 3, state: 'completed' }, { width: 390, round: 3, state: 'running' }] as const)(
+        'names and searches loaded Reviews from their exact Artifact headers and shows later rounds ($width, round $round, $state)', async ({ width, round, state }) => {
         vi.mocked(Dimensions.get).mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         const serverUrl = 'https://review-titles.example';
         const serverId = await homes.addHome({ serverUrl, name: 'Review titles', accountId: 'alice', currentAccount: true });
@@ -467,8 +468,8 @@ describe('/reviews live host', () => {
             header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Relay handshake' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items: [{ reviewId, projectSourceId: null, workflowId: null,
-            subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: round,
-            startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
+            subjectKind: 'repository', sourceKind: 'direct', state, currentRoundOrdinal: round,
+            startedAt: 1, finishedAt: state === 'running' ? null : 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
             needsYou: { reviewId, roundOrdinal: round, reason: 'review_needs_you', needsYou: false,
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: null } });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
@@ -483,6 +484,14 @@ describe('/reviews live host', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Relay handshake'));
             expect(screen.findHostByTestId(`reviews:row:${reviewId}`)?.props.accessibilityLabel).toContain('Relay handshake');
             const roundLabel = t('reviewWalkthrough.detail.round', { round });
+            if (state === 'running') {
+                // A running row has no fact: its visible byline leads with the state; the glyph shows the kind and only
+                // the row's accessible name says it (J5 D6).
+                expect(screen.getTextContent()).toContain(`${t('reviewWalkthrough.collection.stateRunning')} · ${roundLabel}`);
+                expect(screen.getTextContent()).not.toContain(`${t('reviewWalkthrough.collection.subjectRepository')} · `);
+                expect(screen.findHostByTestId(`reviews:row:${reviewId}`)?.props.accessibilityLabel)
+                    .toContain(t('reviewWalkthrough.collection.subjectRepository'));
+            }
             if (round > 1) {
                 expect(screen.getTextContent()).toContain(roundLabel);
                 expect(screen.findHostByTestId(`reviews:row:${reviewId}`)?.props.accessibilityLabel).toContain(roundLabel);

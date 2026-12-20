@@ -11,10 +11,12 @@ import {
   reviewFindingDecisionLabel,
   type ReviewFindingDecision,
 } from '@/components/sessions/reviews/findings/ReviewFindingRow';
+import { REVIEW_SEVERITY_RANK } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import {
-  REVIEW_SEVERITY_RANK,
-  reviewSeverityLabel,
-} from '@/components/sessions/reviews/findings/reviewFindingPresentation';
+  REVIEW_FINDING_SEVERITY_GROUPS,
+  reviewFindingSeverityGroup,
+  type ReviewFindingSeverityGroup,
+} from '@happier-dev/protocol/reviews/reviewFindingSeverityGroup';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -72,9 +74,9 @@ const FindingRow = React.memo(function FindingRow(props: Readonly<{
 });
 
 /**
- * The Review page's findings (lab `detail-findings`): one-press decision filters carrying the only counts,
- * then one section per severity holding the rows. Each row is the shared finding row the Run page, PR and
- * Inbox draw (`renderRow`); this owner only filters and groups them.
+ * The Review page's findings (lab `detail-findings`): one-press decision filters with their counts, then the three
+ * severity groups (Blockers, Should fix, Nits), each titled with its count. Each row is the shared finding row the
+ * Run page, PR and Inbox draw (`renderRow`); this owner only filters and groups them.
  */
 export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   props: Readonly<{
@@ -92,7 +94,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
     /** Below the groups: what the reviewers took as given, and anything not shown. */
     after?: React.ReactNode;
     /**
-     * A page section (a reviewer's overview) stands above the list, so the filter line opens one section gap below it.
+     * A page section (the reviewers' questions) stands above the list, so the filter line opens one section gap below it.
      * Directly under the page's tabs it opens at the panel column's own gap, as the Changes control row does.
      */
     followsSection?: boolean;
@@ -137,19 +139,20 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
       active === 'all'
         ? props.rows
         : props.rows.filter((row) => rowFilter(row) === active);
-    const bySeverity = new Map<
-      ReviewFinding['severity'],
-      ReviewFindingsListRow[]
-    >();
+    // The lab's three groups (decision 3): Blockers, Should fix (high to low), Nits; rows keep their severity word and
+    // stay most severe first within a group.
+    const byGroup = new Map<ReviewFindingSeverityGroup, ReviewFindingsListRow[]>();
     for (const row of visible) {
-      const group = bySeverity.get(row.severity);
+      const key = reviewFindingSeverityGroup(row.severity);
+      const group = byGroup.get(key);
       if (group) group.push(row);
-      else bySeverity.set(row.severity, [row]);
+      else byGroup.set(key, [row]);
     }
-    return [...bySeverity.entries()].sort(
-      ([left], [right]) =>
-        REVIEW_SEVERITY_RANK[left] - REVIEW_SEVERITY_RANK[right],
-    );
+    // One grouping pass; each group then orders by severity in place (a stable sort keeps the reviewer's order).
+    return REVIEW_FINDING_SEVERITY_GROUPS.flatMap(key => {
+      const rows = byGroup.get(key);
+      return rows ? [[key, rows.sort((left, right) => REVIEW_SEVERITY_RANK[left.severity] - REVIEW_SEVERITY_RANK[right.severity])] as const] : [];
+    });
   }, [active, props.rows]);
   const selection = props.selection;
   const precisePointer = useHappierPrecisePrimaryPointer(Platform.OS);
@@ -165,8 +168,8 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   const listSelection = React.useMemo(() => selectionStore ? {
     multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys }, isItemDisabled: () => disabled,
   } : undefined, [selectionStore, eligibleKeys, disabled]);
-  const sections = React.useMemo(() => groups.map(([severity, rows]) => ({
-    key: severity, title: reviewSeverityLabel(severity), data: rows,
+  const sections = React.useMemo(() => groups.map(([group, rows]) => ({
+    key: group, title: t(`runPage.review.severityGroup.${group}`), count: rows.length, data: rows,
   })), [groups]);
   const renderItem = React.useCallback((row: ReviewFindingsListRow, index: number) =>
     <FindingRow rowId={row.rowId} divided={index > 0} renderRow={props.renderRow} disabled={disabled} />,
@@ -248,7 +251,7 @@ const styles = StyleSheet.create((theme) => ({
   filters: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx(),
     flexDirection: 'row', alignItems: 'center',
     justifyContent: 'space-between', gap: theme.space.s12 },
-  // After an overview section the line opens the findings section, one section gap below it, as an untitled section does.
+  // After a section above it the line opens the findings section, one section gap below it, as an untitled section does.
   filtersAfterSection: { marginTop: HAPPIER_PAGE_METRICS.sectionGapPx },
   filterTabs: { flexShrink: 1, minWidth: 0 },
   rows: { paddingHorizontal: theme.space.s16 },

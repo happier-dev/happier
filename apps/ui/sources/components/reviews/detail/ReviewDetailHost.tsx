@@ -616,11 +616,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     setStopControl(current => action ? { key: stopTargetKey, action } : current?.key === stopTargetKey ? null : current);
   }, [stopTargetKey]);
   const stopAction = stopTargetKey !== null && stopControl?.key === stopTargetKey ? stopControl.action : null;
-  // The reviewers' overview paragraphs lead the Findings tab; the findings open one section gap below them, or at the
-  // panel's own gap under the tabs when there is none (one decision for both the overviews and the gap).
+  // The reviewers' overview paragraphs close the Findings tab, below the findings and what the reviewers assumed.
   const overviewMembers = questionRuns.members.filter(member => member.overviewMarkdown.trim() !== '');
   // An embedded Review leaves the reviewers' prose to the Review page; its findings lead.
-  const findingsFollowOverview = !embedded && overviewMembers.length > 0;
+  const reviewOverview = !embedded && overviewMembers.length > 0;
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
     const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster);
@@ -911,19 +910,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
-        {findingsFollowOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
-          title={member.reviewerLabel} surface="none">
-          {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
-          <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
-        </ItemGroup>) : null}
         {/* A reviewer's question leads (lab detail-findings): answering it can change every finding under it. */}
         {findings.questions.length > 0 ? <ItemGroup testID="review-detail:questions" surface="none"
           title={t('session.reviewFindings.questionsTitle')}>
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
             canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
         </ItemGroup> : null}
-        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview || findings.questions.length > 0} />
-          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
+        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findings.questions.length > 0} />
+          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={findings.questions.length > 0} hasMore={comments.cursor != null}
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
@@ -972,6 +966,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ${assumption.text}` : assumption.text}
           </Text>)}
         </ItemGroup> : null}
+        {/* Each reviewer's overview, at the foot after the findings it explains (lab decision 5): it restates the verdict and
+            names what it covered or withheld, so it never stands between the person and the findings (J5 D2). */}
+        {reviewOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
+          testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel} surface="none">
+          {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
+          <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
+        </ItemGroup>) : null}
         {canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
           sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
           draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
