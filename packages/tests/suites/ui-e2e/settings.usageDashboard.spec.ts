@@ -925,9 +925,53 @@ test.describe('ui e2e: usage dashboard', () => {
       });
       if (!page) return;
       expect(await totals()).toEqual(beforeImport);
-      await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...codex, enabled: true });
       const imported = { ...beforeImport, total: 64, codexNative: 64 };
-      await expect.poll(totals).toEqual(imported);
+      if (mode === 'plain') {
+        await test.step('Sources: cancel consent, then import from the same found row', async () => {
+          const sourcesWidget = widget(sources, 'usage_sources');
+          const source = `${sourcesWidget}.body.machine.${enrollment.machineId}.source.${codex.sourceId}`;
+          const add = page.getByTestId(`${source}.add`);
+          const confirm = page.getByTestId('actions.confirmation-review.decision-approve')
+            .or(page.getByTestId('web-modal-confirm')).filter({ visible: true });
+          const cancel = page.getByTestId('actions.confirmation-review.decision-reject')
+            .or(page.getByTestId('web-modal-cancel')).filter({ visible: true });
+
+          await add.click();
+          await expect(confirm).toBeVisible();
+          await cancel.click();
+          await expect(confirm).toBeHidden();
+          await expect(add).toBeVisible();
+          const stillFound = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_GET_ACTION_ID, codex));
+          expect(stillFound.sources).toMatchObject([{ sourceId: codex.sourceId, consent: 'disabled', status: 'found' }]);
+          expect(await totals()).toEqual(beforeImport);
+
+          await add.click();
+          await confirm.click();
+          await expect.poll(totals).toEqual(imported);
+
+          const browser = page.context().browser();
+          if (!browser) throw new Error('Missing browser for the independent source read');
+          const cold = await browser.newContext({ viewport: { width: 390, height: 844 } });
+          try {
+            const reopened = await cold.newPage();
+            await installAuthBootstrapStorageSnapshot(reopened, authSnapshot);
+            const query = new URLSearchParams({ happier_hmr: '0', layoutId: sources, server: serverUrl });
+            const targetUrl = `${webUrl}/settings/usage?${query}`;
+            await gotoDomContentLoadedWithRetries(reopened, targetUrl);
+            await waitForAuthenticatedRouteUi({ page: reopened, targetUrl, expectedPathname: '/settings/usage',
+              requiredTestIds: ['usage-page.header', `${sourcesWidget}.frame.title`] });
+            const counted = reopened.getByTestId(`${source}.counted`);
+            await counted.scrollIntoViewIfNeeded();
+            await expect(counted).toHaveAttribute('aria-checked', 'true');
+            expect(await totals()).toEqual(imported);
+          } finally {
+            await cold.close();
+          }
+        });
+      } else {
+        await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...codex, enabled: true });
+        await expect.poll(totals).toEqual(imported);
+      }
       await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...claude, enabled: true });
       const bothSources = { ...imported, total: 79, claudeNative: 15 };
       await expect.poll(totals).toEqual(bothSources);
