@@ -26,6 +26,7 @@ import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGrantService';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
@@ -211,6 +212,7 @@ describe('Second opinion source admission (SQLite)', () => {
         });
     });
     it('opens the E2EE source as the previewed person only after the explicit canonical grant stores their sealed key', async () => {
+        await getOrCreateServerIdentityId();
         const { owner, reader, source, answer } = await encryptedSourceFixture();
         const recipientKeys = tweetnacl.box.keyPair();
         await db.account.update({ where: { id: reader.id }, data: { encryptionMode: 'e2ee',
@@ -289,7 +291,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const shared = await writeSessionPublicShare({ authentication, userId: owner.id, sessionId: reviewer.id,
             lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1', configEnv: {
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
             } });
         expect(shared.type).toBe('ok');
