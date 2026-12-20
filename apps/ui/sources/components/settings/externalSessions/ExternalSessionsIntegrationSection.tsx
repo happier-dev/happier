@@ -550,10 +550,16 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
             : inventoryStatus === 'error'
                 ? t('externalSessions.settingsIntegrationInventoryErrorTitle')
                 : null);
+    const sourceDiagnostic = props.inventoryState?.autoLinkSourceDiagnostic;
+    const partialInventorySubtitle = sourceDiagnostic
+        ? sourceDiagnostic.code === 'permission_denied'
+            ? t('errors.permissionDenied')
+            : t('externalSessions.settingsAutoLinkUnavailableTitle')
+        : t('externalSessions.settingsIntegrationInventoryPartialSubtitle');
     const inventorySubtitle = inventoryDemoCopy?.reason ?? (inventoryStatus === 'loading'
         ? t('externalSessions.settingsIntegrationInventoryLoadingSubtitle')
         : inventoryStatus === 'partial'
-            ? t('externalSessions.settingsIntegrationInventoryPartialSubtitle')
+            ? partialInventorySubtitle
             : inventoryStatus === 'error'
                 ? t('externalSessions.settingsIntegrationInventoryErrorSubtitle')
                 : null);

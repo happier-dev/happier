@@ -10,7 +10,7 @@ import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdent
 import { PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT, PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS, PluginSessionHookInstallActionInputV1Schema, PluginSessionHookInstallInputV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookInstallationMutationActionInputV1Schema, PluginSessionHookInstallationMutationInputV1Schema, PluginSessionHookStatusActionInputV1Schema, PluginSessionHookStatusInputV1Schema, PluginSessionHookStatusResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '../../sessions/external/hookManagementV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../rpc/methods.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { ManagedSessionHookActionInputV1Schema, ManagedSessionHookRequestV1Schema, ManagedSessionHookResultV1Schema, PluginSessionHookInstallProposalInputV1Schema } from '../../sessions/external/hookManagementV1.js';
+import { ManagedSessionHookActionInputV1Schema, ManagedSessionHookRequestV1Schema, ManagedSessionHookResultV1Schema, PluginSessionHookInstallProposalInputV1Schema, shouldListExternalSessionsAutoLinkSources } from '../../sessions/external/hookManagementV1.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../executor/sessionScope.js';
 
@@ -132,9 +132,13 @@ function createPluginSessionHookManagementActionSpecsV1() {
   {
     id: 'plugins.sessionHooks.status.get', executionPlacement: 'machine', cli: { commands: [] }, approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli'] },
+    requesterAccountContentDemandForInput: input => {
+      const parsed = PluginSessionHookStatusActionInputV1Schema.safeParse(input);
+      return parsed.success && shouldListExternalSessionsAutoLinkSources(parsed.data);
+    },
     title: 'Get Agent session-hook status inventory',
     description:
-      'Read a bounded, paginated inventory of portable External Session hook installation status rows.',
+      'Read External Session hook installation status for a Machine. Set includeAutoLinkSources on passive_inventory to list automatic-adding sources and their exact settings.set operands, including sources that are off.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_PLUGIN_SESSION_HOOKS_STATUS_GET },

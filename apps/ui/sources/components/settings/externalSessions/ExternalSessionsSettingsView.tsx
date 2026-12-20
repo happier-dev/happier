@@ -326,11 +326,6 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         daemonMergedProjectionInputs?.mergedProviderProjectionById,
         daemonMergedProjectionInputs?.pluginProjectionV2,
     ]);
-    const persistedAutoLinkSources = useExternalSessionsAutoLinkSources({
-        rawSettings,
-        knownAgents: projectedExternalSessionAgents,
-        enabled: administrationTargetSelection.selectedTargetServerMatchesActiveAccount,
-    });
     const integrationController = useExternalSessionsIntegrationController({
         machineId: executionTarget?.machine.id ?? null,
         serverId: executionTarget?.serverId ?? null,
@@ -339,6 +334,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         }:${executionTarget?.machine.daemonStateVersion ?? 0}`,
         agent: null,
         knownAgents: projectedExternalSessionAgents,
+        includeAutoLinkSources: administrationTargetSelection.selectedTargetServerMatchesActiveAccount,
         // The inventory is read per projection generation. Reading it before the target's projection
         // settles would read once as `unavailable` and again when the projection arrives.
         enabled: props.integrationInventoryEnabled === true
@@ -347,6 +343,15 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             && daemonMergedProjection.phase !== 'idle'
             && daemonMergedProjection.phase !== 'loading',
         isExecutionTargetCurrent,
+    });
+    const autoLinkMachineId = administrationTargetSelection.selectedTarget?.machineId;
+    const autoLinkSources = useExternalSessionsAutoLinkSources({
+        rawSettings,
+        knownAgents: projectedExternalSessionAgents,
+        inventory: integrationController.autoLinkSources,
+        inventoryDiagnostic: integrationController.inventoryState.autoLinkSourceDiagnostic,
+        enabled: administrationTargetSelection.selectedTargetServerMatchesActiveAccount && autoLinkMachineId !== undefined,
+        ...(autoLinkMachineId ? { scope: { machineId: autoLinkMachineId } } : {}),
     });
     const presentationActiveSignal = useLayoutPresentationSignal();
     const followControllerRef = React.useRef<AbortController | null>(null);
@@ -543,7 +548,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 ? integrationController.integrations
                 : props.integrations}
             autoLinkSources={props.autoLinkSources === undefined
-                ? persistedAutoLinkSources
+                ? autoLinkSources
                 : props.autoLinkSources}
             machineId={administrationTargetSelection.selectedTarget?.machineId ?? null}
             agent={null}

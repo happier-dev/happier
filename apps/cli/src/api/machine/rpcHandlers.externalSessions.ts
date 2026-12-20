@@ -451,6 +451,7 @@ export function createExternalSessionRpcActionExecutor(
           ? await sessionHooks.execute(
             actionId as PluginSessionHookManagementActionId,
             input,
+            { context: executionContext, signal: executionContext?.signal },
           )
           : unsupportedExternalSessionAction(actionId);
       default:
@@ -803,47 +804,49 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     }
     return decision;
   };
+  const waitForSessionHookHost = (signal?: AbortSignal) =>
+    raceWithAbort(reconcileSessionHookLifecycle(), signal);
   const sessionHookHostProxy: PluginSessionHookManagementHost = {
-    status: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    status: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.status(target)
+        ? await host.status(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    install: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    install: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.install(target)
+        ? await host.install(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    disable: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    disable: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.disable(target)
+        ? await host.disable(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    enable: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    enable: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.enable(target)
+        ? await host.enable(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    uninstall: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    uninstall: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.uninstall(target)
+        ? await host.uninstall(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },

@@ -150,6 +150,7 @@ describe('machine session-hook management RPC composition', () => {
     )?.({
       machineId: 'machine-1',
       intent: 'passive_inventory',
+      includeAutoLinkSources: true,
       agent: codexAgent,
     })).resolves.toEqual({
       ok: true,
@@ -160,9 +161,10 @@ describe('machine session-hook management RPC composition', () => {
     expect(sessionHookComposition.status).toHaveBeenCalledWith({
       machineId: 'machine-1',
       intent: 'passive_inventory',
+      includeAutoLinkSources: true,
       agent: codexAgent,
       limit: 50,
-    });
+    }, expect.objectContaining({ context: expect.objectContaining({ surface: 'rpc' }) }));
 
     await registration.dispose();
     expect(sessionHookComposition.stop).toHaveBeenCalledOnce();

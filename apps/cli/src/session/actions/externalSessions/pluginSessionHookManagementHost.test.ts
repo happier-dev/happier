@@ -1,15 +1,22 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
     PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID,
+    FeaturesResponseSchema,
+    createActionExecutor,
     createFeatureDecision,
 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { validateAgentExternalSessionHookResolveInstallationRequest } from '@happier-dev/plugin-sdk/sessions/external';
+import { EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY, PluginSessionHookStatusResponseV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type {
     AgentExternalSessionHookInstallationVariant,
     AgentExternalSessionHookResolveInstallationRequest,
@@ -18,9 +25,23 @@ import type {
     AgentExternalSessionsContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
-import type { DetectCliSnapshot } from '@/capabilities/snapshots/cliSnapshot';
+import { deliverAdmittedExternalActionRoot } from '@/api/externalActionExecutionAuthorization';
+import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { detectCliSnapshotOnDaemonPath, type DetectCliSnapshot } from '@/capabilities/snapshots/cliSnapshot';
+import { configuration } from '@/configuration';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import type { QualifiedExternalSessionHookListener } from '@/plugins/runtime/hooks/session/qualifiedExternalSessionHookTransport';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 import type {
     ExternalSessionHookInstallationInventoryRecord,
@@ -102,6 +123,7 @@ describe('managed Session hook control', () => {
 
 const transportMocks = vi.hoisted(() => ({
     revokeDurableCredential: vi.fn(async () => undefined),
+    startListener: vi.fn(),
 }));
 
 vi.mock(
@@ -112,6 +134,7 @@ vi.mock(
         >(),
         revokeQualifiedExternalSessionHookDurableCredential:
             transportMocks.revokeDurableCredential,
+        startQualifiedExternalSessionHookListener: transportMocks.startListener,
     }),
 );
 
@@ -139,6 +162,29 @@ const externalSessionRichDefinition = {
         surfaces: {
             externalSession: {
                 sources: [{ sourceKind: 'fixtureSource' }],
+            },
+        },
+    },
+};
+
+const autoLinkSourceRichDefinition = {
+    ...externalSessionRichDefinition,
+    definition: {
+        metadata: { [EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY]: true },
+        surfaces: {
+            externalSession: {
+                sources: [{
+                    sourceKind: 'fixtureSource',
+                    schema: { fields: [{ name: 'kind', kind: 'literal', value: 'fixtureSource' }] },
+                    key: { segments: [{ kind: 'literal', value: 'fixture-default' }] },
+                    instances: [{ kind: 'default', constants: {} }],
+                }, {
+                    sourceKind: 'fixtureResumeOnly',
+                    resumeOnly: true,
+                    schema: { fields: [{ name: 'kind', kind: 'literal', value: 'fixtureResumeOnly' }] },
+                    key: { segments: [{ kind: 'literal', value: 'fixture-resume' }] },
+                    instances: [{ kind: 'default', constants: {} }],
+                }],
             },
         },
     },
@@ -297,11 +343,14 @@ function cliSnapshot(): DetectCliSnapshot {
 }
 
 function createFixture(input: Readonly<{
+    contributes?: ResolvedExecutablePluginRuntimeRegistry['contributes'];
+    richDefinition?: typeof externalSessionRichDefinition;
     cold?: boolean;
     currentAgentWithoutHooks?: Readonly<{
         agentId: string;
         identity: Readonly<{ pluginId: string; localId: string }>;
         cold?: boolean;
+        richDefinition?: typeof externalSessionRichDefinition;
     }>;
     listener?: Promise<QualifiedExternalSessionHookListener>;
     isFeatureEnabled?: () => boolean;
@@ -321,6 +370,7 @@ function createFixture(input: Readonly<{
     const selectedVariant = input.installationVariant ?? variant;
     const resolveInstallation = vi.fn(async (
         _request: AgentExternalSessionHookResolveInstallationRequest,
+        _context?: RpcActionExecutorContext,
     ): Promise<AgentExternalSessionHookResolveInstallationResult> => ({
         ok: true,
         value: {
@@ -385,14 +435,14 @@ function createFixture(input: Readonly<{
         {
             id: agentId,
             identity: agent,
-            richDefinition: externalSessionRichDefinition,
+            richDefinition: input.richDefinition ?? externalSessionRichDefinition,
         },
     ]]);
     if (unsupported && unsupportedRuntime) {
         agentDefinitionsById.set(unsupported.agentId, {
             id: unsupported.agentId,
             identity: unsupported.identity,
-            richDefinition: externalSessionRichDefinition,
+            richDefinition: unsupported.richDefinition ?? externalSessionRichDefinition,
         });
         if (!unsupported.cold) {
             runtimes.set(unsupported.agentId, unsupportedRuntime);
@@ -409,7 +459,7 @@ function createFixture(input: Readonly<{
         );
     }
     const registry = {
-        contributes: {
+        contributes: input.contributes ?? {
             agentDefinitionsById,
         },
         agentRuntimesByAgentId: runtimes,
@@ -541,6 +591,259 @@ function createFixture(input: Readonly<{
 }
 
 describe('createPluginSessionHookManagementHost', () => {
+    it('uses the generated bundled Agent declarations for the auto-link source inventory before activation', async () => {
+        const claude = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const codex = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const bundled = loadCurrentBundledPluginLocatorResult({ pluginIds: [claude.pluginId, codex.pluginId] });
+        expect(bundled.pluginFailures).toEqual([]);
+        const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: { loadedPlugins: bundled.loadedPlugins, diagnosticsByPluginId: {} },
+            admittedGraph: bundled.admittedGraph,
+            provenance: 'first_party',
+            contributionDomain: 'daemonRuntime',
+        }));
+        const fixture = createFixture({ cold: true, contributes });
+        try {
+            await expect(fixture.host.status({
+                machineId: 'machine-1', intent: 'passive_inventory', includeAutoLinkSources: true,
+            })).resolves.toMatchObject({
+                ok: true,
+                autoLinkSourceResult: { ok: true, rows: expect.arrayContaining([
+                    expect.objectContaining({ agent: claude, qualifiedIdentity: { agent: claude, source: { kind: 'claudeConfig', contractVersion: 1 } }, enabled: false }),
+                    expect.objectContaining({ agent: codex, qualifiedIdentity: { agent: codex, source: { kind: 'codexHome', contractVersion: 1 } }, enabled: false }),
+                ]) },
+            });
+            expect(fixture.activate).not.toHaveBeenCalled();
+        } finally {
+            await fixture.host.dispose();
+        }
+    });
+
+    it('lists an unconfigured source as off without launching its Agent or listing resume-only sources', async () => {
+        const { metadata: _metadata, ...browseOnly } = autoLinkSourceRichDefinition.definition;
+        const fixture = createFixture({ cold: true, richDefinition: autoLinkSourceRichDefinition,
+            currentAgentWithoutHooks: {
+                cold: true, agentId: 'browse-only', identity: { pluginId: 'happier.agent.browse-only', localId: 'browse-only' },
+                richDefinition: { ...autoLinkSourceRichDefinition, definition: browseOnly },
+            } });
+        const response = await fixture.host.status({
+            machineId: 'machine-1',
+            intent: 'passive_inventory',
+            includeAutoLinkSources: true,
+        });
+        expect(response).toMatchObject({
+            ok: true,
+            autoLinkSourceResult: { ok: true, rows: [{
+                agent,
+                qualifiedIdentity: { agent, source: { kind: 'fixtureSource', contractVersion: 1 } },
+                sourcePolicyId: expect.stringMatching(/^es-source-policy:v1:[0-9a-f]{64}$/),
+                sourceDisplayLabel: expect.any(String),
+                enabled: false,
+                canChange: false,
+            }] },
+        });
+        expect(fixture.activate).not.toHaveBeenCalled();
+    });
+
+    it('preserves authorized hook rows when another Account has no admitted source custody', async () => {
+        const secondAgent = { pluginId: agent.pluginId, localId: 'without-hooks' };
+        const fixture = createFixture({
+            cold: true,
+            richDefinition: autoLinkSourceRichDefinition,
+            currentAgentWithoutHooks: { cold: true, agentId: 'without-hooks', identity: secondAgent },
+        });
+        const target = { machineId: 'machine-1', intent: 'passive_inventory', limit: 1 } as const;
+        const options = { context: { machineAdmission: {
+            machineId: 'machine-1', installationId: 'fixture-installation', role: 'manage', encryptionMode: 'plain',
+            actorAccountId: 'requester', custodianAccountId: 'installed-account',
+        } } } as const;
+        try {
+            const hooks = await fixture.host.status(target, options);
+            expect(hooks).toEqual({
+                ok: true, rows: [{ agent, status: { state: 'not_installed' } }],
+                nextCursor: expect.any(String), diagnostics: [],
+            });
+            await expect(fixture.host.status({ ...target, includeAutoLinkSources: true }, options)).resolves.toEqual({
+                ...hooks,
+                autoLinkSourceResult: { ok: false, diagnostic: { code: 'permission_denied', retryable: false } },
+            });
+            if (!hooks.ok || hooks.nextCursor === null) throw new Error('Expected the next hook page');
+            await expect(fixture.host.status({
+                ...target, cursor: hooks.nextCursor, includeAutoLinkSources: true,
+            }, options)).resolves.toEqual({
+                ok: true, rows: [{ agent: secondAgent, status: { state: 'not_installed' } }],
+                nextCursor: null, diagnostics: [],
+            });
+        } finally {
+            await fixture.host.dispose();
+        }
+    });
+
+    it('refuses a signed source request before invoking the host and still delivers hooks alone', async () => {
+        const fixture = createFixture({ cold: true, richDefinition: autoLinkSourceRichDefinition });
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+        const actionId = 'plugins.sessionHooks.status.get';
+        const target = { kind: 'machine', machineId: 'machine-1' } as const;
+        const principal = { accountId: 'signed-requester', authentication: { kind: 'account', tokenEpoch: 0 },
+            authority: 'account_automation' } as const;
+        const runStatus = vi.spyOn(fixture.host, 'status');
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            pluginSessionHookManagementAction: ({ input, context, signal }) => {
+                if (!('intent' in input)) throw new Error('Expected the hook inventory Action');
+                return fixture.host.status({ ...input, machineId: target.machineId }, { context, signal });
+            },
+        });
+        // The Home HTTP transport is the boundary. The receiver opens its signed Action normally.
+        const relay = vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
+            const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+            const result = await executeExternalAction({ actionId, envelope: body.envelope,
+                executionAuthorization: body.executionAuthorization, principal,
+                currentMachineId: target.machineId, currentInstallationId: 'installation', currentServerId: 'test-home',
+                externalActionMachineRequestPrivateKey: installation.secretKey,
+                verifyExecutionAuthorization: async () => true,
+                resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'installed-custody', encryption: null } }),
+                executor,
+            });
+            if (result.kind !== 'response') throw new Error(`Unexpected relay result: ${result.kind}`);
+            return { status: 200, data: result.response };
+        });
+        const deliver = (requestId: string, input: unknown) => {
+            const envelope = { v: 1 as const, requestId, input, target };
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
+                serverIdentityId: 'srv_hook_requester_home', accountId: principal.accountId, authentication: principal.authentication,
+                custodianAccountId: 'installed-account', machineId: target.machineId, installationId: 'installation',
+                accountEncryptionMode: 'plain', admittedMachineRole: 'manage', actionId, requestId, target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } });
+            return deliverAdmittedExternalActionRoot({ authorization, envelope, credentials: { token: 'requester', encryption: null },
+                serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true });
+        };
+        try {
+            const request = { intent: 'passive_inventory' };
+            await expect(deliver('source-request', { ...request, includeAutoLinkSources: true })).resolves.toMatchObject({
+                ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+            });
+            expect(relay).not.toHaveBeenCalled();
+            expect(runStatus).not.toHaveBeenCalled();
+            await expect(deliver('hooks-request', request)).resolves.toEqual({
+                ok: true, result: { ok: true, rows: [{ agent, status: { state: 'not_installed' } }], nextCursor: null, diagnostics: [] },
+            });
+            expect(runStatus).toHaveBeenCalledOnce();
+        } finally {
+            relay.mockRestore();
+            await fixture.host.dispose();
+        }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('uses the admitted Agent Session Settings custody (%s)', async mode => {
+        const fixture = createFixture({ cold: true, richDefinition: autoLinkSourceRichDefinition });
+        const home = await mkdtemp(join(tmpdir(), 'happier-auto-link-requester-'));
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const machineAdmission = {
+            machineId: 'machine-1', installationId: 'installation', role: 'manage', encryptionMode: mode,
+            actorAccountId: 'agent-requester', custodianAccountId: 'installed-account',
+        } as const;
+        const token = `fixture-agent-${mode}`;
+        const key = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(28));
+        const target = { machineId: machineAdmission.machineId, intent: 'passive_inventory', includeAutoLinkSources: true } as const;
+        let prepared: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> = null;
+        try {
+            const ambient = await fixture.host.status(target);
+            const source = ambient.ok && ambient.autoLinkSourceResult?.ok ? ambient.autoLinkSourceResult.rows[0] : undefined;
+            expect(source?.enabled).toBe(false);
+            if (!source) throw new Error('Expected the Agent default source');
+            const { machineId, qualifiedIdentity, sourcePolicyId } = source;
+            const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+                switch (new URL(String(url)).pathname) {
+                    case '/v1/account/profile':
+                        return String(config?.headers?.Accept).includes('connected-accounts')
+                            ? { status: 503, data: {} }
+                            : { status: 200, data: { id: machineAdmission.actorAccountId } };
+                    case '/v1/account/encryption/currentness': return { status: 200, data: {
+                        mode, version: 1, settingsVersion: 1, updatedAt: 1, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null,
+                        signingKeyFingerprint: null, contentKeyFingerprint: null,
+                    } };
+                    case '/v1/account/encryption': return { status: 200, data: { mode, updatedAt: 1 } };
+                    case '/v2/account/settings': return { status: 200, data: {
+                        version: 1,
+                        content: { t: 'plain', v: { externalSessionsSettingsV1: {
+                            v: 1, autoLinkSourcePolicies: [{ machineId, qualifiedIdentity, sourcePolicyId, enabledAtMs: 1 }],
+                        } } },
+                    } };
+                    default: throw new Error(`Unexpected requester Home read ${String(url)}`);
+                }
+            });
+            try {
+                prepared = await prepareRequesterSessionBootstrap({
+                    credentials: { token, encryption: mode === 'plain' ? null
+                        : { type: 'dataKey', publicKey: key.publicKey, machineKey: key.secretKey } },
+                    attribution: { serverId: 'test-home', accountId: machineAdmission.actorAccountId,
+                        machineId, installationId: machineAdmission.installationId },
+                    boundary: { serverId: 'test-home', serverHttpBaseUrl: channel.serverUrl, happyHomeDir: home,
+                        getObservedServerIdentityId: () => 'srv_hook_requester_home' },
+                    machineAdmission, verifyMachineAdmissionCurrent: async () => true,
+                    boundSessionId: 'agent-session',
+                });
+                if (!prepared) throw new Error('Expected an admitted Agent Session');
+                const executor = createPluginSessionHookManagementActionExecutor({ machineId, host: fixture.host,
+                    readFeatureDecision: () => createFeatureDecision({ featureId: PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID,
+                        state: 'enabled', blockedBy: null, blockerCode: 'none', diagnostics: [], evaluatedAt: 1,
+                        scope: { scopeKind: 'runtime', machineId } }),
+                });
+                const context = {
+                    surface: 'agent', authority: 'account_automation', machineAdmission,
+                    requesterSessionBootstrap: prepared.admitted,
+                    actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+                } as const;
+                await expect(executor.execute('plugins.sessionHooks.status.get', target, { context })).resolves.toMatchObject({ ok: true, result: {
+                    ok: true, rows: [{ agent, status: { state: 'not_installed' } }],
+                    autoLinkSourceResult: mode === 'plain'
+                        ? { ok: true, rows: [expect.objectContaining({ sourcePolicyId, enabled: true, canChange: true })] }
+                        : { ok: false, diagnostic: { code: 'permission_denied', retryable: false } },
+                } });
+                expect(get.mock.calls.some(([url]) => String(url).endsWith('/v2/account/settings'))).toBe(mode === 'plain');
+                if (mode === 'plain') {
+                    const catalog = autoLinkSourceRichDefinition.definition;
+                    const profileFixture = createFixture({ cold: true, richDefinition: {
+                        ...autoLinkSourceRichDefinition,
+                        definition: { ...catalog, surfaces: { externalSession: { sources: [
+                            ...catalog.surfaces.externalSession.sources,
+                            {
+                                sourceKind: 'fixtureProfile',
+                                schema: { fields: [
+                                    { name: 'kind', kind: 'literal', value: 'fixtureProfile' },
+                                    { name: 'serviceId', kind: 'string' },
+                                    { name: 'profileId', kind: 'string' },
+                                ] },
+                                key: { segments: [{ kind: 'field', field: 'profileId' }] },
+                                instances: [{
+                                    kind: 'connectedServiceProfiles', serviceId: 'openai-codex',
+                                    fields: { serviceId: 'serviceId', profileId: 'profileId' },
+                                }],
+                            },
+                        ] } } },
+                    } });
+                    try {
+                        await expect(profileFixture.host.status(target, { context })).resolves.toMatchObject({
+                            ok: true, rows: [{ agent, status: { state: 'not_installed' } }],
+                            autoLinkSourceResult: { ok: false, diagnostic: { code: 'operation_failed', retryable: true } },
+                        });
+                    } finally {
+                        await profileFixture.host.dispose();
+                    }
+                }
+            } finally {
+                await prepared?.cleanupOnFailure();
+                get.mockRestore();
+            }
+        } finally {
+            await channel.close();
+            await fixture.host.dispose();
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it('keeps passive mount and reconnect inventory launch-free', async () => {
         // Catalog presence, not an already-activated runtime lease, decides who
         // appears. A never-run Agent still owes the user a truthful row, and
@@ -3258,6 +3561,85 @@ describe('createPluginSessionHookManagementHost', () => {
         await disposal;
         expect(fixture.listener.enable).not.toHaveBeenCalled();
         expect(fixture.release).toHaveBeenCalledOnce();
+    });
+
+    it('cancels Install waiting on the registered lifecycle and keeps the requester on an accepted Install', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-registered-hook-install-'));
+        const absoluteRoot = await realpath(root);
+        const target = join(absoluteRoot, 'settings.json');
+        await writeFile(target, '{}\n');
+        const descriptor = Object.getOwnPropertyDescriptor(configuration, 'activeServerDir')!;
+        Object.defineProperty(configuration, 'activeServerDir', { ...descriptor, value: absoluteRoot });
+        const fixture = createFixture({ targetPaths: { declared: target, physical: target } });
+        const startup = Promise.withResolvers<QualifiedExternalSessionHookListener>();
+        const entered = Promise.withResolvers<void>();
+        transportMocks.startListener.mockImplementationOnce(() => {
+            entered.resolve();
+            return startup.promise;
+        });
+        vi.mocked(acquireAuthoritativePluginRuntimeRegistryLease).mockResolvedValue({
+            registry: fixture.registry, source: 'active', durableRevision: 1, release: fixture.release,
+        });
+        vi.mocked(detectCliSnapshotOnDaemonPath).mockResolvedValue(cliSnapshot());
+        const registration = registerMachineExternalSessionsRpcHandlers({
+            rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain' }),
+            machineId: 'machine-1',
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sessions: { enabled: true } },
+            }) }),
+        });
+        const execute = registration.hostExternalSessionActionExecutor.execute;
+        const machineAdmission = {
+            machineId: 'machine-1', installationId: 'fixture-installation', role: 'manage', encryptionMode: 'plain',
+            actorAccountId: 'requester', custodianAccountId: 'installed-account',
+        } as const;
+        try {
+            await entered.promise;
+            const caller = new AbortController();
+            const mutations = [
+                ['plugins.sessionHooks.install', { expectedPreviewId: expectedPreviewIdForTarget(target) }],
+                ['plugins.sessionHooks.disable', { installationId: fixtureHostInstallationId }],
+                ['plugins.sessionHooks.enable', { installationId: fixtureHostInstallationId }],
+                ['plugins.sessionHooks.uninstall', { installationId: fixtureHostInstallationId }],
+            ] as const;
+            const dispatched = mutations.map(() => Promise.withResolvers<void>());
+            const pending = mutations.map(([actionId, input], index) => execute(actionId, {
+                machineId: 'machine-1', agent, ...input,
+            }, { machineAdmission, get signal() { dispatched[index]!.resolve(); return caller.signal; } }));
+            await Promise.all(dispatched.map(request => request.promise));
+            caller.abort();
+            startup.resolve(fixture.listener);
+            for (const result of await Promise.all(pending)) {
+                expect(result).toMatchObject({ ok: false, errorCode: 'action_canceled' });
+            }
+            expect(fixture.resolveInstallation).not.toHaveBeenCalled();
+            expect(fixture.listener.createOrReuseCredential).not.toHaveBeenCalled();
+            expect(await readFile(target, 'utf8')).toBe('{}\n');
+
+            const preview = await execute('plugins.sessionHooks.status.get', {
+                machineId: 'machine-1', agent, intent: 'install_preview',
+            }, { machineAdmission });
+            expect(preview).toMatchObject({ ok: true, result: { ok: true, rows: [{ status: {
+                state: 'not_installed', installPreview: { previewId: expect.any(String) },
+            } }] } });
+            if (!preview.ok) throw new Error('Install preview was refused');
+            const parsedPreview = PluginSessionHookStatusResponseV1Schema.parse(preview.result);
+            const status = parsedPreview.ok ? parsedPreview.rows[0]?.status : undefined;
+            if (status?.state !== 'not_installed' || !status.installPreview) throw new Error('Install preview was missing');
+            fixture.resolveInstallation.mockClear();
+            await expect(execute('plugins.sessionHooks.install', {
+                machineId: 'machine-1', agent, expectedPreviewId: status.installPreview.previewId,
+            }, { machineAdmission })).resolves.toMatchObject({ ok: true, result: { ok: true } });
+            expect(fixture.resolveInstallation).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ machineAdmission }));
+            expect(fixture.listener.createOrReuseCredential).toHaveBeenCalledOnce();
+        } finally {
+            startup.resolve(fixture.listener);
+            await registration.dispose();
+            vi.mocked(acquireAuthoritativePluginRuntimeRegistryLease).mockReset();
+            vi.mocked(detectCliSnapshotOnDaemonPath).mockReset();
+            Object.defineProperty(configuration, 'activeServerDir', descriptor);
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('threads caller cancellation into the canonical custody currentness fence', async () => {

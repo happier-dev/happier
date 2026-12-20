@@ -15,6 +15,8 @@ export const PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS = [
   ] } },
   { path: 'cursor', title: 'Next page', widget: 'text', visibleWhen: { op: 'eq', path: 'intent', value: 'passive_inventory' } },
   { path: 'limit', title: 'Maximum results', widget: 'integer', visibleWhen: { op: 'eq', path: 'intent', value: 'passive_inventory' } },
+  { path: 'includeAutoLinkSources', title: 'Include automatic-adding sources', widget: 'boolean',
+    visibleWhen: { op: 'eq', path: 'intent', value: 'passive_inventory' } },
   { ...installation, visibleWhen: { op: 'eq', path: 'intent', value: 'installation_recheck' } },
 ] satisfies ActionInputFieldHint[];
 export const PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS = [agent,

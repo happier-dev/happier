@@ -1,4 +1,5 @@
 import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContractRef.js';
 import { declaresCloudRuntimeBesideAcp } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginDatabaseEngineDefinitionV1 } from './databaseEngines.js';
@@ -1479,12 +1480,18 @@ function projectActionContracts(
 function projectAgent(localId: string, definition: PluginAgentDefinition) {
     const sharing = definition.connectedAccountLaunch?.stateSharingDescriptor;
     const continuity = definition.connectedAccountLaunch?.switchContinuity;
+    const { [EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY]: _authoredExternalSessionHooks, ...metadata } =
+        definition.declaration.metadata ?? {};
     const {
         connectedToNativeSwitchUnsupported: _authoredUnsupported,
         cloudModels: _authoredCloudModels,
         ...capabilities
     } = definition.declaration.capabilities;
     return Object.freeze({ ...definition.declaration, id: localId,
+        ...(definition.externalSessionHooks || definition.declaration.metadata ? { metadata: {
+            ...metadata,
+            ...(definition.externalSessionHooks ? { [EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY]: true } : {}),
+        } } : {}),
         ...(definition.accountSettings ? { accountSettings: {
             settingLocalIds: [...definition.accountSettings.settingLocalIds],
         } } : {}),

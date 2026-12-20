@@ -5,6 +5,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { PluginDiagnosticDataV1Schema } from '../../daemon/pluginContributionIntrospection.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
+import { ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema } from './followLifecycleV1.js';
+
+/** Projected by the Agent declaration owner from its executable hook contribution. */
+export const EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY = 'externalSessionHooks';
 
 /**
  * `sessions.direct` is the deployed, fail-closed wire id retained by A12. Consumers must check
@@ -203,6 +207,7 @@ export const PluginSessionHookStatusInputV1Schema = lazyZodSchema(() => z.discri
       ...PluginSessionHookStatusPaginationFieldsV1,
       intent: z.literal('passive_inventory'),
       agent: zMini.optional(BoundedPluginContributionIdentityV1Schema),
+      includeAutoLinkSources: z.optional(z.literal(true)),
     }),
     z.strictObject({
       machineId: BoundedIdSchema,
@@ -245,6 +250,7 @@ export const PluginSessionHookStatusActionInputV1Schema = lazyZodSchema(() => z.
       machineId: z.optional(BoundedIdSchema),
       intent: z.literal('passive_inventory'),
       agent: zMini.optional(BoundedPluginContributionIdentityV1Schema),
+      includeAutoLinkSources: z.optional(z.literal(true)),
       cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(4_096))),
       limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS)), PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT),
     }),
@@ -264,6 +270,12 @@ export const PluginSessionHookStatusActionInputV1Schema = lazyZodSchema(() => z.
 export type PluginSessionHookStatusActionInputV1 = z.input<
   typeof PluginSessionHookStatusActionInputV1Schema
 >;
+
+export function shouldListExternalSessionsAutoLinkSources(
+  input: PluginSessionHookStatusActionInputV1 | PluginSessionHookStatusInputV1,
+): boolean {
+  return input.intent === 'passive_inventory' && input.includeAutoLinkSources === true && input.cursor === undefined;
+}
 
 export const PluginSessionHookInstallActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...PluginSessionHookSemanticTargetFieldsV1,
@@ -392,12 +404,28 @@ const PluginSessionHookManagementFailureV1Schema = lazyZodSchema(() => z.strictO
   diagnostic: PluginSessionHookManagementDiagnosticV1Schema,
 }));
 
+export const ExternalSessionsAutoLinkSourceRowV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema.shape,
+  agent: BoundedPluginContributionIdentityV1Schema,
+  sourceDisplayLabel: z.string().check(z.minLength(1)),
+  enabled: z.boolean(),
+  canChange: z.boolean(),
+}));
+export type ExternalSessionsAutoLinkSourceRowV1 = z.infer<typeof ExternalSessionsAutoLinkSourceRowV1Schema>;
+
+const ExternalSessionsAutoLinkSourceResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), rows: z.array(ExternalSessionsAutoLinkSourceRowV1Schema) }),
+  PluginSessionHookManagementFailureV1Schema,
+]));
+export type ExternalSessionsAutoLinkSourceResultV1 = z.infer<typeof ExternalSessionsAutoLinkSourceResultV1Schema>;
+
 export const PluginSessionHookStatusResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     rows: z.array(PluginSessionHookStatusInventoryRowV1Schema).check(z.maxLength(PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS)),
     nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(4_096))),
     diagnostics: z.array(PluginSessionHookStatusInventoryDiagnosticV1Schema).check(z.maxLength(PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_DIAGNOSTICS)),
+    autoLinkSourceResult: z.optional(ExternalSessionsAutoLinkSourceResultV1Schema),
   }),
   PluginSessionHookManagementFailureV1Schema,
 ]).check(z.superRefine((response, context) => {

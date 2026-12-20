@@ -3,16 +3,20 @@ import { createHash } from 'node:crypto';
 import { PluginSessionHookInstallPreviewV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import {
     ManagedSessionHookInventoryRowV1Schema,
+    shouldListExternalSessionsAutoLinkSources,
     type ManagedSessionHookRequestV1,
     type ManagedSessionHookResultV1,
+    type PluginSessionHookManagementDiagnosticV1,
 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { PluginContributionIdentityV1, PluginDiagnosticDataV1, PluginSessionHookInstallInputV1, PluginSessionHookInstallPreviewV1, PluginSessionHookInstallResponseV1, PluginSessionHookInstallationMutationInputV1, PluginSessionHookInstallationStatusV1, PluginSessionHookStatusInputV1, PluginSessionHookStatusResponseV1, PluginSessionHookToggleResponseV1, PluginSessionHookUninstallResponseV1 } from '@happier-dev/protocol';
 import {
     AGENT_EXTERNAL_SESSION_HOOK_LIMITS,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
+import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { detectCliSnapshotOnDaemonPath } from '@/capabilities/snapshots/cliSnapshot';
 import { configuration } from '@/configuration';
 import {
@@ -44,6 +48,7 @@ import type {
 import {
     projectPluginSessionHookStatusInventory,
 } from './pluginSessionHookStatusInventory';
+import { listExternalSessionsAutoLinkSources } from './autoLinkSourceInventory';
 
 type RuntimeRegistryLease = Readonly<{
     registry: ResolvedExecutablePluginRuntimeRegistry;
@@ -653,15 +658,7 @@ function statusFromRecord(
 }
 
 function failure(
-    code:
-        | 'agent_unavailable'
-        | 'installation_unsupported'
-        | 'version_unsupported'
-        | 'invalid_config'
-        | 'concurrent_edit'
-        | 'listener_unavailable'
-        | 'installation_replaced'
-        | 'operation_failed',
+    code: PluginSessionHookManagementDiagnosticV1['code'],
     retryable: boolean,
 ) {
     return { ok: false as const, diagnostic: { code, retryable } };
@@ -1241,7 +1238,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                         listCurrentExternalSessionsRuntimes(
                             registryLease.registry,
                         );
-                    return await projectPluginSessionHookStatusInventory(
+                    const inventory = await projectPluginSessionHookStatusInventory(
                         target,
                         {
                             listCurrentAgents: () =>
@@ -1355,6 +1352,21 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                                 },
                         },
                     );
+                    if (!inventory.ok || !shouldListExternalSessionsAutoLinkSources(target)) return inventory;
+                    const signal = operationSignal(options?.signal);
+                    const autoLinkSourceResult = await listExternalSessionsAutoLinkSources({
+                        target, registry: registryLease.registry,
+                        agentsWithCurrentHooks: new Set(current.filter(hasExternalSessionHooks)
+                            .map(({ agent }) => buildQualifiedPluginContributionKey(agent))),
+                        context: options?.context,
+                        signal,
+                    }).catch((error: unknown) => {
+                        signal.throwIfAborted();
+                        return isAuthenticationError(error)
+                            ? failure('permission_denied', false)
+                            : failure('operation_failed', true);
+                    });
+                    return { ...inventory, autoLinkSourceResult };
                 }
 
                 const pointSuccess = (

@@ -8251,6 +8251,15 @@ Account value, retaining sibling policies and other external-session preferences
 `settings.get` returns the policy list. Both input forms use the existing
 strict source-policy schemas and policy mutation owner.
 
+To discover eligible sources on a selected Machine, run
+`plugins.sessionHooks.status.get` with `{"intent":"passive_inventory","includeAutoLinkSources":true}`.
+The first page includes `autoLinkSourceResult`. On success, its `rows` contain
+the exact settings operands, Agent labels, and availability even if automatic
+adding is off. An admitted request still returns hook rows if the source read
+fails. In that case the source result contains a diagnostic. Hook-only reads
+and later pages omit the source result. Agents ask for approval by default
+when changing a policy through `settings.set`.
+
 The same development-only conditional corridor extends the incumbent Session
 model and Account MCP rules Actions. `session.model.set {captureBefore: true}`
 captures the exact provider-bound selection, ordering stamp and Home/Account/

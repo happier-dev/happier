@@ -23,6 +23,50 @@ const knownAgents = [{ agent, agentTitle: 'Codex' }];
 const externalSettings = { v: 1, keepPassivelyFollowingAfterRestart: false, autoLinkSourcePolicies: [policy] };
 
 describe('useExternalSessionsAutoLinkSources', () => {
+    it('does not replace a refused source inventory with persisted policies', async () => {
+        const account = await createSecretSettingsTestHarness({
+            settings: settingsParse({ externalSessionsSettingsV1: externalSettings }),
+        });
+        try {
+            const hook = await renderHook(() => useExternalSessionsAutoLinkSources({
+                rawSettings: externalSettings,
+                knownAgents,
+                inventory: null,
+                inventoryDiagnostic: { code: 'permission_denied', retryable: false },
+                scope: { machineId: policy.machineId },
+            }));
+            expect(hook.getCurrent()).toEqual([]);
+            await hook.unmount();
+        } finally {
+            await account.dispose();
+        }
+    });
+
+    it('can turn a declared source on and off without losing its row', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+        const { enabledAtMs: _enabledAtMs, ...identity } = policy;
+        const inventory = [{ ...identity, agent, sourceDisplayLabel: 'Codex · Work', enabled: false, canChange: true }];
+        try {
+            const hook = await renderHook(() => useExternalSessionsAutoLinkSources({
+                rawSettings: useSetting('externalSessionsSettingsV1'), knownAgents, inventory,
+                scope: { machineId: policy.machineId },
+            }));
+            expect(hook.getCurrent()).toMatchObject([{
+                machineId: policy.machineId, agent, sourcePolicyId: policy.sourcePolicyId,
+                sourceDisplayLabel: 'Codex · Work', enabled: false, canChange: true,
+            }]);
+            await act(async () => { await hook.getCurrent()[0]!.setEnabled(true); });
+            expect(hook.getCurrent()).toMatchObject([{ sourcePolicyId: policy.sourcePolicyId, enabled: true }]);
+            expect(account.persistedSettings.externalSessionsSettingsV1).toMatchObject({
+                autoLinkSourcePolicies: [{ ...identity, enabledAtMs: expect.any(Number) }],
+            });
+            await act(async () => { await hook.getCurrent()[0]!.setEnabled(false); });
+            expect(hook.getCurrent()).toMatchObject([{ sourcePolicyId: policy.sourcePolicyId, enabled: false }]);
+            expect(account.persistedSettings.externalSessionsSettingsV1).toMatchObject({ autoLinkSourcePolicies: [] });
+            expect(account.settingsWrites).toHaveLength(2);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
     it('admits source removal through Settings Actions and captures the revision when the operation starts', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ externalSessionsSettingsV1: externalSettings,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }) });

@@ -522,13 +522,14 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('loads the selected machine integration inventory once without an Agent filter', async () => {
+    it('loads hook status and shows an off source in one request for the selected Machine', async () => {
         effectBoundary.sessions = [];
         effectBoundary.machines = [createMachineFixture({
             id: 'machine-1',
             active: true,
             activeAt: Date.now(),
         })];
+        const agent = { pluginId: 'com.example.available-agent', localId: 'available' };
         effectBoundary.machineRpc.mockResolvedValue({
             ok: true,
             rows: [{
@@ -541,6 +542,12 @@ describe('ExternalSessionsSettingsView passive shell', () => {
                     installationId: 'installation-removed',
                 },
             }],
+            autoLinkSourceResult: { ok: true, rows: [{
+                machineId: 'machine-1', agent, sourceDisplayLabel: 'Available Agent',
+                qualifiedIdentity: { v: 1, agent, source: { kind: 'fixtureHome', contractVersion: 1 } },
+                sourcePolicyId: `es-source-policy:v1:${'b'.repeat(64)}`,
+                enabled: false, canChange: true,
+            }] },
             nextCursor: null,
             diagnostics: [],
         });
@@ -554,6 +561,8 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await waitForHomeGovernance(() => expect(screen.findRow(
             'settings-external-sessions-integration-machine-1\u0000com.example.removed-agent\u0000removed\u0000installation:installation-removed',
         )).toBeTruthy());
+        expect(screen.findRow('settings-external-sessions-auto-link-source')?.props.rightElement.props)
+            .toMatchObject({ value: false, disabled: false });
         await waitForHomeGovernance(() => expect(effectBoundary.machineRpc).toHaveBeenCalledOnce());
         expect(effectBoundary.machineRpc).toHaveBeenCalledWith({
             machineId: 'machine-1',
@@ -562,10 +571,41 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             payload: {
                 machineId: 'machine-1',
                 intent: 'passive_inventory',
+                includeAutoLinkSources: true,
                 limit: 50,
             },
         });
 
+        await screen.unmount();
+    });
+
+    it.each([
+        ['permission_denied', false, 'Permission denied'],
+        ['operation_failed', true, 'No automatic-link sources available'],
+    ] as const)('shows a partial source inventory (%s) beside the authorized hook rows', async (
+        code, retryable, subtitle,
+    ) => {
+        effectBoundary.sessions = [];
+        effectBoundary.machines = [createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() })];
+        effectBoundary.machineRpc.mockResolvedValue({
+            ok: true,
+            rows: [{
+                agent: { pluginId: 'com.example.available-agent', localId: 'available' },
+                status: { state: 'installed_disabled', installationId: 'installation-a' },
+            }],
+            nextCursor: null,
+            diagnostics: [],
+            autoLinkSourceResult: { ok: false, diagnostic: { code, retryable } },
+        });
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView integrationInventoryEnabled={true} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findRow('settings-external-sessions-inventory-status')?.props.subtitle).toBe(subtitle);
+            expect(screen.findRow(
+                'settings-external-sessions-integration-machine-1\u0000com.example.available-agent\u0000available\u0000installation:installation-a',
+            )).toBeTruthy();
+        });
+        expect(screen.findRow('settings-external-sessions-auto-link-source')).toBeNull();
         await screen.unmount();
     });
 

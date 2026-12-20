@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { getActionSpec } from './actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from './actionSpecs.js';
 import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 
@@ -40,6 +40,14 @@ function createDeps() {
 }
 
 describe('createActionExecutor (plugin session hooks)', () => {
+  it('only demands requester Account content when the first hook page requests sources', () => {
+    const actionId = 'plugins.sessionHooks.status.get';
+    const input = { intent: 'passive_inventory', includeAutoLinkSources: true };
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { ...input, cursor: 'next-page' } })).toBe(false);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { intent: 'passive_inventory' } })).toBe(false);
+  });
+
   it.each(['ui', 'cli', 'mcp', 'api'] as const)('returns the typed managed Session hook outcome on %s', async surface => {
     const outcome = { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
     const executor = createActionExecutor({
