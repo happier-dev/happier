@@ -25,6 +25,7 @@ import {
 } from './discussionComposerDocument';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { t } from '@/text';
 import type { SessionDiscussionDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -3371,11 +3372,8 @@ describe('DiscussionDetailsView selection', () => {
             'Refused opener [Collaborator](happier-ref:account:mention-private-456)',
         ),
     ).toBe(true);
-    expect(
-      screen.findByTestId(
-        'session-discussion-message-status-create-message-failed',
-      )?.props.children,
-    ).toBe('You can no longer post in this Session.');
+    const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
+    expect(failure?.props.title).toBe('You can no longer post in this Session.');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
     await press(screen, 'session-discussion-mutation-dismiss');
@@ -3383,13 +3381,26 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryDismiss).toHaveBeenCalledWith('create-local-failed');
   });
 
-  it('keeps a retryable conversation creation failure in the composer banner seat', async () => {
+  it.each([
+    {
+      status: 'failed',
+      errorCode: 'offline',
+      message: t('session.collaboration.discussion.offline'),
+    },
+    {
+      status: 'outcome_unknown',
+      errorCode: 'outcome_unknown',
+      failureCause: { phase: 'discussion.create', errorClass: 'TypeError', errorCode: null, httpStatus: null },
+      message: t('session.collaboration.discussion.deliveryUnknown'),
+    },
+  ])('shows a retryable $status creation once, beside the retained draft', async ({ status, errorCode, failureCause, message }) => {
     (snapshot.mutations as Record<string, unknown>)['create-local-retry'] = {
       kind: 'create',
       localId: 'create-local-retry',
       messageLocalId: 'create-message-retry',
-      status: 'failed',
-      errorCode: 'offline',
+      status,
+      errorCode,
+      failureCause,
       recovery: 'retry',
       content: { v: 1, parts: [{ t: 'text', text: 'Keep this opener' }] },
       mentionedAccountIds: [],
@@ -3408,7 +3419,10 @@ describe('DiscussionDetailsView selection', () => {
     );
 
     const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
-    expect(failure?.props.title.toLowerCase()).toContain('offline');
+    expect(failure?.props.title).toBe(message);
+    expect(failure?.props.diagnosticCode).toBe(errorCode);
+    if (failureCause) expect(failure?.props.diagnosticDetail).toContain(failureCause.phase);
+    expect(screen.findByTestId('session-discussion-message-status-create-message-retry')).toBeNull();
     expect(screen.findByTestId('session-discussion-create-retry')).not.toBeNull();
     expect((composerProps.current?.value as { text: string }).text).toBe('Keep this opener');
   });

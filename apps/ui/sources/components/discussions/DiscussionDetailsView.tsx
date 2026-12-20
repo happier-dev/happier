@@ -3,6 +3,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
 import * as React from 'react';
 import { presentActionExecutionResult, resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { discussionMessageReferencesRun, projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
@@ -273,7 +274,10 @@ function discussionLifecycleFailureLabel(
 function mutationStatusLabel(mutation: Pick<DiscussionRepositoryMutation, 'status' | 'errorCode' | 'failureCause'>): string | null {
     if (mutation.status === 'observed_success') return null;
     if (mutation.status === 'outcome_unknown' || mutation.status === 'failed')
-        return resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), { safeToRetry: true });
+        return resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), {
+            safeToRetry: true,
+            outcomeUnknownMessage: discussionFailureLabel('outcome_unknown'),
+        });
     if (mutation.status === 'approval_pending') return t('approvals.status.open');
     if (mutation.status === 'sending') return t('session.planOutput.sending');
     return t('session.collaboration.discussion.checking');
@@ -545,7 +549,6 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
                     {isTransientMutationStatus(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{mutationStatusLabel(mutation)}</Text> : null}
                 </>}>
                 <DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />
-                {!isTransientMutationStatus(mutation) && mutationStatusLabel(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={mutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(mutation)}</Text> : null}
                 {/* Creation recovery lives in the composer seat below, so the draft and its next action stay together. */}
             </HappierThreadMessage></SentMessageRise>
                 : <EmptyState testID="session-discussion-new-empty" layout="centered" iconName="chats-circle"
@@ -563,6 +566,9 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
                 kind={mutation?.status === 'approval_pending' ? 'warning' : 'error'}
                 title={createFailure}
                 diagnosticCode={mutation?.errorCode}
+                diagnosticDetail={mutation?.errorCode && mutation.failureCause
+                    ? formatActionFailureDetails({ code: mutation.errorCode, failureCause: mutation.failureCause })
+                    : undefined}
                 action={createRetryable
                     ? { testID: 'session-discussion-create-retry', label: t('session.collaboration.discussion.retry'), onPress: retry }
                     : mutation?.status === 'failed' && mutation.recovery === 'dismiss'
