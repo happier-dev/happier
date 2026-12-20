@@ -16571,6 +16571,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "清理 Backup Vault",
     accountErasureExternalStepHostedAnalytics: "清理托管分析数据",
     accountErasureExternalStepCloudMachines: "清理云机器",
+    accountErasureExternalStepDeploymentAccess: "撤销部署和数据视图访问权限",
     accountErasureExternalStepPrivateRepair: "撤销私有修复访问权限",
     accountErasureDeviceSignOutPending: "此设备未能完成退出登录。请重试以移除本地登录信息。",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home 未能确认以下操作：${steps}。`,

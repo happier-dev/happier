@@ -14003,6 +14003,7 @@ settingsSession: {
         accountErasureExternalStepBackupVault: "清理 Backup Vault",
         accountErasureExternalStepHostedAnalytics: "清理託管分析資料",
         accountErasureExternalStepCloudMachines: "清理雲端機器",
+        accountErasureExternalStepDeploymentAccess: "撤銷部署和資料檢視存取權限",
         accountErasureExternalStepPrivateRepair: "撤銷私人修復存取權",
         accountErasureDeviceSignOutPending: "這部裝置未能完成登出。請重試以移除本機登入資訊。",
         accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home 未能確認下列作業：${steps}。`,

@@ -17174,6 +17174,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "limpeza do Backup Vault",
     accountErasureExternalStepHostedAnalytics: "limpeza dos dados de análise hospedados",
     accountErasureExternalStepCloudMachines: "limpeza de máquinas na nuvem",
+    accountErasureExternalStepDeploymentAccess: "retirada do acesso a implantações e visualizações de dados",
     accountErasureExternalStepPrivateRepair: "remoção do acesso de reparo privado",
     accountErasureDeviceSignOutPending: "Este dispositivo não conseguiu encerrar a sessão. Tente novamente para remover o acesso local.",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `O Home não conseguiu confirmar estas operações: ${steps}.`,

@@ -1,11 +1,15 @@
 import { DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import {
+    DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseResultV1Schema,
+    isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1,
+} from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { readPlainDeploymentTargetLinkContentInTx, type DeploymentContentReference } from '@/app/deployments/deploymentStoredContent';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 
-import { submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
+import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
 
 /**
  * The Broker grant close a Link's disposition owes. Home holds only the grant reference in the
@@ -35,4 +39,14 @@ export async function settleDeploymentBrokerGrantCloses<T extends Readonly<{ ok:
         if (!closed.ok) pending.push(close);
     }
     return pending.length ? { ...result, pendingBrokerGrantCloses: pending } : result;
+}
+
+/** Account erasure participant: the Broker withdraws every grant, credential and Data View arm for this Home and Account. */
+export async function closeDeploymentBrokerAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+    if (!readPrivateDeploymentBrokerOrigin(env)) return true;
+    const homeId = await readCurrentServerIdentityId(env);
+    if (!homeId) return false;
+    const result = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+        { operation: 'account.close', homeId, accountId }, DeploymentBrokerAccountCloseResultV1Schema, new AbortController().signal, env);
+    return result.ok;
 }

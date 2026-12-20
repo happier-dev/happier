@@ -16896,6 +16896,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "czyszczenie Backup Vault",
     accountErasureExternalStepHostedAnalytics: "czyszczenie danych analitycznych",
     accountErasureExternalStepCloudMachines: "czyszczenie maszyn w chmurze",
+    accountErasureExternalStepDeploymentAccess: "cofnięcie dostępu do wdrożeń i widoków danych",
     accountErasureExternalStepPrivateRepair: "usunięcie dostępu do prywatnej naprawy",
     accountErasureDeviceSignOutPending: "Nie udało się dokończyć wylogowania na tym urządzeniu. Spróbuj ponownie, aby usunąć lokalne logowanie.",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home nie mógł potwierdzić tych operacji: ${steps}.`,

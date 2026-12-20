@@ -69,6 +69,13 @@ export const SignedDeploymentBrokerGrantMutationV1Schema = lazyZodSchema(() => z
 export const DeploymentBrokerGrantCloseV1Schema = lazyZodSchema(() => z.strictObject({
     homeId: id, accountId: id, resourceId: grantResourceId, ...address, operation: z.literal('grant.close'),
 }));
+/** Account erasure: Home asks its Broker to withdraw every credential, grant and Data View arm it holds for the Account. */
+export const DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 = '/v1/private/deployments/account/close';
+export const DeploymentBrokerAccountCloseV1Schema = lazyZodSchema(() => z.strictObject({
+    operation: z.literal('account.close'), homeId: id, accountId: id,
+}));
+export const DeploymentBrokerAccountCloseResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export type DeploymentBrokerAccountCloseV1 = z.output<typeof DeploymentBrokerAccountCloseV1Schema>;
 export type DeploymentBrokerGrantMutationV1 = z.output<typeof SignedDeploymentBrokerGrantMutationV1Schema>;
 export type DeploymentBrokerGrantCloseV1 = z.output<typeof DeploymentBrokerGrantCloseV1Schema>;
 

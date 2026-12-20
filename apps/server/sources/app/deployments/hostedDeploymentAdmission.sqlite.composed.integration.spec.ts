@@ -41,6 +41,8 @@ import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/act
 import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/createCliDeploymentActionDeps';
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -176,6 +178,8 @@ function hostedDeploymentRoutes(app: Parameters<typeof registerDeploymentRoutes>
     accountRoutes(app);
     featuresRoutes(app);
     registerAuthPingRoute(app);
+    if (!app.hasDecorator('disconnectAccountSockets')) app.decorate('disconnectAccountSockets', () => {});
+    registerAccountErasureRoute(app);
     registerExternalActionRoutes(app);
     registerAutomationActionIndexRoutes(app);
     machinesRoutes(app);
@@ -1121,7 +1125,10 @@ describe('hosted deployment admission', () => {
         },
     );
 
-    it.each(['plain', 'e2ee'] as const)('deploys the provider-reviewed branch under an Environment grant on a %s Account', async mode => {
+    it.each([
+        { mode: 'plain', removeVia: 'unlink' }, { mode: 'e2ee', removeVia: 'delete' },
+        { mode: 'plain', removeVia: 'second device' }, { mode: 'plain', removeVia: 'Account erasure' },
+    ] as const)('deploys the provider-reviewed branch under an Environment grant on a $mode Account before $removeVia', async ({ mode, removeVia }) => {
         await withHostedDeploymentFixture(async ({ source, account, stranger, other, app, post, linkTarget }) => {
             const { createPrivateDeploymentBroker } = await import('./privateBroker/privateDeploymentBroker');
             const binding = { brokerId: 'private-broker', homeId: serverId, accountId: account.id,
@@ -1238,6 +1245,7 @@ describe('hosted deployment admission', () => {
                 try {
                     // Route injection drives the real Broker; provider calls are the only fabricated results.
                     let admittedBrokerEffect: string | undefined;
+                    let brokerCredentialUnreachable = false;
                     const brokerEffect = (payload: string) => broker.app.inject({
                         method: 'POST', url: DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1,
                         headers: { authorization: `Bearer ${submissionToken}`, 'content-type': 'application/json' }, payload,
@@ -1245,6 +1253,9 @@ describe('hosted deployment admission', () => {
                     vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit) => {
                         const destination = new URL(url);
                         expect(destination.origin).toBe(privateOrigin);
+                        if (brokerCredentialUnreachable && destination.pathname === DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1) {
+                            throw new TypeError('fetch failed');
+                        }
                         expect(String(init.body)).not.toContain(providerToken);
                         if (destination.pathname === DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1) {
                             admittedBrokerEffect = String(init.body);
@@ -1253,7 +1264,9 @@ describe('hosted deployment admission', () => {
                             headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
                         return new Response(response.body, { status: response.statusCode });
                     });
-                    const enrolled = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment);
+                    const originalDevice = await createAccountTokenForTests(account.id,
+                        { signIn: 'new', kind: 'account', authority: 'present_user' });
+                    const enrolled = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment, originalDevice);
                     expect(enrolled.statusCode, enrolled.body).toBe(200);
                     expect(branch).toBe(selectedBranch);
                     await expect(readGrantStorage()).resolves.toEqual({ withdrawn: false, has_envelope: true });
@@ -1332,6 +1345,100 @@ describe('hosted deployment admission', () => {
                         expect((await brokerEffect(admittedBrokerEffect)).statusCode).toBe(409);
                         expect((await brokerEffect(JSON.stringify({ ...JSON.parse(admittedBrokerEffect), operationId: randomUUID() }))).statusCode).toBe(409);
                         expect(provider.mock.calls).toHaveLength(reads);
+                    }
+                    if (removeVia === 'second device' || removeVia === 'Account erasure') {
+                        await deploy(() => post(url, intent, originalDevice));
+                        if (!admittedBrokerEffect) throw new Error('Home did not relay an admitted effect');
+                        const originalEffect = JSON.parse(admittedBrokerEffect);
+                        const nextDevice = await createAccountTokenForTests(account.id,
+                            { signIn: 'new', kind: 'account', authority: 'present_user' });
+                        expect(nextDevice).not.toBe(originalDevice);
+
+                        async function enrollSeparateEnvironment(ownerId: string, bearer: string, name: string) {
+                            const projectSource = await inTx(tx => createProjectSourceInTx(tx, ownerId, {
+                                serverId, requestKey: randomUUID(), name, audience: [], repository: source.source.repository,
+                            }));
+                            if (!projectSource.ok) throw new Error(projectSource.error);
+                            const created = await post('/v1/deployments/environments', {
+                                serverId, projectSourceId: projectSource.source.id, requestKey: randomUUID(),
+                                controllerMachineId: null, name, purpose: 'standard', protection: 'nonProduction',
+                                deployerMode: 'managers', definition: { from: 'repository', ref: 'main' },
+                            }, bearer);
+                            expect(created.statusCode, created.body).toBe(200);
+                            const { environmentId, revision } = created.json<{ environmentId: string; revision: number }>();
+                            const resourceId = `broker:grant:${randomUUID()}`;
+                            const hostedCredential = { resourceId, resourceRevision: 1 };
+                            const otherBinding = { ...binding, ...hostedCredential, accountId: ownerId, projectId: projectSource.source.id };
+                            const principal = reviewedProvider.credentialPrincipal;
+                            if (principal.kind !== 'account' || principal.target.kind !== 'hosted') {
+                                throw new Error('Provider review did not supply the hosted credential principal');
+                            }
+                            const linked = await post(`/v1/deployments/environments/${environmentId}/targets`, {
+                                serverId, environmentId, expectedRevision: revision, requestKey: randomUUID(), role: 'runtime',
+                                targetId: 'runtime', targetKind: 'vercel', machines: [],
+                                source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                                hostedProvider: { t: 'plain', v: {
+                                    ...reviewedProvider,
+                                    credentialPrincipal: { ...principal, accountId: ownerId, target: { kind: 'hosted', hostedCredential } },
+                                } },
+                            }, bearer);
+                            expect(linked.statusCode, linked.body).toBe(200);
+                            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+                            const signed = await sealDeploymentBrokerGrantMutationV1({
+                                operation: 'grant.enroll', binding: otherBinding,
+                                grant: { ...grant, projectSourceId: projectSource.source.id, environmentId, targetLinkId },
+                                key, credential: providerToken, signingSeed: randomBytes(32), randomBytes,
+                            });
+                            const response = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, signed, bearer);
+                            expect(response.statusCode, response.body).toBe(200);
+                            return async () => {
+                                const admitted = await post(`/v1/deployments/environments/${environmentId}/deploy`,
+                                    { serverId, environmentId, targetLinkId, hostedCredential, requestKey: randomUUID() }, bearer);
+                                expect(admitted.statusCode, admitted.body).toBe(200);
+                                const { deploymentId } = admitted.json<{ deploymentId: string }>();
+                                const worker = startDeploymentWorker();
+                                try {
+                                    await worker.settled();
+                                    const receipt = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                                    expect(receipt).toMatchObject({ requestedByAccountId: ownerId });
+                                    expect(['running', 'succeeded']).toContain(receipt.state);
+                                    expect(admittedBrokerEffect && JSON.parse(admittedBrokerEffect)).toMatchObject({
+                                        accountId: ownerId, resourceId, environmentId, targetLinkId,
+                                    });
+                                } finally { await worker.stop(); }
+                            };
+                        }
+
+                        const deployOther = await enrollSeparateEnvironment(stranger.id, other, 'Another Account');
+                        if (removeVia === 'second device') {
+                            const deploySibling = await enrollSeparateEnvironment(account.id, nextDevice, 'Another Environment');
+                            const input = { operation: 'grant.close', homeId: serverId, accountId: account.id, resourceId: binding.resourceId,
+                                projectSourceId: source.source.id, environmentId: env.environmentId, targetLinkId };
+                            expect.soft((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, input, other)).statusCode).toBe(403);
+                            const closed = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, input, nextDevice);
+                            expect.soft(closed.statusCode, closed.body).toBe(200);
+                            await deploySibling();
+                        } else {
+                            // Erasure closes what an earlier disposition left pending while the Broker was unreachable.
+                            brokerCredentialUnreachable = true;
+                            const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                            const removed = await post(`${path}/delete`, { serverId, environmentId: env.environmentId,
+                                expectedRevision: current.revision, requestKey: randomUUID(), detachKeepRunning: true }, nextDevice);
+                            expect(removed.statusCode, removed.body).toBe(200);
+                            expect(removed.json()).toMatchObject({ pendingBrokerGrantCloses: [{ operation: 'grant.close',
+                                resourceId: binding.resourceId, environmentId: env.environmentId, targetLinkId }] });
+                            await expect(readGrantStorage()).resolves.toEqual({ withdrawn: false, has_envelope: true });
+                            brokerCredentialUnreachable = false;
+                            const erased = await post(ACCOUNT_ERASURE_HTTP_PATH_V1,
+                                { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }, nextDevice);
+                            expect(erased.statusCode, erased.body).toBe(200);
+                            expect(erased.json()).toMatchObject({ status: 'deleted' });
+                        }
+                        await expect.soft(readGrantStorage()).resolves.toEqual({ withdrawn: true, has_envelope: false });
+                        const next = await brokerEffect(JSON.stringify({ ...originalEffect, operationId: randomUUID() }));
+                        expect.soft(next.statusCode, next.body).toBe(409);
+                        await deployOther();
+                        return;
                     }
                     if (mode === 'e2ee') {
                         // The installed draft carries the selected branch on its first Deploy request.

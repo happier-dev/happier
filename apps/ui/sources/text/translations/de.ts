@@ -17149,6 +17149,7 @@ settingsSession: {
         accountErasureExternalStepBackupVault: "Bereinigung des Backup Vault",
         accountErasureExternalStepHostedAnalytics: "Bereinigung gehosteter Analysedaten",
         accountErasureExternalStepCloudMachines: "Bereinigung von Cloud-Maschinen",
+        accountErasureExternalStepDeploymentAccess: "Entzug des Zugriffs für Deployments und Datenansichten",
         accountErasureExternalStepPrivateRepair: "Entfernung des privaten Reparaturzugriffs",
         accountErasureDeviceSignOutPending: "Dieses Gerät konnte die Abmeldung nicht abschließen. Versuche es erneut, um die lokale Anmeldung zu entfernen.",
         accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Der Home konnte diese Vorgänge nicht bestätigen: ${steps}.`,

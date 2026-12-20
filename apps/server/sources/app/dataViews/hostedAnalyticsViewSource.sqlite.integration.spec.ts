@@ -27,6 +27,8 @@ import {
 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
+import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -225,7 +227,7 @@ describe('hosted analytics Data View source', () => {
         }
     });
 
-    it.each(['Account', 'Team'] as const)('reads the retained Run for the %s source across hosted View renewal until withdrawal', async sourceOwner => {
+    it.each(['Account', 'Team', 'Account erasure'] as const)('reads the retained Run for the %s source across hosted View renewal until withdrawal', async sourceOwner => {
         harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
             HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: '1' });
@@ -233,10 +235,10 @@ describe('hosted analytics Data View source', () => {
             publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual',
         } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
-        const creator = sourceOwner === 'Account' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const creator = sourceOwner === 'Team' ? await db.account.create({ data: { encryptionMode: 'plain' } }) : owner;
         const source = await createSource(creator.id);
         const { environment } = source;
-        const artifact = sourceOwner === 'Account' ? source.artifact : await createFixtureArtifact(owner.id);
+        const artifact = sourceOwner === 'Team' ? await createFixtureArtifact(owner.id) : source.artifact;
         if (sourceOwner === 'Team') {
             const team = await db.team.create({ data: { name: 'Scheduled analytics', paidSeats: 2 } });
             await db.teamMembership.createMany({ data: [
@@ -303,7 +305,11 @@ describe('hosted analytics Data View source', () => {
             broker = workerBroker;
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
-            await withAuthenticatedTestApp(automationRoutes, async app => {
+            await withAuthenticatedTestApp(async app => {
+                await automationRoutes(app);
+                app.decorate('disconnectAccountSockets', () => {});
+                registerAccountErasureRoute(app);
+            }, async app => {
                 const published = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
                     id, viewArtifactId: artifact.id, viewRevision: artifact.bodyVersion,
                     sourceJson: JSON.stringify({ kind: 'analytics_view', definition }),
@@ -448,6 +454,22 @@ describe('hosted analytics Data View source', () => {
                     headers: brokerHeaders, payload: { ...privateRun, analyticsAddress, leaseExpiresAt: Date.now() + 30_000 } });
                 expect(replay.statusCode, replay.body).toBe(200);
                 expect(replay.json()).toMatchObject({ ok: true, result: { kind: 'analytics_view', rowCount: 2 } });
+                if (sourceOwner === 'Account erasure') {
+                    const readArm = async () => (await storage.database.query<{ arm: object | null }>(
+                        'SELECT arm FROM broker_data_view_arm WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3',
+                        [serverId, owner.id, triggerId],
+                    )).rows[0]?.arm ?? null;
+                    expect(await readArm()).toMatchObject({ triggerId, accountId: owner.id });
+                    const erasure = await app.inject({ method: 'POST', url: ACCOUNT_ERASURE_HTTP_PATH_V1, headers,
+                        payload: { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 } });
+                    expect(erasure.statusCode, erasure.body).toBe(200);
+                    expect(erasure.json()).toMatchObject({ status: 'deleted' });
+                    const refused = await workerBroker.app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+                        headers: brokerHeaders, payload: { ...privateRun, analyticsAddress, leaseExpiresAt: Date.now() + 30_000 } });
+                    expect.soft(refused.statusCode, refused.body).toBe(409);
+                    await expect.soft(readArm()).resolves.toBeNull();
+                    return;
+                }
                 await runAutomationScheduleWorkerPass({ now: new Date() });
                 expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
                 expect(await db.hostedUsageBucket.findMany({

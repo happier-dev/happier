@@ -16128,6 +16128,7 @@ settingsSession: {
         accountErasureExternalStepBackupVault: "neteja de Backup Vault",
         accountErasureExternalStepHostedAnalytics: "neteja de les dades d’anàlisi allotjades",
         accountErasureExternalStepCloudMachines: "neteja de màquines al núvol",
+        accountErasureExternalStepDeploymentAccess: "retirada de l'accés de desplegament i de les vistes de dades",
         accountErasureExternalStepPrivateRepair: "retirada de l’accés de reparació privada",
         accountErasureDeviceSignOutPending: "Aquest dispositiu no ha pogut acabar de tancar la sessió. Torna-ho a provar per eliminar la sessió local.",
         accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `El Home no ha pogut confirmar aquestes operacions: ${steps}.`,

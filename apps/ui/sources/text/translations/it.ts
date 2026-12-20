@@ -17282,6 +17282,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "pulizia di Backup Vault",
     accountErasureExternalStepHostedAnalytics: "pulizia dei dati di analisi ospitati",
     accountErasureExternalStepCloudMachines: "pulizia delle macchine cloud",
+    accountErasureExternalStepDeploymentAccess: "revoca dell'accesso a deployment e viste dati",
     accountErasureExternalStepPrivateRepair: "rimozione dell’accesso per la riparazione privata",
     accountErasureDeviceSignOutPending: "Questo dispositivo non ha completato la disconnessione. Riprova per rimuovere l’accesso locale.",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home non ha potuto confermare queste operazioni: ${steps}.`,

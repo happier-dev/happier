@@ -9,6 +9,8 @@ import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -25,6 +27,8 @@ import {
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
+import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -343,7 +347,7 @@ describe('private provision broker arm route', () => {
     });
 
     it.each(['success', 'failed bootstrap', 'lost create response', 'canceled by caller',
-        'withdrawn arm', 'erasure during Broker outage', 'erasure across Broker removal', 'expired allocation never found',
+        'withdrawn arm', 'erasure before allocation', 'erasure during Broker outage', 'erasure across Broker removal', 'expired allocation never found',
         'expired allocation with provider error',
         'empty wallet', 'Home Stop', 'Broker without funding read', 'uncertain Home create', 'Home plan lapse'] as const)(
         'reconciles the exact funded E2B allocation after %s', async scenario => {
@@ -354,6 +358,7 @@ describe('private provision broker arm route', () => {
         const uncertainHomeCreate = scenario === 'uncertain Home create';
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
+        let poolReleased = false;
         const sql = vi.spyOn(pool, 'query');
         const brokerKey = await createXWingDraft11Recipient(random(32));
         const brokerId = 'private-broker';
@@ -458,11 +463,12 @@ describe('private provision broker arm route', () => {
         const store = await connectPrivateProvisionBrokerStore(pool);
         const app = fastify();
         const armWithdrawnBeforeAdmission = scenario === 'withdrawn arm';
+        const eraseBeforeAllocation = scenario === 'erasure before allocation';
         const removeBrokerAfterErasure = scenario === 'erasure across Broker removal';
         const eraseDuringBrokerOutage = scenario === 'erasure during Broker outage' || removeBrokerAfterErasure;
         let home: Awaited<ReturnType<typeof createLightSqliteHarness>> | undefined;
         try {
-            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || oldBroker || uncertainHomeCreate) {
+            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || oldBroker || uncertainHomeCreate) {
                 home = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-worker-', initAuth: true, initEncrypt: true,
                     env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: 'true' } });
                 // The fixture rotates the recovery seed by twelve before publishing its current key.
@@ -520,6 +526,57 @@ describe('private provision broker arm route', () => {
                 operationId: arm.operationId, runId: arm.runId, managedId: arm.managedId } as const;
             const cleanup = () => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'cleanup' } });
+            if (eraseBeforeAllocation) {
+                expect((await store.readPinnedArm(arm))?.arm.serializedArm).toContain(arm.envelope.ciphertext);
+                // The test database serves one connection at a time: release the Home-side pool before the deployed Broker connects.
+                await pool.end();
+                poolReleased = true;
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://test-broker.invalid');
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'synthetic-home-submission');
+                // The Home's Account erasure reaches the deployed Broker, whose account close owns never-admitted arms.
+                const broker = await createPrivateDeploymentBroker({
+                    databaseUrl: storage.url, brokerId, submissionTokens: [{ homeId, token: 'synthetic-home-submission' }],
+                    key: { keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey },
+                });
+                const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+                    const address = new URL(String(url));
+                    if (address.origin !== 'https://test-broker.invalid') {
+                        // The deployed Broker reaches E2B through global fetch: record it as a provider call and refuse it.
+                        requests.push(new Request(url, init));
+                        return Response.json({}, { status: 503 });
+                    }
+                    const response = await broker.app.inject({ method: 'POST', url: address.pathname,
+                        headers: { authorization: new Headers(init?.headers).get('authorization') ?? '', 'content-type': 'application/json' },
+                        payload: String(init?.body) });
+                    return new Response(response.body, { status: response.statusCode });
+                });
+                try {
+                    await withAuthenticatedTestApp(homeApp => {
+                        homeApp.decorate('disconnectAccountSockets', () => {});
+                        registerAccountErasureRoute(homeApp);
+                    }, async homeApp => {
+                        const erased = await homeApp.inject({ method: 'POST', url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                            headers: { 'x-test-user-id': accountId }, payload: { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 } });
+                        expect(erased.statusCode, erased.body).toBe(200);
+                        expect(erased.json()).toMatchObject({ status: 'deleted' });
+                    });
+                    const next = await broker.app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                        headers: { authorization: 'Bearer synthetic-home-submission' }, payload: request });
+                    expect.soft(next.statusCode, next.body).toBe(403);
+                    expect.soft(requests).toEqual([]);
+                } finally {
+                    upstream.mockRestore();
+                    await broker.close();
+                }
+                const inspectPool = new Pool({ connectionString: storage.url });
+                try {
+                    const inspected = await (await connectPrivateProvisionBrokerStore(inspectPool)).readPinnedArm(arm);
+                    expect.soft(inspected?.arm.serializedArm ?? '').not.toContain(arm.envelope.ciphertext);
+                } finally {
+                    await inspectPool.end();
+                }
+                return;
+            }
             if (owner) {
                 const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                     ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
@@ -563,8 +620,18 @@ describe('private provision broker arm route', () => {
                 let dropErasureCleanupReply = false;
                 const cleanupAcknowledgements: string[] = [];
                 const outsideAttempts: string[] = [];
+                const accountCloses: boolean[] = [];
                 const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
                     const address = new URL(String(url));
+                    if (address.pathname === DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1) {
+                        // Account erasure also closes the Account at the deployed Broker; its close blanks never-admitted arms.
+                        accountCloses.push(brokerAvailable);
+                        const close = JSON.parse(String(init?.body));
+                        expect(close).toEqual({ operation: 'account.close', homeId, accountId });
+                        if (!brokerAvailable) return Response.json({}, { status: 503 });
+                        await store.closeAccountArms(close.homeId, close.accountId);
+                        return Response.json({ ok: true });
+                    }
                     if (eraseDuringBrokerOutage && address.hostname.endsWith('polar.sh') && address.pathname === '/v1/subscriptions/') {
                         outsideAttempts.push('billing');
                         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
@@ -619,6 +686,8 @@ describe('private provision broker arm route', () => {
                             await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
                                 status: 'deleted', unconfirmedExternalSteps: [],
                             });
+                            expect(accountCloses).toEqual([true]);
+                            await expect(store.readPinnedArm(arm)).resolves.toMatchObject({ withdrawn: true, arm: { serializedArm: '' } });
                             expect(await db.managedMachine.findUnique({ where: { id: arm.managedId } })).toBeNull();
                             expect(homeRequests).toEqual([fundingRequest]);
                             await expect(store.readOutcome(arm.operationId)).resolves.toBeUndefined();
@@ -715,6 +784,7 @@ describe('private provision broker arm route', () => {
                         const result = await deleteAccountForErasure({ accountId });
                         expect(result).toMatchObject({ status: 'deleted', unconfirmedExternalSteps: expect.arrayContaining(['billing', 'cloud_machines']) });
                         expect(outsideAttempts).toEqual(['billing', 'broker']);
+                        expect(accountCloses).toEqual([false]);
                         await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
                         await expect(row()).resolves.toBeNull();
                         const marker = { key: `account-erasure.self.v1:${accountId}` };
@@ -936,7 +1006,7 @@ describe('private provision broker arm route', () => {
             installationRecipient.secretKey.fill(0);
             await home?.close();
             await app.close();
-            await pool.end();
+            if (!poolReleased) await pool.end();
             await storage.close();
         }
     });

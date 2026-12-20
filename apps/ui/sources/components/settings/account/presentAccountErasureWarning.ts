@@ -7,6 +7,7 @@ const stepLabel = {
     hosted_analytics: 'settingsAccount.accountErasureExternalStepHostedAnalytics',
     cloud_machines: 'settingsAccount.accountErasureExternalStepCloudMachines',
     private_repair: 'settingsAccount.accountErasureExternalStepPrivateRepair',
+    deployment_access: 'settingsAccount.accountErasureExternalStepDeploymentAccess',
 } as const satisfies Record<AccountErasureExternalStepV1, string>;
 
 export function presentAccountErasureWarning(erasure: HomeAccountDeleteResultV1): string | undefined {

@@ -16907,6 +16907,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "очистка Backup Vault",
     accountErasureExternalStepHostedAnalytics: "удаление данных аналитики",
     accountErasureExternalStepCloudMachines: "очистка облачных машин",
+    accountErasureExternalStepDeploymentAccess: "отзыв доступа к развертываниям и представлениям данных",
     accountErasureExternalStepPrivateRepair: "отзыв доступа для приватного восстановления",
     accountErasureDeviceSignOutPending: "Не удалось завершить выход на этом устройстве. Повторите попытку, чтобы удалить локальные данные входа.",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home не смог подтвердить эти операции: ${steps}.`,

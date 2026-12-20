@@ -16928,6 +16928,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "nettoyage de Backup Vault",
     accountErasureExternalStepHostedAnalytics: "nettoyage des données d’analyse hébergées",
     accountErasureExternalStepCloudMachines: "nettoyage des machines dans le cloud",
+    accountErasureExternalStepDeploymentAccess: "retrait de l'accès aux déploiements et aux vues de données",
     accountErasureExternalStepPrivateRepair: "suppression de l’accès de réparation privé",
     accountErasureDeviceSignOutPending: "Cet appareil n’a pas pu terminer la déconnexion. Réessaie pour effacer la connexion locale.",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Le Home n’a pas pu confirmer ces opérations : ${steps}.`,

@@ -8,6 +8,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 
 import { createPrivateGscOAuthSigningInput, HOSTED_GSC_BROKER_CONSENT_PATH, SignedPrivateGscOAuthIntentSchema }
     from '@happier-dev/protocol/growth/privateGscOAuth';
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { registerPrivateGscConsentRoute } from '@/app/api/routes/connect/connectedServicesV2/registerPrivateGscConsentRoute';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 
@@ -210,6 +211,54 @@ describe('private Search Console credential enrollment', () => {
                 expect(grants).toHaveLength(3);
                 expect((await storage.database.query('SELECT envelope, withdrawn FROM broker_credential_binding WHERE resource_id = $1',
                     [binding.resourceId])).rows).toEqual([{ envelope: null, withdrawn: true }]);
+            } finally {
+                await broker.close();
+            }
+        } finally {
+            signingSeed.fill(0);
+            privateKey.fill(0);
+            await storage.close();
+        }
+    });
+
+    it('erases a pending enrollment when the Home closes its Account, and only that Account', async () => {
+        const storage = await createBrokerTestDatabase();
+        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        const redirectUri = 'https://oauth-broker.example.test/gsc/callback';
+        const token = randomBytes(32).toString('base64url');
+        const grants: string[] = [];
+        const fetchProvider: typeof fetch = async target => {
+            grants.push(String(target));
+            return Response.json({ access_token: 'synthetic-bearer', refresh_token: 'synthetic-refresh',
+                expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
+        };
+        const signingSeed = randomBytes(32);
+        const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+        const binding = (accountId: string) => ({ brokerId: 'private-broker', homeId: 'home-a', accountId,
+            tenantId: accountId, projectId: 'growth-site', resourceId: `broker:gsc:${accountId}`, resourceRevision: 1 });
+        try {
+            const broker = await createPrivateDeploymentBroker({
+                databaseUrl: storage.url, brokerId: 'private-broker', submissionTokens: [{ homeId: 'home-a', token }],
+                key: { keyId: 'broker-test-key', publicKey, privateKey }, fetchProvider,
+                gscOAuth: { redirectUri, client: { clientId: 'test-gsc-client', clientSecret: 'test-gsc-secret' } },
+            });
+            try {
+                const begin = async (accountId: string) => new URL(await broker.gscOAuth!.beginEnrollment({
+                    binding: binding(accountId), accountSigningPublicKey, connectedAccountId: 'connected-gsc',
+                    property: 'sc-domain:example.test', proofLifetimeMs: 60_000,
+                })).searchParams.get('state')!;
+                const erasedState = await begin('account-a');
+                const keptState = await begin('account-b');
+                const closed = await broker.app.inject({ method: 'POST', url: DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+                    headers: { authorization: `Bearer ${token}` }, payload: { operation: 'account.close', homeId: 'home-a', accountId: 'account-a' } });
+                expect(closed.statusCode, closed.body).toBe(200);
+                const attempts = await storage.database.query<{ resource_id: string }>('SELECT resource_id FROM broker_gsc_oauth_attempt');
+                expect(attempts.rows).toEqual([{ resource_id: 'broker:gsc:account-b' }]);
+                const route = new URL(redirectUri).pathname;
+                const callback = (state: string) => broker.gscOAuth!.callback.inject({ method: 'GET', url: route, query: { state, code: 'synthetic-code' } });
+                expect((await callback(erasedState)).statusCode).toBe(403);
+                expect(grants).toEqual([]);
+                expect((await callback(keptState)).statusCode).toBe(200);
             } finally {
                 await broker.close();
             }

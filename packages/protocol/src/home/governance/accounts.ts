@@ -424,7 +424,7 @@ export const HomeAccountDeleteInputV1Schema = lazyZodSchema(() => (<T extends z.
 export type HomeAccountDeleteInputV1 = z.infer<typeof HomeAccountDeleteInputV1Schema>;
 
 export const AccountErasureExternalStepV1Schema = lazyZodSchema(() => z.enum([
-  'billing', 'backup_vault', 'hosted_analytics', 'cloud_machines', 'private_repair',
+  'billing', 'backup_vault', 'hosted_analytics', 'cloud_machines', 'private_repair', 'deployment_access',
 ]));
 export type AccountErasureExternalStepV1 = z.infer<typeof AccountErasureExternalStepV1Schema>;
 

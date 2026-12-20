@@ -207,6 +207,16 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             return attempt && { binding: { ...attempt.scope, resourceRevision: Number(attempt.resource_revision) },
                 verifier: attempt.verifier };
         },
+        /** Account erasure drops every sealed credential, pending enrollment and Data View arm this Home placed for the Account. */
+        async closeAccount(homeId: string, accountId: string): Promise<void> {
+            await pool.query(`DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
+                WHERE binding.resource_id = attempt.resource_id AND binding.scope->>'homeId' = $1 AND binding.scope->>'accountId' = $2`,
+            [homeId, accountId]);
+            await pool.query(`UPDATE broker_credential_binding SET envelope = NULL, withdrawn = true
+                WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND NOT withdrawn`, [homeId, accountId]);
+            await pool.query(`UPDATE broker_data_view_arm SET arm = NULL
+                WHERE home_id = $1 AND account_id = $2 AND arm IS NOT NULL`, [homeId, accountId]);
+        },
         async writeStandingSchedule<T extends StandingMutation>(request: T, digest: string): Promise<{ startsAt?: number } | null> {
             const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
             if (request.operation === 'dataView.disarm' || request.operation === 'gsc.disarm') {

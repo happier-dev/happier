@@ -17345,6 +17345,7 @@ settingsSession: {
     accountErasureExternalStepBackupVault: "Backup Vault のクリーンアップ",
     accountErasureExternalStepHostedAnalytics: "ホスト型分析データの削除",
     accountErasureExternalStepCloudMachines: "クラウドマシンのクリーンアップ",
+    accountErasureExternalStepDeploymentAccess: "デプロイとデータビューのアクセス取り消し",
     accountErasureExternalStepPrivateRepair: "プライベート修復アクセスの取り消し",
     accountErasureDeviceSignOutPending: "このデバイスからサインアウトできませんでした。再試行して、このデバイスのサインイン情報を削除してください。",
     accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home は次の処理を確認できませんでした：${steps}。`,

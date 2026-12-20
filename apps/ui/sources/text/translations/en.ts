@@ -19439,6 +19439,7 @@ const enSettingsAccount = {
   accountErasureExternalStepBackupVault: "Backup Vault cleanup",
   accountErasureExternalStepHostedAnalytics: "hosted analytics cleanup",
   accountErasureExternalStepCloudMachines: "cloud Machine cleanup",
+  accountErasureExternalStepDeploymentAccess: "deployment and Data View access withdrawal",
   accountErasureExternalStepPrivateRepair: "private repair access removal",
   accountErasureDeviceSignOutPending: "This device couldn’t finish signing out. Retry to remove its local sign-in.",
   accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `The Home couldn’t confirm: ${steps}.`,

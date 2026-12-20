@@ -487,6 +487,28 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const current = await readArm(arm.brokerId, arm.armId);
             return current !== undefined && !current.withdrawn && sameArm(armFromRow(current), arm);
         },
+        /**
+         * Account erasure clears sealed arms that were never admitted. It takes the arm row lock that allocation
+         * admission takes before inserting its operation; any operation receipt keeps the arm for its cleanup owner.
+         */
+        async closeAccountArms(homeId: string, accountId: string): Promise<void> {
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                await client.query(`SELECT 1 FROM broker_provision_arm WHERE home_id = $1 AND account_id = $2 FOR UPDATE`,
+                    [homeId, accountId]);
+                await client.query(`UPDATE broker_provision_arm arm SET withdrawn = true, serialized_arm = ''
+                    WHERE arm.home_id = $1 AND arm.account_id = $2 AND arm.serialized_arm <> ''
+                        AND NOT EXISTS (SELECT 1 FROM broker_provision_operation operation
+                            WHERE operation.broker_id = arm.broker_id AND operation.arm_id = arm.arm_id)`, [homeId, accountId]);
+                await client.query('COMMIT');
+            } catch (error) {
+                await client.query('ROLLBACK').catch(() => undefined);
+                throw error;
+            } finally {
+                client.release();
+            }
+        },
         async consumeWithdrawal(input: PrivateProvisionArmSelector): Promise<
             | Readonly<{ kind: 'withdrawn'; arm: PrivateProvisionArm }>
             | Readonly<{ kind: 'replay'; result: unknown }>

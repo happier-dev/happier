@@ -26,7 +26,8 @@ import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
-import { DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema,
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseV1Schema,
+    DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema,
     SignedDeploymentBrokerGrantMutationV1Schema, openDeploymentBrokerGrantCredentialV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
@@ -156,6 +157,15 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             });
             gscOAuth.registerEffects(app, authenticatedHome);
         }
+        app.post(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, async (request, reply) => {
+            const parsed = DeploymentBrokerAccountCloseV1Schema.safeParse(request.body);
+            if (!parsed.success) return reply.code(400).send(unavailable());
+            const { homeId, accountId } = parsed.data;
+            if (homeId !== authenticatedHome(request)) return reply.code(403).send(unavailable());
+            const closed = await Promise.all([store.closeAccount(homeId, accountId),
+                provisionStore.closeAccountArms(homeId, accountId)]).then(() => true, () => false);
+            return closed ? { ok: true as const } : reply.code(503).send(uncertain());
+        });
         if (settings.repairEnv) {
             await installPrivateRepairBrokerFamily(app, {
                 pool: store.pool, brokerId: settings.brokerId, env: settings.repairEnv, authenticatedHome,
