@@ -115,9 +115,9 @@ describe('the Azure DevOps entry repository identity', () => {
 describe('the join to a project checkout of the same repository', () => {
   function projectRegistryForge(remoteUrl: string) {
     const provider = azureDevopsHostingProviderAdapter.detectRemote({ remoteUrl, remoteName: 'origin' });
-    if (provider === null) throw new Error(`expected ${remoteUrl} to be detected as Azure DevOps`);
+    expect(provider, `${remoteUrl} should identify an Azure DevOps checkout`).not.toBeNull();
     const identity = readScmHostingRepositoryIdentity(provider);
-    if (identity === null) throw new Error('expected the detected ref to resolve an identity');
+    expect(identity).not.toBeNull();
     return identity;
   }
 
@@ -131,6 +131,15 @@ describe('the join to a project checkout of the same repository', () => {
     expect(observationOn('https://dev.azure.com/AcmeOrg').repository).toEqual(
       projectRegistryForge('git@ssh.dev.azure.com:v3/AcmeOrg/Payments/gateway'),
     );
+  });
+
+  it('joins a Server checkout to its configured HTTPS port and keeps other ports separate', () => {
+    const deployment = 'https://tfs.example.com:36403/tfs/QACollection';
+    const observation = observationOn(deployment);
+
+    expect(projectRegistryForge(`${deployment}/Payments/_git/gateway`)).toEqual(observation.repository);
+    expect(projectRegistryForge('https://tfs.example.com:36404/tfs/QACollection/Payments/_git/gateway'))
+      .not.toEqual(observation.repository);
   });
 
   /** The organization-collision case, from the project side this time. */

@@ -368,7 +368,9 @@ opens the original URL.
 For Review starts in 0.3 development source, GitHub, GitLab, Bitbucket, and
 Azure DevOps resolve a provider-attested pull request URL using the configured
 source Account. GitLab matches the configured deployment, including its port
-and any path prefix. The Review relation is recorded only after the resolved
+and any path prefix. Azure DevOps Server retains the configured HTTPS port and
+collection path when matching an entry to a repository checkout. The Review
+relation is recorded only after the resolved
 entry is read back at the head recorded in the receipt. Entry detail omits the
 relation when the requester's Review read returns `review_not_found`. The
 stored relation remains available if that requester regains access.
