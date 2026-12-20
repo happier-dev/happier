@@ -3,7 +3,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { readDiscussionStorageInventoryInTx } from '@/app/artifacts/discussionStorageInventory';
@@ -779,6 +779,134 @@ describe('Discussion quote admission and storage inventory batching SQL cost & p
             // Passing discussionRow through readDiscussionStorageInventoryInTx avoids redundant Discussion table SELECTs.
             const discussionSelects = statements.filter(s => isTopLevelTableSelect(s.query, 'Discussion'));
             expect(discussionSelects).toEqual([]);
+        });
+    });
+
+    it('batches quoted Document contentDisclosureSessionId checks in O(1) without duplicate Artifact reads and enforces discussion_access_forbidden on broader-audience & public destinations', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const collaborator = await db.account.create({ data: { encryptionMode: 'plain' } });
+
+        const destinationSession = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+        });
+        await db.sessionGrant.create({
+            data: {
+                sessionId: destinationSession.id,
+                principalKind: 'account',
+                accountId: collaborator.id,
+                createdByAccountId: owner.id,
+                accessLevel: 'view',
+            },
+        });
+
+        const publicDestinationSession = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+        });
+        await db.publicSessionShare.create({
+            data: {
+                sessionId: publicDestinationSession.id,
+                createdByUserId: owner.id,
+                tokenHash: Buffer.from(tweetnacl.randomBytes(32)),
+            },
+        });
+
+        const createDoc = async (sharedWithCollaborator: boolean): Promise<DiscussionQuoteSource> => {
+            const artifactId = randomUUID();
+            await db.artifact.create({
+                data: {
+                    id: artifactId,
+                    accountId: owner.id,
+                    kind: 'markdown',
+                    header: Buffer.from(decodeBase64(encodePlainArtifactStoredContent({ kind: 'markdown', title: `Doc ${artifactId}` }))),
+                    body: Buffer.from(decodeBase64(encodePlainArtifactStoredContent({ body: 'Quoted passage' }))),
+                    dataEncryptionKey: Buffer.from(decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)),
+                },
+            });
+            if (sharedWithCollaborator) {
+                await db.artifactGrant.create({
+                    data: {
+                        artifactId,
+                        principalKind: 'account',
+                        accountId: collaborator.id,
+                        createdByAccountId: owner.id,
+                        accessLevel: 'view',
+                    },
+                });
+            }
+            return {
+                kind: 'doc',
+                doc: {
+                    ref: { kind: 'doc', serverId: 'home', artifactId },
+                    revision: { headerVersion: 0, bodyVersion: 0 },
+                },
+            };
+        };
+
+        const sharedDocs: DiscussionQuoteSource[] = [];
+        for (let i = 0; i < 10; i += 1) {
+            sharedDocs.push(await createDoc(true));
+        }
+        // Private doc not shared with collaborator -> destination audience is broader -> forbidden.
+        const privateDoc = await createDoc(false);
+
+        await withObservedSqliteClient(async ({ observed, capture }) => {
+            const largeRun = await capture(() => observed.$transaction(async tx => {
+                const admissions = new Map<string, DiscussionResult<void>>();
+                await admitDiscussionQuoteSourcesInTx(tx, {
+                    actorAccountId: owner.id,
+                    authentication: { ...authentication, contentDisclosureSessionId: destinationSession.id },
+                    sources: [...sharedDocs, privateDoc],
+                    admissions,
+                });
+                return admissions;
+            }));
+
+            for (const doc of sharedDocs) {
+                expect(largeRun.result.get(discussionQuoteSourceKey(doc))).toEqual({ ok: true, value: undefined });
+            }
+            expect(largeRun.result.get(discussionQuoteSourceKey(privateDoc))).toEqual({
+                ok: false,
+                error: 'discussion_access_forbidden',
+            });
+
+            const smallRun = await capture(() => observed.$transaction(async tx => {
+                const admissions = new Map<string, DiscussionResult<void>>();
+                await admitDiscussionQuoteSourcesInTx(tx, {
+                    actorAccountId: owner.id,
+                    authentication: { ...authentication, contentDisclosureSessionId: destinationSession.id },
+                    sources: [sharedDocs[0]!, privateDoc],
+                    admissions,
+                });
+                return admissions;
+            }));
+
+            const largeSessionSelects = largeRun.statements.filter(s => isTopLevelTableSelect(s.query, 'Session'));
+            const smallSessionSelects = smallRun.statements.filter(s => isTopLevelTableSelect(s.query, 'Session'));
+            const largeArtifactSelects = largeRun.statements.filter(s => isTopLevelTableSelect(s.query, 'Artifact'));
+            const smallArtifactSelects = smallRun.statements.filter(s => isTopLevelTableSelect(s.query, 'Artifact'));
+
+            // RED before batching: 11 distinct quoted Docs executed 11 separate mayInjectResourceContextInTx chains
+            // (scaling Session SELECTs, Artifact SELECTs, and total SQL linearly with D).
+            expect(largeRun.statements.length).toBe(smallRun.statements.length);
+            expect(largeSessionSelects.length).toBe(smallSessionSelects.length);
+            expect(largeArtifactSelects.length).toBe(smallArtifactSelects.length);
+            expect(largeArtifactSelects.length).toBeLessThanOrEqual(3);
+
+            // Public destination strictly fails closed with discussion_access_forbidden.
+            const publicResult = await observed.$transaction(async tx => {
+                const admissions = new Map<string, DiscussionResult<void>>();
+                await admitDiscussionQuoteSourcesInTx(tx, {
+                    actorAccountId: owner.id,
+                    authentication: { ...authentication, contentDisclosureSessionId: publicDestinationSession.id },
+                    sources: [sharedDocs[0]!],
+                    admissions,
+                });
+                return admissions;
+            });
+            expect(publicResult.get(discussionQuoteSourceKey(sharedDocs[0]!))).toEqual({
+                ok: false,
+                error: 'discussion_access_forbidden',
+            });
         });
     });
 });

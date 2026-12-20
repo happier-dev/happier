@@ -23,6 +23,10 @@ export interface ResourceContextStorageAdapter extends ResourceGrantStorageAdapt
     resolveConfigurerAccessInTx(tx: Tx, input: Readonly<{
         resourceId: string; actorAccountId: string; authentication: SessionAccessAuthentication;
     }>): Promise<ResourceGrantAccess | null>;
+    resolveConfigurerAccessBatchInTx?(tx: Tx, input: Readonly<{
+        resourceIds: readonly string[]; actorAccountId: string; authentication: SessionAccessAuthentication;
+        factsById?: ReadonlyMap<string, ResourceGrantAccessFacts>;
+    }>): Promise<ReadonlyMap<string, ResourceGrantAccess | null>>;
     /** Resources without public publication (such as Discussion) omit this port. */
     hasPublicAudienceInTx?(tx: Tx, resourceId: string): Promise<boolean>;
 }
@@ -47,6 +51,72 @@ export async function mayInjectResourceContextInTx(tx: Tx, input: Readonly<{
         return decision.ok ? { ok: true } : decision;
     }
     return evaluateResourceDestinationInTx(tx, { ...input, destination: input.destination });
+}
+
+/** Source-major resource disclosure: one destination Session and audience shared across all source resources. */
+export async function mayInjectResourceContextForSourcesInTx(tx: Tx, input: Readonly<{
+    configuringAccountId: string;
+    authentication: SessionAccessAuthentication;
+    source: Readonly<{ resourceIds: readonly string[]; adapter: ResourceContextStorageAdapter }>;
+    destinationSessionId: string;
+}>): Promise<ReadonlyMap<string, ResourceContextInjectionDecision>> {
+    const decisions = new Map<string, ResourceContextInjectionDecision>();
+    const sourceIds = [...new Set(input.source.resourceIds)];
+    if (sourceIds.length === 0) return decisions;
+    const [sourceFacts, sessions] = await Promise.all([
+        input.source.adapter.readAccessFactsBatchInTx(tx, sourceIds),
+        readContextSessionsByIdsInTx(tx, [input.destinationSessionId]),
+    ]);
+    const destination = sessions.get(input.destinationSessionId);
+    if (!destination) {
+        for (const id of sourceIds) decisions.set(id, { ok: false, reason: 'unavailable' });
+        return decisions;
+    }
+    const existingIds: string[] = [];
+    for (const id of sourceIds) {
+        if (!sourceFacts.has(id)) decisions.set(id, { ok: false, reason: 'unavailable' });
+        else existingIds.push(id);
+    }
+    if (existingIds.length === 0) return decisions;
+
+    const [configuringSessionAccess, sourceAccesses] = await Promise.all([
+        resolveEffectiveSessionAccessForSessionsInTx(tx, {
+            accountId: input.configuringAccountId,
+            sessionIds: [destination.id],
+            authentication: input.authentication,
+        }),
+        input.source.adapter.resolveConfigurerAccessBatchInTx
+            ? input.source.adapter.resolveConfigurerAccessBatchInTx(tx, {
+                resourceIds: existingIds,
+                actorAccountId: input.configuringAccountId,
+                authentication: input.authentication,
+                factsById: sourceFacts,
+            })
+            : Promise.all(existingIds.map(async resourceId => [resourceId, await input.source.adapter.resolveConfigurerAccessInTx(tx, {
+                resourceId, actorAccountId: input.configuringAccountId, authentication: input.authentication,
+            })] as const)).then(entries => new Map(entries)),
+    ]);
+    const configurerMayWrite = configuringSessionAccess.get(destination.id)?.capabilities.submitAgentInput === true;
+    const admittedIds: string[] = [];
+    for (const id of existingIds) {
+        if (!configurerMayWrite || !sourceAccesses.get(id)) {
+            decisions.set(id, { ok: false, reason: 'configurer_not_allowed' });
+        } else {
+            admittedIds.push(id);
+        }
+    }
+    if (admittedIds.length === 0) return decisions;
+
+    const audience = (await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+        sessionIds: [destination.id],
+    })).get(destination.id) ?? [];
+    const destinationPublic = isPublicSessionShareActive(destination.publicShare);
+    for (const id of admittedIds) {
+        decisions.set(id, evaluateResourceSourceDisclosure(
+            sourceFacts.get(id)!, audience, destinationPublic, destination.accountId,
+        ));
+    }
+    return decisions;
 }
 
 /** Re-admit disclosure over existing bindings in one transaction. The caller has already admitted the operation. */

@@ -8,7 +8,11 @@ import { createSessionDataKeyEnvelopeViewerSelect, resolveViewerSessionContentRe
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { readArtifactContentAvailabilityForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
-import { mayInjectResourceContextInTx, mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
+import {
+    mayInjectResourceContextForSourcesInTx,
+    mayInjectResourceContextInTx,
+    mayInjectSessionContextForSourcesInTx,
+} from '@/app/session/access/sessionContextInjection';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { resolveDiscussionDocSourcesBatchInTx, type DiscussionArtifactSource } from './docPassages';
@@ -194,21 +198,19 @@ export async function admitDiscussionQuoteSourcesInTx(tx: Tx, input: Readonly<{
             destination: { kind: 'session', sessionId: destinationSessionId },
         })
         : null;
-    const docDisclosures = new Map<string, boolean>();
-    for (const artifactId of admittedDocArtifactIds) {
-        const disclosure = await mayInjectResourceContextInTx(tx, {
+    const docDisclosures = admittedDocArtifactIds.size > 0
+        ? await mayInjectResourceContextForSourcesInTx(tx, {
             configuringAccountId: input.actorAccountId,
             authentication: input.authentication,
-            source: { kind: 'resource', resourceId: artifactId, adapter: artifactContextStorageAdapter },
-            destination: { kind: 'session', sessionId: destinationSessionId },
-        });
-        docDisclosures.set(artifactId, disclosure.ok);
-    }
+            source: { resourceIds: [...admittedDocArtifactIds], adapter: artifactContextStorageAdapter },
+            destinationSessionId,
+        })
+        : null;
     for (const [key, entry] of preliminary) {
         let admission = entry.admission;
         if (admission.ok) {
             const allowed = entry.source.kind === 'doc'
-                ? docDisclosures.get(entry.source.doc.ref.artifactId) === true
+                ? docDisclosures?.get(entry.source.doc.ref.artifactId)?.ok === true
                 : entry.source.sessionId === destinationSessionId
                     ? selfSessionDisclosure?.ok === true
                     : sessionDisclosures?.get(entry.source.sessionId)?.ok === true;
