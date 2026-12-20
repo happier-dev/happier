@@ -7,7 +7,7 @@ import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 
 const DISCOVERY_CONCURRENCY = 16;
-const CODEBUDDY_NATIVE_HOME = { environmentKey: 'CODEBUDDY_CONFIG_DIR', defaultRelativePath: '.codebuddy' } as const;
+export const CODEBUDDY_NATIVE_HOME = { environmentKey: 'CODEBUDDY_CONFIG_DIR', defaultRelativePath: '.codebuddy' } as const;
 
 export class CodeBuddySourceError extends Error {
   constructor(readonly code: 'source_invalid' | 'source_unavailable' | 'source_discontinuity' | 'invalid_request', message: string) { super(message); }

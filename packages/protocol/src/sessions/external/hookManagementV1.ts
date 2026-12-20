@@ -50,7 +50,10 @@ export const ManagedSessionHookInventoryRowV1Schema = lazyZodSchema(() => z.obje
   event: z.string(),
   source: z.string(),
   scope: z.enum(['session', 'workspace', 'user', 'managed', 'plugin', 'unknown']),
-  enabled: z.boolean(),
+  /** Null when the effective state cannot be read. */
+  enabled: z.nullable(z.boolean()),
+  readOnlyReason: z.optional(z.enum(['policy', 'unreadable', 'all_hooks_setting', 'edit_in_file', 'legacy_file'])),
+  kind: z.optional(z.literal('all_hooks_setting')),
   policyReadOnly: z.boolean(),
   restartRequired: z.boolean(),
 }));

@@ -4,6 +4,7 @@ import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntime
 
 import { createDroidChildTaskUpdates } from '../acp/childTasks.js';
 import { DROID_ACP_HISTORY } from '../acp/fork.js';
+import { DROID_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
@@ -18,6 +19,7 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
     modelConfigOptionId: 'model',
     mcp: { policy: 'pass_through' },
     history: DROID_ACP_HISTORY,
+    managedHookFiles: DROID_ACP_MANAGED_HOOK_FILES,
     sessionUpdates: {
       ...createDroidChildTaskUpdates(),
     },

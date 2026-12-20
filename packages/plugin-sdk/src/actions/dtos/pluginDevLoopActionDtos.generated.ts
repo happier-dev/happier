@@ -335,9 +335,11 @@ export type PluginDevLoopActionResultById = {
             event: string;
             source: string;
             scope: 'managed' | 'plugin' | 'session' | 'unknown' | 'user' | 'workspace';
-            enabled: boolean;
+            enabled: boolean | null;
             policyReadOnly: boolean;
             restartRequired: boolean;
+            readOnlyReason?: 'all_hooks_setting' | 'edit_in_file' | 'legacy_file' | 'policy' | 'unreadable' | undefined;
+            kind?: 'all_hooks_setting' | undefined;
         }[];
     } | {
         ok: true;

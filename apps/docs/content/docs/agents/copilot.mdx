@@ -103,9 +103,14 @@ reported by Copilot, such as **Manual**, **Assisted**, or **Allow All**. This mo
 is read-only in Happier. Copilot doesn't expose its named tool rules to Happier.
 Use the native Copilot CLI to view or change the policy. [Copilot CLI permission controls](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
 
-## Manage repository hooks
+## Manage hooks
 
-In 0.3 development, the `session.hooks.manage` Action lists repository hook files in the managed Copilot Session's Git worktree. In the app, open Session Info and expand **Setup › Hooks**. A row controls every hook in its file through Copilot's `disableAllHooks` setting. Start or restart Copilot to apply the change. Organization policy and repository-wide settings still determine whether Copilot runs those hooks. [Copilot CLI hook configuration](https://docs.github.com/en/copilot/reference/hooks-reference#disable-all-hooks)
+In 0.3 development, open Session Info and expand **Setup › Hooks**. Happier
+lists repository hook files in the Session's Git worktree and read-only user
+hook files. Each repository file has one toggle for every hook it contains.
+The list shows when Copilot's all-hooks setting disables those hooks. Restart
+Copilot to apply a change. Organization policy can still affect which hooks
+run. [Copilot CLI hook configuration](https://docs.github.com/en/copilot/reference/hooks-reference#disable-all-hooks)
 
 ## Troubleshooting
 

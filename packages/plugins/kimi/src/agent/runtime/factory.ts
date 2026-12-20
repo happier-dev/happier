@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KIMI_ACP_COMMAND, resolveKimiSessionModeIds } from '../acp/preflight.js';
 import { KIMI_BUILD_MODE_ID, KIMI_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
+import { KIMI_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../acp/childTasks.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
@@ -20,6 +21,7 @@ const options: AgentAcpRuntimeOptions = {
   resolveSessionModeIds: resolveKimiSessionModeIds,
   providerTurnSource: createKimiWireSource(),
   definition: {
+    managedHookFiles: KIMI_ACP_MANAGED_HOOK_FILES,
     permissionModeMapping: KIMI_PERMISSION_MODE_MAPPING,
     permissions: {
       projectPlanReview({ toolCall, options }) {

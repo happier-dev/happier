@@ -47,6 +47,31 @@ export type AgentAcpHistorySession = Readonly<{
 
 type ManagedSessionHooks = NonNullable<AgentSessionRuntime['managedSessionHooks']>;
 type ManagedHookFileScope = Extract<Awaited<ReturnType<ManagedSessionHooks['list']>>, { ok: true }>['hooks'][number]['scope'];
+type ManagedAcpHookFileLocation = Readonly<{
+  path: string; scope: ManagedHookFileScope;
+  /** A settings switch that can disable individually configured hooks. */
+  stateScope?: 'all_hooks';
+  /** The source can be read but must be edited with the vendor's configuration tooling. */
+  readOnly?: true;
+}> & (
+  | Readonly<{
+      kind: 'file';
+      /** A read-only legacy source that the vendor uses only if `path` is absent. */
+      legacyPath?: string;
+    }>
+  | Readonly<{ kind: 'directory' }>
+);
+
+type ManagedAcpHookFileEntry = Readonly<{
+  key: string; name: string; event: string;
+  /** Read-only definitions can supply the native state directly, or null when it is unknown. */
+  enabled?: boolean | null;
+  /** A read-only policy entry can disable its event or restrict hooks to managed sources. */
+  policyEffect?: 'disable_event' | 'managed_only';
+  /** Writable definitions are references into the parsed JSON document. */
+  definition: Record<string, PluginJsonValueV2>;
+}>;
+
 
 type AgentAcpHookOperation<Input, Result> = Readonly<{
   methods: readonly [string, ...string[]];
@@ -327,19 +352,29 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       Awaited<ReturnType<NonNullable<ManagedSessionHooks['setEnabled']>>>
     >;
   }>;
-  /** Native JSON hook locations and vendor definitions, applied by the Session hook host. */
+  /** Vendor hook configuration read through the Session's guarded file host. */
   managedHookFiles?: Readonly<{
-    workspaceRoot?: 'git_worktree';
-    booleanState?: Readonly<{ key: string; enabledValue: boolean }>;
-    locations(input: Readonly<{ cwd: string; env: Readonly<Record<string, string | undefined>> }>): readonly Readonly<{
-      kind: 'file' | 'directory'; path: string; scope: ManagedHookFileScope;
-    }>[];
-    readDocument(document: PluginJsonValueV2, path: string): readonly Readonly<{
-      key: string; name: string; event: string;
-      /** The host writes the optional state member. It defaults to `enabled`. */
-      definition: Record<string, PluginJsonValueV2>;
-    }>[] | null;
-  }>;
+    /** Workspace locations can require a Git worktree. User and managed locations still resolve without one. */
+    workspaceRoot?: 'git_worktree' | 'git_worktree_or_cwd';
+    /** Defaults to true for vendors that load hooks at startup. */
+    restartRequired?: boolean;
+    /** Cascading vendors return locations in highest-to-lowest precedence order. */
+    booleanState?: Readonly<{ key: string; enabledValue: boolean; cascading?: true }>;
+    /** `cwd` is the resolved workspace when requested. `launchCwd` is the Agent's actual launch directory. */
+    locations(input: Readonly<{
+      cwd: string; launchCwd?: string; env: Readonly<Record<string, string | undefined>>;
+    }>): readonly ManagedAcpHookFileLocation[];
+  }> & (
+    | Readonly<{
+        readDocument(document: PluginJsonValueV2, path: string): readonly ManagedAcpHookFileEntry[] | null;
+        readTextDocument?: never;
+      }>
+    | Readonly<{
+        readDocument?: never;
+        /** An immutable inventory for a vendor-native text format such as TOML. */
+        readTextDocument(text: string, path: string): readonly ManagedAcpHookFileEntry[] | null;
+      }>
+  );
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */
     scope?: 'session';

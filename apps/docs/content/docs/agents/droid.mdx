@@ -40,6 +40,14 @@ Droid receives selected Happier tools as per-session ACP MCP descriptors.
 Existing Droid user and project MCP configuration remains under Droid's normal
 configuration rules.
 
+In 0.3 development, **Session Info › Setup › Hooks** shows the effective member
+setting from the `.factory` directories between the launch directory and the
+Git root, followed by user settings. Outside Git it uses the launch directory
+and user settings. A toggle updates the file that decides the setting, and
+Droid reloads the change during the Session. If a scope has only a legacy
+`hooks/hooks.json` file, its rules appear as read-only and can be edited directly
+in that file. [Factory hooks](https://docs.factory.com/harness/hooks)
+
 ## Factory Cloud in 0.3 development
 
 Connect a Factory API key in **Settings → Credentials** and select it for

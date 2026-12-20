@@ -13276,6 +13276,15 @@ arming custody. Omission retains the earlier presentation. Strict readers and
 generated SDK Action DTOs need the matching development cut for responses that
 carry the field. Admission, queries and persisted rows keep their contracts.
 
+In unreleased 0.3, the `session.hooks.manage` list presents a typed
+read-only reason and an optional all-hooks settings row marker. An
+unreadable file has an unknown state represented by `enabled: null`.
+The current reader accepts older Boolean rows without either metadata
+field. Earlier development readers require matching Protocol and UI
+builds for rows with null state or the `legacy_file` read-only reason.
+The result envelope, mutation operands and retained settings formats keep
+their shapes.
+
 In unreleased 0.3, the closed V1 plugin UI `openSurface` request accepts an
 optional `backLocation`. The App validates it within the opened page and
 uses a distinct location as the first Back step. Workspace and Environment

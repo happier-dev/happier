@@ -26,11 +26,22 @@ const CODEX_HOOKS: readonly ManagedSessionHookInventoryRowV1[] = [
     { id: '/Users/mara/work/storefront/.codex/hooks.json:stop:0:0', name: 'stop', event: 'stop', source: '/Users/mara/work/storefront/.codex/hooks.json', scope: 'workspace', enabled: false, policyReadOnly: false, restartRequired: false },
 ];
 
+/** Readable settings and the file host's typed read-only reasons. */
+const REASON_HOOKS: readonly ManagedSessionHookInventoryRowV1[] = [
+    { id: 'r1', name: 'settings.json', kind: 'all_hooks_setting', event: '', source: '/Users/mara/work/storefront/.github/hooks/settings.json', scope: 'workspace', enabled: false, policyReadOnly: false, restartRequired: true },
+    { id: 'r2', name: 'review.json', event: 'Stop', source: '/Users/mara/work/storefront/.github/hooks/review.json', scope: 'workspace', enabled: false, policyReadOnly: true, readOnlyReason: 'all_hooks_setting', restartRequired: true },
+    { id: 'r3', name: 'notify.json', event: '', source: '/Users/mara/work/storefront/.github/hooks/notify.json', scope: 'workspace', enabled: null, policyReadOnly: true, readOnlyReason: 'unreadable', restartRequired: true },
+    { id: 'r4', name: 'format.json', event: 'PostToolUse', source: '/Users/mara/.copilot/hooks/format.json', scope: 'user', enabled: true, policyReadOnly: true, readOnlyReason: 'edit_in_file', restartRequired: true },
+    { id: 'r5', name: 'audit', event: 'PreToolUse', source: '/etc/copilot/hooks.json', scope: 'managed', enabled: true, policyReadOnly: true, readOnlyReason: 'policy', restartRequired: true },
+    { id: 'r6', name: 'hooks.json', event: 'Stop', source: '/Users/mara/work/storefront/.factory/hooks/hooks.json', scope: 'workspace', enabled: false, policyReadOnly: true, readOnlyReason: 'legacy_file', restartRequired: false },
+];
+
 type Scene = Partial<Pick<SessionHooksContentProps, 'hooks' | 'failure' | 'pendingHookId' | 'running' | 'offlineMachine'>>;
 const SCENES: Readonly<Record<string, Scene>> = {
     rows: { hooks: FILE_HOOKS },
     codex: { hooks: CODEX_HOOKS },
     pending: { hooks: CODEX_HOOKS, pendingHookId: CODEX_HOOKS[1]!.id },
+    reasons: { hooks: REASON_HOOKS },
     readonly: { hooks: CODEX_HOOKS.map(hook => ({ ...hook, source: 'Muse', policyReadOnly: true })) },
     loading: {},
     empty: { hooks: [] },
@@ -49,7 +60,7 @@ export default function SessionHooksSpecimen() {
     const onToggle = React.useCallback((hook: ManagedSessionHookInventoryRowV1, enabled: boolean) => {
         setHooks(current => current?.map(row => row.id === hook.id ? { ...row, enabled } : row) ?? null);
     }, []);
-    const enabledCount = hooks?.filter(hook => hook.enabled).length ?? 0;
+    const enabledCount = hooks?.filter(hook => hook.enabled === true).length ?? 0;
     return <ScopedTheme name={params.theme === 'dark' ? 'dark' : 'light'}>
         <View style={styles.stage} testID="session-hooks-specimen">
             <ItemList>

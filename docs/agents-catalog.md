@@ -3699,6 +3699,30 @@ Root `AGENTS.md` "Agent and Provider architecture" points here.
 - Provider-agnostic CLI resolution/probing/materialization belongs in `apps/cli/src/providers/**`; Provider UI composition belongs in `apps/ui/sources/providers/**`.
 - Internal packages may use `src/providers/<providerId>` only when “provider” is that package’s genuine bounded-domain term, not an alias for executable Agents.
 
+### Native Session hook settings (0.3 development)
+
+The `session.hooks.manage` Action reaches file-backed Agent hook settings
+through the Session's ACP runtime contribution. CodeBuddy supplies its
+project and user `.codebuddy` settings and their native `disableAllHooks`
+flag. Droid supplies `.factory` hook files and settings with their native
+`hooksDisabled` flag, in order from the launch directory through the Git root
+and then the user configuration. Outside Git, it uses the launch directory
+and user configuration. It reads legacy `hooks/hooks.json` only if the same
+scope lacks `hooks.json`, and exposes the legacy file as read-only. Each row
+reflects the effective member setting. Droid reloads its hook settings live.
+Configured hooks in commented files remain read-only. Unreadable files are reported without a
+known hook state. An unreadable file or hook directory reports an unavailable
+state while other locations remain visible. Copilot lists repository
+`.github/hooks` files and read-only user files under `$COPILOT_HOME/hooks`
+even in Sessions outside a Git worktree. These files reflect the effective
+`disableAllHooks` setting in local, repository, then user settings precedence.
+[GitHub hooks reference, revision 08c20a4](https://github.com/github/docs/blob/08c20a4f4a5023044da53e042196030af1b8b62e/content/copilot/reference/hooks-reference.md#hooks-locations).
+The [GitHub configuration reference, revision 08c20a4](https://github.com/github/docs/blob/08c20a4f4a5023044da53e042196030af1b8b62e/content/copilot/reference/copilot-cli-reference/cli-config-dir-reference.md#configuration-file-settings)
+documents these keys and their merge order. Kimi lists personal and
+organization-managed TOML rules and the organization's hook policy as
+read-only. A disabled event is Off for both rule sources. Managed-only
+policy also disables personal rules.
+
 ## Agent and Provider architecture
 
 Agents are executable coding backends such as Claude Code and Codex. Providers are model sources such as OpenRouter, DeepSeek, Ollama, and LM Studio. Do not use one term for the other. Read `docs/providers.md` when changing these domains.

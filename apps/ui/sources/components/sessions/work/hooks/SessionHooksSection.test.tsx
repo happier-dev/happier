@@ -301,6 +301,39 @@ it('names the offline Machine, and reads when it comes back', async () => {
     expect(hookRpcs()).toEqual(['list']);
 });
 
+it('says why the host won’t change a row, and shows no On or Off for a state it couldn’t read', async () => {
+    // Rows in the shape the file host (managedSessionHookFiles) reports for Copilot-style settings files.
+    const row = (id: string, extra: Record<string, unknown>) => ({ id, name: `${id}.json`, event: '', scope: 'workspace',
+        source: `/Users/tester/repo/.github/hooks/${id}.json`, restartRequired: true, ...extra });
+    respond = () => ManagedSessionHookResultV1Schema.parse({ ok: true, operation: 'list', sessionId: SESSION, hooks: [
+        row('settings', { name: 'settings.json', kind: 'all_hooks_setting', enabled: false, policyReadOnly: false }),
+        row('vetoed', { enabled: false, policyReadOnly: true, readOnlyReason: 'all_hooks_setting' }),
+        row('broken', { enabled: null, policyReadOnly: true, readOnlyReason: 'unreadable' }),
+        row('commented', { enabled: true, policyReadOnly: true, readOnlyReason: 'edit_in_file' }),
+        row('legacy', { enabled: false, policyReadOnly: true, readOnlyReason: 'legacy_file' }),
+        row('locked', { scope: 'managed', enabled: true, policyReadOnly: true, readOnlyReason: 'policy' }),
+    ] });
+    const { screen } = await renderSetup();
+    await pressHooksRow(screen);
+    await shown(screen, 'session-setup-hooks-row:locked');
+    const text = screen.getTextContent();
+    for (const reason of ['allHooksSetting', 'unreadable', 'editInFile', 'legacyFile', 'policy'] as const) {
+        expect(text).toContain(t(`sessionHooks.readOnlyReason.${reason}`));
+    }
+    // The all-hooks setting reads by its localized name and is the one row that switches.
+    expect(text).toContain(t('sessionHooks.allHooksSetting'));
+    expect(text).not.toContain('settings.json ·');
+    expect(isOn(screen, 'settings')).toBe(false);
+    for (const id of ['vetoed', 'broken', 'commented', 'legacy', 'locked']) expect(isOn(screen, id)).toBeUndefined();
+    const detail = (id: string) => screen.tree.root.findAll(node => node.props.testID === `session-setup-hooks-row:${id}`
+        && 'detail' in node.props)[0]?.props.detail as string | undefined;
+    expect(detail('broken')).toBeUndefined();
+    expect(detail('vetoed')).toBe(t('common.off'));
+    expect(detail('legacy')).toBe(t('common.off'));
+    expect(detail('locked')).toBe(t('common.on'));
+    expect(text).not.toContain(t('sessionHooks.readOnly'));
+});
+
 it('keeps hooks to the Session’s owner', async () => {
     respond = createCodexHost().respond;
     const { screen } = await renderSetup({ access: createSessionAccessFixture('edit') });

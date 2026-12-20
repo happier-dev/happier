@@ -17,6 +17,14 @@ export const sessionHooks: SessionHooksCopy = {
     confirmOn: ({ hook }) => `要開啟 ${hook} 嗎？`,
     confirmOff: ({ hook }) => `要關閉 ${hook} 嗎？`,
     confirmBody: "這會變更代理程式本身的掛鉤設定，因此使用這些設定的其他工作階段也可能隨之改變。",
+    allHooksSetting: "所有掛鉤",
+    readOnlyReason: {
+        policy: "已被管理員鎖定",
+        unreadable: "無法讀取此檔案",
+        allHooksSetting: "已被所有掛鉤設定覆寫",
+        editInFile: "請在其檔案中變更",
+        legacyFile: "舊版檔案。請直接編輯",
+    },
     scope: {
         session: "此工作階段",
         workspace: "此專案",

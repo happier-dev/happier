@@ -17,6 +17,14 @@ export const sessionHooks: SessionHooksCopy = {
     confirmOn: ({ hook }) => `Ativar ${hook}?`,
     confirmOff: ({ hook }) => `Desativar ${hook}?`,
     confirmBody: "Isso altera as configurações de hooks do próprio agente, então outras sessões que as usam também podem mudar.",
+    allHooksSetting: "Todos os hooks",
+    readOnlyReason: {
+        policy: "Bloqueado por um administrador",
+        unreadable: "Não foi possível ler este arquivo",
+        allHooksSetting: "Substituído pela configuração de todos os hooks",
+        editInFile: "Altere no próprio arquivo",
+        legacyFile: "Arquivo antigo. Edite-o diretamente",
+    },
     scope: {
         session: "Esta sessão",
         workspace: "Este projeto",

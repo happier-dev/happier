@@ -98,6 +98,28 @@ tool-name shaping, function-valued extensions, and other executable behavior
 belong in custom ACP composition. Happier still owns session and turn lifecycle,
 input custody, transcript persistence, activity, and terminal process facts.
 
+### File-backed Session hooks
+
+In unreleased 0.3, a custom ACP runtime can contribute `definition.managedHookFiles`
+to show its native hook settings in Session Info under **Setup › Hooks**.
+Resolve locations from the supplied working directory and launch environment.
+When `workspaceRoot` requests a Git root, `cwd` is that resolved root and
+`launchCwd` is the directory where the Agent runs. For a vendor whose settings
+cascade, declare its switch with `booleanState` and return locations in
+highest-to-lowest precedence. A file location can declare `legacyPath` when
+the vendor uses that file only if the current path is absent. Happier presents
+the legacy file as read-only.
+Use `restartRequired: false` only when the vendor reloads that setting in a
+running Session.
+
+Use `readDocument` to project settings from vendor JSON. A toggle updates the
+file that controls the effective value, which can affect several hook rows.
+The host checks that file for intervening edits before writing. Use
+`readTextDocument` for a read-only inventory of formats such as TOML. Return
+an empty list for a supported document with no hook settings, or `null` when the
+hook shape is unreadable. Keep credentials and unrelated configuration out of
+inventory labels. Managed and plugin scopes are read-only.
+
 ### In-flight steering
 
 In 0.3 development source, contribute `definition.delivery.steer` to adapt a

@@ -17,6 +17,14 @@ export const sessionHooks: SessionHooksCopy = {
     confirmOn: ({ hook }) => `Vols activar ${hook}?`,
     confirmOff: ({ hook }) => `Vols desactivar ${hook}?`,
     confirmBody: "Això canvia la configuració de hooks del mateix agent, de manera que també poden canviar altres sessions que la fan servir.",
+    allHooksSetting: "Tots els hooks",
+    readOnlyReason: {
+        policy: "Bloquejat per un administrador",
+        unreadable: "No s’ha pogut llegir aquest fitxer",
+        allHooksSetting: "Anul·lat per la configuració de tots els hooks",
+        editInFile: "Canvia-ho al seu fitxer",
+        legacyFile: "Fitxer antic. Edita’l directament",
+    },
     scope: {
         session: "Aquesta sessió",
         workspace: "Aquest projecte",
