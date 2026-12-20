@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { act, useState, type ReactNode } from 'react';
+import { act, useMemo, useState, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -208,6 +208,73 @@ describe('Social native surfaces', () => {
     expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([1, 1, 1]);
   });
 
+  it('starts retained Settings reads and its scheduled summary only on presentation', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const accounts = vi.fn(() => nativeAccounts);
+    const attention = vi.fn(() => ({ needYou: 2 }));
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(false);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    });
+    await mountNative(retained, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return accounts();
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return attention();
+        return null;
+      },
+    });
+    expect(accounts).not.toHaveBeenCalled();
+    expect(attention).not.toHaveBeenCalled();
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => {
+      expect(accounts).toHaveBeenCalled();
+      expect(attention).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('retires the detail watch while retained Posts are hidden and reopens it when presented', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const observe = vi.fn<(signal: AbortSignal | undefined) => void>();
+    const dispose = vi.fn();
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(true);
+      setPresented = setActive;
+      const hostApi = useMemo<PluginUiHostApi>(() => ({
+        ...context.hostApi,
+        watchCurrentUiAction: async (_listener, options) => {
+          observe(options?.signal);
+          return { dispose };
+        },
+      }), [context.hostApi]);
+      return surface({ ...context, activity: { active }, hostApi });
+    });
+    const page = await mountNative(retained, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          return { items: [{ id: 'draft', account: nativeAccount, revision: 1, scheduledAt: NOW,
+            parts: [{ text: 'Retained draft to edit' }], automation: { enabled: true }, outcome: null }], nextCursor: null };
+        }
+        return null;
+      },
+    });
+    const row = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Retained draft to edit'));
+    if (!row) throw new Error('Scheduled draft is missing');
+    await page.press(row);
+    expect(observe).toHaveBeenCalledTimes(1);
+    const signal = observe.mock.calls[0]?.[0];
+    await act(async () => { setPresented?.(false); });
+    expect(signal?.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledTimes(1);
+    await act(async () => { setPresented?.(true); });
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(observe.mock.calls[1]?.[0]).not.toBe(signal);
+  });
+
   it('lets a new Account open connection settings when post history is unavailable', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const opened: unknown[] = [];
@@ -245,8 +312,11 @@ describe('Social native surfaces', () => {
     }
   });
 
-  it('retries the failed Social read without restarting the successful one', async () => {
+  it('keeps retained Posts visible when the connected-accounts read fails and retries that read alone', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
+    const saved = { id: 'retained-inventory-failure', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Retained release after inventory failure' }], automation: null,
+      outcome: { status: 'failed', code: 'rate_limited' } };
     let accountReads = 0;
     let historyReads = 0;
     const page = await mountNative(surface, {
@@ -256,13 +326,18 @@ describe('Social native surfaces', () => {
           if (++accountReads === 1) throw new Error('Account read failed');
           return nativeAccounts;
         }
-        if (typeof action !== 'string' && action.localId === 'account-info/list') return null;
-        historyReads++;
-        return { items: [], nextCursor: null };
+        if (typeof action === 'object' && action.localId === 'account-info/list') return null;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          historyReads++;
+          return { items: [saved], nextCursor: null };
+        }
+        throw new Error('Unexpected Social Posts Action');
       },
     });
+    expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
     expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
     expect(accountReads).toBe(2);
     expect(historyReads).toBe(1);
   });
@@ -537,6 +612,39 @@ describe('Social native surfaces', () => {
       },
     });
     expect(document.body.textContent).toContain('1 need you');
+  });
+
+  it('keeps retained Settings attention when the connected-accounts read fails and retries that read alone', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    let accountReads = 0;
+    let summaryReads = 0;
+    let catalogReads = 0;
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') {
+          if (++accountReads === 1) throw new Error('Account read failed');
+          return nativeAccounts;
+        }
+        if (id === SOCIAL_ACTIONS.providersList) {
+          catalogReads++;
+          return { providers: [] };
+        }
+        if (id === SOCIAL_ACTIONS.scheduledList) {
+          expect(input).toEqual({ summary: true });
+          summaryReads++;
+          return { needYou: 1 };
+        }
+        throw new Error('Unexpected Social Settings Action');
+      },
+    });
+    expect(document.body.textContent).toContain('1 need you');
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    expect(document.body.textContent).toContain('1 need you');
+    expect(accountReads).toBe(2);
+    expect(summaryReads).toBe(1);
+    expect(catalogReads).toBe(1);
   });
 
   it('reopens retained Social posts after the last Social account disconnects', async () => {
@@ -2086,6 +2194,30 @@ describe('Growth: Social live published posts', () => {
 describe('Social surface: Send to Social', () => {
   const capture = { artifactId: 'launch-card', artifactRevision: { bodyVersion: 4, headerVersion: 1 }, sha256: 'b'.repeat(64),
     mimeType: 'image/png', size: 48_213, altText: 'Lumen 1.43 launch card' } as const;
+
+  it('waits for retained Posts to be presented before preparing the handoff', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const prepare = vi.fn(() => ({ path: 'attachment.png', ...capture }));
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(false);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    });
+    await mountNative(retained, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.mediaPrepare) return prepare();
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [capture] } });
+    expect(prepare).not.toHaveBeenCalled();
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => {
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    });
+  });
 
   it('opens the Composer with the handed-over images, attached from their capture digest with no Artifact read', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');

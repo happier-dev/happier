@@ -89,6 +89,7 @@ export type SocialPostsPageProps = Readonly<{
   initialTab?: SocialPostsTab;
   onTabChange?: (tab: SocialPostsTab) => void;
   historyState?: ReactNode;
+  accountsUnavailable?: boolean;
   repliesPaging?: Readonly<{
     hasMore: boolean;
     loading: boolean;
@@ -1043,7 +1044,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     />
   );
   let connectionNotice: ReactElement | null = null;
-  if (props.accounts.length === 0) {
+  if (props.accounts.length === 0 && !props.accountsUnavailable) {
     const notice = {
       title: t('plugins.social.noAccount', 'Connect an account to post'),
       description: t(

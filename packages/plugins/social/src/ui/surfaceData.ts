@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
@@ -82,7 +83,7 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
 
 export const NATIVE_PROVIDERS: readonly SocialProviderFacts[] = nativeProviders.map(provider => ({ ...provider, service: socialRef(provider.id) }));
 
-async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialProviderFacts[]> {
+export async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialProviderFacts[]> {
   try {
     const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.providersList), {}, { signal, machineAvailability: 'current' });
     if (result && typeof result === 'object' && 'providers' in result && Array.isArray(result.providers)) {
@@ -92,14 +93,17 @@ async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promis
   return NATIVE_PROVIDERS;
 }
 
-async function readAccounts(host: PluginUiHostApi, signal: AbortSignal,
-  providers?: Promise<readonly SocialProviderFacts[]>): Promise<SocialAccountFacts[]> {
+export async function readConnectedAccounts(host: PluginUiHostApi, signal: AbortSignal) {
   const { accounts } = await host.executeAction('connectedServices.accounts.list', {}, { signal });
-  const external = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID);
-  const contributedProviders = new Map<string, SocialProviderFacts>();
-  if (external) for (const provider of await (providers ?? readProviders(host, signal))) {
-    contributedProviders.set(JSON.stringify([provider.service.pluginId, provider.service.localId]), provider);
-  }
+  return accounts;
+}
+
+export function projectConnectedSocialAccounts(
+  accounts: Awaited<ReturnType<typeof readConnectedAccounts>>,
+  providers: readonly SocialProviderFacts[],
+): SocialAccountFacts[] {
+  const contributedProviders = new Map(providers.map(provider =>
+    [JSON.stringify([provider.service.pluginId, provider.service.localId]), provider]));
   return accounts.flatMap(({ account }) => {
     const { accountId, service } = account.ref;
     const network = service.localId;
@@ -115,10 +119,12 @@ async function readAccounts(host: PluginUiHostApi, signal: AbortSignal,
   });
 }
 
-export async function readSettingsAccounts(host: PluginUiHostApi, signal: AbortSignal) {
-  const catalog = readProviders(host, signal);
-  const [[accounts], providers] = await Promise.all([Promise.allSettled([readAccounts(host, signal, catalog)]), catalog]);
-  return { accounts, providers };
+async function readAccounts(host: PluginUiHostApi, signal: AbortSignal) {
+  const accounts = await readConnectedAccounts(host, signal);
+  const providers = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID)
+    ? await readProviders(host, signal)
+    : [];
+  return projectConnectedSocialAccounts(accounts, providers);
 }
 
 export async function readScheduledAttention(host: PluginUiHostApi, signal: AbortSignal) {
@@ -201,11 +207,12 @@ export function useSocialRead<T>(
   read: ((host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) | null,
   enabled = true,
 ) {
+  const { active } = usePluginSurfaceActivity();
   const [revision, setRevision] = useState(0);
   const [readResult, setReadResult] = useState<{ host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T> }>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
-    if (!enabled || !read) return;
+    if (!active || !enabled || !read) return;
     const controller = new AbortController();
     const { signal } = controller;
     void read(host, signal).then(
@@ -213,7 +220,7 @@ export function useSocialRead<T>(
       reason => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'rejected', reason } }); },
     );
     return () => controller.abort();
-  }, [enabled, host, read, revision]);
+  }, [active, enabled, host, read, revision]);
   return [readResult?.host === host && readResult.read === read ? readResult.result : undefined, reload] as const;
 }
 
@@ -255,8 +262,8 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
-  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts, enabled);
+export function useSocialData(host: PluginUiHostApi) {
+  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
   const readProfiles = useMemo(() => {
     if (!qualifiedAccounts?.length) return null;
@@ -265,8 +272,8 @@ export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
       profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
     });
   }, [qualifiedAccounts]);
-  const [profilesRead] = useSocialRead(host, readProfiles, enabled);
-  const [historyRead, reloadHistory] = useSocialRead(host, accountsRead?.status === 'fulfilled' ? readHistory : null, enabled);
+  const [profilesRead] = useSocialRead(host, readProfiles);
+  const [historyRead, reloadHistory] = useSocialRead(host, accountsRead ? readHistory : null);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();
