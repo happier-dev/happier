@@ -16,6 +16,7 @@ const { values } = parseArgs({ options: {
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
   resume: { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
+  'agent-mcp': { type: 'boolean' },
 } });
 
 let stage = 'preflight';
@@ -45,7 +46,9 @@ async function runJourney() {
   const { homeServerIdentityId: serverId } = (await features.json()).homeConnectionDescriptor;
   assert.match(serverId, /^srv_[\w-]+$/u);
   const resume = values.resume === true;
-  if (resume) assert.match(values.account, /^[\w-]+$/u);
+  const agentMcp = values['agent-mcp'] === true;
+  assert.ok(!(resume && agentMcp), 'Choose one mounted action');
+  if (resume || agentMcp) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
     const canonicalFeatures = await fetch(new URL('/v1/features', confirmedAlias), { redirect: 'error' });
@@ -86,6 +89,40 @@ async function runJourney() {
   const binding = await action('providers.binding.status', { ...session, machineId });
   assert.equal(binding.data.status, 'current');
 
+  if (agentMcp) {
+    stage = 'mounted-agent-mcp';
+    const marker = `QAMCP${randomUUID().replaceAll('-', '').slice(0, 9).toUpperCase()}`;
+    const input = { ...session, live: true };
+    const prompt = `Use the Happier session_status_get MCP tool with ${JSON.stringify(input)}. If the generic action_execute tool is available instead, pass exactly ${JSON.stringify({ actionId: 'session.status.get', input })}. Use no shell, HTTP client, or file tools. If it succeeds, reply with only ${marker}.`;
+    await withMountedSession(async page => {
+      await sendMountedInput(page, prompt);
+      await readMountedMarker(page, marker);
+    });
+
+    stage = 'signed-agent-mcp-readback';
+    const [transcript, events, current] = await Promise.all([
+      history(),
+      action('session.events.get', { ...session, limit: 80, format: 'raw', includeRaw: true,
+        includeStructuredPayload: true, includeMeta: true }),
+      status(),
+    ]);
+    assert.ok(transcript.data.items.some(row => row.semanticRole === 'user' && row.text?.trim() === prompt));
+    const reply = transcript.data.items.find(row => row.semanticRole === 'assistant' && row.text?.trim() === marker);
+    assert.ok(reply?.id, 'Expected a saved reply to the mounted MCP call');
+    assert.equal(current.data.observedControls?.model?.id, modelId);
+    const rows = events.data.items ?? events.data.events ?? [];
+    const callId = row => row.toolCallId ?? row.callId ?? row.meta?.toolCallId;
+    const calls = rows.filter(row => row.kind === 'tool_call' && callId(row) &&
+      /session[._]status[._]get/u.test(JSON.stringify(row)) && JSON.stringify(row).includes(sessionId));
+    const result = rows.find(row => row.kind === 'tool_result' && calls.some(call => callId(call) === callId(row)) &&
+      [sessionId, machineId, modelId].every(value => JSON.stringify(row).includes(value)));
+    assert.ok(result, 'Expected a native tool result matching its call, Session, Machine and model');
+    console.log(JSON.stringify({ journey: 'providers-managed-agent-mcp', appRevision: values['app-revision'],
+      serverId, sessionId, machineId, modelId, replyId: reply.id, toolCallId: callId(result),
+      requestIds: { transcript: transcript.requestId, events: events.requestId, status: current.requestId } }));
+    return;
+  }
+
   stage = 'signed-saved-reply';
   const marker = `QARETAINED${randomUUID().slice(0, 8).toUpperCase()}`;
   const resumedMarker = resume ? `QARESSECOND${randomUUID().slice(0, 8).toUpperCase()}` : undefined;
@@ -103,65 +140,15 @@ async function runJourney() {
   assert.equal((await status()).data.session?.active, false);
   const before = await history();
 
-  stage = 'managed-browser-start';
-  const route = new URL(`/session/${encodeURIComponent(sessionId)}`, app);
-  route.search = new URLSearchParams({ serverId, server: home.origin, happier_hmr: '0' }).toString();
-  const env = { PATH: path };
-  const { target, authority } = await resolveControlledQaBrowserTarget({ stackName: stack, targetName: values['browser-target'], env });
-  const browserLifecycle = new EventEmitter();
-  const endBrowser = () => browserLifecycle.emit('SIGINT');
-  let step;
-  let browserError;
-  process.on('SIGINT', endBrowser);
-  process.on('SIGTERM', endBrowser);
-  try {
-    await runQaBrowserSession({ target, stackName: stack, stackBaseDir: authority.producerStackBaseDir,
-      sessionName: `provider-retained-${randomUUID().slice(0, 12)}`, url: app.href,
-      extraUrls: confirmedAlias ? [home.origin, confirmedAlias] : [home.origin], env, onReady: seat => {
-        step = checkMountedReply(seat).catch(error => { browserError = error; }).finally(endBrowser);
-      } }, { signalSource: browserLifecycle });
-    assert.ok(step, 'Managed browser exited before pairing');
-    await step;
-    if (browserError) throw browserError;
-  } finally {
-    process.off('SIGINT', endBrowser);
-    process.off('SIGTERM', endBrowser);
-  }
-  async function checkMountedReply(seat) {
-    const browser = await chromium.connectOverCDP(seat.cdpHttpUrl);
-    try {
-      const context = await browser.newContext();
-      stage = 'mounted-pairing';
-      const pairingPage = await context.newPage();
-      const blank = `about:blank#${randomUUID()}`;
-      await pairingPage.goto(blank);
-      const targets = await readQaBrowserCdpTargets(seat.cdpHttpUrl);
-      const pairingTarget = targets.find(item => item.type === 'page' && item.url === blank);
-      assert.ok(pairingTarget, 'Expected the disposable pairing page');
-      const login = await runQaBrowserSignin({ sessionName: seat.sessionName, stackName: stack,
-        rootDir: resolve('.'), uiUrl: app.origin, homeUrl: home.origin, cdpHttpUrl: seat.cdpHttpUrl,
-        targetId: pairingTarget.id, confirmHomeAliasUrl: confirmedAlias, input: process.stdin });
-      assert.equal(login.ok, true, 'Pair the browser with the signed fixture Account');
-      stage = 'mounted-saved-reply';
-      if (resume) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
-      const reopened = resume ? pairingPage : await context.newPage();
-      await reopened.goto(route.href, { waitUntil: 'commit' });
-      await reopened.getByText(marker, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 300_000 });
-      assert.equal(new URL(reopened.url()).pathname, route.pathname);
-      if (resumedInput) {
-        stage = 'mounted-resume-send';
-        const composer = reopened.locator(
-          '[data-testid="session-composer-input"]:is(textarea,input,[contenteditable=true]), [data-testid="session-composer-input"] :is(textarea,input,[contenteditable=true])',
-        ).filter({ visible: true }).first();
-        await composer.fill(resumedInput);
-        await reopened.getByTestId('session-composer-send').filter({ visible: true }).first().click();
-        await reopened.getByText(resumedMarker, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 300_000 });
-        assert.equal(new URL(reopened.url()).pathname, route.pathname);
-      }
-    } finally {
-      await browser.close();
+  await withMountedSession(async page => {
+    stage = 'mounted-saved-reply';
+    await readMountedMarker(page, marker);
+    if (resumedInput) {
+      stage = 'mounted-resume-send';
+      await sendMountedInput(page, resumedInput);
+      await readMountedMarker(page, resumedMarker);
     }
-  }
+  });
   stage = 'signed-retained-readback';
   const after = await history();
   assert.ok(after.data.items.some(row => row.id === reply.id && joined(row)));
@@ -184,4 +171,67 @@ async function runJourney() {
     appRevision: values['app-revision'], serverId, machineId, sessionId, modelId, replyId: reply.id, resumedReplyId, requestIds: {
       send: send.requestId, stop: stop.requestId, before: before.requestId, after: after.requestId,
     } }));
+
+  async function withMountedSession(exercise) {
+    stage = 'managed-browser-start';
+    const route = new URL(`/session/${encodeURIComponent(sessionId)}`, app);
+    route.search = new URLSearchParams({ serverId, server: home.origin, happier_hmr: '0' }).toString();
+    const env = { PATH: path };
+    const { target, authority } = await resolveControlledQaBrowserTarget({ stackName: stack, targetName: values['browser-target'], env });
+    const browserLifecycle = new EventEmitter();
+    const endBrowser = () => browserLifecycle.emit('SIGINT');
+    let step;
+    let browserError;
+    process.on('SIGINT', endBrowser);
+    process.on('SIGTERM', endBrowser);
+    try {
+      await runQaBrowserSession({ target, stackName: stack, stackBaseDir: authority.producerStackBaseDir,
+        sessionName: `provider-retained-${randomUUID().slice(0, 12)}`, url: app.href,
+        extraUrls: confirmedAlias ? [home.origin, confirmedAlias] : [home.origin], env, onReady: seat => {
+          step = openSession(seat).catch(error => { browserError = error; }).finally(endBrowser);
+        } }, { signalSource: browserLifecycle });
+      assert.ok(step, 'Managed browser exited before pairing');
+      await step;
+      if (browserError) throw browserError;
+    } finally {
+      process.off('SIGINT', endBrowser);
+      process.off('SIGTERM', endBrowser);
+    }
+    async function openSession(seat) {
+      const browser = await chromium.connectOverCDP(seat.cdpHttpUrl);
+      try {
+        const context = await browser.newContext();
+        stage = 'mounted-pairing';
+        const pairingPage = await context.newPage();
+        const blank = `about:blank#${randomUUID()}`;
+        await pairingPage.goto(blank);
+        const targets = await readQaBrowserCdpTargets(seat.cdpHttpUrl);
+        const pairingTarget = targets.find(item => item.type === 'page' && item.url === blank);
+        assert.ok(pairingTarget, 'Expected the disposable pairing page');
+        const login = await runQaBrowserSignin({ sessionName: seat.sessionName, stackName: stack,
+          rootDir: resolve('.'), uiUrl: app.origin, homeUrl: home.origin, cdpHttpUrl: seat.cdpHttpUrl,
+          targetId: pairingTarget.id, confirmHomeAliasUrl: confirmedAlias, input: process.stdin });
+        assert.equal(login.ok, true, 'Pair the browser with the signed fixture Account');
+        if (resume || agentMcp) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
+        const page = resume || agentMcp ? pairingPage : await context.newPage();
+        await page.goto(route.href, { waitUntil: 'commit' });
+        await exercise(page);
+        assert.equal(new URL(page.url()).pathname, route.pathname);
+      } finally {
+        await browser.close();
+      }
+    }
+  }
+}
+
+async function sendMountedInput(page, input) {
+  const composer = page.locator(
+    '[data-testid="session-composer-input"]:is(textarea,input,[contenteditable=true]), [data-testid="session-composer-input"] :is(textarea,input,[contenteditable=true])',
+  ).filter({ visible: true }).first();
+  await composer.fill(input);
+  await page.getByTestId('session-composer-send').filter({ visible: true }).first().click();
+}
+
+async function readMountedMarker(page, marker) {
+  await page.getByText(marker, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 300_000 });
 }
