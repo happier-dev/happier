@@ -3,7 +3,7 @@ import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/p
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
-import type { PluginAccountActionContext, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, PluginAccountActionContext, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { normalizePluginUiMountedContributedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -329,9 +329,19 @@ describe('configured action execution through the shared Session owner', () => {
         } finally { owner.dispose(); }
     });
 
-    it.each(['ready', 'expired'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
+    it.each(['ready', 'expired', 'capture'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
         const workspace = acceptedWorkspace.checkout;
-        const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse({
+        const captureWorkspace = { ...workspace, machineId: 'database-machine', workspaceId: 'database-worktree' };
+        const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse(status === 'capture' ? {
+            captureSelection: {
+                source: { kind: 'worktree', serverId: captureWorkspace.serverId, machineId: captureWorkspace.machineId,
+                    projectId: 'database-project', workspaceId: captureWorkspace.workspaceId },
+                databaseTarget: { kind: 'worktree', accountId: 'data-owner', workspace: captureWorkspace,
+                    installationId: 'database-installation', projectKey: 'database-project',
+                    source: { kind: 'service', serviceId: 'database', variable: 'DATABASE_URL' } },
+                traceId: 'selected-trace', findingId: 'selected-finding', page: { limit: 1 },
+            },
+        } : {
             target: { kind: 'connection', ownerAccountId: 'data-owner', connectionId: 'selected-database' },
             recordKey: 'statement-a',
             request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 1 }, order: 'totalTime', statementKey: 'statement-a' } },
@@ -356,6 +366,7 @@ describe('configured action execution through the shared Session owner', () => {
                 const reference = normalizePluginUiMountedContributedActionReferenceV1({ callerPluginId: 'happier.triage', action: id });
                 if (!reference) throw new PluginError({ code: 'plugin_surface_action_reference_invalid' });
                 if (formatQualifiedPluginActionId(reference) === DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) {
+                    if (status === 'capture') throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' });
                     reads.push(input);
                     return status === 'ready' ? { ok: true, brief: { text: ownerText, evidence: ownerEvidence } }
                         : { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };
@@ -368,15 +379,25 @@ describe('configured action execution through the shared Session owner', () => {
             context: { kind: 'databaseFinding', workspace }, evidence: [{ kind: 'databaseFinding', source }],
             sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'compose',
         } };
-        const result = await createTriageRunConfiguredActionHandler()(value, { ui, signal } as TestAccountActionContext);
-        expect(reads).toEqual([source]);
+        const execute = async (id: Parameters<PluginClientActionUi['executeAction']>[0], input: JsonValue, options?: ActionExecutionOptions) => {
+            const reference = normalizePluginUiMountedContributedActionReferenceV1({ callerPluginId: 'happier.triage', action: id });
+            if (!reference || formatQualifiedPluginActionId(reference) !== DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1
+                || options?.machineId !== captureWorkspace.machineId) throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' });
+            reads.push(input);
+            return { ok: true, brief: { text: ownerText, evidence: ownerEvidence } };
+        };
+        const result = await createTriageRunConfiguredActionHandler()(value, { ui, signal,
+            services: { actions: { execute } },
+        } as TestAccountActionContext);
         if (status === 'expired') {
             expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
                 failure: { codes: ['database_finding_expired'] } });
             expect(drafts).toEqual([]);
+            expect(reads).toEqual([source]);
             return;
         }
         expect(result).toEqual({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+        expect(reads).toEqual([source]);
         expect(drafts).toEqual([expect.objectContaining({
             placement: { kind: 'exactTarget', serverId: workspace.serverId, machineId: workspace.machineId, directory: workspace.rootPath },
             actionDefault: expect.objectContaining({ configuredActionId: 'investigate', launchMode: 'start' }),

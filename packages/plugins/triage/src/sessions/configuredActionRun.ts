@@ -14,8 +14,8 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
-import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema, ActionOperationGetV1ResponseProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SessionPullRequestWatchReadResultV1Schema,
@@ -43,6 +43,7 @@ import { evaluateTriageExistingSessionWorkspaceV1 } from './existingSessionEligi
 type HandoffHost = Omit<TriageConfiguredActionRunHostV1, 'context' | 'selectActionInput'>
     & Pick<PluginClientActionUi, 'context' | 'selectActionInput'>
     & Partial<Pick<PluginUiHostApi, 'readComposer' | 'applyComposer'>> & Readonly<{
+        executeAction(action: PluginContributionRef, input: JsonValue, options?: ActionExecutionOptions): Promise<unknown>;
         readSessionStatus?(address: ActionSessionAddressV1, options?: PluginCancellationOptions): Promise<SessionStatusActionResultV1 | null>;
         startEntrySessionWithAdmittedPrepare?(input: TriageStartEntrySessionInputV1,
             operation: TriagePrepareReviewWorkspaceOperationV1): Promise<TriageStartEntrySessionResultV1>;
@@ -265,10 +266,14 @@ export async function runTriageConfiguredHandoffV1(
     }
     let databaseBrief: Extract<ReturnType<typeof DatabaseFindingBriefBuildResultV1ProtocolSchema.parse>, { ok: true }>['brief'] | undefined;
     if (databaseSource !== undefined && options.resumeStart === undefined) {
+        const { source } = databaseSource;
+        const readOptions = 'captureSelection' in source
+            ? { ...cancellation, machineId: source.captureSelection.source.machineId }
+            : cancellation;
         try {
             const read = DatabaseFindingBriefBuildResultV1ProtocolSchema.safeParse(await host.executeAction(
                 { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) },
-                projectNativeJsonValueForTransport(databaseSource.source), cancellation));
+                projectNativeJsonValueForTransport(source), readOptions));
             if (options.signal.aborted || read.success && !read.data.ok && read.data.status === 'cancelled') return finish({ kind: 'cancelled' });
             if (!read.success) return unavailable('evidenceInvalid');
             if (!read.data.ok) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, { codes: [read.data.code] });
