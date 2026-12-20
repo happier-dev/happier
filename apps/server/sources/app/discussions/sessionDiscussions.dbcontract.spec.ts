@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol";
 import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionInviteResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
@@ -19,11 +20,13 @@ import { db, initDbMysql, initDbPostgres, requireDbProviderFromEnv, shutdownDbCl
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
 import { createDiscussion, postDiscussionMessage } from "./mutations";
+import { observeDiscussionAttentionSql } from './discussionAttentionReadProfile.testkit';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
 describe("Discussion provider contract", () => {
     let connected = false;
+    let sql: ReturnType<typeof observeDiscussionAttentionSql> | undefined;
 
     beforeAll(async () => {
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS__ENABLED', '1');
@@ -32,7 +35,10 @@ describe("Discussion provider contract", () => {
         if (!process.env.DATABASE_URL) throw new Error("The disposable DB-contract DATABASE_URL is required");
         const provider = requireDbProviderFromEnv(process.env, "postgres");
         if (provider === "mysql") await initDbMysql();
-        else if (provider === "postgres") initDbPostgres();
+        else if (provider === "postgres") {
+            sql = observeDiscussionAttentionSql();
+            initDbPostgres();
+        }
         else throw new Error("This DB-contract lane requires postgres or mysql; SQLite has its own integration suite");
         await db.$connect();
         connected = true;
@@ -40,6 +46,7 @@ describe("Discussion provider contract", () => {
 
     afterAll(async () => {
         if (connected) await shutdownDbClient();
+        sql?.restore();
         vi.unstubAllEnvs();
     });
 
@@ -120,6 +127,77 @@ describe("Discussion provider contract", () => {
             expect(await createDiscussion({ authentication, actorAccountId: owner.id, request: winningRequest })).toEqual(winner);
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(cursor);
         } finally { await db.account.delete({ where: { id: owner.id } }); }
+    });
+
+    it.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('projects authors once when creating a Discussion with 2 or 20 Session invitations', async () => {
+        if (!sql) throw new Error('Expected the PostgreSQL statement observer');
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const sessionIds = Array.from({ length: 20 }, () => randomUUID());
+        const app = createAuthenticatedTestApp();
+        registerDiscussionRoutes(app);
+        try {
+            await db.session.createMany({ data: sessionIds.map(id => ({
+                id, accountId: owner.id, tag: id, encryptionMode: 'plain', metadata: '{}',
+            })) });
+            const costs = [];
+            for (const count of [2, 20]) {
+                const selected = sessionIds.slice(0, count);
+                const request: DiscussionCreateRequestV1 = {
+                    creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Initial Session invitations' } },
+                    participants: selected.map(sessionId => ({ kind: 'session', sessionId })),
+                    firstMessage: { localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Question' }] } }, mentionedAccountIds: [] },
+                };
+                const measured = await sql.measure(() => app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
+                    headers: { 'x-test-user-id': owner.id }, payload: request }));
+                expect(measured.result.statusCode, measured.result.body).toBe(200);
+                const created = DiscussionCreateResponseV1Schema.parse(measured.result.json());
+                expect(created).toMatchObject({ discussion: { messageSeq: 1 }, firstMessage: { seq: 1, localId: request.firstMessage.localId } });
+                const edges = await db.sessionFollowEdge.findMany({ where: { sourceDiscussionId: created.discussion.id },
+                    select: { destinationSessionId: true, deliveredTranscriptSeq: true }, orderBy: { destinationSessionId: 'asc' } });
+                expect(edges).toEqual([...selected].sort().map(destinationSessionId => ({ destinationSessionId, deliveredTranscriptSeq: 0 })));
+                // Both the roster and final Discussion projection read known authors. Only
+                // the final projection is consumed by create, while per-Session writes remain.
+                const authorReads = measured.statements.filter(({ sql: statement }) =>
+                    /FROM\s+(?:"[^"]+"\.)?"DiscussionMessage"[\s\S]*GROUP BY[^]*"authorAccountId"/i.test(statement)).length;
+                costs.push({ invitations: count, statements: measured.statements.length, authorReads });
+            }
+            console.info('DISCUSSION_CREATION_SQL_COST', JSON.stringify(costs));
+            expect(costs.map(({ authorReads }) => authorReads)).toEqual([1, 1]);
+        } finally {
+            await app.close();
+            await db.session.deleteMany({ where: { accountId: owner.id } });
+            await db.account.delete({ where: { id: owner.id } });
+        }
+    });
+
+    it('rolls back earlier Session invitations when a later destination refuses disclosure', async () => {
+        const [owner, outsider] = await Promise.all([0, 1].map(() => db.account.create({ data: {
+            publicKey: randomUUID(), encryptionMode: 'plain',
+        } })));
+        const app = createAuthenticatedTestApp();
+        registerDiscussionRoutes(app);
+        try {
+            const sessions = await Promise.all([owner.id, outsider.id].map(accountId => db.session.create({ data: {
+                accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            } })));
+            const request: DiscussionCreateRequestV1 = {
+                creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Late refusal' } },
+                participants: sessions.map(({ id }) => ({ kind: 'session', sessionId: id })),
+                firstMessage: { localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Question' }] } }, mentionedAccountIds: [] },
+            };
+            const response = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
+                headers: { 'x-test-user-id': owner.id }, payload: request });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: 'discussion_access_forbidden' });
+            expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+            expect(await db.discussionParticipant.count({ where: { sessionId: { in: sessions.map(({ id }) => id) } } })).toBe(0);
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: { in: sessions.map(({ id }) => id) } } })).toBe(0);
+            expect(await db.accountChange.count({ where: { accountId: { in: [owner.id, outsider.id] } } })).toBe(0);
+        } finally {
+            await app.close();
+            await db.session.deleteMany({ where: { accountId: { in: [owner.id, outsider.id] } } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, outsider.id] } } });
+        }
     });
 
     it.each([false, true])('commits atomic first-message addressing through HTTP and Follow (addressed: %s)', async addressed => {
@@ -238,7 +316,8 @@ describe("Discussion provider contract", () => {
             else await db.sessionMessage.delete({ where: { id: answer.id } });
             const accepted = await invite(target);
             expect(accepted.statusCode, accepted.body).toBe(200);
-            expect(accepted.json()).toMatchObject({ changed: true });
+            expect(DiscussionInviteResponseV1Schema.parse(accepted.json())).toMatchObject({ changed: true, discussionId,
+                ownerAccountId: owner.id, grants: [{ principal: { kind: 'account', accountId: reader.id }, accessLevel: 'edit' }] });
             expect(accepted.body).not.toContain('Private source answer');
             expect((await invite(target)).json()).toMatchObject({ changed: false });
             expect((await invite(person)).statusCode).toBe(200);

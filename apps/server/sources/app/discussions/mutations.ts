@@ -21,7 +21,7 @@ import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccount
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
-import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, inviteDiscussionParticipantInTx } from './accessService';
+import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx } from './accessService';
 import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { detachDiscussionFollowSourceInTx, attachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
@@ -483,9 +483,9 @@ export async function createDiscussionInTx(
     // A typed decline unwinds this entire transaction, including earlier slots.
     for (const participant of request.participants ?? []) {
         if (participant.kind !== 'session') continue;
-        const invited = await inviteDiscussionParticipantInTx(tx, { actorAccountId: input.actorAccountId,
+        const invited = await bindDiscussionExecutableParticipantInTx(tx, { actorAccountId: input.actorAccountId,
             authentication: creatorAuthentication, discussionId: row.id,
-            request: { participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy } });
+            participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy });
         if (!invited.ok) throw new DiscussionCreationRejectedError(invited.error);
     }
     const createdSourceAdapter = newDiscussionContextStorageAdapter({
