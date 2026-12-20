@@ -1,6 +1,5 @@
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { Buffer } from 'node:buffer';
 import { lstat, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
@@ -86,7 +85,7 @@ function buildScript(input: BuildInput) {
     if (file.path.includes('\\') || posix.isAbsolute(path) || path === '..' || path.startsWith('../') || path === '.') throw failure('invalid_request');
     return `mkdir -p -- ${quote(posix.dirname(path))}\nprintf %s ${quote(file.contentsBase64)} | decode > ${quote(path)}\n`;
   }).join('');
-  return Buffer.from('#!/bin/sh\nset -eu\nif [ "$(id -u)" -ne 0 ]; then exec sudo -n -- sh "$0" "$@"; fi\n'
+  return new TextEncoder().encode('#!/bin/sh\nset -eu\nif [ "$(id -u)" -ne 0 ]; then exec sudo -n -- sh "$0" "$@"; fi\n'
     + 'decode() { if [ "$(uname -s)" = Darwin ]; then base64 -D; else base64 -d; fi; }\n'
     + 'stage=$(mktemp -d)\ntrap \'rm -rf -- "$stage"\' EXIT\ncd "$stage"\n' + files
     + buildMachineProvisionerPreparationInstallScript({ cli: input.cli, readableRoot: '/opt/happier', setupScript: input.setupScript })

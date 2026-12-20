@@ -87,6 +87,9 @@ const SAFE_SETTINGS_ACTION_ERROR_CODES = new Set([
   // text that carried it stays out of the projection.
   'voice_not_found',
   'voice_account_operation_unauthorized',
+  'plugin_voice_provider_result_invalid',
+  'plugin_voice_credential_access_unavailable',
+  'plugin_voice_provider_operation_failed',
   'voice_provider_settings_action_context_missing',
   'voice_provider_settings_action_retired',
   'voice_provider_settings_action_unavailable',

@@ -20,7 +20,6 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
 import { resolveMcpServerAdministrationMachineId } from './mcpServerAdministrationTarget';
-import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readMcpServerToolAgentFacts } from './mcpServerToolAgentFacts';
 import { readInstalledMachineAgentIds } from '@/sync/domains/capabilities/reach/installedMachineAgents';
@@ -144,13 +143,15 @@ export function createUiMcpServerActionExecuteV1(account: LazyActionAccountConte
                 readPluginItems: (_context, selection) => readPluginItems(selection),
                 connectedServiceAction,
                 resolveAdministrationMachine,
-                describeConnectedService: (machineId, command) => machineRpcWithServerScope({ machineId, serverId: account.serverId,
-                    accountId: account.accountId, preferScoped: true, requestId: context.actionRequestId ?? undefined,
-                    method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
-                    payload: ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId,
-                        command }),
-                    authorization: context.rpcSessionAuthorization, signal: cancellation.signal,
-                    operationTimeoutMs: null, onDispatched: assertCurrent }),
+                describeConnectedService: async (machineId, command) => {
+                    const { createUiConnectedAccountAuthenticationHost } = await import('@/sync/ops/connectedAccounts/connectedAccountAuthenticationHost');
+                    assertCurrent();
+                    return await createUiConnectedAccountAuthenticationHost(
+                        { ...account, assertCurrent },
+                        cancellation.signal,
+                        context.actionRequestId ?? undefined,
+                    ).controlCommand(machineId, command);
+                },
                 ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }),
                 readToolAgentFacts: async () => {
                     assertCurrent();

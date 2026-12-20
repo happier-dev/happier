@@ -24,6 +24,7 @@ export type VoiceProviderOperationErrorCode = z.infer<typeof VoiceProviderOperat
 export const VoiceProviderCredentialRemediationCodeSchema = lazyZodSchema(() => z.enum([
   'credential_unavailable',
   'credential_access_review_required',
+  'plugin_voice_credential_access_unavailable',
 ]));
 export type VoiceProviderCredentialRemediationCode = z.infer<
   typeof VoiceProviderCredentialRemediationCodeSchema
