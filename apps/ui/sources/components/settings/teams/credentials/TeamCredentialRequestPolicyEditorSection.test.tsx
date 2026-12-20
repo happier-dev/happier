@@ -97,47 +97,36 @@ describe('TeamCredentialRequestPolicyEditorSection', () => {
         expect(screen.findByTestId('team-credential-request-policy-max-thinking')).toBeNull();
     });
 
-    it('deduplicates model ids and intersects support across every allowed model path', async () => {
+    it('offers protocols backed by an application for each selected model', async () => {
         const base = AVAILABLE_SUPPORT.status === 'available' ? AVAILABLE_SUPPORT.models[0]! : null;
         if (!base) throw new Error('available support fixture missing');
-        const support: TeamCredentialRequestPolicySupportOutputV1 = {
+        const { screen, draft } = await mount({
             status: 'available',
             models: [
-                {
-                    ...base,
-                    allowedProtocolKinds: ['openai_responses', 'anthropic_messages'],
-                    reasoningEffort: { allowedValues: ['low', 'high'], defaultValue: 'low' },
-                },
+                base,
                 {
                     ...base,
                     application: { ...base.application, endpointTemplateId: 'chat', protocol: 'openai-chat' },
-                    allowedProtocolKinds: ['openai_responses'],
+                    allowedProtocolKinds: ['openai_chat_completions'],
                     reasoningEffort: { allowedValues: ['high'], defaultValue: 'high' },
                 },
                 {
                     ...base,
                     descriptor: { id: 'model-2', name: 'Model Two' },
-                    // Anthropic is available for model-2, but must still stay
-                    // hidden because one exact application for model-1 cannot
-                    // enforce it.
-                    allowedProtocolKinds: ['openai_responses', 'anthropic_messages'],
                     reasoningEffort: { allowedValues: ['high'], defaultValue: 'high' },
                 },
             ],
-        };
-        const { projectTeamCredentialRequestPolicyEditorSupport } = await import('./TeamCredentialRequestPolicyEditorSection');
-        const projection = projectTeamCredentialRequestPolicyEditorSupport({
-            models: support.models,
-            draft: EMPTY_TEAM_CREDENTIAL_POLICY_DRAFT,
         });
-        expect(projection.models.map((model) => model.descriptor.id)).toEqual(['model-1', 'model-2']);
-
-        const { screen } = await mount(support);
-        expect(screen.findByTestId('team-credential-request-policy-model:model-2')).not.toBeNull();
         expect(screen.findByTestId('team-credential-request-policy-protocol:openai_responses')).not.toBeNull();
-        expect(screen.findByTestId('team-credential-request-policy-protocol:anthropic_messages')).toBeNull();
+        expect(screen.findByTestId('team-credential-request-policy-protocol:openai_chat_completions')).toBeNull();
         expect(screen.findByTestId('team-credential-request-policy-effort:high')).not.toBeNull();
         expect(screen.findByTestId('team-credential-request-policy-effort:low')).toBeNull();
+
+        await screen.pressByTestIdAsync('team-credential-request-policy-model:model-1');
+        expect(screen.findByTestId('team-credential-request-policy-protocol:openai_chat_completions')).not.toBeNull();
+        await screen.pressByTestIdAsync('team-credential-request-policy-protocol:openai_responses');
+        expect(draft()).toMatchObject({ allowedModelIds: ['model-1'], protocols: ['openai_responses'] });
+        expect(screen.findByTestId('team-credential-request-policy-stored-unsupported')).toBeNull();
     });
 
     it('renders an explicit unavailable state without inferring controls', async () => {
