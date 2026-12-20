@@ -17,19 +17,23 @@ await replayReviewJourney('P02-F2', async ({ action, browser, open, cwd }) => {
   assert.equal(run.runId, runId);
   assert.equal(run.display?.groupId, reviewId);
 
+  async function openMountedRun(page) {
+    await visible(page, 'review-detail:tab:runs').click();
+    const runRow = visible(page, `review-detail:run:${runId}`);
+    await runRow.click();
+    const runDialog = page.getByRole('dialog').filter({ has: page.getByTestId('session-run-header') });
+    await expect(runDialog).toBeVisible({ timeout: 120_000 });
+    await page.keyboard.press('Escape');
+    await expect(runDialog).toBeHidden();
+    await expect(runRow).toBeVisible();
+  }
+
   const reviewPath = await browser('select Review and detached Run', async page => {
     await open(page, '/reviews');
-    const review = reviewRow(page, reviewId);
-    await review.click();
+    await reviewRow(page, reviewId).click();
     await expect(visible(page, 'review-detail:glance')).toBeVisible({ timeout: 120_000 });
-    await visible(page, 'review-detail:tab:runs').click();
     const path = new URL(page.url()).pathname;
-    await visible(page, `review-detail:run:${runId}`).click();
-    await expect(visible(page, 'session-run-header')).toBeVisible({ timeout: 120_000 });
-    const back = page.getByRole('button', { name: /^(close|go back|back)$/i }).filter({ visible: true }).last();
-    await expect(back).toBeVisible();
-    await back.click();
-    await expect(visible(page, `review-detail:run:${runId}`)).toBeVisible();
+    await openMountedRun(page);
     return path;
   });
   await browser('cold Reviews reopen', async page => {
@@ -38,7 +42,6 @@ await replayReviewJourney('P02-F2', async ({ action, browser, open, cwd }) => {
       await reviewRow(page, reviewId).click();
     }
     await expect(visible(page, 'review-detail:glance')).toBeVisible({ timeout: 120_000 });
-    await visible(page, 'review-detail:tab:runs').click();
-    await expect(visible(page, `review-detail:run:${runId}`)).toBeVisible({ timeout: 120_000 });
+    await openMountedRun(page);
   });
 });
