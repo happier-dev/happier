@@ -22776,7 +22776,7 @@ settingsSession: {
         machinesTitle: "Машины",
         sharedTitle: "Одинаково на всех машинах",
         reviewOnOne: ({ machine }: { machine: string }) => `Подтвердите один раз, чтобы установить на ${machine}.`,
-        reviewOnMany: ({ count }: { count: number }) => `Подтвердите один раз, чтобы выполнить установку на указанных машинах (число машин: ${count}).`,
+        reviewOnMany: ({ count }: { count: number }) => `Одного подтверждения достаточно для установки (машин — ${count}).`,
         footerNote: "Ничего не устанавливается, пока вы не подтвердите.",
         ready: "Готово к установке",
         checking: "Проверка выпуска…",

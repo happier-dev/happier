@@ -22882,7 +22882,7 @@ const fr: WorkflowTriggersCopy = {
         consentChangedMatch: ({ workflow }: { workflow: string }) => `${workflow} s’exécute maintenant avant plus d’actions`,
         consentReask: "On te redemande quand ses étapes ou les actions qu’il précède changent, pas quand seuls Attendre, Notifier ou En cas d’échec changent.",
         consentOnlyYou: "Toi seul peux l’autoriser, depuis ce compte. L’agent peut l’ignorer pour continuer ; en attendant, il patiente dans ta boîte de réception.",
-        consentOnlyYouForPerson: "Toi seul peux autoriser cette vérification depuis ce compte. Tu peux aussi l’ignorer pour continuer. Elle attend ta réponse dans ta boîte de réception.",
+        consentOnlyYouForPerson: "Tu es la seule personne à pouvoir autoriser cette vérification depuis ce compte. Tu peux aussi l’ignorer pour continuer. La demande reste dans ta boîte de réception jusqu’à ta réponse.",
         reviewStepsFailed: "Impossible de charger ses étapes.",
         agentStepNote: "Cette étape lance un agent avec ces instructions.",
         stepChanged: "Modifiée",
