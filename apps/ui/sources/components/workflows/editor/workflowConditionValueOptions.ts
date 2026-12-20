@@ -359,7 +359,9 @@ export function listWorkflowConditionValueOptions(
     }
     const whole: WorkflowValueReference = { kind: 'result', producer: source, path: [] };
     const wholeFacts = factsForWholeResult(projection, block?.kind);
-    pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts);
+    // A result of named fields cannot be compared as one value, but it still says what it is.
+    pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts,
+      projection?.kind === 'fields' ? workflowResultFieldText('named') : undefined);
     // A step's text has no inside; anything structured or untyped can be read into.
     if (projection?.kind !== 'text' && projection?.kind !== 'decision') {
       results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults, reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true });

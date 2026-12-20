@@ -26,6 +26,17 @@ describe('workflow prompt reference scope', () => {
         expect(resolveWorkflowConditionValueFacts(draft, reference)).toEqual({ type: 'list' });
     });
 
+    it('types a whole result made of named fields, as every other value row is typed', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'named-whole', name: 'Fix', blocks: [
+            { ...step('check'), result: buildWorkflowResultFieldsContract([{ name: 'fixed', type: 'boolean', required: true }]) },
+            step('report'),
+        ] });
+        const reference = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] } as const;
+        const option = listWorkflowConditionValueOptions(draft, 'report')
+            .find(candidate => candidate.id === JSON.stringify(reference));
+        expect(option?.typeLabel).toBe('workflows.page.inspector.resultFields.named');
+    });
+
     it('offers the failed step cause within its nested handler and nowhere outside', () => {
         const draft = { ...createWorkflowEditorDraft({ draftId: 'failure-values', name: 'Respond', blocks: [
             { ...step('update'), onFailure: { then: 'continue', steps: [
