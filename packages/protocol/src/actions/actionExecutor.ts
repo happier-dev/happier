@@ -123,6 +123,7 @@ import type { SessionMessageSendAdmission } from './executor/callerContext.js';
 import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
 import type { ExecutionRunCallOptions } from './executor/executionRuns.js';
 import { normalizeId, readNullableString, readOptionalString } from './executor/inputReading.js';
+import { AccountRecipientKeyUnavailableError } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { normalizeActionExecutorThrownError, completeActionResult, completeSessionHandoffActionResult, completeExecutionRunServiceActionResult, completeSpawnActionResult, settleActionOutput as projectTerminalActionOutput, invalidActionOutputFailure, isDeferredApprovalResult, carryActionFailureDiagnostic } from './executor/resultProjection.js';
 export { settleActionOutput, completeActionResult } from './executor/resultProjection.js';
 import { MachineServiceLogsReadInputV1Schema, MachineServiceActionIdSchema,
@@ -1184,7 +1185,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       proposedRequest = admitted;
     }
     args.onEffectDispatch?.();
-    const created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null, context: ctx });
+    let created: Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsCreate']>>>;
+    try {
+      created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null, context: ctx });
+    } catch (error) {
+      // The approval could not be sealed to its Account, so nothing was written or run. Name that step.
+      if (error instanceof AccountRecipientKeyUnavailableError) {
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'approval.artifact_create'), effectAttempted: false };
+      }
+      throw error;
+    }
     const request = created.request ?? proposedRequest;
     if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request)) {
       return { ok: false, errorCode: 'approval_request_conflict', error: 'approval_request_conflict' };

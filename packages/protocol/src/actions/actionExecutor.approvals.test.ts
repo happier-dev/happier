@@ -36,6 +36,7 @@ import { createWidgetDefinitionArtifactPortV1 } from '../widgets/widgetDefinitio
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
+import { AccountRecipientKeyUnavailableError } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachineServiceLogsResourceContinuationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../deployments/deploymentApprovalScopeV1.js';
@@ -1726,6 +1727,20 @@ describe('createActionExecutor (approvals)', () => {
       expect(effects).toEqual([]);
       expect(row).toMatchObject({ status: 'open' });
     }
+  });
+
+  it('names approval creation when the requester approval cannot be sealed, without running the effect', async () => {
+    const effects: ActionExecutorContext[] = [];
+    const executor = createExecutor({
+      approvalsCreate: async () => { throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
+      sessionSendMessage: async ({ context }) => { effects.push(context); return { status: 'accepted', localId: 'unexpected' }; },
+    });
+    const input = { sessionId: 's1', message: 'hello' };
+    const result = await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input));
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', effectAttempted: false,
+      details: { reason: 'encryption_inconsistent' },
+      failureCause: { phase: 'approval.artifact_create', errorCode: 'recipient_key_unavailable' } });
+    expect(effects).toEqual([]);
   });
 
   it('lets a fresh shared current-context command reach the resolved Action approval owner', async () => {
