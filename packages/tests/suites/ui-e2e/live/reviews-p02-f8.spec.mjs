@@ -54,7 +54,9 @@ await replayReviewJourney('P02-F8', async owner => {
   assert.equal(viewerOccurrence?.priorRunCount ?? 0, 0);
 
   async function openFromHistory(page, item) {
-    await open(page, '/workflows/runs');
+    await open(page, '/');
+    await visible(page, 'tabbar-tab-workflows').click();
+    await visible(page, 'workflows-column:view:runs').click();
     const search = page.locator(
       'input[data-testid="workflows-runs-search"], input[data-testid="workflow-runs:search"], [data-testid="workflow-runs:search"] input',
     ).filter({ visible: true }).last();
