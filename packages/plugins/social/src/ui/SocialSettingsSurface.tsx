@@ -8,9 +8,11 @@ import { NATIVE_PROVIDERS, readScheduledAttention, readSettingsAccounts, socialR
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialSettingsSurface({ hostApi }) {
   const t = usePluginTranslation();
   const [accountsRead, reloadAccounts] = useSocialRead(hostApi, readSettingsAccounts);
-  const [attentionRead, reloadAttention] = useSocialRead(hostApi, readScheduledAttention);
   const settings = accountsRead?.status === 'fulfilled' ? accountsRead.value : undefined;
   const accountsFailed = accountsRead?.status === 'rejected' || settings?.accounts.status === 'rejected';
+  // Scheduled posts belong to accounts, so with none there is nothing to count and nothing on a Machine to ask.
+  const hasAccounts = settings?.accounts.status === 'fulfilled' && settings.accounts.value.length > 0;
+  const [attentionRead, reloadAttention] = useSocialRead(hostApi, hasAccounts ? readScheduledAttention : null);
   const retryFailedReads = () => {
     if (accountsFailed) reloadAccounts();
     if (attentionRead?.status === 'rejected') reloadAttention();

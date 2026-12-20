@@ -487,13 +487,26 @@ describe('Social native surfaces', () => {
     expect(reads.slice().sort()).toEqual(['accounts', 'accounts', 'history']);
   });
 
+  it('shows a new Account with no Machine its networks and no failed-read notice', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const reads: string[] = [];
+    await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        reads.push(id);
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        throw new PluginError({ code: 'unavailable' });
+      },
+    });
+    expect(byTestId('social.settings.network.x')?.textContent).toContain('Not connected');
+    expect(document.body.textContent).not.toContain('Some Social details could not be loaded');
+    expect(reads, 'No account means no scheduled posts to count').not.toContain('scheduled-list');
+  });
+
   it('scrolls as one page in its column, its read notice under the header and no empty Accounts box', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     await mountNative(surface, {
-      executeAction: ({ action }) => {
-        if (action === 'connectedServices.accounts.list') return { accounts: [] };
-        throw new PluginError({ code: 'machine_unavailable' });
-      },
+      executeAction: () => { throw new PluginError({ code: 'machine_unavailable' }); },
     });
     const text = document.body.textContent ?? '';
     expect(text.indexOf('Some Social details could not be loaded')).toBeGreaterThan(text.indexOf('Connected accounts and approval preferences'));
