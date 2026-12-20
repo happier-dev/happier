@@ -108,7 +108,6 @@ function axisTicksFor(
   now: string,
   phone: boolean,
 ) {
-  if (ats.length < 2) return undefined;
   const span = ats[ats.length - 1]! - ats[0]!;
   const ticks: { label: string; bucket: number }[] = [];
   const step =
@@ -286,6 +285,7 @@ export function ProductTrendChart(
   );
   const nowWord = t('deploymentTelemetry.product.impact.now');
   const axisTicks = React.useMemo(() => {
+    if (ats.length < 2) return ats.map((at, bucket) => ({ bucket, label: formatCoordinate(at) }));
     if (!impact) return axisTicksFor(ats, locale, nowWord, props.phone);
     const boundary = ats.findIndex((at) => at >= impact.after.at);
     const clock = (at: number) =>
@@ -309,7 +309,7 @@ export function ProductTrendChart(
         label: clock(ats[ats.length - 1]!),
       },
     ];
-  }, [impact, ats, locale, nowWord, props.phone]);
+  }, [impact, ats, formatCoordinate, locale, nowWord, props.phone]);
   const plotHeight = props.phone
     ? PRODUCT_PLOT_HEIGHT_PHONE_PX
     : PRODUCT_PLOT_HEIGHT_PX;

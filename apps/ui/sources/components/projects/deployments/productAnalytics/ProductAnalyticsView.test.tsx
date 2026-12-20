@@ -149,6 +149,18 @@ async function layOutTrend(screen: Awaited<ReturnType<typeof renderScreen>>, tes
   });
 }
 
+it('shows a localized time on the trend axis when one hourly bucket has data', async () => {
+  const data = createProductAnalyticsFixture();
+  const bucket = data.trend[0]!;
+  const screen = await renderScreen(view({ data: { ...data, trend: [bucket] } }));
+  await layOutTrend(screen);
+
+  const bucketTime = new Intl.DateTimeFormat(getPreferredLanguage(), {
+    weekday: 'short', hour: 'numeric', minute: '2-digit',
+  }).format(bucket.at);
+  expect(textIn(screen.findByTestId(`${TEST_ID}.trend.chart-axis-0`))).toBe(bucketTime);
+});
+
 it('labels sparse hourly observations by their query grain', async () => {
   const data = createProductAnalyticsFixture();
   const base = data.trend[0]!;
