@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 
 // hstack-exec runs from the installed checkout. A spec may live in a sparse lane.
 const repo = pathToFileURL(`${resolve('.')}/`);
@@ -16,6 +17,7 @@ const { chromium, expect } = require('@playwright/test');
 export { expect };
 export const visible = (page, id) => page.getByTestId(id).filter({ visible: true }).last();
 const browserTimeout = 120_000;
+const execFileAsync = promisify(execFile);
 
 function origin(raw, name) {
   const url = new URL(raw);
@@ -24,13 +26,50 @@ function origin(raw, name) {
   return url.origin;
 }
 
+async function connectManagedTeamIssuer({ stackName, homeId, targetName, identity, accountId }) {
+  const [
+    { loadDevTargetsConfig }, { resolveDevTargetSshConfigFile }, { resolveStackEnvPath },
+    { buildRemoteStackHappierCommand, buildSshWorkerArgs },
+  ] = await Promise.all([
+    fromRepo('apps/stack/scripts/utils/dev_targets/config.mjs'),
+    fromRepo('apps/stack/scripts/utils/dev_targets/mutagen_runtime.mjs'),
+    fromRepo('apps/stack/scripts/utils/paths/paths.mjs'),
+    fromRepo('apps/stack/scripts/utils/dev_targets/remote_commands.mjs'),
+  ]);
+  assert.match(identity, /^[\w.-]+$/);
+  assert.match(accountId, /^[0-9a-f-]{36}$/i);
+  const { config } = await loadDevTargetsConfig({ stackName, allowMissing: false });
+  const target = config.targets.find(candidate => candidate.name === targetName);
+  assert.ok(target, 'Missing the configured managed Team issuer worker');
+  const configFile = resolveDevTargetSshConfigFile(target, { stackBaseDir: resolveStackEnvPath(stackName, process.env).baseDir });
+  const run = async args => {
+    const remoteCommand = buildRemoteStackHappierCommand(target, { stackName, runtimeMode: 'source-snapshot',
+      passthrough: [`--identity=${identity}`, '--runtime=source', '--', ...args, '--server-id', homeId, '--json'] });
+    const { stdout } = await execFileAsync('ssh', buildSshWorkerArgs(target, { remoteCommand, tty: false,
+      sshArgs: configFile ? ['-F', configFile] : [] }));
+    const envelope = stdout.trim().split('\n').reverse().find(line => line.startsWith('{'));
+    assert.ok(envelope, 'Managed Team issuer returned no signed CLI result');
+    const result = JSON.parse(envelope);
+    assert.equal(result.ok, true, 'Managed Team issuer refused the signed command');
+    return result.data?.result ?? result.data;
+  };
+  const profile = await run(['account', 'profile', 'get']);
+  assert.equal(profile.profile?.id ?? profile.id, accountId);
+  return (id, input) => run(['actions', 'invoke', id, '--yes', '--input-json', JSON.stringify(input)]);
+}
+
 export async function replayReviewJourney(journey, run, options = {}) {
   const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, stack: { type: 'string' },
     'browser-target': { type: 'string' }, 'team-issuer-cli-home': { type: 'string' },
+    'home-canonical': { type: 'string' }, 'team-issuer-target': { type: 'string' },
+    'team-issuer-identity': { type: 'string', default: 'default' }, 'team-issuer-account': { type: 'string' },
   } });
   const app = origin(values.app, 'App');
   const home = origin(values.home, 'Home');
+  const canonicalHome = values['home-canonical'] ? new URL(values['home-canonical']) : null;
+  if (canonicalHome) assert.equal(canonicalHome.href, `${canonicalHome.origin}/`, 'Expected a canonical Home origin');
+  assert.ok(!values['team-issuer-cli-home'] || !values['team-issuer-target'], 'Pass only one Team issuer location');
   assert.ok(values.stack, 'Pass the retained Stack name with --stack');
   const stackName = values.stack;
   const [
@@ -143,6 +182,10 @@ export async function replayReviewJourney(journey, run, options = {}) {
               });
               page.on('response', response => {
                 const url = new URL(response.url());
+                if (url.origin === home && (/^\/v1\/(?:auth(?:\/(?:entry|challenge))?|account\/profile)$/).test(url.pathname)) {
+                  console.log(JSON.stringify({ journey, step, homeEndpoint: url.pathname,
+                    method: response.request().method(), status: response.status() }));
+                }
                 if (response.status() >= 400 && (url.origin === app || url.origin === home)) {
                   console.error(JSON.stringify({ journey, step, host: url.host, status: response.status(),
                     kind: response.request().resourceType() }));
@@ -153,7 +196,15 @@ export async function replayReviewJourney(journey, run, options = {}) {
                   revision: headers['x-metro-delta-id'] ?? headers.etag ?? null }));
               });
               if (auth) await installAuthBootstrapStorageSnapshot(page, auth);
-              return await fn(page);
+              try { return await fn(page); }
+              catch (error) {
+                const controls = await page.locator('[data-testid]').evaluateAll(nodes => [...new Set(nodes
+                  .filter(node => node.getClientRects().length)
+                  .map(node => node.getAttribute('data-testid'))
+                  .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub|tabbar-|session-getting-started|app-crash|web-modal)/.test(id)))]).catch(() => []);
+                console.log(JSON.stringify({ journey, step, controls }));
+                throw error;
+              }
             } finally {
               await client.close();
             }
@@ -212,20 +263,37 @@ export async function replayReviewJourney(journey, run, options = {}) {
       const profile = page.waitForResponse(response => {
         const url = new URL(response.url());
         return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
+      }).then(async signedProfile => {
+        ({ id: record.accountId } = await signedProfile.json());
+        record.authorization = await signedProfile.request().headerValue('authorization');
+        assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
       });
-      // A failure before Profile must keep its own cause.
+      // Record the exact disposable Account for cleanup even when pairing later fails.
       void profile.catch(() => {});
-      record.daemon = await authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
-        serverUrl: home, uiBaseUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
-        beforeTerminalConnect: async () => {
-          const signedProfile = await profile;
-          ({ id: record.accountId } = await signedProfile.json());
-          record.authorization = await signedProfile.request().headerValue('authorization');
-          assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
-          record.auth = await captureAuthBootstrapStorageSnapshot(page);
-          await prepareAccount?.(page, open);
-          record.auth = await captureAuthBootstrapStorageSnapshot(page);
-        } });
+      const confirmKnownHome = async () => {
+        if (!canonicalHome || canonicalHome.origin === home) return;
+        const issued = await page.waitForResponse(response => {
+          const url = new URL(response.url());
+          return url.origin === home && url.pathname === '/v1/auth/challenge' && response.ok();
+        });
+        const { audience } = await issued.json();
+        assert.equal(audience.serverIdentityId, homeId);
+        assert.equal(audience.origin, canonicalHome.origin);
+        const dialog = page.getByRole('dialog').filter({ hasText: home }).filter({ hasText: canonicalHome.origin });
+        await expect(dialog).toBeVisible({ timeout: browserTimeout });
+        await dialog.getByTestId('web-modal-confirm').click();
+        console.log(JSON.stringify({ journey, step, confirmedCanonicalHome: canonicalHome.origin }));
+      };
+      await Promise.all([
+        confirmKnownHome(),
+        authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
+          serverUrl: home, uiBaseUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
+          beforeTerminalConnect: async () => {
+            await profile;
+            await prepareAccount?.(page, open);
+            record.auth = await captureAuthBootstrapStorageSnapshot(page);
+          } }).then(daemon => { record.daemon = daemon; }),
+      ]);
     });
     await assertExactAccount();
     const roster = await command('machine-roster', ['machines', 'list', '--server-id', homeId]);
@@ -240,10 +308,12 @@ export async function replayReviewJourney(journey, run, options = {}) {
     await createGitRepoWithChanges({ repoDir: cwd, fileCount: 1 });
     const owner = await createAccount('owner', options.prepareAccount);
     step = 'journey';
-    const issuerAction = values['team-issuer-cli-home'] ? (id, input) => cli(
+    let issuerAction = values['team-issuer-cli-home'] ? (id, input) => cli(
       resolve(values['team-issuer-cli-home']), id,
       ['actions', 'invoke', id, '--server-id', homeId, '--yes', '--input-json', JSON.stringify(input)],
     ) : undefined;
+    if (values['team-issuer-target']) issuerAction = await connectManagedTeamIssuer({ stackName, homeId,
+      targetName: values['team-issuer-target'], identity: values['team-issuer-identity'], accountId: values['team-issuer-account'] });
     await run({ ...owner, createAccount, open, cwd, testDir, app, home, homeId,
       issuerAction, dispose: fn => disposers.push(fn) });
   } catch (error) {

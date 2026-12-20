@@ -9,7 +9,7 @@ export async function createReviewTeam(owner, member) {
   assert.equal(governance.teamsEnabled, true);
   let create = owner.action;
   if (!governance.createTeam) {
-    assert.ok(owner.issuerAction, 'Managed Home needs --team-issuer-cli-home for the disposable Team');
+    assert.ok(owner.issuerAction, 'Managed Home needs --team-issuer-target with --team-issuer-account, or --team-issuer-cli-home');
     const issuer = await owner.issuerAction('home.governance.eligibility.get', {});
     assert.equal(issuer.createTeamForChosenAccount, true);
     create = owner.issuerAction;
