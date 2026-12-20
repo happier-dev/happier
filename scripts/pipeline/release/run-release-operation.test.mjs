@@ -17,9 +17,11 @@ import { resolveReleaseResume } from './resolve-release-resume.mjs';
 import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedRunIdentity, hostedReleaseRequestFromEnvironment, materialize, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { prepareHostedRelease } from './prepare-hosted-release.mjs';
-import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
+import { DEFAULT_RELEASE_CI_LANES, requiredReleaseCiLanes } from './verify-existing-ci.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const hotfixCoreLanes = requiredReleaseCiLanes('hotfix')
+  .filter(id => !['ci_plan', 'trusted_ref_guard', 'release-contracts'].includes(id));
 
 async function installDarwinCopyFixture(dir) {
   if (process.platform === 'darwin') return;
@@ -812,7 +814,7 @@ if (process.argv[2] === 'api') console.log(JSON.stringify(${JSON.stringify({
 })}));
 else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(${JSON.stringify({
   schemaVersion: 1, runId: '21', sourceSha: sha, failures: [], lanes: [
-    ...DEFAULT_RELEASE_CI_LANES.map((id) => ({
+    ...[...new Set([...DEFAULT_RELEASE_CI_LANES, ...hotfixCoreLanes])].map((id) => ({
       id, result: 'success',
       ...(id === 'ci_plan' && { outputs: Object.fromEntries(classifiers.map((key) => [`run_${key}`, 'false'])) }),
     })),
@@ -1204,6 +1206,7 @@ else if (process.argv[2] === 'run' && process.argv[3] === 'download') writeFileS
     { id: 'ci_plan', result: 'success', outputs: Object.fromEntries(classifiers.map((id) => [`run_${id}`, 'false'])) },
     { id: 'trusted_ref_guard', result: 'success' },
     { id: 'release-contracts', result: 'success', outputs: { source_suite: 'release-contracts', source_sha: sourceSha, source_profile: 'stable', source_policy: 'production', ...contracts } },
+    ...hotfixCoreLanes.map(id => ({ id, result: 'success' })),
     ...extraLanes,
   ],
 })}));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
@@ -10,29 +10,66 @@ import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflow = async name => parse(await readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 
-test('hotfix pushes always produce contracts and classifier-selected source lanes while dev without ancestor proof keeps full coverage', async () => {
+async function loadSourceLanePlanner() {
   const {jobs} = await workflow('tests.yml');
-  const select = (branch, changes = {}, notesOnly = 'false') => {
-    const steps = {affected: {outputs: {}}, notes: {outputs: {notes_only: notesOnly}}, changes: {outputs: changes}, unmatched: {outputs: {}}, pre_release: {outputs: {}}};
-    return Object.fromEntries(Object.entries(jobs.ci_plan.outputs).filter(([key]) => key.startsWith('run_') && key !== 'run_build_smoke').map(([key, expression]) => [key, evaluate(expression, {}, {}, {event_name: 'push', ref_name: branch, ref: `refs/heads/${branch}`}, steps)]));
+  const classifier = jobs.ci_plan.steps.find(step => step.id === 'unmatched');
+  const filters = parse(jobs.ci_plan.steps.find(step => step.id === 'changes').with.filters);
+  return (branch, paths, event = 'push') => {
+    const changes = Object.fromEntries(Object.entries(filters).flatMap(([name, globs]) => {
+      const matches = paths.filter(path => globs.some(glob => matchesGlob(path, glob)));
+      return [[name, String(matches.length > 0)], [`${name}_files`, JSON.stringify(matches)]];
+    }));
+    const steps = {affected: {outputs: {}}, notes: {outputs: {}}, changes: {outputs: changes}, unmatched: {outputs: {}}, pre_release: {outputs: {}}};
+    const github = {event_name: event, ref_name: branch, ref: `refs/heads/${branch}`};
+    const output = execFileSync(process.execPath, ['scripts/ci/classify-source-ci-paths.mjs'], {
+      cwd: new URL('../../', import.meta.url), encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...Object.fromEntries(Object.entries(classifier.env).map(([key, value]) => [key, evaluate(value, {}, {}, github, steps) ?? ''])),
+      },
+    });
+    steps.unmatched.outputs = Object.fromEntries(output.trim().split('\n').map(line => line.split('=')));
+    return Object.fromEntries(Object.entries(jobs.ci_plan.outputs).filter(([key]) => key.startsWith('run_') && key !== 'run_build_smoke').map(([key, expression]) => [key, evaluate(expression, {}, {}, github, steps)]));
   };
-  const website = select('hotfix/website', {changed: 'true'});
-  assert.equal(website.run_release_contracts, true, 'code-only hotfix must carry stable production contracts proof');
-  assert.equal(website.run_server, false);
-  assert.equal(website.run_ui, false);
-  assert.equal(website.run_cli, false);
-  assert.equal(website.run_typecheck, false);
-  assert.equal(website.run_e2e_core, false);
-  const server = select('hotfix/server', {changed: 'true', server: 'true'});
+}
+
+test('hotfix pushes always select the minimum core alongside path-selected source lanes', async () => {
+  const select = await loadSourceLanePlanner();
+  const docs = select('hotfix/docs', ['docs/testing.md']);
+  assert.equal(docs.run_release_contracts, true);
+  assert.equal(docs.run_server, false);
+  assert.equal(docs.run_ui, false);
+  assert.equal(docs.run_cli, false);
+  assert.equal(docs.run_typecheck, true);
+  assert.equal(docs.run_e2e_core, true);
+  assert.equal(docs.run_ui_e2e, true);
+  assert.equal(docs.run_cli_daemon_e2e, false);
+  const server = select('hotfix/server', ['apps/server/sources/example.ts']);
   assert.equal(server.run_server, true);
   assert.equal(server.run_ui, false);
   assert.equal(server.run_stack, false);
-  assert.equal(select('hotfix/shared', {all: 'true'}).run_ui, true, 'broadly classified changes preserve full coverage');
-  assert.equal(select('hotfix/metadata', {}, 'true').run_release_contracts, true);
-  assert.equal(select('dev').run_release_contracts, false);
-  assert.equal(select('dev', {release_contracts: 'true'}).run_release_contracts, true);
-  assert.equal(select('dev').run_ui, true);
-  assert.equal(select('dev').run_server, true);
+  assert.equal(select('hotfix/shared', ['yarn.lock']).run_ui, true);
+  const dev = select('dev', ['docs/testing.md']);
+  assert.equal(dev.run_release_contracts, false);
+  assert.equal(dev.run_ui, true);
+  assert.equal(dev.run_server, true);
+  assert.equal(select('dev', ['.github/workflows/tests.yml']).run_release_contracts, true);
+});
+
+test('path-selected E2E uses the workspace dependencies of its harnesses', async () => {
+  const select = await loadSourceLanePlanner();
+  // Neither change matches the direct core or daemon E2E paths.
+  for (const path of ['packages/cli-common/src/componentArtifacts/targets.ts', 'packages/agents/src/backendTargets.ts']) {
+    const pr = select('feature/agent', [path], 'pull_request');
+    assert.equal(pr.run_cli, true, path);
+    assert.equal(pr.run_e2e_core, true, path);
+    assert.equal(pr.run_ui_e2e, true, path);
+    assert.equal(pr.run_cli_daemon_e2e, true, path);
+  }
+  const docs = select('feature/docs', ['docs/testing.md'], 'pull_request');
+  assert.equal(docs.run_e2e_core, false);
+  assert.equal(docs.run_ui_e2e, false);
+  assert.equal(docs.run_cli_daemon_e2e, false);
 });
 
 test('hotfix preflight prepares cached package-manager downloads before exact native comparison without a competing 15-minute cutoff', async () => {

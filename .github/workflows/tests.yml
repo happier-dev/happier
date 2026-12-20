@@ -252,15 +252,15 @@ jobs:
       build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
       build_smoke_website: ${{ steps.build_smoke.outputs.website }}
       build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
-      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
+      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.unmatched.outputs.run_ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
-      run_release_contracts: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')) || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
+      run_release_contracts: ${{ steps.unmatched.outputs.run_release_contracts == 'true' || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
       run_installers_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.installers_smoke == 'true' ) }}
       run_binary_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.binary_smoke == 'true' ) }}
-      run_cli_daemon_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli_daemon_e2e == 'true' ) }}
-      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_e2e_core == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' )) }}
-      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_typecheck == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' )) }}
+      run_cli_daemon_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli_daemon_e2e == 'true' || steps.unmatched.outputs.run_cli_daemon_e2e == 'true' ) }}
+      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_e2e_core == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' || steps.unmatched.outputs.run_e2e_core == 'true' )) }}
+      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_typecheck == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' || steps.unmatched.outputs.run_typecheck == 'true' )) }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -474,6 +474,7 @@ jobs:
         id: unmatched
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
+          CI_PUSH_BRANCH: ${{ github.event_name == 'push' && github.ref_name || '' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files }}
           DOCUMENTATION_PATHS_JSON: ${{ steps.changes.outputs.documentation_files }}
           CLASSIFIED_PATHS_ALL: ${{ steps.changes.outputs.all_files }}

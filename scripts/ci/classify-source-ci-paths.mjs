@@ -15,7 +15,7 @@ import { projectSourceSuiteReuse } from '../pipeline/release/source-suite-eviden
 import { resolveOrdinaryAffectedLaneSelections } from '../pipeline/release/resolve-source-validation-plan.mjs';
 import { CHANGELOG_BUNDLE_PATH } from '../pipeline/release/release-notes/changelog-sections.mjs';
 import {
-  CANONICAL_RELEASE_CI_WORKFLOW, DEFAULT_RELEASE_CI_LANES, readCanonicalCiEvidence, readClassifierLaneGroups,
+  CANONICAL_RELEASE_CI_WORKFLOW, DEFAULT_RELEASE_CI_LANES, HOTFIX_MINIMUM_CI_SELECTORS, readCanonicalCiEvidence, readClassifierLaneGroups,
   runGh, validateCiLaneSummary, verifyCanonicalCiEvidence,
 } from '../pipeline/release/verify-existing-ci.mjs';
 
@@ -223,6 +223,7 @@ export function resolveWorkspaceSourceImpacts({ changedPaths, manifests }) {
     server: productDependsOnChange('@happier-dev/server'),
     cli: productDependsOnChange('@happier-dev/cli'),
     stack: productDependsOnChange('@happier-dev/stack'),
+    tests: productDependsOnChange('@happier-dev/tests'),
     sharedPackages,
     unknownWorkspacePaths: [...new Set(unknownWorkspacePaths)].sort(),
   };
@@ -395,6 +396,15 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     documentationPaths,
   });
   const workspaceImpacts = resolveWorkspaceSourceImpacts({ changedPaths, manifests });
+  const cliServerImpacted = workspaceImpacts.cli || workspaceImpacts.server;
+  const coreHarnessImpacted = cliServerImpacted || workspaceImpacts.tests;
+  const e2eSelections = {
+    run_cli_daemon_e2e: cliServerImpacted,
+    run_e2e_core: coreHarnessImpacted,
+    run_ui_e2e: coreHarnessImpacted || workspaceImpacts.ui,
+  };
+  const hotfixSelections = env.CI_PUSH_BRANCH?.startsWith('hotfix/')
+    ? HOTFIX_MINIMUM_CI_SELECTORS : [];
   const failClosedPaths = [...new Set([
     ...unmatchedPaths,
     ...workspaceImpacts.unknownWorkspacePaths,
@@ -408,6 +418,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     `cli_only=${changedPaths.length > 0 && changedPaths.every((path) => path.startsWith('apps/cli/'))}`,
     `stack=${workspaceImpacts.stack}`,
     `shared_packages=${workspaceImpacts.sharedPackages}`,
+    ...Object.entries({
+      ...e2eSelections,
+      ...Object.fromEntries(hotfixSelections.map(selector => [selector, true])),
+    }).map(([selector, run]) => `${selector}=${run}`),
     `unmatched_paths=${JSON.stringify(failClosedPaths)}`,
     '',
   ].join('\n');

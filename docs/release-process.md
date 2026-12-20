@@ -66,8 +66,9 @@ restore those caches before running their own installs or builds.
 Preview, production and hotfix admission require fresh ordinary lane evidence.
 Release notes and version materialization runs full ordinary CI unless the
 existing metadata-child check proves a fully tested base and the child passes
-versioned build smoke. Hotfix CI still selects against the stable tag and runs
-its required release contracts.
+versioned build smoke. Hotfix CI selects against the stable tag and always runs
+typecheck, fast Core E2E, UI E2E smoke, and Release Contracts. Hotfix admission
+requires all four to succeed on the candidate SHA.
 
 Source-suite reuse requires a successful attestation for the exact SHA, profile
 and embedded policy. When required evidence is missing, the Mac and GitHub
@@ -98,11 +99,12 @@ identifies affected products and validates the UI and store scope. If it reports
 `HOTFIX_SCOPE_CHANGED`, prepare the revised scope and obtain approval for it.
 The hotfix promotes the approved source to `main` and leaves `dev` alone.
 
-A hotfix branched from a stable tag runs that tag's `tests.yml`. Until the
-first stable release cut after `ab97c017900`, bring over the dev hotfix
-`run_release_contracts` predicate (the workflow hunk in `978e372c39b`) and its
-matching contract-test change (`dc0a12962c4`) from
-`hotfix/rel-dryrun-cli-1215` before pushing the hotfix.
+A hotfix branched from a stable tag starts with that tag's `tests.yml` and
+classifier. Until the first stable release cut after `ab97c017900`, bring over
+the `run_release_contracts` workflow hunk in `978e372c39b` and its matching
+contract-test change in `dc0a12962c4` from `hotfix/rel-dryrun-cli-1215`.
+If the stable tag predates the hotfix CI minimum, also bring over the matching
+source-CI changes from `dev` before pushing the prepared candidate.
 
 On GitHub, a separate read-only hotfix analysis job compares the candidate
 and native baselines before the coordinator starts the graph. That job has no
@@ -593,8 +595,8 @@ shared source-validation run starts alongside candidate builds. CLI and server
 promotion still require both source smoke and verification of their own signed
 candidate. Other candidate suites keep their product-specific requirements.
 Hotfix releases require exact-SHA CI. The hotfix push workflow compares the
-pushed commit with the latest stable release and runs the affected lanes and
-required release contracts.
+pushed commit with the latest stable release and runs the affected lanes plus
+the four required hotfix checks above.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable

@@ -136,8 +136,10 @@ test('hotfix verifier admits real stable production evidence and carries a requi
     const { readFile } = await import('node:fs/promises');
     const workflow = parse(await readFile(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
     const outputs = Object.fromEntries(Object.keys(workflow.jobs.ci_plan.outputs).filter(key => key.startsWith('run_')).map(key => [key, 'false']));
-    outputs.run_release_contracts = 'true';
-    proof.lanes.push({ id: 'ci_plan', result: 'success', outputs }, { id: 'trusted_ref_guard', result: 'success', outputs: {} });
+    for (const selector of verifier.HOTFIX_MINIMUM_CI_SELECTORS) outputs[selector] = 'true';
+    proof.lanes.push(...verifier.requiredReleaseCiLanes('hotfix')
+      .filter(id => id !== 'release-contracts')
+      .map(id => ({ id, result: 'success', outputs: id === 'ci_plan' ? outputs : {} })));
   }
   await verifier.main(args);
   assert.match(await readFile(output, 'utf8'), /^source_contracts_production=success$/m);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { DEFAULT_RELEASE_CI_LANES, validateCiLaneSummary, validateCanonicalCiRun } from './verify-existing-ci.mjs';
+import { DEFAULT_RELEASE_CI_LANES, readClassifierLaneGroups, requiredReleaseCiLanes, validateCiLaneSummary, validateCanonicalCiRun } from './verify-existing-ci.mjs';
 
 const sha = 'a'.repeat(40);
 const expected = {
@@ -18,6 +18,23 @@ test('default release admission requires the complete fast source CI set', () =>
     'ui-unit', 'ui-integration', 'ui', 'shared-packages-unit',
     'server', 'cli', 'stack', 'typecheck', 'e2e-core',
   ]);
+});
+
+test('hotfix admission rejects successful push summaries missing any minimum core execution', () => {
+  const core = ['typecheck', 'e2e-core', 'ui-e2e', 'release-contracts'];
+  const outputs = Object.fromEntries(Object.keys(readClassifierLaneGroups()).map(key => [key, 'false']));
+  const summary = {
+    schemaVersion: 1, runId: expected.runId, sourceSha: sha, failures: [],
+    lanes: ['ci_plan', 'trusted_ref_guard', ...core].map(id => ({
+      id, result: 'success', outputs: id === 'ci_plan' ? outputs : {},
+    })),
+  };
+  const hotfix = { ...expected, requiredLanes: requiredReleaseCiLanes('hotfix') };
+  assert.doesNotThrow(() => validateCiLaneSummary(summary, hotfix));
+  for (const missing of core) {
+    const lanes = summary.lanes.map(lane => lane.id === missing ? { ...lane, result: 'skipped' } : lane);
+    assert.throws(() => validateCiLaneSummary({ ...summary, lanes }, hotfix), new RegExp(missing));
+  }
 });
 
 test('admits only the explicitly named successful canonical push CI run', () => {

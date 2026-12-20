@@ -22,6 +22,12 @@ export const DEFAULT_RELEASE_CI_LANES = Object.freeze([
   'server', 'cli', 'stack', 'typecheck', 'e2e-core',
 ]);
 
+// Ordinary hotfix pushes select these jobs even for unrelated paths. Release
+// admission reads the same selectors through the workflow's lane groups.
+export const HOTFIX_MINIMUM_CI_SELECTORS = Object.freeze([
+  'run_typecheck', 'run_e2e_core', 'run_ui_e2e', 'run_release_contracts',
+]);
+
 // These selectors were introduced outside the original summary contract.
 const PENDING_CI_STATES = new Set(['queued', 'in_progress', 'pending', 'requested', 'waiting']);
 
@@ -211,7 +217,10 @@ export function runGh(args) {
 }
 
 export function requiredReleaseCiLanes(sourceProfile, selected = []) {
-  if (sourceProfile === 'hotfix') return ['ci_plan', 'trusted_ref_guard'];
+  if (sourceProfile === 'hotfix') {
+    const groups = readClassifierLaneGroups();
+    return ['ci_plan', 'trusted_ref_guard', ...HOTFIX_MINIMUM_CI_SELECTORS.flatMap(selector => groups[selector])];
+  }
   return selected.length ? selected : [...DEFAULT_RELEASE_CI_LANES];
 }
 
