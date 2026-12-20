@@ -869,6 +869,35 @@ const EXECUTION_RUN_WAIT_SUCCEEDED = {
 } as const;
 
 describe('createActionExecutor run options parity (model + effort)', () => {
+  it.each(['execution.run.get', 'execution.run.stop'] as const)(
+    'uses the addressed MCP Machine for detached %s', async (actionId) => {
+      const explicitMachine = 'addressed-machine';
+      const fallbackMachine = 'installed-machine';
+      // Both configured Machines are reachable. Only the addressed one owns this Run.
+      const unavailable = { ok: false, code: 'execution_run_target_unavailable' } as const;
+      const executor = createActionExecutor(createDeps({
+        executionRunCheckProtocolV2: async (_sessionId, _requirement, options) => ({
+          ok: true, exactMachineId: options?.targetMachineId ?? fallbackMachine,
+        }),
+        executionRunGet: async (_sessionId, _request, options) => options?.targetMachineId === explicitMachine
+          ? EXECUTION_RUN_WAIT_SUCCEEDED.result : unavailable,
+        executionRunStop: async (_sessionId, _request, options) => options?.exactMachineId === explicitMachine
+          ? { ok: true, status: 'cancelled' } : unavailable,
+      }));
+      const result = await executor.execute(actionId, { sessionId: null, runId: 'run_1' }, {
+        surface: 'mcp',
+        authority: 'account_automation',
+        serverId: 'server_1',
+        executionRunTargetMachineId: fallbackMachine,
+        externalActionTarget: { kind: 'machine', machineId: explicitMachine },
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        result: actionId === 'execution.run.get' ? { run: { runId: 'run_1' } } : { status: 'cancelled' },
+      });
+    },
+  );
+
   it('retains the transport issuance witness on an admitted Stop without putting it in RPC input', async () => {
     let issued = false;
     let receivedInput: unknown;

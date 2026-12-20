@@ -11,7 +11,7 @@ import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorTh
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
 import { buildAcceptedReviewFindingsForVerifyV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
-import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
+import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import { requiresReviewWorkflowCompositionV1, reviewReviewerIdentitiesForStartV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
@@ -281,8 +281,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const detached = input.target?.kind === 'detached';
         const sessionId = detached ? null : resolveSessionIdFromInput(input, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-        const narrationContext = detached ? { ...ctx, executionRunTargetMachineId: ctx.externalActionTarget?.kind === 'machine'
-          ? ctx.externalActionTarget.machineId : ctx.executionRunTargetMachineId } : ctx;
+        const narrationContext = detached ? { ...ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(ctx) } : ctx;
         const { sessionId: _sessionId, target: _target, runId, reviewRunIds, ...request } = input;
         const nestedInput = actionId === 'review.walkthrough'
           ? ReviewWalkthroughRequestSchema.parse({ ...request, reviewRunIds: reviewRunIds ?? [runId] })
@@ -316,7 +315,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const baseOptions = buildExecutionRunCallOptions(
           ctx.authority,
           serverId, ctx.signal, detached ? ctx.defaultSessionId : undefined,
-          detached ? importTarget?.machineId ?? machineTarget?.machineId ?? ctx.executionRunTargetMachineId : undefined,
+          detached ? importTarget?.machineId ?? resolveDetachedRunTargetMachineId(ctx) : undefined,
           detached ? ctx.executionRunPermissionRequestStore : undefined,
           detached ? ctx.executionRunWorkflowObservationSink : undefined,
           ctx,
