@@ -6,6 +6,7 @@ import type {
     DatabaseIncomingForeignKeyV1,
     DatabaseNamedCellV1,
     DatabaseRelationV1,
+    DatabaseValueRangeV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -36,10 +37,14 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   Collection,
+  formatHappierDataBytes,
+  HappierChevron,
+  HappierDisclosureToggle,
   useHappierCollection,
   useListMultiSelectionController,
   useHappierPageChrome,
   usePluginUiFocusTarget,
+  usePluginTheme,
   type CollectionTableCell,
   type CollectionTableColumnResize,
 } from '@happier-dev/plugin-ui/components';
@@ -323,35 +328,62 @@ type ValueTools = Readonly<{
 }>;
 type CellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectCell']>>>;
 
-/**
- * The selected row reads a truncated value to its end and shows the loaded preview until then.
- */
+/** A partial cell keeps its Browse preview until the person opens this value. */
 function InspectedValue(
-  props: Readonly<{ rowKey: string; column: string; loaded: string; tools: ValueTools; translate: PluginTranslate; json: boolean }>,
+  props: Readonly<{
+    rowKey: string;
+    column: string;
+    loaded: string;
+    tools: ValueTools;
+    translate: PluginTranslate;
+    json: boolean;
+    range?: DatabaseValueRangeV1;
+    canInspect: boolean;
+  }>,
 ) {
   const { inspectCell } = props.tools;
+  const theme = usePluginTheme();
+  const [open, setOpen] = React.useState(false);
   const [shown, setShown] = React.useState<CellInspection | null>(null);
+  const partial = props.range !== undefined;
+  const inspect = props.canInspect && (!partial || open);
   React.useEffect(() => {
+    if (!inspect) return;
     let live = true;
     inspectCell(props.rowKey, props.column).then(
       (result) => { if (live) setShown(result); },
       () => { if (live) setShown({ status: 'unavailable', reason: 'not_json' }); },
     );
     return () => { live = false; };
-  }, [inspectCell, props.rowKey, props.column]);
-  const note = shown === null || shown.status === 'complete' ? null
+  }, [inspect, inspectCell, props.rowKey, props.column]);
+  const complete = inspect && shown?.status === 'complete' ? shown : null;
+  const note = !inspect || shown === null || shown.status === 'complete' ? null
     : shown.status === 'unavailable' && shown.reason === 'invalid_json'
       ? props.translate('plugins.database.row.jsonInvalid', 'This value isn’t valid JSON.')
       : props.json
         ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
         : props.translate('plugins.database.row.valueIncomplete', 'The whole value couldn’t be read.');
+  const total = props.range?.total;
   return (
     <Stack gap="xsmall">
-      <CodeBlock
-        code={shown?.status === 'complete' ? shown.formatted : props.loaded}
-        {...(props.json ? { language: 'json' } : {})}
-        copyLabel={props.translate('plugins.database.row.copyValue', 'Copy value')}
-      />
+      {partial && !complete ? <Text tone="secondary" variant="meta" value={total !== undefined
+        ? props.translate('plugins.database.row.partialSize', 'Partial · {size}', { size: formatHappierDataBytes(total, { kind: 'memory' }) })
+        : props.translate('plugins.database.row.partial', 'Partial')} /> : null}
+      {partial && props.canInspect ? <HappierDisclosureToggle
+        label={open ? props.translate('plugins.database.row.hideFullValue', 'Hide full value for {column}', { column: props.column })
+          : props.translate('plugins.database.row.showFullValue', 'Show full value for {column}', { column: props.column })}
+        open={open}
+        caret={<HappierChevron direction={open ? 'up' : 'down'} color={theme.colors.secondaryText} />}
+        onPress={() => { setShown(null); setOpen(!open); }}
+      /> : null}
+      {partial && !props.canInspect ? <Text value={props.loaded} /> : <CodeBlock
+        code={complete?.formatted ?? props.loaded}
+        {...(props.json && (!partial || complete) ? { language: 'json' } : {})}
+        copyLabel={partial && !complete ? props.translate('plugins.database.row.copyPreview', 'Copy preview')
+          : props.translate('plugins.database.row.copyValue', 'Copy value')}
+      />}
+      {partial && open && shown === null ? <Text tone="secondary" variant="meta"
+        value={props.translate('plugins.database.row.loadingValue', 'Loading full value…')} /> : null}
       {note ? <Text tone="secondary" variant="meta" value={note} /> : null}
     </Stack>
   );
@@ -495,13 +527,13 @@ const RowField = React.memo(function RowField(
   const long = text.length > INLINE_VALUE_MAX_CHARACTERS || multiline;
   if (!editable || props.column.primaryKey) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
-    const partial = props.cell?.type === 'partial';
-    const inspect = partial ? props.hasIdentity : json;
-    const inspectedValue = inspect ? <InspectedValue rowKey={props.rowKey} column={props.column.name}
-      loaded={text} tools={props.tools} translate={props.translate} json={json} /> : null;
+    const range = props.cell?.type === 'partial' ? props.cell.range : undefined;
+    const inspectedValue = range || json ? <InspectedValue key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
+      loaded={text} tools={props.tools} translate={props.translate} json={json}
+      {...(range ? { range } : {})} canInspect={!range || props.hasIdentity} /> : null;
     if (reference) {
       return (
-        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={partial}>
+        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={range !== undefined}>
           <Button
             variant="plain"
             size="small"
@@ -513,13 +545,13 @@ const RowField = React.memo(function RowField(
               <Icon name="external" size="small" tone="info" />
             </Row>
           </Button>
-          {partial ? inspectedValue : null}
+          {range ? inspectedValue : null}
         </PropertyListRow>
       );
     }
     const singleLineTemporal = props.column.kind === 'time' && props.cell?.type === 'temporal' && !multiline;
-    const beneath = json || inspect || (long && !singleLineTemporal);
-    const length = props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS
+    const beneath = inspectedValue !== null || (long && !singleLineTemporal);
+    const length = !range && props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS
       ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) })
       : undefined;
     return (

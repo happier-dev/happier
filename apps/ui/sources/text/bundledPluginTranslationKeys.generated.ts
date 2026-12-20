@@ -2197,18 +2197,23 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.base64'
     | 'plugins.database.row.characters'
     | 'plugins.database.row.close'
+    | 'plugins.database.row.copyPreview'
     | 'plugins.database.row.copyValue'
     | 'plugins.database.row.default'
     | 'plugins.database.row.delete'
+    | 'plugins.database.row.hideFullValue'
     | 'plugins.database.row.invalidValue'
     | 'plugins.database.row.jsonIncomplete'
     | 'plugins.database.row.jsonInvalid'
+    | 'plugins.database.row.loadingValue'
     | 'plugins.database.row.new'
     | 'plugins.database.row.noKey'
     | 'plugins.database.row.null'
     | 'plugins.database.row.openIncoming'
     | 'plugins.database.row.openReference'
     | 'plugins.database.row.openReferenceValue'
+    | 'plugins.database.row.partial'
+    | 'plugins.database.row.partialSize'
     | 'plugins.database.row.referencedBy'
     | 'plugins.database.row.referencedVia'
     | 'plugins.database.row.removed'
@@ -2216,6 +2221,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.setEmptyNamed'
     | 'plugins.database.row.setNull'
     | 'plugins.database.row.setNullNamed'
+    | 'plugins.database.row.showFullValue'
     | 'plugins.database.row.stage'
     | 'plugins.database.row.value'
     | 'plugins.database.row.valueIncomplete'
@@ -8167,18 +8173,23 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.base64",
   "plugins.database.row.characters",
   "plugins.database.row.close",
+  "plugins.database.row.copyPreview",
   "plugins.database.row.copyValue",
   "plugins.database.row.default",
   "plugins.database.row.delete",
+  "plugins.database.row.hideFullValue",
   "plugins.database.row.invalidValue",
   "plugins.database.row.jsonIncomplete",
   "plugins.database.row.jsonInvalid",
+  "plugins.database.row.loadingValue",
   "plugins.database.row.new",
   "plugins.database.row.noKey",
   "plugins.database.row.null",
   "plugins.database.row.openIncoming",
   "plugins.database.row.openReference",
   "plugins.database.row.openReferenceValue",
+  "plugins.database.row.partial",
+  "plugins.database.row.partialSize",
   "plugins.database.row.referencedBy",
   "plugins.database.row.referencedVia",
   "plugins.database.row.removed",
@@ -8186,6 +8197,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.setEmptyNamed",
   "plugins.database.row.setNull",
   "plugins.database.row.setNullNamed",
+  "plugins.database.row.showFullValue",
   "plugins.database.row.stage",
   "plugins.database.row.value",
   "plugins.database.row.valueIncomplete",

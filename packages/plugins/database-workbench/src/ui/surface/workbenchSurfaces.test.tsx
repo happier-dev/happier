@@ -5456,10 +5456,11 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
-  it.each([false, true])('opens a compact partial row and reads its full value only with an identity (%s)', async identified => {
+  it.each([false, true])('shows compact row previews and reads only the explicitly opened cell with identity (%s)', async identified => {
     const payload = 'x'.repeat(1_000);
+    const notesPreview = 'y'.repeat(120);
     const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
-    const readCell = vi.fn(async () => projectNativeJsonValueForTransport({
+    const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
       ok: true, operation: 'cell.read', value: { type: 'text', value: `${payload}!` }, completeness: { complete: true },
     }));
     const execute = daemonAnswers([descriptor]);
@@ -5477,8 +5478,7 @@ describe('Database workbench surfaces', () => {
         ...connectionResourceHandlers(),
         async executeAction(request) {
           if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) {
-            expect(request.input).toMatchObject({ key, column: 'status' });
-            return readCell();
+            return readCell(request.input);
           }
           if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
           return projectNativeJsonValueForTransport({
@@ -5489,12 +5489,15 @@ describe('Database workbench surfaces', () => {
                 { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
                 { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false },
                 { name: 'status', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'notes', nativeType: 'text', semanticType: 'text', nullable: false },
               ],
               rows: [{ ...(identified ? { identity: { key } } : {}), cells: [
                 { type: 'integer', value: '48212' },
                 { type: 'text', value: 'INV-2026-04812' },
                 { type: 'partial', valueType: 'text', value: payload, encoding: 'utf8',
                   range: { offset: 0, length: payload.length, total: payload.length + 1, unit: 'utf8_bytes' } },
+                { type: 'partial', valueType: 'text', value: notesPreview, encoding: 'utf8',
+                  range: { offset: 0, length: notesPreview.length, total: notesPreview.length + 1, unit: 'utf8_bytes' } },
               ] }],
               completeness: { complete: true },
             },
@@ -5508,8 +5511,23 @@ describe('Database workbench surfaces', () => {
       expect(readCell).not.toHaveBeenCalled();
       expect(await fixture.getByText('INV-2026-04812')).toBeTruthy();
       await fixture.press(row);
-      await vi.waitFor(async () => expect(await fixture.getByText(identified ? `${payload}!` : `${payload}…`)).toBeTruthy());
-      expect(readCell).toHaveBeenCalledTimes(identified ? 1 : 0);
+      await settle();
+      expect(readCell).not.toHaveBeenCalled();
+      expect(await fixture.getByText(`${payload}…`)).toBeTruthy();
+      expect(await fixture.getByText(`${notesPreview}…`)).toBeTruthy();
+      expect(await fixture.getByText('Partial · 121 B')).toBeTruthy();
+      const openStatus = await fixture.queryByRole('button', { name: 'Show full value for status' });
+      if (!identified) {
+        expect(openStatus).toBeUndefined();
+        return;
+      }
+      expect(openStatus).toBeTruthy();
+      await fixture.press(openStatus!);
+      await vi.waitFor(async () => expect(await fixture.getByText(`${payload}!`)).toBeTruthy());
+      expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'status',
+        range: expect.objectContaining({ offset: 0, length: payload.length + 1 }),
+      }));
+      expect(await fixture.getByText(`${notesPreview}…`)).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
   it('says above an unkeyed table\u2019s rows that they cannot be changed and names an open row by its first value (lab dbBrowse/noPk)', async () => {
