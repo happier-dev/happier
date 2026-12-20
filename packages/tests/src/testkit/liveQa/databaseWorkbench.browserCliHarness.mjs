@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -22,6 +22,10 @@ export function databaseWorkbenchConfiguration(options = {}) {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' },
         'home-url': { type: 'string' },
+        'home-id': { type: 'string' },
+        'home-stack-info': { type: 'string' },
+        'app-asset': { type: 'string' },
+        'app-asset-sri': { type: 'string' },
         'loaded-sha': { type: 'string' },
         'daemon-stack': { type: 'string' },
         'storage-scope': { type: 'string', default: '' },
@@ -36,7 +40,50 @@ export function databaseWorkbenchConfiguration(options = {}) {
     };
     assert.match(values['loaded-sha'] ?? '', /^[a-f0-9]{40}$/u, 'Pass the observed App and daemon source SHA');
     assert.ok(isAbsolute(values['daemon-stack'] ?? ''), 'Pass the local prepared daemon stack path');
+    assert.ok(values['home-stack-info'], 'Home Stack evidence required from stack info --json');
+    assert.ok(values['app-asset'], 'Pass the served App entry script path');
     return { app: origin('bed-url'), home: origin('home-url'), values };
+}
+
+export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
+    const stackInfoPath = values['home-stack-info'];
+    assert.ok(stackInfoPath, 'Home Stack evidence required from stack info --json');
+    const observation = JSON.parse(await readFile(stackInfoPath, 'utf8'));
+    const { urls, runtime } = observation.data ?? observation;
+    assert.ok(urls?.canonicalServerUrl, 'Home Stack evidence has no canonical route');
+    assert.equal(new URL(urls.canonicalServerUrl).origin, home, 'Home Stack route mismatch');
+    const server = runtime?.sourceRuntimeIdentities?.server;
+    const reload = runtime?.sourceReload;
+    const capture = reload?.sourceCaptures?.server;
+    assert.ok(server?.loaded && server.loaded === server.selected && reload?.status === 'ready'
+        && capture?.revision === values['loaded-sha'] && !capture.overlayDigest, 'Home loaded source mismatch');
+
+    const asset = new URL(values['app-asset'], app);
+    assert.equal(asset.origin, app, 'App entry script must be same-origin');
+    const integrity = values['app-asset-sri'];
+    if (integrity) assert.match(integrity, /^sha256-[A-Za-z0-9+/]{43}=$/u, 'Use the observed App entry SHA-256 SRI');
+    else assert.match(asset.pathname, /-[a-f0-9]{32}\.js$/u, 'A mutable App entry needs its observed SHA-256 SRI');
+    const fetchOptions = { redirect: 'error', cache: 'no-store' };
+    const [page, health, baseline] = await Promise.all([
+        fetch(app, fetchOptions),
+        fetch(new URL('/health', home), fetchOptions),
+        fetch(new URL('/v1/features', home), fetchOptions),
+    ]);
+    assert.ok(health.ok && baseline.ok, 'Expected a live Home');
+    assert.ok(page.ok, 'Expected a live App');
+    const scripts = (await page.text()).matchAll(/<script\s[^>]*?\bsrc\s*=\s*(["'])(.*?)\1/giu);
+    assert.ok([...scripts].some(([, , src]) => new URL(src.replaceAll('&amp;', '&'), app).href === asset.href), 'App entry script mismatch');
+    if (integrity) {
+        const bundle = await fetch(asset, fetchOptions);
+        assert.ok(bundle.ok && bundle.body, 'Expected the attached App entry script');
+        const hash = createHash('sha256');
+        for await (const chunk of bundle.body) hash.update(chunk);
+        assert.equal('sha256-' + hash.digest('base64'), integrity, 'App entry script content mismatch');
+    }
+    const homeId = (await baseline.json()).capabilities?.serverIdentity?.serverIdentityId;
+    assert.ok(homeId);
+    if (values['home-id']) assert.equal(homeId, values['home-id'], 'Home server identity mismatch');
+    return homeId;
 }
 
 export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
@@ -46,10 +93,7 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
     const spec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: {
         entrypoint: capture.entrypoint, cliDir: capture.cliDir, env: capture.env ?? {},
     } });
-    const baseline = await fetch(new URL('/v1/features', home));
-    assert.equal(baseline.status, 200);
-    const homeId = (await baseline.json()).capabilities?.serverIdentity?.serverIdentityId;
-    assert.ok(homeId);
+    const homeId = await attestDatabaseWorkbenchRuntime({ app, home, values });
     process.umask(0o077);
     const testDir = await mkdtemp(join(tmpdir(), 'dbw-live-'));
     const cliHome = join(testDir, 'cli');

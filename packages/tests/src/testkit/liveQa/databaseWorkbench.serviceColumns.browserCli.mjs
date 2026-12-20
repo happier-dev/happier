@@ -4,9 +4,12 @@
  * ./apps/stack/bin/hstack-exec --heavyweight-admission --class=playwright-ui -- node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
  *   packages/tests/src/testkit/liveQa/databaseWorkbench.serviceColumns.browserCli.mjs \
- *   --bed-url=https://APP --home-url=https://HOME --loaded-sha=OBSERVED_SHA --daemon-stack=/absolute/daemon-stack
+ *   --bed-url=https://APP --home-url=https://HOME --loaded-sha=OBSERVED_SHA --daemon-stack=/absolute/daemon-stack \
+ *   --home-stack-info=/path/to/stack-info.json --app-asset=/path/to/the/served/entry.js
  *
  * Select the loaded origin revision and the matching prepared daemon on the worker.
+ * Supply fresh Home `stack info --json` output and the observed App entry.
+ * For an entry without a content-addressed filename, include --app-asset-sri=sha256-BASE64.
  * The replay creates and retires its own Account, plugin, Machine and Environment.
  * Add --check-config to validate arguments without contacting the bed.
  */
