@@ -22,6 +22,7 @@ import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { settleStepMotionOnNativeInput } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { forwardWebOverlayTab } from '@/keyboard/webOverlayFocusContainment';
+import { forwardStoppedWebTextInputKeyDown } from '@/keyboard/webTextInputKeyDown';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { TextGrowthCapContext } from './textGrowthCap';
@@ -216,7 +217,9 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         const handleWebKeyPress = React.useCallback<NonNullable<RNTextInputProps['onKeyPress']>>(event => {
             onKeyPress?.(event);
             // RN Web's TextInput stops keydown before it reaches the document.
-            if (typeof KeyboardEvent !== 'undefined' && event.nativeEvent instanceof KeyboardEvent) forwardWebOverlayTab(event.nativeEvent);
+            if (typeof KeyboardEvent === 'undefined' || !(event.nativeEvent instanceof KeyboardEvent)) return;
+            forwardWebOverlayTab(event.nativeEvent);
+            forwardStoppedWebTextInputKeyDown(event.nativeEvent);
         }, [onKeyPress]);
 
         return (

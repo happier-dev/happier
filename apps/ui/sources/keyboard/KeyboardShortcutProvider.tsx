@@ -42,6 +42,7 @@ import { focusNamedPaneRegion, focusPaneRegion, isNamedPaneRegionVisible, type P
 import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { selectEmbeddedKeyboardHandlers } from './embeddedKeyboard';
 import { attachModifierHoldHints } from './modifierHoldHints';
+import { receiveStoppedWebTextInputKeyDown } from './webTextInputKeyDown';
 
 type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
     subscribeToNativeHardwareKeyboardEvents?: (
@@ -737,6 +738,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         window.addEventListener('keydown', captureEmbedded, true);
         window.addEventListener('keyup', handleKeyUp, true);
         window.addEventListener('keydown', handleKeyDown);
+        const releaseStoppedTextInputKeys = receiveStoppedWebTextInputKeyDown(handleKeyDown);
         window.addEventListener('pointerdown', recordInteraction, true);
         // Native click focus may move to a pane ancestor outside the registered
         // viewport. The completed click still belongs to its original surface.
@@ -749,6 +751,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             window.removeEventListener('keyup', handleKeyUp, true);
             for (const gesture of gestures.current) gesture.cancel();
             window.removeEventListener('keydown', handleKeyDown);
+            releaseStoppedTextInputKeys();
             window.removeEventListener('pointerdown', recordInteraction, true);
             window.removeEventListener('click', recordInteraction, true);
             window.removeEventListener('focusin', recordInteraction);
