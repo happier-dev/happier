@@ -121,18 +121,25 @@ async function selectTeamDirectoryNameMatches(tx: Tx, input: Readonly<{
         input.archived ? sql.sql`t.${identifier("archivedAt")} IS NOT NULL` : sql.sql`t.${identifier("archivedAt")} IS NULL`,
         sql.sql`${lower}(t.${name}) LIKE ${lower}(${pattern}) ESCAPE '!'`,
     ];
+    const from = input.memberAccountId === null
+        ? sql.sql`${identifier("Team")} t`
+        // Drive member search from TeamMembership(accountId) (1:1 via @@unique([teamId, accountId]))
+        // so SQLite (CROSS JOIN) and PostgreSQL/MySQL (INNER JOIN) visit only the actor's Teams
+        // instead of scanning every Team row in the Home via Team(name, id).
+        : dialect === "sqlite"
+            ? sql.sql`${identifier("TeamMembership")} m CROSS JOIN ${identifier("Team")} t ON t.${id} = m.${identifier("teamId")}`
+            : sql.sql`${identifier("TeamMembership")} m INNER JOIN ${identifier("Team")} t ON t.${id} = m.${identifier("teamId")}`;
     if (input.memberAccountId !== null) {
-        filters.push(sql.sql`EXISTS (SELECT 1 FROM ${identifier("TeamMembership")} m
-            WHERE m.${identifier("teamId")} = t.${id} AND m.${identifier("accountId")} = ${input.memberAccountId})`);
+        filters.unshift(sql.sql`m.${identifier("accountId")} = ${input.memberAccountId}`);
     }
     const after = input.after;
     if (after) {
         filters.push(sql.sql`(t.${name} > ${after.name} OR (t.${name} = ${after.name} AND t.${id} > ${after.id}))`);
     }
     const rows = await tx.$queryRaw<{ id: string }[]>(sql.sql`
-        SELECT t.${id} FROM ${identifier("Team")} t
+        SELECT t.${id} FROM ${from}
         WHERE ${sql.join(filters, " AND ")}
-        ORDER BY t.${name}, t.${id} LIMIT ${input.limit + 1}
+        ORDER BY t.${name} ASC, t.${id} ASC LIMIT ${input.limit + 1}
     `);
     return rows.map(({ id }) => id);
 }
