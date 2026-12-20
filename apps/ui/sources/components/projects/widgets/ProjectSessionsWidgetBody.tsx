@@ -51,16 +51,14 @@ export function ProjectSessionsWidgetBody(
   const clocksActive = hasRenderableSessions && presented;
   const relativeNowMs = useSessionListRelativeNowMs(clocksActive);
   const runtimeNowMs = useSessionListRuntimeNowMs(clocksActive);
-  const { presentation, query } = sessions;
+  const { presentation, query, identityConflictServerId } = sessions;
   const hasMore = Object.values(query.statesByServerId).some(
     (state) => state?.hasNext || state?.attentionHasNext,
   );
   const failed =
     presentation.kind === 'error' || presentation.kind === 'partial';
-  const conflictingHome = Object.entries(query.statesByServerId)
-    .find(([, state]) => state?.failureReason === 'identity_conflict')?.[0];
 
-  if (items.length === 0) {
+  if (items.length === 0 && !identityConflictServerId) {
     if (
       presentation.kind === 'initial_loading' ||
       (presentation.kind === 'refreshing' && !failed)
@@ -146,8 +144,8 @@ export function ProjectSessionsWidgetBody(
           />
         );
       })}
-      {conflictingHome ? (
-        <SessionListQueryHomeIdentityRefusal serverId={conflictingHome} testID={`${props.testID}.home-identity`} />
+      {identityConflictServerId ? (
+        <SessionListQueryHomeIdentityRefusal serverId={identityConflictServerId} testID={`${props.testID}.home-identity`} />
       ) : failed ? (
         <SurfaceStateCard
           testID={`${props.testID}.error`}
@@ -162,7 +160,7 @@ export function ProjectSessionsWidgetBody(
           }}
         />
       ) : null}
-      {hasMore && !failed ? (
+      {hasMore && !failed && !identityConflictServerId ? (
         <WidgetGlanceRow
           testID={`${props.testID}.more`}
           variant="fact"
