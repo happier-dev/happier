@@ -1,15 +1,19 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { resolveTransferUploadInitTarget } from './resolveTransferUploadInitTarget';
+import { createTransferUploadInitTargetResolver } from './resolveTransferUploadInitTarget';
 
 describe('attachment upload Session binding', () => {
+  const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
+  const tempEnv = createEnvKeyScope(['TEMP', 'TMP', 'TMPDIR']);
   it.each(['workspace', 'os_temp'] as const)('keeps an attachment folder tree within the %s attachment destination', async (uploadLocation) => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-folder-attachment-'));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-folder-attachment-')));
     directories.push(root);
-    const base = { workingDirectory: root, tempUploadRoot: join(root, 'temp'),
+    tempEnv.patch({ TEMP: root, TMP: root, TMPDIR: root });
+    const base = { workingDirectory: root,
       attachmentUpload: { resolveSessionWorkingDirectory: async () => root } };
     const request = { t: 'session_attachment_upload_v1' as const, sessionId: 'hosted',
       messageLocalId: 'm1', fileName: 'a.txt', sizeBytes: 1,
@@ -17,8 +21,14 @@ describe('attachment upload Session binding', () => {
       vcsIgnoreStrategy: 'none' as const, vcsIgnoreWritesEnabled: false,
       relativePath: 'draft-folder/project/nested/a.txt' };
     const result = await resolveTransferUploadInitTarget({ ...base, request });
-    const destination = uploadLocation === 'workspace' ? join(root, '.uploads') : join(root, 'temp');
-    expect(result).toMatchObject({ success: true, target: { destPath: join(destination, 'messages/hosted/m1/draft-folder/project/nested/a.txt') } });
+    if (!result.success) throw new Error(result.error);
+    const suffix = join('messages', 'hosted', 'm1', 'draft-folder', 'project', 'nested', 'a.txt');
+    if (uploadLocation === 'workspace') {
+      expect(result.target.destPath).toBe(join(root, '.uploads', suffix));
+    } else {
+      expect(result.target.destPath).toContain(root);
+      expect(result.target.destPath.endsWith(suffix)).toBe(true);
+    }
     for (const relativePath of ['../escape.txt', '/absolute.txt', 'C:\\escape.txt', 'folder/../../escape']) {
       expect(await resolveTransferUploadInitTarget({ ...base, request: { ...request, relativePath } })).toMatchObject({ success: false });
       expect(await resolveTransferUploadInitTarget({ ...base, request: { ...request,
@@ -27,6 +37,7 @@ describe('attachment upload Session binding', () => {
   });
   const directories: string[] = [];
   afterEach(async () => {
+    tempEnv.restore();
     await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
   });
 
@@ -35,7 +46,6 @@ describe('attachment upload Session binding', () => {
     directories.push(root);
     const base = {
       workingDirectory: root,
-      tempUploadRoot: join(root, 'temp'),
       attachmentUpload: { resolveSessionWorkingDirectory: async (sessionId: string) => sessionId === 'hosted' ? join(root, 'hosted') : null },
     };
     const request = {

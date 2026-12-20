@@ -8,12 +8,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createOneBitGrayscalePng } from '@/testkit/media/pngFixtures';
 
 import {
-  resolveTransferUploadInitTarget,
+  createTransferUploadInitTargetResolver,
   type TransferUploadInitRequest,
 } from './resolveTransferUploadInitTarget';
 import { createComposerMediaStageStore } from '../staging/composerMediaStageStore';
 
 describe('resolveTransferUploadInitTarget composer media staging', () => {
+  const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
   const tempDirectories: string[] = [];
 
   afterEach(async () => {
@@ -25,7 +26,6 @@ describe('resolveTransferUploadInitTarget composer media staging', () => {
   it('rejects a composer media stage addressed to a different target daemon', async () => {
     const result = await resolveTransferUploadInitTarget({
       workingDirectory: '/workspace',
-      tempUploadRoot: '/tmp/happier/uploads',
       request: {
         t: 'composer_media_stage_upload_v1',
         executionTarget: { serverId: 'server-other', machineId: 'machine-other' },
@@ -61,7 +61,6 @@ describe('resolveTransferUploadInitTarget composer media staging', () => {
 
     const result = await resolveTransferUploadInitTarget({
       workingDirectory: '/workspace',
-      tempUploadRoot: join(tempDirectory, 'uploads'),
       request: {
         t: 'composer_media_stage_upload_v1',
         executionTarget,

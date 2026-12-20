@@ -1,3 +1,4 @@
+import { createHappierTempDir } from '@happier-dev/cli-common/tempDirs';
 import {
   buildSessionMediaCategoryDirectory,
   SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT,
@@ -34,7 +35,6 @@ export type ConfiguredSessionMediaTransferTargetResult =
     }>
   | Readonly<{
       success: false;
-      target: SessionMediaTransferTarget;
       error: string;
     }>;
 
@@ -61,75 +61,55 @@ function isDurableSessionMediaCategory(category: SessionMediaTransferCategory): 
   return category === 'generated' || category === 'artifacts';
 }
 
-export function resolveSessionMediaTransferTarget(input: Readonly<{
-  config: SessionMediaTransferConfig;
-  tempUploadRoot: string;
-  category: SessionMediaTransferCategory;
-}>): SessionMediaTransferTarget {
-  const workspaceRelativeDir =
-    normalizeSessionMediaWorkspaceRelativeDir(input.config.workspaceRelativeDir)
-    ?? input.config.workspaceRelativeDir.trim();
+export function createSessionMediaTransferTargetResolver() {
+  // Keep the allowance scoped to its consumer and retain OS-temp media after transfer finalization.
+  let tempUploadRoot: string | undefined;
 
-  if (input.config.uploadLocation === 'workspace') {
+  return (input: Readonly<{
+    config: SessionMediaTransferConfig;
+    workingDirectory: string;
+    category: SessionMediaTransferCategory;
+    accessPolicy?: FilesystemAccessPolicy;
+  }>): ConfiguredSessionMediaTransferTargetResult => {
+    const workspaceRelativeDir = normalizeSessionMediaWorkspaceRelativeDir(input.config.workspaceRelativeDir);
+    if (!workspaceRelativeDir) {
+      return { success: false, error: 'Invalid workspaceRelativeDir' };
+    }
+
+    let uploadRoot = workspaceRelativeDir;
+    let additionalAllowedDirs: readonly string[] = [];
+    if (input.config.uploadLocation === 'os_temp') {
+      if (isDurableSessionMediaCategory(input.category)) {
+        return { success: false, error: `Session media category ${input.category} must use workspace storage` };
+      }
+      try {
+        tempUploadRoot ??= createHappierTempDir({ purpose: 'session-media' });
+      } catch {
+        return { success: false, error: 'Could not allocate temporary Session media storage' };
+      }
+      uploadRoot = tempUploadRoot;
+      additionalAllowedDirs = [tempUploadRoot];
+    }
+
+    const uploadBasePath = buildSessionMediaCategoryDirectory(input.category, uploadRoot);
+    const authorization = authorizeFilesystemPath({
+      targetPath: uploadBasePath,
+      defaultDirectory: input.workingDirectory,
+      accessPolicy: input.accessPolicy ?? { kind: 'osUser' },
+      additionalAllowedDirs,
+    });
+    if (!authorization.valid) {
+      return { success: false, error: authorization.error };
+    }
+
     return {
-      uploadBasePath: buildSessionMediaCategoryDirectory(input.category, workspaceRelativeDir),
-      additionalAllowedReadDirs: [],
-      additionalAllowedWriteDirs: [],
+      success: true,
+      target: {
+        uploadBasePath,
+        additionalAllowedReadDirs: additionalAllowedDirs,
+        additionalAllowedWriteDirs: additionalAllowedDirs,
+      },
+      uploadBasePath,
     };
-  }
-
-  return {
-    uploadBasePath: buildSessionMediaCategoryDirectory(input.category, input.tempUploadRoot),
-    additionalAllowedReadDirs: [input.tempUploadRoot],
-    additionalAllowedWriteDirs: [input.tempUploadRoot],
-  };
-}
-
-export function resolveConfiguredSessionMediaTransferTarget(input: Readonly<{
-  config: SessionMediaTransferConfig;
-  tempUploadRoot: string;
-  workingDirectory: string;
-  category: SessionMediaTransferCategory;
-  accessPolicy?: FilesystemAccessPolicy;
-}>): ConfiguredSessionMediaTransferTargetResult {
-  const workspaceRelativeDir = normalizeSessionMediaWorkspaceRelativeDir(input.config.workspaceRelativeDir);
-  const effectiveConfig = workspaceRelativeDir
-    ? { ...input.config, workspaceRelativeDir }
-    : input.config;
-  const target = resolveSessionMediaTransferTarget({
-    config: effectiveConfig,
-    tempUploadRoot: input.tempUploadRoot,
-    category: input.category,
-  });
-
-  if (!workspaceRelativeDir) {
-    return { success: false, target, error: 'Invalid workspaceRelativeDir' };
-  }
-  if (isDurableSessionMediaCategory(input.category) && effectiveConfig.uploadLocation !== 'workspace') {
-    return {
-      success: false,
-      target,
-      error: `Session media category ${input.category} must use workspace storage`,
-    };
-  }
-
-  const authorization = authorizeFilesystemPath({
-    targetPath: target.uploadBasePath,
-    defaultDirectory: input.workingDirectory,
-    accessPolicy: input.accessPolicy ?? { kind: 'osUser' },
-    additionalAllowedDirs: target.additionalAllowedWriteDirs,
-  });
-  if (!authorization.valid) {
-    return {
-      success: false,
-      target,
-      error: authorization.error,
-    };
-  }
-
-  return {
-    success: true,
-    target,
-    uploadBasePath: target.uploadBasePath,
   };
 }

@@ -1,6 +1,6 @@
-import { open, mkdtemp, rm } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { tmpdir } from 'node:os';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
@@ -215,7 +215,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       if (!('kind' in input.source)) return await copyEntry(input);
       let temporaryDirectory: string | undefined;
       try {
-        temporaryDirectory = await mkdtemp(join(tmpdir(), 'happier-filesystem-copy-'));
+        temporaryDirectory = createHappierTempDir({ purpose: 'filesystem-copy' });
         const sourcePath = join(temporaryDirectory, 'source');
         const downloaded = await client.download({ targetMachineId: input.source.machineId, serverId: input.source.serverId,
           rootPath: input.source.rootPath, path: input.source.path, destinationPath: sourcePath, asZip: false,
@@ -243,7 +243,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           { phase: 'daemon.filesystem.copy', causeKind: 'native_failure', error });
       } finally {
         await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.staging',
-          () => temporaryDirectory && rm(temporaryDirectory, { recursive: true, force: true }),
+          () => temporaryDirectory && removeHappierTempDirAsync(temporaryDirectory),
           'Private copy bytes may remain in the temporary directory');
       }
     },
@@ -257,7 +257,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
     let retainImports = false;
     let sourceClosed = false;
     try {
-      const custody = await mkdtemp(join(tmpdir(), 'happier-filesystem-entry-copy-'));
+      const custody = createHappierTempDir({ purpose: 'filesystem-entry-copy' });
       stagingDirectory = custody;
       const destinationId = randomUUID();
       const [admissionOutcome, sourceTunnelOutcome] = await Promise.allSettled([
@@ -431,7 +431,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.source_carrier', () => sourceTunnel?.close());
         await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_carrier', () => destinationTunnel?.close());
         await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.staging',
-          () => stagingDirectory && rm(stagingDirectory, { recursive: true, force: true }),
+          () => stagingDirectory && removeHappierTempDirAsync(stagingDirectory),
           'Private copy bytes may remain in the temporary directory');
       }
     }

@@ -3,10 +3,7 @@ import { normalizeAttachmentRelativePathV1, sanitizeAttachmentFileName } from '@
 
 import { buildSessionMediaFilePath, buildSessionMediaStoredFileName } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
-import { validatePath } from '@/rpc/handlers/pathSecurity';
-import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-
-import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG, resolveSessionMediaTransferTarget } from './resolveSessionMediaTransferTarget';
+import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG } from './resolveSessionMediaTransferTarget';
 
 export type AttachmentUploadLocation = 'workspace' | 'os_temp';
 export type AttachmentVcsIgnoreStrategy = 'git_info_exclude' | 'gitignore' | 'none';
@@ -18,24 +15,6 @@ export type AttachmentTransferConfig = Readonly<{
   vcsIgnoreWritesEnabled: boolean;
 }>;
 
-export type AttachmentTransferTarget = Readonly<{
-  uploadBasePath: string;
-  additionalAllowedReadDirs: readonly string[];
-  additionalAllowedWriteDirs: readonly string[];
-}>;
-
-export type ConfiguredAttachmentTransferTargetResult =
-  | Readonly<{
-      success: true;
-      target: AttachmentTransferTarget;
-      uploadBasePath: string;
-    }>
-  | Readonly<{
-      success: false;
-      target: AttachmentTransferTarget;
-      error: string;
-    }>;
-
 export const DEFAULT_ATTACHMENT_TRANSFER_CONFIG: AttachmentTransferConfig = DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG;
 
 export function normalizeAttachmentUploadLocation(value: unknown): AttachmentUploadLocation | null {
@@ -46,17 +25,6 @@ export function normalizeAttachmentUploadLocation(value: unknown): AttachmentUpl
 export function normalizeAttachmentVcsIgnoreStrategy(value: unknown): AttachmentVcsIgnoreStrategy | null {
   if (value === 'git_info_exclude' || value === 'gitignore' || value === 'none') return value;
   return null;
-}
-
-export function resolveAttachmentTransferTarget(
-  config: AttachmentTransferConfig,
-  tempUploadRoot: string,
-): AttachmentTransferTarget {
-  return resolveSessionMediaTransferTarget({
-    config,
-    tempUploadRoot,
-    category: 'messages',
-  });
 }
 
 export function normalizeAttachmentWorkspaceRootPath(value: unknown): string | null {
@@ -112,33 +80,5 @@ export function resolveAttachmentTransferConfigFromRequest(request: Readonly<{
     workspaceRelativeDir,
     vcsIgnoreStrategy,
     vcsIgnoreWritesEnabled,
-  };
-}
-
-export function resolveConfiguredAttachmentTransferTarget(input: Readonly<{
-  config: AttachmentTransferConfig;
-  tempUploadRoot: string;
-  workingDirectory: string;
-  accessPolicy?: FilesystemAccessPolicy;
-}>): ConfiguredAttachmentTransferTargetResult {
-  const target = resolveAttachmentTransferTarget(input.config, input.tempUploadRoot);
-  const validation = validatePath(
-    target.uploadBasePath,
-    input.workingDirectory,
-    input.config.uploadLocation === 'workspace' ? undefined : target.additionalAllowedWriteDirs,
-    input.accessPolicy,
-  );
-  if (!validation.valid) {
-    return {
-      success: false,
-      target,
-      error: validation.error ?? 'Invalid upload base path',
-    };
-  }
-
-  return {
-    success: true,
-    target,
-    uploadBasePath: target.uploadBasePath,
   };
 }

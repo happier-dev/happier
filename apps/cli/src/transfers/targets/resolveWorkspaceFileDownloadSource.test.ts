@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,14 +6,21 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
 
 import { SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR } from '../policy/serverRoutedTransferPolicy';
 import { resolveWorkspaceFileDownloadSource } from './resolveWorkspaceFileDownloadSource';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 const createdPaths = new Set<string>();
+let downloadTempParent: string | undefined;
+
+afterAll(() => {
+    if (downloadTempParent) rmSync(downloadTempParent, { recursive: true, force: true });
+});
 
 function createWorkspace(): string {
     const workspace = mkdtempSync(join(tmpdir(), 'happier-transfer-download-source-'));
@@ -29,6 +36,45 @@ afterEach(() => {
 });
 
 describe('resolveWorkspaceFileDownloadSource', () => {
+    it.each(['target file', 'target ZIP', 'local ZIP'] as const)('stages a %s with the legacy shared temp parent blocked', async (kind) => {
+        const workspace = createWorkspace();
+        const tempEnv = createEnvKeyScope(['TEMP', 'TMP', 'TMPDIR']);
+        downloadTempParent ??= mkdtempSync(join(tmpdir(), 'happier-download-temp-parent-'));
+        const legacyParent = join(downloadTempParent, 'happier');
+        writeFileSync(legacyParent, 'owned by another service');
+        mkdirSync(join(workspace, 'folder'));
+        writeFileSync(join(workspace, 'folder', 'hello.txt'), 'hello');
+        tempEnv.patch({ TEMP: downloadTempParent, TMP: downloadTempParent, TMPDIR: downloadTempParent });
+        const target = { ...localWorkspaceSource, kind: 'target' as const, id: 'target:remote-download' };
+        const asZip = kind !== 'target file';
+        const store = new TransferSessionStore({ ttlMs: 30_000 });
+        try {
+            const result = await runWithWorkspaceSource(kind === 'local ZIP' ? localWorkspaceSource : target,
+                () => resolveWorkspaceFileDownloadSource({
+                    workingDirectory: workspace,
+                    path: asZip ? 'folder' : 'folder/hello.txt',
+                    asZip,
+                }));
+            if (!result.success) throw new Error(result.error);
+            createdPaths.add(result.source.filePath);
+            expect(result.source.deleteFileOnClose).toBe(true);
+            const bytes = readFileSync(result.source.filePath);
+            if (asZip) {
+                expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+                expect(bytes.includes(Buffer.from('hello.txt'))).toBe(true);
+            } else {
+                expect(bytes.toString('utf8')).toBe('hello');
+            }
+            const session = await store.createDownloadSession({ ...result.source, chunkSizeBytes: 16 });
+            await store.closeDownloadSession(session.downloadId);
+            expect(existsSync(result.source.filePath)).toBe(false);
+            expect(readFileSync(legacyParent, 'utf8')).toBe('owned by another service');
+        } finally {
+            tempEnv.restore();
+            await store.dispose();
+        }
+    });
+
     it('keeps ZIP cold until demand and creates archives through the compiled split-ESM export', async () => {
         const source = fileURLToPath(new URL('../download/buildZipArchive.ts', import.meta.url));
         const workspace = createWorkspace();

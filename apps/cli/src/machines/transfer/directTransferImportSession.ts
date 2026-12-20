@@ -12,16 +12,13 @@ import {
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { ComposerMediaStageUploadTargetDeps } from '@/transfers/targets/resolveComposerMediaStageUploadTarget';
 import {
-  resolveTransferUploadInitTarget,
+  createTransferUploadInitTargetResolver,
   type TransferUploadInitRequest,
   type TransferUploadInitAttachmentDeps,
 } from '@/transfers/targets/resolveTransferUploadInitTarget';
 import type { WorkspaceFinalizeFileOperationsFactory } from '@/transfers/targets/resolveWorkspaceFileUploadTarget';
 import { configuration } from '@/configuration';
 import { randomBytes } from 'node:crypto';
-import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { copyFile, rename, rm } from 'node:fs/promises';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { assertPreparedFilesystemTransferScope, readFilesystemTransferErrorCode, type PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
@@ -195,7 +192,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
   const store = new TransferSessionStore({
     ttlMs: params?.ttlMs ?? configuration.filesTransferSessionTtlMs,
   });
-  const attachmentTempUploadRoot = join(tmpdir(), 'happier', 'uploads', randomUUID());
+  const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
   const lifecycle = createTransferSessionLifecycle({
     store,
     chunkSizeBytes: clampTransferChunkBytes(
@@ -390,7 +387,6 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
       workingDirectory,
       accessPolicy: privateStagingDirectory ? { kind: 'restrictedRoots', roots: [privateStagingDirectory] } : params?.accessPolicy,
       request: transferRequest as TransferUploadInitRequest,
-      tempUploadRoot: attachmentTempUploadRoot,
       additionalAllowedWriteDirs,
       sessionRpcTransferMaxBytes,
       ...(params?.attachmentUpload ? { attachmentUpload: params.attachmentUpload } : {}),

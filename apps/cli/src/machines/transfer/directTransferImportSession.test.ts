@@ -662,10 +662,14 @@ describe('direct transfer import session manager', () => {
     }
   });
 
-  it('supports os_temp attachment uploads through the direct import session manager', async () => {
+  it('finalizes and reads an os_temp attachment when the legacy shared temp parent is blocked', async () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-direct-transfer-import-os-temp-'));
+    const tempEnv = createEnvKeyScope(['TEMP', 'TMP', 'TMPDIR']);
+    const legacyParent = join(workingDirectory, 'happier');
 
     try {
+      await writeFile(legacyParent, 'owned by another service');
+      tempEnv.patch({ TEMP: workingDirectory, TMP: workingDirectory, TMPDIR: workingDirectory });
       const manager = createDirectTransferImportSessionManager({
         ttlMs: 10_000,
         attachmentUpload: {
@@ -724,7 +728,9 @@ describe('direct transfer import session manager', () => {
 
       expect(finalized.finalized.path).toMatch(/\/messages\/session-a\/message-2\/[0-9a-f]{8}-note\.txt$/);
       await expect(readFile(finalized.finalized.path, 'utf8')).resolves.toBe('hey');
+      await expect(readFile(legacyParent, 'utf8')).resolves.toBe('owned by another service');
     } finally {
+      tempEnv.restore();
       await rm(workingDirectory, { recursive: true, force: true }).catch(() => undefined);
     }
   });
