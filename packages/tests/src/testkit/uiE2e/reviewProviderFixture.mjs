@@ -63,7 +63,7 @@ export async function enrollReviewProvider(fixture, { engineId, modelId, respond
   assert.equal(created.status, 'success');
   assert.equal(created.connection.connectionId, connectionId);
   assert.equal(created.connection.grants.accountEnabled, true);
-  const projection = await action('providers.models.projection', { agentTargetKey, ...machine });
+  const projection = await action('providers.models.projection', { agentTargetKey, sourceConnectionId: connectionId, ...machine });
   assert.equal(projection.status, 'success');
   const group = projection.groups.find(row => row.connectionId === connectionId);
   const match = group?.rows.find(row => row.ref.modelId === modelId);
