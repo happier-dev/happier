@@ -6882,6 +6882,9 @@ test('host admission preserves room for swapped-out pages and publishes Shmem fr
       return `MemTotal: ${100 * gib} kB\nMemAvailable: ${30 * gib} kB\nShmem: ${35 * gib} kB\n`
         + `SwapTotal: ${12 * gib} kB\nSwapFree: ${swapFree} kB\nSwapCached: ${swapCached} kB\n`;
     }
+    if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.pressure')) {
+      return 'full avg10=0.00 avg60=0.00 avg300=0.00 total=9000\n';
+    }
     if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.high')) return 'max';
     if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.max')) return 'max';
     return read(path, ...args);
@@ -6913,7 +6916,7 @@ test('host admission preserves room for swapped-out pages and publishes Shmem fr
   await waiter.admit();
 });
 
-test('severe full Linux memory stalls queue new work even with nominal headroom', linux, async t => {
+test('severe full Linux jobs-slice memory stalls queue new work even with nominal headroom', linux, async t => {
   const gib = 1024 * 1024;
   const clock = captureRecoveryClock(t);
   let fullPressure = 0.54;
@@ -6921,8 +6924,11 @@ test('severe full Linux memory stalls queue new work even with nominal headroom'
   t.mock.method(fs, 'readFileSync', (path, ...args) => {
     if (path === '/proc/meminfo') return `MemTotal: ${25 * gib} kB\nMemAvailable: ${9 * gib} kB\n`
       + `SwapTotal: ${7 * gib} kB\nSwapFree: ${3 * gib} kB\nSwapCached: 0 kB\n`;
-    if (path === '/proc/pressure/memory') return `some avg10=95.00 avg60=65.00 avg300=10.00 total=99113\n`
-      + `full avg10=${fullPressure} avg60=50.10 avg300=8.20 total=89013\n`;
+    if (path === '/proc/pressure/memory') return 'full avg10=0.00 avg60=0.00 avg300=0.00 total=9000\n';
+    if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.pressure')) {
+      return `some avg10=95.00 avg60=65.00 avg300=10.00 total=99113\n`
+        + `full avg10=${fullPressure} avg60=50.10 avg300=8.20 total=89013\n`;
+    }
     if (typeof path === 'string' && /\/happier-jobs\.slice\/memory\.(?:high|max)$/.test(path)) return 'max';
     return read(path, ...args);
   });
