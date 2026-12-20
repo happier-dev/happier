@@ -54,7 +54,7 @@ export async function enrollReviewProvider(fixture, { engineId, modelId, respond
   const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1[engineId] });
   const connectionId = `pc_${randomUUID()}`;
   const created = await action('providers.connections.create_custom', {
-    action: 'createCustom', connectionId, savedSecretId: null, enable: true, ...machine,
+    action: 'createCustom', connectionId, savedSecretId: null, enable: false, ...machine,
     template: normalizeCustomProviderTemplateV1({
       name: `Disposable ${engineId} Provider`, protocol, baseUrl, catalog: 'manual',
     }),
@@ -62,11 +62,16 @@ export async function enrollReviewProvider(fixture, { engineId, modelId, respond
   });
   assert.equal(created.status, 'success');
   assert.equal(created.connection.connectionId, connectionId);
-  assert.equal(created.connection.grants.accountEnabled, true);
+  const enabled = await action('providers.connections.enabled.set', {
+    action: 'setEnabled', connectionId, scope: 'machine', enabled: true, ...machine,
+  });
+  assert.equal(enabled.status, 'success', enabled.error?.code);
   const projection = await action('providers.models.projection', { agentTargetKey, sourceConnectionId: connectionId, ...machine });
   assert.equal(projection.status, 'success');
   const group = projection.groups.find(row => row.connectionId === connectionId);
-  const match = group?.rows.find(row => row.ref.modelId === modelId);
+  assert.ok(group, 'The daemon must publish the exact Provider source');
+  assert.equal(group.authorization.authorized, true, group.authorization.error?.code);
+  const match = group.rows.find(row => row.ref.modelId === modelId);
   assert.ok(match, 'The daemon must publish the disposable Provider model');
   const compatibility = match.compatibility;
   if (compatibility.result.status === 'experimental' && !compatibility.confirmed) {
