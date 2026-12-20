@@ -38,6 +38,7 @@ let featureResponse: (() => Promise<Response>) | null = null;
 type MachineContributionRegistryProjectionDescribeFn = typeof import('@/sync/ops/machineContributionRegistryProjection').machineContributionRegistryProjectionDescribe;
 
 const machineCapabilitiesInvoke = vi.fn<typeof machineCapabilitiesInvokeFn>();
+let machineCapabilitiesDetect: ((params: unknown) => Promise<unknown>) | null = null;
 const describeProviderModelsMock = vi.fn();
 const machineContributionRegistryProjectionDescribeMock = vi.fn<MachineContributionRegistryProjectionDescribeFn>(
   async () => ({ supported: false, reason: 'not-supported' }),
@@ -142,6 +143,8 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
       const response = await machineCapabilitiesInvoke(machineId,
         request.params as Parameters<typeof machineCapabilitiesInvokeFn>[1], { serverId: catalogHomeId });
       result = response.supported ? response.response : { error: response.reason === 'not-supported' ? 'RPC_METHOD_NOT_FOUND' : 'test_transport_failure' };
+    } else if (method === RPC_METHODS.CAPABILITIES_DETECT && machineCapabilitiesDetect) {
+      result = await machineCapabilitiesDetect(request.params);
     } else if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
       const response = await machineContributionRegistryProjectionDescribeMock(machineId, { serverId: catalogHomeId });
       result = response.supported ? { protocolVersion: 1, projection: response.projection } : { error: 'RPC_METHOD_NOT_FOUND' };
@@ -169,6 +172,7 @@ describe('agent catalog voice tools', () => {
   beforeEach(async () => {
     catalogAccountId = `voice-catalog-account-${++catalogAccountSequence}`;
     featureResponse = null;
+    machineCapabilitiesDetect = null;
     accountHomes = await serveAccountHomes({ homes: [{ key: 'catalog', serverUrl: 'https://voice-test.invalid', accountId: catalogAccountId, currentAccount: true, settings: { backendEnabledByTargetKey: defaultBackendEnablement } }],
       route: request => {
         if (request.path.startsWith('/v1/features') && featureResponse) return featureResponse();
@@ -252,6 +256,40 @@ describe('agent catalog voice tools', () => {
     const start = await listAgentBackendsForVoiceTool({ ...scope, defaultTargetPolicy: 'account-preference' });
     expect(start.defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
     expect(start.items.find(item => item.targetKey === start.defaultTargetKey)?.agentTarget).toEqual(target);
+  });
+
+  it('resolves the remembered Session start Agent on an online Machine without waiting for readiness', async () => {
+    await serveBackendEnablement({ ...defaultBackendEnablement, 'agent:acme.review/review-bot': true });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    storage.getState().applyMachines([createMachineFixture({ id: 'm1', active: true, activeAt: Date.now(), storageMode: 'plain' })], true,
+      { sourceServerId: catalogHomeId, sourceAccountId: catalogAccountId });
+    machineContributionRegistryProjectionDescribeMock.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({
+      v: 2, generation: 1, agentsById: { 'plugin-review-bot': { id: 'plugin-review-bot', identity: { pluginId: 'acme.review', localId: 'review-bot' },
+        title: 'Review Bot Plugin', settingsBackendId: 'plugin-review-bot', channel: 'plugin', isBuiltIn: false, providerOwnedEnvironmentKeys: [],
+        capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+    }) });
+    // The Machine describes its catalog; its readiness probe stays held.
+    const readiness = createDeferred<unknown>();
+    const detected = vi.fn();
+    machineCapabilitiesDetect = params => { detected(params); return readiness.promise; };
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    const target = { kind: 'agent', identity: { pluginId: 'acme.review', localId: 'review-bot' } } as const;
+    rememberLastUsedBackendSelection(catalogSettingsScope(), { lastUsedBackendTarget: target, lastUsedAgent: 'plugin-review-bot' });
+    const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
+    const scope = { machineId: 'm1', serverId: catalogHomeId };
+    const held = (promise: Promise<unknown>) => Promise.race([promise.then(() => 'settled'),
+      new Promise(resolve => setTimeout(() => resolve('held'), 2_000))]);
+    try {
+      const start = listAgentBackendsForVoiceTool({ ...scope, sessionCreateOnly: true, defaultTargetPolicy: 'account-preference' });
+      expect(await held(start)).toBe('settled');
+      expect((await start).defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
+      // Control: the public inventory still waits for Machine readiness.
+      expect(await held(listAgentBackendsForVoiceTool(scope))).toBe('held');
+      expect(detected).toHaveBeenCalled();
+    } finally {
+      readiness.resolve({ protocolVersion: 1, results: {} });
+    }
   });
 
   it('publishes remembered native preference without asserting Machine readiness', async () => {
