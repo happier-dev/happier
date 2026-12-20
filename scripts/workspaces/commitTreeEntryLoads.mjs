@@ -1612,7 +1612,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   // and generator reads for these leaves too, without relaxing config inputs.
   const fixtureData = path => /^packages\/tests\/src\/testkit\/liveQa\/fixtures\/.*\.(?:json|txt)$/u.test(path)
     && !COMMIT_RESOLUTION_CONFIG.test(path);
-  const { generatorChanged, sharedRoots } = selectBundledManifestChecks(moved);
+  const { generatorChanged, sharedRoots, changedPaths } = selectBundledManifestChecks(moved);
   if (generatorChanged
     || moved.some(path => (!COMMIT_SOURCE_PATH.test(path) && path !== SDK_API_CENSUS && !fixtureData(path)) || isPluginProductOutput(path))) return;
   // Follow the same shared source roots as initial selection. The fresh
@@ -1624,7 +1624,9 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   // runtime import walk below, but the manifest writer does not read them directly.
   // Workspace devDependencies also capture test launchers, helpers and E2E suites.
   // Check their source through the same import walk and literal inputs below.
-  const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path) && path !== SDK_API_CENSUS
+  // Only standalone inputs invalidate directly. Keep all moved files in the
+  // graph below so a test imported by production still reaches its readers.
+  const other = changedPaths.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path) && path !== SDK_API_CENSUS
     && !(/^packages\/[^/]+\/src\//u.test(path) && sharedRoots.has(path.split('/').slice(0, 2).join('/')))
     && !walkedEdits.has(path)
     && !/^packages\/tests\/(?:scripts|src\/testkit|suites)\//u.test(path));
@@ -1638,7 +1640,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   let bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
   // A new importer of this packet's shared source can change that selection.
-  const pluginChanges = moved.filter(isPluginSource);
+  const pluginChanges = changedPaths.filter(isPluginSource);
   if (pluginChanges.length && !previous.selected) return;
   // Selection and invalidation read the same candidate. Share parsed edges
   // within this retry, but only retain observations from a full traversal.

@@ -2990,6 +2990,33 @@ for (const fixed of [false, true]) {
   });
 }
 
+for (const dry of [false, true]) test('a missing name in authored source refuses a rendering packet before admission (' + (dry ? 'dry' : 'publish') + ')', async t => {
+  const { repo, git, base, commit, ref } = protectedRenderFixture(t, true);
+  const candidate = commit('apps/example/consumer.ts', 'export const start = () => createControlContext();');
+  const { gate } = await finalizeFrozenCommit({ repo, candidate, ref, dry });
+  assert.equal(gate?.check, 'missing names');
+  assert.match(gate.findings.join('\n'), /createControlContext/u);
+  assert.equal(existsSync(commitGateLockPath(repo) + '.prepare'), false);
+  assert.equal(git('rev-parse', ref), base);
+});
+
+test('a gate replaced during generation yields before running obsolete import checks', async t => {
+  const { repo, git, base, commit, candidate, ref } = protectedRenderFixture(t);
+  git('read-tree', base);
+  const successor = commit('scripts/workspaces/commitGate.mjs', 'export const updated = true;');
+  const checks = [];
+  t.mock.method(console, 'error', line => {
+    if (!String(line).startsWith('HAPPIER_COMMIT_PUBLICATION_SEGMENT\t')) return;
+    const event = JSON.parse(line.split('\t')[1]);
+    if (event.segment === 'runtime-generated') git('update-ref', ref, successor, base);
+    if (event.segment === 'replay-check') checks.push(event.check);
+  });
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.equal(result.gate?.reason?.code, 'stale_publication_tooling');
+  assert.equal(git('rev-parse', ref), successor);
+  assert.ok(!checks.includes('local import closure'), JSON.stringify(checks));
+});
+
 test('a refused import after two writers defers to changed gate tooling', async t => {
   const { repo, git, base, commit } = fixture(t);
   const ref = 'refs/heads/v0.3';

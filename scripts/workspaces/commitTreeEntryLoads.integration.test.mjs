@@ -1721,7 +1721,10 @@ for (const boardReplay of [false, true]) test(boardReplay
     const before = runs();
     const moved = await render(message, 'export const unrelated = 2;', afterRemoval);
     assert.equal(runs(), before, 'unread Protocol source must reuse the bundled writer result');
-    const workspace = await render(tool, 'export const title = "changed";', moved);
+    const spec = 'packages/plugins/design/src/view.test.ts';
+    const testOnly = await render(spec, 'export const title = "fixture";', moved);
+    assert.equal(runs(), before, 'a new plugin test outside the runtime graph must not repeat all inspectors');
+    const workspace = await render(tool, 'export const title = "changed";', testOnly);
     assert.equal(runs(), before, 'unread workspace tooling must not repeat the bundled writer');
     const annotated = await render(shared, 'export const value: number = 1;', workspace);
     assert.equal(runs(), before, 'a type annotation on an imported Protocol input preserves its runtime');
@@ -1734,6 +1737,10 @@ for (const boardReplay of [false, true]) test(boardReplay
     assert.equal(runs(), before + 3);
     await render('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n# changed', manifest);
     assert.equal(runs(), before + 4, 'a dependency lock change must invalidate the result');
+    const linkedSpec = await render(design, 'export { title } from "./view.test.ts";', manifest);
+    assert.deepEqual(new Map(linkedSpec.files), expected('fixture'));
+    const consumed = await render(spec, 'export const title = "consumed";', linkedSpec);
+    assert.deepEqual(new Map(consumed.files), expected('consumed'));
     return;
   }
   const initial = await render(shared, 'export const value = 1;');

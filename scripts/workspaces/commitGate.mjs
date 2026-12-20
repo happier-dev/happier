@@ -118,7 +118,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, generatedModuleTables, git = gitIn(repo) }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, generatedModuleTables, namesRemaining, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -175,7 +175,8 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
       importFindings?.push(...findings);
       if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
         const started = performance.now();
-        const missingNames = await commitMissingNames({ repo, base, tree, paths: sources });
+        const missingNames = await commitMissingNames({ repo, base, tree,
+          paths: namesRemaining ? sources.filter(({ path }) => namesRemaining(path)) : sources });
         onCheck?.('missing names', Math.round(performance.now() - started));
         if (missingNames.length) return refusal('missing names', missingNames);
       }
@@ -553,6 +554,7 @@ async function publishFrozenCommit({
   const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
     .some(({ path }) => packetPaths.has(path));
   let syntaxHead;
+  const generated = path => isProductGeneratedOutput(path) || isRollingGeneratedOutput(path);
   const checkAuthoredSource = async (head, tree) => {
     const started = performance.now();
     const syntax = await commitSourceSyntax({ repo, base: head, tree });
@@ -560,15 +562,25 @@ async function publishFrozenCommit({
       candidate, head, tree, check: 'authored-syntax', elapsedMs: Math.round(performance.now() - started),
     });
     if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
-    syntaxHead = head;
-    if (scope !== 'full') return;
+    if (scope !== 'full') {
+      syntaxHead = head;
+      return;
+    }
+    const nameStart = performance.now();
+    const paths = commitChangedPaths({ repo, base: head, tree, git })
+      .filter(({ path }) => COMMIT_SOURCE_PATH.test(path) && !generated(path));
+    const missing = await commitMissingNames({ repo, base: head, tree, paths });
+    reportCommitPublicationSegment('replay-check', {
+      candidate, head, tree, check: 'authored-names', elapsedMs: Math.round(performance.now() - nameStart),
+    });
+    if (missing.length) return { gate: refusal('missing names', missing) };
     const exportStart = performance.now();
-    const findings = authoredExportFindings({ repo, base: head, tree,
-      generated: path => isProductGeneratedOutput(path) || isRollingGeneratedOutput(path) });
+    const findings = authoredExportFindings({ repo, base: head, tree, generated });
     reportCommitPublicationSegment('replay-check', {
       candidate, head, tree, check: 'authored-exports', elapsedMs: Math.round(performance.now() - exportStart),
     });
     if (findings.length) return { gate: refusal('local import closure', findings) };
+    syntaxHead = head;
   };
   const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
@@ -680,6 +692,10 @@ async function publishFrozenCommit({
               candidate, head, elapsedMs, bundledMs, inlineMs, registeredMs: elapsedMs - bundledMs - inlineMs,
               protocolReused: projections === previousRuntime?.projections, actionRoutingMs, entryCount: entries.length,
             });
+            // Generation can outlive the gate that started it. Yield before
+            // spending another full import walk on a superseded verdict.
+            const staleTooling = currentTooling('runtime-generated');
+            if (staleTooling) return staleTooling;
           }
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');
@@ -699,6 +715,7 @@ async function publishFrozenCommit({
       runtime.staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
     const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
+      namesRemaining: scope === 'full' && syntaxBase !== head ? generated : undefined,
       generatedModuleTables: runtime?.projections.generatedModuleTables,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
@@ -942,7 +959,7 @@ async function publishFrozenCommit({
     if (blocked) return blocked;
   }
   const beforeQueue = async () => {
-    if (dry || !render) return;
+    if (!render) return;
     // Full renders need the current producers even for disjoint edits. Only a Git tree survives
     // the wait. A different parent or retained output requires a fresh replay.
     const head = readHead();
