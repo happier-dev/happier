@@ -263,6 +263,8 @@ export type ReviewWalkthroughTranslations = {
         startsFresh: string;
         askedAgain: string;
         needsAccess: string;
+        requiredGroupArchived: string;
+        editRequirements: string;
         noRuns: string;
         workflowRun: string;
         reviewerRun: (params: Count) => string;
@@ -607,6 +609,8 @@ export const en: ReviewWalkthroughTranslations = {
         startsFresh: 'starts fresh',
         askedAgain: 'asked again',
         needsAccess: 'Needs access',
+        requiredGroupArchived: 'Required Group archived. No eligible reviewers.',
+        editRequirements: 'Edit requirements',
         noRuns: 'No runs in this round yet',
         workflowRun: 'Workflow run',
         reviewerRun: ({ count }) => `Reviewer ${count}`,

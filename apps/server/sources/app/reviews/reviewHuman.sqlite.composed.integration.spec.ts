@@ -338,7 +338,7 @@ describe('Review requested-person HTTP flow', () => {
                 principal: { kind: 'account', accountId: optional.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
             expect((await post(ownerToken, `/v1/reviews/${reviewId}/reviewers`, { roundOrdinal: 1, reviewers: [
                 { principal: { kind: 'account', accountId: owner.id }, required: true },
-                { principal: groupPrincipal, required: false },
+                { principal: groupPrincipal, required: true },
             ] })).statusCode).toBe(200);
             expect((await post(ownerToken, `/v1/reviews/${reviewId}/verdicts`, { roundOrdinal: 1, verdict: 'approve' })).statusCode).toBe(200);
             const archived = await post(ownerToken, homeDomainActionPathForMethod('teams.groups.archive', 'POST'),
@@ -388,9 +388,11 @@ describe('Review requested-person HTTP flow', () => {
             {
                 const human = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(ownerToken) });
                 expect(human.json()).toMatchObject({ roundOrdinal: 2, needsYou: { requestedVerdict: true, canSubmitVerdict: true } });
-                expect(human.json().requests).toEqual(expect.arrayContaining([
+                const { requests } = ReviewHumanStateV1Schema.parse(human.json());
+                expect(requests).toEqual(expect.arrayContaining([
                     expect.objectContaining({ roundOrdinal: 2, principal: { kind: 'account', accountId: owner.id }, required: true }),
-                    expect.objectContaining({ roundOrdinal: 2, principal: groupPrincipal, required: false }),
+                    expect.objectContaining({ roundOrdinal: 2, principal: groupPrincipal, required: true,
+                        blockedReason: 'required_group_archived' }),
                 ]));
                 expect(human.json().requests).toHaveLength(2);
                 expect(human.json().verdicts).toHaveLength(2);
@@ -406,6 +408,13 @@ describe('Review requested-person HTTP flow', () => {
             });
             expect((await post(optionalToken, `/v1/reviews/${reviewId}/verdicts`, { roundOrdinal: 2, verdict: 'approve' })).json())
                 .toMatchObject({ error: 'review_reviewer_not_requested' });
+            const changed = await post(ownerToken, `/v1/reviews/${reviewId}/reviewers`, { roundOrdinal: 2, reviewers: [
+                { principal: { kind: 'account', accountId: owner.id }, required: true },
+            ] });
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(ReviewHumanStateV1Schema.parse(changed.json()).requests).toEqual([
+                expect.objectContaining({ roundOrdinal: 2, principal: { kind: 'account', accountId: owner.id }, required: true }),
+            ]);
         }, { authentication: 'real' });
     });
 

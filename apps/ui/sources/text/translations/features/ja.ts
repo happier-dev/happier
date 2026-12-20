@@ -15285,6 +15285,8 @@ const ja: ReviewWalkthroughTranslations = {
         startsFresh: '新しく始めます',
         askedAgain: '再度依頼',
         needsAccess: 'アクセス権が必要',
+        requiredGroupArchived: '必須のグループはアーカイブ済みです。レビューできるメンバーがいません。',
+        editRequirements: '要件を編集',
         noRuns: 'このラウンドにはまだ実行がありません',
         workflowRun: 'ワークフローの実行',
         reviewerRun: ({ count }) => `レビュアー${count}`,

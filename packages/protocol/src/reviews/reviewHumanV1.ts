@@ -67,6 +67,7 @@ export const ReviewRequestedReviewerV1Schema = lazyZodSchema(() => z.strictObjec
   roundOrdinal: z.number().check(z.int(), z.positive()),
   ...ReviewRequestedReviewerInputV1Schema.shape,
   needsAccess: z.boolean(),
+  blockedReason: z.optional(z.literal('required_group_archived')),
 }));
 export type ReviewRequestedReviewerV1 = z.infer<typeof ReviewRequestedReviewerV1Schema>;
 

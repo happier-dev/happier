@@ -15225,6 +15225,8 @@ const zhHans: ReviewWalkthroughTranslations = {
         startsFresh: '重新开始',
         askedAgain: '再次邀请',
         needsAccess: '需要访问权限',
+        requiredGroupArchived: '必需的群组已归档，没有符合条件的审查者。',
+        editRequirements: '编辑要求',
         noRuns: '本轮尚无运行',
         workflowRun: '工作流运行',
         reviewerRun: ({ count }) => `审查者 ${count}`,

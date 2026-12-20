@@ -71,17 +71,6 @@ function parseStoredContentEnvelope(value: unknown): StoredJsonContentEnvelope {
     return StoredJsonContentEnvelopeSchema.parse(value);
 }
 
-function projectRequest(row: Readonly<{
-    id: string;
-    roundOrdinal: number;
-    principal: unknown;
-    required: boolean;
-    eligibleAccounts: readonly Readonly<{ accountId: string }>[];
-}>, audience: ReadonlySet<string>): ReviewRequestedReviewerV1 {
-    const principal = parseStoredPrincipalRef(row.principal);
-    return { id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
-        needsAccess: row.eligibleAccounts.some(account => !audience.has(account.accountId)) };
-}
 function groupByReview<T extends { reviewId: string }>(rows: readonly T[]): ReadonlyMap<string, readonly T[]> {
     const result = new Map<string, T[]>();
     for (const row of rows) {
@@ -187,7 +176,7 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
             const metadata = metadataById.get(access.reviewId);
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
             const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
-            result.set(access.reviewId, projectHumanRows({ actorAccountId: input.actorAccountId, access,
+            result.set(access.reviewId, await projectHumanRows(tx, { actorAccountId: input.actorAccountId, access,
                 currentRoundOrdinal: metadata.currentRoundOrdinal,
                 pendingDecisionCount,
                 audience: new Set(audiences.get(access.reviewId) ?? []),
@@ -197,16 +186,37 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
     return result;
 }
 
-function projectHumanRows(input: Readonly<{
+async function projectHumanRows(tx: Tx, input: Readonly<{
     actorAccountId: string; access: ReviewAccessCapability; currentRoundOrdinal: number; pendingDecisionCount: number;
     audience: ReadonlySet<string>;
     requestRows: readonly Readonly<{ id: string; roundOrdinal: number; principal: unknown; required: boolean;
         eligibleAccounts: readonly Readonly<{ accountId: string }>[] }>[];
     verdictRows: readonly Readonly<{ accountId: string; roundOrdinal: number; verdict: string; content: unknown; revision: number; submittedAt: Date }>[];
-}>): HumanRows {
+}>): Promise<HumanRows> {
     const { requestRows, verdictRows } = input;
     const currentRequests = requestRows.filter(row => row.roundOrdinal === input.currentRoundOrdinal);
-    const requests = currentRequests.map(row => projectRequest(row, input.audience));
+    const principals = currentRequests.map(row => {
+        const principal = parseStoredPrincipalRef(row.principal);
+        const emptyRequiredGroup = row.required && row.eligibleAccounts.length === 0 && principal.kind === 'group'
+            ? principal : undefined;
+        return { row, principal, emptyRequiredGroup };
+    });
+    const groupIds = [...new Set(principals.flatMap(item => item.emptyRequiredGroup ? [item.emptyRequiredGroup.groupId] : []))];
+    const archivedTeamsByGroup = new Map<string, string>();
+    // Eligibility belongs to the admitted round. Only look up the cause of an already-empty requirement.
+    for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1 })) {
+        const groups = await tx.teamGroup.findMany({
+            where: { id: { in: [...ids] }, archivedAt: { not: null } },
+            select: { id: true, teamId: true },
+        });
+        for (const group of groups) archivedTeamsByGroup.set(group.id, group.teamId);
+    }
+    const requests = principals.map(({ row, principal, emptyRequiredGroup }): ReviewRequestedReviewerV1 => ({
+        id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
+        needsAccess: row.eligibleAccounts.some(account => !input.audience.has(account.accountId)),
+        ...(emptyRequiredGroup && archivedTeamsByGroup.get(emptyRequiredGroup.groupId) === emptyRequiredGroup.teamId
+            ? { blockedReason: 'required_group_archived' } : {}),
+    }));
     const verdicts = verdictRows.map(row => ({ accountId: row.accountId, roundOrdinal: row.roundOrdinal,
         verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : parseStoredContentEnvelope(row.content),
         submittedAt: row.submittedAt.getTime(), revision: row.revision }));
@@ -317,7 +327,7 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
     const audience = nextRequestRows.length === 0
         ? []
         : publishedAudience ?? await resolveArtifactAudienceInTx(tx, input.access.reviewId);
-    const rows = projectHumanRows({
+    const rows = await projectHumanRows(tx, {
         actorAccountId: input.actorAccountId,
         access: input.access,
         currentRoundOrdinal: current.currentRoundOrdinal,
@@ -389,7 +399,7 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
         nextVerdictRows = replaced;
     }
     const audience = publishedAudience ?? await resolveArtifactAudienceInTx(tx, input.request.reviewId);
-    const rows = projectHumanRows({
+    const rows = await projectHumanRows(tx, {
         actorAccountId: input.actorAccountId,
         access: input.access,
         currentRoundOrdinal: metadata.currentRoundOrdinal,

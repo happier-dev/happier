@@ -15340,6 +15340,8 @@ const it: ReviewWalkthroughTranslations = {
         startsFresh: 'riparte da zero',
         askedAgain: 'richiesto di nuovo',
         needsAccess: 'Accesso necessario',
+        requiredGroupArchived: 'Il gruppo richiesto è archiviato. Nessun revisore è idoneo.',
+        editRequirements: 'Modifica i requisiti',
         noRuns: 'Ancora nessuna esecuzione in questo round',
         workflowRun: 'Esecuzione del workflow',
         reviewerRun: ({ count }) => `Revisore ${count}`,

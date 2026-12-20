@@ -499,10 +499,20 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
-it.each(['http', 'transport'] as const)('edits the opened round’s requested people through the reviewer Action and preserves the draft on %s failure', async failure => {
+it.each([
+  { failure: 'http', archived: false },
+  { failure: 'transport', archived: false },
+  { failure: 'http', archived: true },
+])('edits the opened round’s people and preserves the draft ($failure, archived Group $archived)', async ({ failure, archived }) => {
   const reviewId = 'requested-people-review';
+  const principal = archived ? { kind: 'group', teamId: 'team-one', groupId: 'group-one' } as const
+    : { kind: 'account', accountId: 'bob' } as const;
+  const control = archived ? 'review-people:required:group:team-one:group-one' : 'review-people:required:account:bob';
+  const archivedNotice = 'review-detail:required-group-archived';
+  const request = { id: 'requested-person', roundOrdinal: 2, principal, required: true, needsAccess: !archived,
+    ...(archived ? { blockedReason: 'required_group_archived' as const } : {}) };
   let human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 2,
-    requests: [{ id: 'requested-bob', roundOrdinal: 2, principal: { kind: 'account', accountId: 'bob' }, required: true, needsAccess: true }],
+    requests: [request],
     verdicts: [], needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
       requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } };
   const writes: unknown[] = [];
@@ -538,22 +548,29 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     const edit = () => screen.findByType(ReviewDetailView).props.menu.find((entry: { id: string }) => entry.id === 'edit-reviewers');
+    if (archived) await vi.waitFor(() => expect(screen.findByTestId(archivedNotice)).not.toBeNull());
     await vi.waitFor(() => expect(edit()).toMatchObject({ disabled: false }));
     const admittedReads = detailReads;
-    expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.needsAccess'));
-    await screen.pressByTestIdAsync('review-detail:tab:changes');
-    await act(async () => { edit().onSelect(); });
-    await vi.waitFor(() => expect(screen.findHostByTestId('review-people:required:account:bob')).not.toBeNull());
-    await screen.pressByTestIdAsync('review-people:required:account:bob');
+    if (archived) {
+      await screen.pressByTestIdAsync('review-detail:tab:changes');
+      await screen.pressByTestIdAsync(`${archivedNotice}:action`);
+    } else {
+      expect(screen.findByTestId(archivedNotice)).toBeNull();
+      expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.needsAccess'));
+      await screen.pressByTestIdAsync('review-detail:tab:changes');
+      await act(async () => { edit().onSelect(); });
+    }
+    await vi.waitFor(() => expect(screen.findHostByTestId(control)).not.toBeNull());
+    await screen.pressByTestIdAsync(control);
     await screen.pressByTestIdAsync('review-detail:tab:findings');
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
+    expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);
     await screen.pressByTestIdAsync('review-detail:tab:changes');
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
+    expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);
     await screen.pressByTestIdAsync('review-people:save');
-    expect(writes).toEqual([{ roundOrdinal: 2, reviewers: [{ principal: { kind: 'account', accountId: 'bob' }, required: false }] }]);
+    expect(writes).toEqual([{ roundOrdinal: 2, reviewers: [{ principal, required: false }] }]);
     expect(detailReads, 'failed reviewer mutation retains the admitted detail').toBe(admittedReads);
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props['aria-checked']).toBe(false);
+    expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);
+    expect(screen.findHostByTestId(control)?.props['aria-checked']).toBe(false);
     fail = false;
     await screen.pressByTestIdAsync('review-people:save');
     expect(writes).toHaveLength(2);
@@ -563,6 +580,7 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
     await act(async () => { publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
       artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true }); });
     await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.optional')));
+    expect(screen.findByTestId(archivedNotice)).toBeNull();
     expect(detailReads).toBe(admittedReads + 1); // The producer's AccountChange adds one read; controls add none.
   } finally { await screen.unmount(); }
 });

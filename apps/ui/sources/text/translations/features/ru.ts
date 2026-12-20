@@ -15375,6 +15375,8 @@ const ru: ReviewWalkthroughTranslations = {
         startsFresh: 'начинает заново',
         askedAgain: 'снова приглашён',
         needsAccess: 'Требуется доступ',
+        requiredGroupArchived: 'Обязательная группа в архиве. Нет участников, которые могут провести проверку.',
+        editRequirements: 'Изменить требования',
         noRuns: 'В этом раунде пока нет запусков',
         workflowRun: 'Запуск процесса',
         reviewerRun: ({ count }) => `Рецензент ${count}`,

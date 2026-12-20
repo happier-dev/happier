@@ -15371,6 +15371,8 @@ const fr: ReviewWalkthroughTranslations = {
         startsFresh: 'repart de zéro',
         askedAgain: 'sollicité à nouveau',
         needsAccess: 'Accès nécessaire',
+        requiredGroupArchived: 'Le groupe requis est archivé. Aucune personne ne peut donner son avis.',
+        editRequirements: 'Modifier les exigences',
         noRuns: 'Aucune exécution dans ce tour pour l’instant',
         workflowRun: 'Exécution du workflow',
         reviewerRun: ({ count }) => `Relecteur ${count}`,

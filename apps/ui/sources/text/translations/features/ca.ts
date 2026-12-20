@@ -15333,6 +15333,8 @@ const ca: ReviewWalkthroughTranslations = {
         startsFresh: 'comença de zero',
         askedAgain: 'se li torna a demanar',
         needsAccess: 'Necessita accés',
+        requiredGroupArchived: 'El grup obligatori està arxivat. No hi ha revisors elegibles.',
+        editRequirements: 'Edita els requisits',
         noRuns: 'Encara no hi ha execucions en aquesta ronda',
         workflowRun: 'Execució del flux',
         reviewerRun: ({ count }) => `Revisor ${count}`,

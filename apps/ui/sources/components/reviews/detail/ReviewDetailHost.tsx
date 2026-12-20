@@ -834,6 +834,23 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // glance and the People row hold their lines (FINALISE B2) and person actions wait for metadata.
   const canSubmit =Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);
   const canEditPeople = canEdit && human?.roundOrdinal === selectedRound && setReviewers !== undefined;
+  const peopleEditor = canEditPeople && peopleOpen && scope && human
+    ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope}
+        roundOrdinal={selectedRound} names={names} initialReviewers={human.requests
+          .filter(request => request.roundOrdinal === selectedRound)
+          .map(request => ({ principal: request.principal, required: request.required }))}
+        onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null;
+  const peopleApprovalNotice = humanActions.approval.approvalPending && humanActions.approval.approvalId && scope
+    ? <ActionApprovalPendingNotice testID="review-detail:people-approval" message={t('approvals.title')}
+        onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(humanActions.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null;
+  const requiredGroupNotice = human?.roundOrdinal === selectedRound
+    && human.requests.some(request => request.blockedReason === 'required_group_archived')
+    ? <SurfaceStateCard testID="review-detail:required-group-archived" kind="warning" size="line"
+        title={t('reviewWalkthrough.detail.requiredGroupArchived')}
+        action={canEditPeople && humanActions.ready ? {
+          testID: 'review-detail:required-group-archived:action', label: t('reviewWalkthrough.detail.editRequirements'),
+          onPress: () => setPeopleOpen(true),
+        } : undefined} /> : null;
   // One primary (lab `detail-findings`): Submit review when the Review asks it of you; otherwise "Implement N fixes"
   // once a finding is accepted and not yet fixed. While findings still wait for a decision and none is accepted there
   // is no primary (the glance names the next step); New round leads only once the round is settled.
@@ -987,6 +1004,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     // A section of another page (FINALISE B3): that page owns the heading; the round's quality line and findings follow.
     return <View testID="review-detail:embedded">
       {homeNotice}
+      {requiredGroupNotice}
+      {peopleApprovalNotice}
+      {peopleEditor}
       {newRound.rangeWorkflowResult}
       {newRound.available && props.renderNewRoundOffer ? props.renderNewRoundOffer({
         reviewedHead: newRound.baselineHead, refusal: newRound.rangeRefusal, pending: newRound.rangePending,
@@ -1053,12 +1073,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onPress={() => newRound.retry?.(unfinishedReviewers)} /> : null}
       notice={<>
         {homeNotice}
+        {requiredGroupNotice}
         {scope && newRound.approval.approvalPending && newRound.approval.approvalId ? <ActionApprovalPendingNotice
         testID="review-detail:new-round-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
-        {humanActions.approval.approvalPending && humanActions.approval.approvalId && scope ? <ActionApprovalPendingNotice
-          testID="review-detail:people-approval" message={t('approvals.title')}
-          onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(humanActions.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}</>}
+        {peopleApprovalNotice}</>}
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
@@ -1072,10 +1091,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       submit={canSubmit && submitOpen ? (
         <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewSubmitPanel roundOrdinal={selectedRound} onCancel={() => setSubmitOpen(false)} onSubmit={submit} /></React.Suspense>
       ) : null}
-      editor={canEditPeople && peopleOpen && scope && human ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope} roundOrdinal={selectedRound}
-        names={names} initialReviewers={human.requests.filter(request => request.roundOrdinal === selectedRound)
-          .map(request => ({ principal: request.principal, required: request.required }))}
-        onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null}
+      editor={peopleEditor}
       changes={<React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
       {scope ? (
         <>

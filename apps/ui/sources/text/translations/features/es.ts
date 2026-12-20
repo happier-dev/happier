@@ -15232,6 +15232,8 @@ const es: ReviewWalkthroughTranslations = {
         startsFresh: 'empieza de cero',
         askedAgain: 'se le pide de nuevo',
         needsAccess: 'Necesita acceso',
+        requiredGroupArchived: 'El grupo obligatorio está archivado. No hay revisores elegibles.',
+        editRequirements: 'Editar requisitos',
         noRuns: 'Aún no hay ejecuciones en esta ronda',
         workflowRun: 'Ejecución del flujo',
         reviewerRun: ({ count }) => `Revisor ${count}`,

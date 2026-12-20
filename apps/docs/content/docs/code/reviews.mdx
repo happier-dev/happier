@@ -184,6 +184,9 @@ commits change only excluded files, Happier leaves the Review as it is.
 Choose **Review all changes** to run a full round. If Happier can’t
 verify the earlier commit or the branch was rewritten, choose **Review all
 changes**. Each new round requests fresh verdicts from the Review’s roster.
+If a new round requests a required Group that has been archived, the
+requirement stays open with no eligible reviewers. Use **Edit requirements**
+in the Review to remove the requirement or choose another reviewer.
 Findings outside a partial round are marked **Not rechecked in this round**,
 and the score and published summary identify the commit range. The built-in
 pull-request push Workflow starts full rounds.

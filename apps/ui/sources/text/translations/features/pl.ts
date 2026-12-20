@@ -15365,6 +15365,8 @@ const pl: ReviewWalkthroughTranslations = {
         startsFresh: 'zaczyna od nowa',
         askedAgain: 'poproszony ponownie',
         needsAccess: 'Wymagany dostęp',
+        requiredGroupArchived: 'Wymagana grupa została zarchiwizowana. Brak uprawnionych recenzentów.',
+        editRequirements: 'Edytuj wymagania',
         noRuns: 'W tej rundzie nie ma jeszcze uruchomień',
         workflowRun: 'Uruchomienie przepływu',
         reviewerRun: ({ count }) => `Recenzent ${count}`,

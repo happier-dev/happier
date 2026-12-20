@@ -2210,6 +2210,13 @@ caller's Artifact projection, current revision and key match, Home returns
 ignore the query hint and continue to send the full content. The POST body and
 Review storage format retain their contracts.
 
+Current-round reviewer responses can include `blockedReason: required_group_archived`
+for a required Group whose admitted roster is empty and whose Group is archived.
+Matching 0.3 Home, Protocol, CLI and UI builds read the enriched response because
+earlier strict development readers reject the additional field. Older responses
+can omit the reason. Reviewer mutation inputs, saved admissions and released 0.2
+formats keep their existing contracts.
+
 Reviewer launch outcomes and settled round reasons retain the original Action's
 optional message, request ID, failure cause, details and effect evidence. These
 fields reuse the canonical Action failure schemas and grant no retry or execution

@@ -15336,6 +15336,8 @@ const de: ReviewWalkthroughTranslations = {
         startsFresh: 'beginnt neu',
         askedAgain: 'erneut gefragt',
         needsAccess: 'Zugriff erforderlich',
+        requiredGroupArchived: 'Die erforderliche Gruppe ist archiviert. Es gibt keine berechtigten Prüfer.',
+        editRequirements: 'Anforderungen bearbeiten',
         noRuns: 'Noch keine Läufe in dieser Runde',
         workflowRun: 'Workflow-Lauf',
         reviewerRun: ({ count }) => `Prüfer ${count}`,

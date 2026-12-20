@@ -15245,6 +15245,8 @@ const zhHant: ReviewWalkthroughTranslations = {
         startsFresh: '重新開始',
         askedAgain: '再次邀請',
         needsAccess: '需要存取權限',
+        requiredGroupArchived: '必要的群組已封存，沒有符合資格的審查者。',
+        editRequirements: '編輯要求',
         noRuns: '本輪尚無執行',
         workflowRun: '工作流程執行',
         reviewerRun: ({ count }) => `審查者 ${count}`,
