@@ -752,6 +752,20 @@ describe('UI testkit mock factories', () => {
         expect(routerMock.spies.setParams).toHaveBeenCalledWith({ route: '/settings' });
     });
 
+    it('reads a dynamic search-param supplier only when the route is read', async () => {
+        const { createExpoRouterMock } = await import('./router');
+        // A hoisted vi.mock factory builds the mock while its module's own bindings are still
+        // uninitialized, so a supplier that reads one must not run before the route is read.
+        const params = vi.fn(() => ({ serverId: 'server-a' }));
+
+        const routerMock = createExpoRouterMock({ params });
+
+        expect(params).not.toHaveBeenCalled();
+        const initialParams = routerMock.state.params;
+        expect(initialParams).toEqual({ serverId: 'server-a' });
+        expect(routerMock.state.params).toBe(initialParams);
+    });
+
     it('supports dynamic search-param suppliers and preserves local setParams overrides', async () => {
         const { createExpoRouterMock } = await import('./router');
 

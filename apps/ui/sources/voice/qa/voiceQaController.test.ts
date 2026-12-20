@@ -578,7 +578,11 @@ describe('voiceQaController', () => {
           presence: 'online',
           active: true,
           updatedAt: 1,
+          // A current-layout row: Voice reads this held Session (and its request
+          // ledger) rather than the compact list row, which holds no ledger.
+          metadataLayoutVersion: 1,
           metadata: { path: '/tmp/project-a', host: 'test-machine', summary: { text: 'Target summary' } },
+          ownerMetadataView: { path: '/tmp/project-a', host: 'test-machine', summary: { text: 'Target summary' } },
           agentState: null,
         },
       },
@@ -594,10 +598,34 @@ describe('voiceQaController', () => {
         sessionVisible = true;
       }
     });
+    const questionInput = {
+      questions: [
+        {
+          header: 'Permission',
+          question: 'May I create QA_APPROVE_FRESH.txt?',
+          options: [
+            { label: 'Yes, go ahead', description: 'Create the file' },
+            { label: `No, don't create it`, description: 'Skip file creation' },
+          ],
+          multiSelect: false,
+        },
+      ],
+    };
     const refreshSessionMessages = vi.fn(async (_address: SessionAddress) => {
       if (!sessionVisible) return;
       storage.setState((state: any) => ({
         ...state,
+        // The Agent State request ledger owns question membership (4bf414c6396);
+        // the visible Session's hydration carries it with the transcript tool call.
+        sessions: {
+          ...(state.sessions ?? {}),
+          s1: {
+            ...state.sessions.s1,
+            agentState: { requests: { req_question_transcript: {
+              tool: 'AskUserQuestion', kind: 'user_action', arguments: questionInput, createdAt: 1,
+            } } },
+          },
+        },
         sessionMessages: {
           ...(state.sessionMessages ?? {}),
           s1: {
@@ -613,19 +641,7 @@ describe('voiceQaController', () => {
                   name: 'AskUserQuestion',
                   description: 'Ask the user a question',
                   state: 'running',
-                  input: {
-                    questions: [
-                      {
-                        header: 'Permission',
-                        question: 'May I create QA_APPROVE_FRESH.txt?',
-                        options: [
-                          { label: 'Yes, go ahead', description: 'Create the file' },
-                          { label: `No, don't create it`, description: 'Skip file creation' },
-                        ],
-                        multiSelect: false,
-                      },
-                    ],
-                  },
+                  input: questionInput,
                   createdAt: 1,
                   startedAt: 1,
                   completedAt: null,
@@ -1057,7 +1073,9 @@ describe('voiceQaController', () => {
           presence: 'online',
           active: true,
           updatedAt: 1,
-          metadata: { path: '/tmp/project-a', host: 'test-machine', summary: { text: 'Target summary' } },
+          // The bound Session's approval profile is read from this served row; a summary
+          // without its timestamp is unreadable metadata, which fails approval closed.
+          metadata: { path: '/tmp/project-a', host: 'test-machine', summary: { text: 'Target summary', updatedAt: 1 } },
           agentState: null,
         },
       },

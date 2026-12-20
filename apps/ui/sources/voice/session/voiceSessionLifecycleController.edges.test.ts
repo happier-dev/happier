@@ -6,7 +6,6 @@ import {
     disconnectLocalVoiceSocketsForTest,
     setPlatformOs, warmLocalVoiceEngineHarnessGraph, waitForLocalVoiceBoundaryEvent,
 } from '@/voice/local/localVoiceEngine.testHarness';
-import { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNative';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 
@@ -20,9 +19,14 @@ import type { VoiceAdapterController, VoiceSessionSnapshot } from './types';
 vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => import('../runtime/daemonInference/DaemonSpeechPcmCapture.native'));
 
 // Register the existing OS/Socket boundaries before the real Sync/Voice graph.
-const { AppState } = await import('react-native');
-const appState = createReactNativeAppStateEmitter();
-const restoreAppState = appState.install(AppState);
+// The harness import above already reaches that graph, and its first AppState
+// subscriber binds the shared host listener, so the boundary is installed hoisted.
+const { appState, restoreAppState } = await vi.hoisted(async () => {
+    const { AppState } = await import('react-native');
+    const { createReactNativeAppStateEmitter } = await import('@/dev/testkit/mocks/reactNative');
+    const emitter = createReactNativeAppStateEmitter();
+    return { appState: emitter, restoreAppState: emitter.install(AppState) };
+});
 const restoreHarnessModuleLoader = await warmLocalVoiceEngineHarnessGraph();
 const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('./voiceAdapterRegistry');
@@ -61,6 +65,10 @@ async function createOpenAiAttempt(
     const { createOpenAiVoiceRuntimeEnvironment } = await import('@/dev/testkit/harness/openAiVoiceRuntime');
     const { installVoiceWebRtcBrowserBoundary } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const environment = await createOpenAiVoiceRuntimeEnvironment();
+    // External OpenAI Start requires the Account's hosted-processing acknowledgement (eb3c6205bd3).
+    const { acceptHostedVoiceProcessing } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+    const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+    await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext, onCreatePeer: peer => {
         // Physical negotiation opens each fresh SDK channel; no controller or
         // reconnect policy is substituted, and a closed peer is never reused.
@@ -155,16 +163,18 @@ function createSnapshotPublisher(initial: VoiceSessionSnapshot): Readonly<{
 
 describe('voice session lifecycle edge contracts', () => {
     it('keeps End truthful while real local capture retires ahead of a pending daemon stop', async () => {
-        const { storage, target } = await configureLocalProvider('local_direct');
-        const { readLocalDirectVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        // A stored `local_direct` selection folds into Your own stack talking to the
+        // session (f5d18447478), so the real capture path is that configuration.
+        const { storage, target } = await configureLocalProvider('local_conversation');
+        const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
         const { DaemonVoiceInferenceModelsWarmResponseSchema,
             DaemonVoiceInferenceSttStreamStartResponseSchema, DaemonVoiceInferenceSttStreamCancelResponseSchema,
             DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT } = await import('@happier-dev/protocol/daemon/voiceInference');
         const { getSharedVoicePcmCapture } = await import('@happier-dev/audio-stream-native');
         const voice = storage.getState().settings.voice;
-        const config = readLocalDirectVoiceSettings(voice);
+        const config = readLocalConversationVoiceSettings(voice);
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
-            ...voice, providers: { ...voice.providers, local_direct: { schemaVersion: 1, config: {
+            ...voice, providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
                 ...config, handsFree: { ...config.handsFree, enabled: true },
                 stt: { ...config.stt, provider: 'local_neural', localNeural: {
                     ...config.stt.localNeural, execution: 'daemon', assetId: 'daemon-stt',
@@ -198,7 +208,7 @@ describe('voice session lifecycle edge contracts', () => {
         const capture = getSharedVoicePcmCapture();
         if (!capture) throw new Error('Expected installed native PCM owner');
         const controller = createVoiceSessionLifecycleController();
-        controller.setConfiguredProviderId('local_direct');
+        controller.setConfiguredProviderId('local_conversation');
         const terminalCapture: number[] = [];
         const unsubscribe = controller.subscribe(() => {
             if (!controller.getSnapshot().canStop) terminalCapture.push(capture.getSnapshot().subscriberCount);

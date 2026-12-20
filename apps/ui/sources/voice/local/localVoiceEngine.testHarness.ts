@@ -496,7 +496,9 @@ export async function waitForLocalVoiceState(predicate: (state: LocalVoiceEngine
 export async function loadLocalVoiceEngineWithCompatState(): Promise<
     typeof import('./localVoiceEngine') & Readonly<{ getLocalVoiceState: () => LocalVoiceEngineCompatState }>
 > {
-    const localVoiceEngine = await import('./localVoiceEngine');
+    // Load through the runtime controller's loader, as production does, so its
+    // synchronous accessors (endpointing, automatic UI context) observe this engine.
+    const localVoiceEngine = await (await import('./localVoiceRuntimeController')).loadLocalVoiceEngine();
     // Mirror VoiceSessionRuntime startup with the real local-conversation
     // adapter. Import the engine first so per-test boundary overrides can still
     // be installed before this helper assembles the production adapter.

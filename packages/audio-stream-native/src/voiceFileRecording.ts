@@ -15,6 +15,7 @@ export function createVoiceFileRecording(
 ): VoiceFileRecording | null {
   if (!supportsVoiceFileRecording(nativeModule)) return null;
   let recordingId: string | null = null;
+  let stopping: Promise<string | null> | null = null;
 
   return Object.freeze({
     start: async () => {
@@ -27,12 +28,18 @@ export function createVoiceFileRecording(
       if (!activeRecordingId) return;
       await nativeModule.setFileRecordingMuted({ recordingId: activeRecordingId, muted });
     },
-    stop: async () => {
+    stop: () => {
+      if (stopping) return stopping;
       const activeRecordingId = recordingId;
-      recordingId = null;
-      if (!activeRecordingId) return null;
-      const result = await nativeModule.stopFileRecording({ recordingId: activeRecordingId });
-      return result.uri;
+      if (!activeRecordingId) return Promise.resolve(null);
+      // Only an acknowledged native stop releases the handle; a rejected stop keeps it for a retry.
+      // Concurrent callers join the one native stop already in flight.
+      stopping = (async () => {
+        const result = await nativeModule.stopFileRecording({ recordingId: activeRecordingId });
+        if (recordingId === activeRecordingId) recordingId = null;
+        return result.uri;
+      })().finally(() => { stopping = null; });
+      return stopping;
     },
   });
 }

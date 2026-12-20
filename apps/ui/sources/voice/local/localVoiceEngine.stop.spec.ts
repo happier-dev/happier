@@ -135,6 +135,14 @@ describe('local voice engine stop', () => {
       },
     } } });
     localVoiceSpeechTranscription.mockResolvedValueOnce('Read the project instructions.');
+    // Hold the pending-message HTTP acknowledgement so Thinking lasts until Cancel; otherwise the turn can finish first.
+    const acknowledgeEnqueue = createDeferred<void>();
+    const enqueue = localVoicePendingEnqueue.getMockImplementation();
+    if (!enqueue) throw new Error('Missing pending-message HTTP boundary');
+    localVoicePendingEnqueue.mockImplementationOnce(async (...args) => {
+      await acknowledgeEnqueue.promise;
+      return await enqueue(...args);
+    });
     const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
     const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
     const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
@@ -168,12 +176,17 @@ describe('local voice engine stop', () => {
         live: thinking.status === 'connected', muted: thinking.muted,
         surfaceState: thinking.mode, canCommitInput: thinking.canCommitInput, captionLabel: '',
       }, 'Earlier reply.')).toEqual({ kind: 'caption', text: t('voicePresence.captions.thinkingInputUnavailable') });
-      expect(await executeVoiceConversationAction('ui.voice_global.turn_control', {
+      const cancelling = executeVoiceConversationAction('ui.voice_global.turn_control', {
         expectedAttempt, control: 'cancel',
-      }, { navigate() {} })).toMatchObject({ status: 'completed' });
+      }, { navigate() {} });
+      // Cancel leaves Thinking at once, then joins the submission it cannot unsend.
+      await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.mode !== 'thinking');
+      acknowledgeEnqueue.resolve();
+      expect(await cancelling).toMatchObject({ status: 'completed' });
       await submitted;
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' });
     } finally {
+      acknowledgeEnqueue.resolve();
       await lifecycle.stop(target.sessionId);
       unsubscribe();
     }
@@ -734,6 +747,8 @@ describe('local voice engine stop', () => {
       if (capture === 'recorded-starting-finite') {
         await recorderStarting.promise;
         const saying = executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Finish the admitted answer.' });
+        // Say demand-loads its controller (b85e2f7b4a6), so preparing is published after that import.
+        await waitForTestEvent(localVoiceTtsController.subscribeSay, localVoiceTtsController.readSay, state => state !== 'idle');
         expect(localVoiceTtsController.readSay()).toBe('preparing');
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
           ...storage.getState().settings.voice, providerId: null,
@@ -748,6 +763,8 @@ describe('local voice engine stop', () => {
       if (capture === 'recorded-starting') {
         await recorderStarting.promise;
         const saying = executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Read this answer.' });
+        // Say demand-loads its controller (b85e2f7b4a6), so preparing is published after that import.
+        await waitForTestEvent(localVoiceTtsController.subscribeSay, localVoiceTtsController.readSay, state => state !== 'idle');
         expect(localVoiceTtsController.readSay()).toBe('preparing');
         await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot,
           snapshot => snapshot.status === 'connected' && snapshot.mode === 'idle');

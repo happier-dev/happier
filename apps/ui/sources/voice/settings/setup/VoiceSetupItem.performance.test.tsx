@@ -205,7 +205,10 @@ describe('Home Voice setup demand', () => {
         onTestFinished(hook.unmount);
         const initial = hook.getCurrent();
         expect(initial?.id).toBe('setup:voice');
+        // vi.spyOn returns the spy an earlier case installed, with this case's mount calls already
+        // recorded; count only the unchanged render.
         const projection = vi.spyOn(conversationReadiness, 'projectVoiceConversationReadiness');
+        projection.mockClear();
         await hook.rerender({ layout: 'wide' });
         const current = hook.getCurrent();
         expect(current, JSON.stringify(Object.keys(initial ?? {}).filter(key =>

@@ -753,6 +753,11 @@ describe('local voice engine agent behavior', () => {
         const unavailable = Object.assign(new Error('RPC method not available'), {
             rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         });
+        // An unavailable runner gets one exact Resume and Start retry (c3344333283);
+        // this runner stays unavailable, so the typed refusal settles the prewarm.
+        ensureAgentRpc.mockImplementationOnce(async () => ({
+            ok: false, error: unavailable.message, errorCode: unavailable.rpcErrorCode,
+        }));
 
         const { getLocalVoiceState, toggleLocalVoiceTurn } = localVoiceEngine;
         try {
@@ -766,7 +771,9 @@ describe('local voice engine agent behavior', () => {
             prewarm.reply.resolve(undefined);
         }
 
-        expect(ensureAgentRpc).toHaveBeenCalledTimes(1);
+        expect(ensureAgentRpc).toHaveBeenCalledTimes(2);
+        expect(machineRpcWithServerScope.mock.calls.filter(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION
+            || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toHaveLength(1);
         expect(consoleInfoSpy.mock.calls.filter(([tag]) =>
             tag === '[fireAndForget] localVoiceEngine.startLocalVoiceAgentOnConnect',
         )).toEqual([]);

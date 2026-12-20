@@ -9,7 +9,8 @@ type LocalVoiceEngineModule = typeof import('./localVoiceEngine');
 let loadedLocalVoiceEngine: LocalVoiceEngineModule | null = null;
 let loadingLocalVoiceEngine: Promise<LocalVoiceEngineModule> | null = null;
 
-function loadLocalVoiceEngine(): Promise<LocalVoiceEngineModule> {
+/** The one engine loader; its synchronous accessors read only the module it loaded. */
+export function loadLocalVoiceEngine(): Promise<LocalVoiceEngineModule> {
   if (loadedLocalVoiceEngine) return Promise.resolve(loadedLocalVoiceEngine);
   loadingLocalVoiceEngine ??= import('./localVoiceEngine').then(
     (module) => {
@@ -22,6 +23,11 @@ function loadLocalVoiceEngine(): Promise<LocalVoiceEngineModule> {
     },
   );
   return loadingLocalVoiceEngine;
+}
+
+/** A loaded engine starts the call in the caller's turn, as its static import did; only a cold load defers it. */
+function runWithLocalVoiceEngine<T>(run: (engine: LocalVoiceEngineModule) => T): T | Promise<T> {
+  return loadedLocalVoiceEngine ? run(loadedLocalVoiceEngine) : loadLocalVoiceEngine().then(run);
 }
 
 export type LocalVoiceRuntimeController = Readonly<{
@@ -56,10 +62,10 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
   return {
     abortTurn: async (sessionId) => {
       if (!loadedLocalVoiceEngine && !loadingLocalVoiceEngine) return;
-      await (await loadLocalVoiceEngine()).abortLocalVoiceTurn(sessionId);
+      await runWithLocalVoiceEngine((engine) => engine.abortLocalVoiceTurn(sessionId));
     },
-    commitInput: async (sessionId) => await (await loadLocalVoiceEngine()).commitLocalVoiceInput(sessionId),
-    prepareForReadAloud: async () => await (await loadLocalVoiceEngine()).prepareLocalVoiceForReadAloud(),
+    commitInput: async (sessionId) => await runWithLocalVoiceEngine((engine) => engine.commitLocalVoiceInput(sessionId)),
+    prepareForReadAloud: async () => await runWithLocalVoiceEngine((engine) => engine.prepareLocalVoiceForReadAloud()),
     isInputEndpointDriven: () => loadedLocalVoiceEngine?.isLocalVoiceInputEndpointDriven() ?? false,
     getInputDeviceLabel: (sessionId) => loadedLocalVoiceEngine?.readLocalVoiceInputDeviceLabel(sessionId),
     announceAgentAssistantText: (sessionId, text) => {
@@ -72,7 +78,7 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
       loadedLocalVoiceEngine?.appendLocalVoiceAgentAutomaticUiContextUpdate(sessionId, update);
     },
     isAgentActive: (sessionId) => loadedLocalVoiceEngine?.isLocalVoiceAgentActive(sessionId) ?? false,
-    setMuted: async (sessionId, muted) => await (await loadLocalVoiceEngine()).setLocalVoiceMuted(sessionId, muted),
+    setMuted: async (sessionId, muted) => await runWithLocalVoiceEngine((engine) => engine.setLocalVoiceMuted(sessionId, muted)),
     prepareAgentTextTurn: ({ controlSessionId, text }) => {
       if (loadedLocalVoiceEngine) {
         return loadedLocalVoiceEngine.prepareLocalVoiceAgentTextTurn(controlSessionId, text);
@@ -83,13 +89,13 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
       };
     },
     sendAgentTextUpdate: async (sessionId, update, context) =>
-      await (await loadLocalVoiceEngine()).sendLocalVoiceAgentTextUpdate(sessionId, update, context),
+      await runWithLocalVoiceEngine((engine) => engine.sendLocalVoiceAgentTextUpdate(sessionId, update, context)),
     stopSession: async (reason, signal) => {
       if (!loadedLocalVoiceEngine && !loadingLocalVoiceEngine) return;
-      await (await loadLocalVoiceEngine()).stopLocalVoiceSession(reason, signal);
+      await runWithLocalVoiceEngine((engine) => engine.stopLocalVoiceSession(reason, signal));
     },
     toggleTurn: async (sessionId, currentUiContext, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection) =>
-      await (await loadLocalVoiceEngine()).toggleLocalVoiceTurn(sessionId, currentUiContext, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection),
+      await runWithLocalVoiceEngine((engine) => engine.toggleLocalVoiceTurn(sessionId, currentUiContext, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection)),
   };
 }
 

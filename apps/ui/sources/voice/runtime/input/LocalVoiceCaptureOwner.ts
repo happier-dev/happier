@@ -198,6 +198,8 @@ export function createLocalVoiceCaptureOwner(
     let liveMicSession: MicSession | null = null;
     let liveMicGeneration = 0;
     let recordingMicSession: RecordingMicSession | null = null;
+    // The newest start generation using the shared recording session.
+    let recordingMicSessionGeneration = 0;
     const unretiredRecordingSessions = new Set<RecordingMicSession>();
     const unretiredSttControllers = new Set<SttController>();
     const pruneRetiredSttControllers = (): void => {
@@ -956,14 +958,21 @@ export function createLocalVoiceCaptureOwner(
                 }
                 default: {
                     const micSession = getRecordingMicSession();
+                    recordingMicSessionGeneration = captureGeneration;
                     await syncMutedStateForSession(normalizedSessionId);
                     await micSession.beginRecording(externalSignal);
                     if (
                         captureGeneration !== captureLifecycleGeneration
                         || externalSignal?.aborted
                     ) {
-                        if (recordingMicSession === micSession) recordingMicSession = null;
-                        await teardownMicSessionOnce(micSession);
+                        // A newer rearm reuses this call's recording session; the
+                        // superseded start must not retire what that start owns.
+                        const adoptedByNewerStart = recordingMicSession === micSession
+                            && recordingMicSessionGeneration !== captureGeneration;
+                        if (!adoptedByNewerStart) {
+                            if (recordingMicSession === micSession) recordingMicSession = null;
+                            await teardownMicSessionOnce(micSession);
+                        }
                     } else {
                         activeCaptureStarted = true;
                     }

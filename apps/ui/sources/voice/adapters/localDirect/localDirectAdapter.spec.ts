@@ -26,12 +26,18 @@ describe('local direct voice adapter', () => {
       status: 'disconnected', mode: 'idle', canStop: false });
   });
 
-  it('owns session-scoped surface semantics and fails closed when unselected', () => {
+  it('owns session-scoped surface semantics and fails closed when unselected', async () => {
+    // Parsing folds a stored `local_direct` selection into Your own stack talking to
+    // the session (f5d18447478, `registry/builtInEntries.ts`), so the Local
+    // conversation adapter owns its surface semantics and this adapter fails closed.
+    const { createLocalConversationVoiceAdapter } = await import('../localConversation/localConversationAdapter');
+    const owner = createLocalConversationVoiceAdapter();
     const selected = { providerId: 'local_direct', providers: { local_direct: { schemaVersion: 1, config: {} } } };
-    expect(adapter.resolveSurfaceCapabilities?.(selected)).toEqual({ allowsGlobalStart: false,
+    expect(owner.resolveSurfaceCapabilities?.(selected)).toEqual({ allowsGlobalStart: false,
       controlSessionScope: 'surface', requiresVoiceAgentFeature: false, bargeInEnabled: true, cancelResponse: 'immediate' });
-    expect(adapter.resolveSurfaceCapabilities?.({ ...selected,
+    expect(owner.resolveSurfaceCapabilities?.({ ...selected,
       providers: { local_direct: { schemaVersion: 1, config: { tts: { bargeInEnabled: false } } } } })?.bargeInEnabled).toBe(false);
+    expect(adapter.resolveSurfaceCapabilities?.(selected)).toBeNull();
     expect(adapter.resolveSurfaceCapabilities?.({ ...selected, providerId: 'local_conversation' })).toBeNull();
   });
 
