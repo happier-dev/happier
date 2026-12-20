@@ -48,7 +48,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
-import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
   activeProjectAccountRowsSnapshot as active,
@@ -442,8 +442,9 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   let payloads: readonly ProjectAccountRowPayloadV1[];
   try {
     payloads = reader.openStoredRows ? await reader.openStoredRows(contents) : contents.map(row => reader.open(row.key, row.content));
-  } catch {
+  } catch (error) {
     input.signal?.throwIfAborted();
+    if (isActionExecuteFailure(error)) throw error;
     throw rowError('project_account_row_invalid');
   }
   if (reader.openStoredRows) await assertRequesterCurrent(input);

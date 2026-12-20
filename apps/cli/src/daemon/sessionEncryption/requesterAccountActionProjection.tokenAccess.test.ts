@@ -17,6 +17,8 @@ import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeployment
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, AUTHORING_MEMORY_ROUTE_V1, buildProjectLastOpenedMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
@@ -310,6 +312,33 @@ it('keeps metadata-only MCP custody out of credential-backed content callers', a
     expect(authorization.requesterAccountProjection).toMatchObject({ accountId, accountEncryptionMode: 'e2ee' });
     expect(readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
     expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(false);
+  } finally { custody?.dispose(); }
+});
+
+it('preserves the typed E2EE Home MCP refusal when opening stored Project rows without consent', async () => {
+  const { authorization, release } = createTokenRoot({ actionId: 'projects.list' });
+  release();
+  authorization.binding = { ...authorization.binding, homeMcp: true };
+  const key = { kind: 'workspace-ref', serverId: 'srv_home', id: 'requester-project' } as const;
+  const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+    material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(17) },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    randomBytes: tweetnacl.randomBytes,
+  });
+  const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {
+    status: 'listed', coverage: 'complete', rows: [{ key, revision: 1, content: cipher.seal({ key,
+      value: { id: key.id, serverId: key.serverId, machineId: 'machine-a', rootPath: '/work/requester', createdAtMs: 1 },
+    }) }],
+  } });
+  const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+  try {
+    await expect(readProjectAccountRows({ authorization, effectActionId: 'projects.list',
+      selection: { kinds: ['workspace-ref'], serverId: 'srv_home' },
+    })).rejects.toMatchObject({ ok: false, errorCode: 'e2ee_machine_required' });
+    expect(post).toHaveBeenCalledWith('https://token.test/v1/account/project-rows/list',
+      { kinds: ['workspace-ref'], serverId: 'srv_home' }, expect.objectContaining({
+        headers: expect.objectContaining({ 'x-test-root': 'signed' }),
+      }));
   } finally { custody?.dispose(); }
 });
 
