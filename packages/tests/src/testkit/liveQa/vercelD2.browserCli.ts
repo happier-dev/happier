@@ -151,7 +151,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         auth = recovered;
         const account = 'accountMachineKey' in recovered && recovered.accountMachineKey instanceof Uint8Array
             ? { mode: 'dataKey' as const, auth: { ...recovered, accountMachineKey: recovered.accountMachineKey } }
-            : { mode: 'plain' as const, auth: recovered };
+            : { mode: 'tokenOnly' as const, auth: recovered };
         await seedCliAuthForTestAccount({ ...account, cliHome: cliHomeDir, serverUrl: config.homeUrl });
         async function assertZeroMachines() {
             const response = await accountRequest('/v1/machines');
