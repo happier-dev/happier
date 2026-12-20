@@ -200,7 +200,10 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
     cpuCores: 17, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true,
   },
   'compilation-cli': { memoryKiB: 15 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
-  'compilation-server': { memoryKiB: 16 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
+  // mac3-linux U11, 2026-12-20 22:59 UTC. The Home compiler scope hit
+  // 20,447,236 KiB at OOM. Round that lower bound up to whole GiB.
+  // The broker adds the ordinary compiler headroom when sizing MemoryMax.
+  'compilation-server': { memoryKiB: 20 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
 });
 
 export function resolveNodeOldSpaceMiB(className, memoryLimitBytes = Infinity) {

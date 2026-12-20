@@ -1079,7 +1079,7 @@ test('compilation grants reach parallel and explicit single-threaded payloads', 
   }
 });
 
-test('worker CLI admission requires an enforced job scope and enough headroom for its cap', linux, async t => {
+test('worker compiler admission enforces CLI and Home scope caps and reserves their headroom', linux, async t => {
   const gib = 1024 * 1024;
   let hostAvailable = 100 * gib;
   const { root } = await fixture(t, { readMemory: () => ({
@@ -1121,6 +1121,18 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(Number(await readFile(limitFile, 'utf8')), 18 * gib * 1024);
     assert.match(env.NODE_OPTIONS, /(?:^| )--enable-source-maps(?: |$)/u);
     assert.match(env.NODE_OPTIONS, / --max-old-space-size=11520$/u);
+    return 0;
+  }), 0);
+  // Retained launchers can send the previous 16 GiB Home floor. U11
+  // hit the resulting 19.5 GiB scope limit before returning a verdict.
+  await writeFile(limitFile, 'max');
+  const home = { ...options, className: 'compilation-server', floorKiB: 16 * gib, noWait: true };
+  hostAvailable = 54 * gib - 1;
+  await assert.rejects(runAdmittedTask(home, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
+  hostAvailable += 1;
+  assert.equal(await runAdmittedTask(home, async () => {
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 24 * gib);
     return 0;
   }), 0);
   await writeFile(limitFile, String(10 * gib * 1024));

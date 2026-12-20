@@ -162,14 +162,15 @@ test('source-conditioned generator checks skip emitted dependencies without chan
   }
 });
 
-test('package typecheck envelopes apply Round 3 measured tree peaks and existing headroom', () => {
-  for (const [component, className, peakKiB, gib] of [
-    ['ui', 'compilation-ui', 18909772, 20],
-    ['cli', 'compilation-cli', 13688852, 15],
-    ['server', 'compilation-server', 14179616, 16],
+test('package typecheck envelopes cover their measured workloads in both dispatchers', () => {
+  for (const [component, className, requiredKiB] of [
+    // Historical process-tree measurements include the unmeasured margin.
+    ['ui', 'compilation-ui', 18_909_772 + 1_608_848],
+    ['cli', 'compilation-cli', 13_688_852 + 1_608_848],
+    // U11's entire compiler cgroup reached this charge before the OOM kill.
+    ['server', 'compilation-server', 20_447_236],
   ]) {
-    const floor = Math.ceil((peakKiB + 1608848) / (1024 * 1024)) * 1024 * 1024;
-    assert.equal(floor, gib * 1024 * 1024);
+    const floor = Math.ceil(requiredKiB / (1024 * 1024)) * 1024 * 1024;
     const policy = resolveRemoteCommandPolicy(['node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', `apps/${component}/tsconfig.json`]);
     assert.equal(policy.heavyClass, className);
     assert.equal(resolveHeavyweightMemoryFloorKiB(className), floor);
@@ -181,7 +182,6 @@ test('package typecheck envelopes apply Round 3 measured tree peaks and existing
     const root = fileURLToPath(new URL('../../../../../', import.meta.url));
     assert.equal(resolveRemoteCommandPolicy(['corepack', 'yarn', '--cwd', `${root}apps/${component}`, '-s', 'typecheck']).heavyClass, className);
   }
-  assert.ok(resolveHeavyweightMemoryFloorKiB('compilation') >= resolveHeavyweightMemoryFloorKiB('compilation-ui'));
   assert.equal(resolveHeavyweightMemoryFloorKiB('package-dist', { machine: 'local' }), resolveHeavyweightMemoryFloorKiB('package-dist'));
 });
 

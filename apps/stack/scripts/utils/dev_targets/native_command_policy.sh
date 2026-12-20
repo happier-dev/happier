@@ -13,6 +13,7 @@ heavyweight_cpu_cores() {
     source-reload) heavyweight_cpu_cost=${3:-3} ;;
     validation) heavyweight_cpu_cost=3 ;;
     playwright-ui) heavyweight_cpu_cost=3 ;;
+    qa-browser) heavyweight_cpu_cost=3 ;;
     focused-validation) heavyweight_cpu_cost=1 ;;
     focused-validation-ui) heavyweight_cpu_cost=1 ;;
     focused-validation-cli) heavyweight_cpu_cost=1 ;;
@@ -47,6 +48,7 @@ heavyweight_memory_floor_kib() {
     source-reload) heavyweight_policy_floor='7864320' ;;
     validation) heavyweight_policy_floor='2097152' ;;
     playwright-ui) heavyweight_policy_floor='8388608' ;;
+    qa-browser) heavyweight_policy_floor='3145728' ;;
     focused-validation) heavyweight_policy_floor='1048576' ;;
     focused-validation-ui) heavyweight_policy_floor='3145728' ;;
     focused-validation-cli) heavyweight_policy_floor='2097152' ;;
@@ -68,7 +70,7 @@ heavyweight_memory_floor_kib() {
     compilation-ui) heavyweight_policy_floor='20971520' ;;
     compilation-ui-tsrs) heavyweight_policy_floor='12582912' ;;
     compilation-cli) heavyweight_policy_floor='15728640' ;;
-    compilation-server) heavyweight_policy_floor='16777216' ;;
+    compilation-server) heavyweight_policy_floor='20971520' ;;
     targeted-validation) heavyweight_policy_floor='2097152' ;;
     full-validation) heavyweight_policy_floor='2097152' ;;
     *) heavyweight_policy_floor='17825792' ;;
@@ -581,6 +583,9 @@ native_command_policy_finish() {
   fi
   if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'playwright-ui' ]; }; then
     policy_heavyClass='playwright-ui'
+  fi
+  if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'qa-browser' ]; }; then
+    policy_heavyClass='qa-browser'
   fi
   if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'focused-validation' ]; }; then
     policy_heavyClass='focused-validation'
