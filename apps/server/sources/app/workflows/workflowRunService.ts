@@ -1394,7 +1394,9 @@ export async function admitWorkflowInvocations(params: Readonly<{
         if (params.invocations.some((invocation, index) => invocation.sequence !== nextSequence + BigInt(index))) {
             throw new WorkflowRunServiceError("currentness_conflict");
         }
-        const deliveryBefore = (publishesChange || inputDeliverable)
+        // Fresh admitting rows preserve attention. With no origin Session, only
+        // a batch that publishes a Run change needs to read it.
+        const deliveryBefore = (publishesChange || (inputDeliverable && current.originSessionId !== null))
             ? await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current)
             : null;
         const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
@@ -1448,10 +1450,10 @@ export async function admitWorkflowInvocations(params: Readonly<{
                 prefetchedRun: { ...current, revision: params.expectedRevision + 1 },
                 skipLifecycleAdmission: true,
             });
-        } else if (inputDeliverable) {
+        } else if (deliveryBefore) {
             await reconcileWorkflowRunAttentionAndHintTx(
                 tx, params.accountId, params.runId, deliveryBefore, true,
-                deliveryBefore ? { ...deliveryBefore, revision: params.expectedRevision + 1 } : null,
+                { ...deliveryBefore, revision: params.expectedRevision + 1 },
             );
         }
         return { invocations: created.map(projectInvocation), parentRevision: params.expectedRevision + 1, disposition: "created" as const };

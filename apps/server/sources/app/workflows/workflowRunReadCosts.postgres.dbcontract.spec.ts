@@ -518,9 +518,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             statements.length = 0;
             const admission = await admitWorkflowInvocations({ accountId: ownerId, runId, machineId, parentAttempt: 1,
                 expectedRevision: changed.parentRevision, accountCurrentness: input.accountCurrentness, checkpointEnvelope,
-                invocations: [{ id: nextId, sequence: 502n, parentRecordId: rootId, memberOrdinal: 500n, contentEnvelope: nextEnvelope }] });
+                invocations: [{ id: nextId, sequence: 502n, parentRecordId: rootId, memberOrdinal: 500n,
+                    lifecycle: "admitting", contentEnvelope: nextEnvelope }] });
             const admissionCosts = costs();
-            expect(admission.disposition).toBe("created");
+            expect(admission).toMatchObject({ disposition: "created", invocations: [{ id: nextId, lifecycle: "admitting" }] });
             statements.length = 0;
             const resolved = await completeWorkflowInvocationReview({ ...input,
                 expectedContentRevision: BigInt(changed.contentRevision), mode: "use_result" });
@@ -533,6 +534,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             expect(recovery.candidates.map(candidate => candidate.run.id)).toEqual([runId]);
             console.info("WORKFLOW_STORAGE_PHASE_SQL", JSON.stringify({ historyRows: 502, admission: admissionCosts,
                 holdResolution: resolutionCosts, recoveryEnumeration: recoveryCosts }));
+            // The held sibling does not require an attention lookup for this no-origin allocation.
+            expect(admissionCosts.invocationSelects).toBeLessThanOrEqual(2);
         } finally { publication.mockRestore(); }
     });
 
