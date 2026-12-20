@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import * as database from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
@@ -354,6 +355,40 @@ describe('published selected key-flow reads', () => {
             // This local traffic fixture cannot read host pricing, which is only used for Spend.
             const windows = await readKeyFlowWindows(lease.runtime, [input], {} as PluginInvocationContext);
             expect(windows).toEqual([{ measurements: chart.measurements, routes: [], trend: [] }]);
+        } finally { await lease.release(); fixture.close(); }
+    });
+    it('keeps sampled trend page counts independent of unrelated capture fields', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const rowLimit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+        const spanCount = rowLimit * 2 + 25;
+        try {
+            const spans = Array.from({ length: spanCount }, (_, index) => ({
+                id: `request-${index}`, kind: 'span' as const, source: 'otlp' as const,
+                serviceName: 'checkout', endpointMethod: 'POST', endpointRoute: '/returns', spanKind: 2,
+                at: 1000 + index, durationMs: index + 1,
+                httpStatusCode: index % 5 === 0 ? 500 : 200,
+            }));
+            await lease.runtime.store.write(spans.map(span => ({ ...span, worktree: 'environment:compact' })));
+            await lease.runtime.store.write(spans.map(span => ({ ...span, worktree: 'environment:wide', shape: 'retained span shape '.repeat(64) })));
+            const read = async (environmentId: string) => {
+                const queryStart = fixture.statements.length;
+                const chart = await readKeyFlowWindow(lease.runtime, {
+                    environmentId, serviceName: 'checkout', since: 1000, until: 2000,
+                    measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' },
+                });
+                return { chart, spanReads: fixture.statements.slice(queryStart).filter(statement => statement.includes('spanKind = ?')).length };
+            };
+            const { chart, spanReads } = await read('wide');
+            expect(chart.measurements).toMatchObject({ basis: 'sampled_spans', requestCount: spanCount, errorRate: 0.2 });
+            expect(chart.trend.map(point => [point.since, point.value, point.errorRate])).toEqual(
+                Array.from({ length: spanCount }, (_, index) => [1000 + index, index + 1, Number(index % 5 === 0)]));
+            const compact = await read('compact');
+            expect(spanReads).toBeGreaterThanOrEqual(Math.ceil(spanCount / rowLimit));
+            expect(spanReads).toBe(compact.spanReads);
+            expect(chart).toEqual(compact.chart);
         } finally { await lease.release(); fixture.close(); }
     });
     it('summarizes selected server spans using a single SQL result row across capture pages', async () => {
