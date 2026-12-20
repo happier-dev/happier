@@ -39,6 +39,36 @@ import type {
 } from '@happier-dev/protocol/automations/result-delivery';
 import type { PluginJsonSchema } from './identity.js';
 import { AutomationConversationEventActorsV1Schema as canonicalAutomationConversationEventActorsV1Schema } from '@happier-dev/protocol/automations/result-delivery';
+import {
+    AutomationConversationTargetsListInputV1ProtocolSchema,
+    AutomationConversationTargetsListResultV1ProtocolSchema,
+    type AutomationConversationTargetsListInputV1,
+    type AutomationConversationTargetsListResultV1,
+} from '@happier-dev/protocol/automations/automationConversationTargetsV1';
+
+export type {
+    AutomationConversationTargetsListInputV1,
+    AutomationConversationTargetsListResultV1,
+    AutomationConversationTargetsListItemV1,
+    AutomationConversationTargetExecutionV1,
+} from '@happier-dev/protocol/automations/automationConversationTargetsV1';
+
+/** Canonical paged target selection, including nonsecret execution consequences. */
+export const AutomationConversationTargetsListInputV1Schema: Readonly<{
+    jsonSchema: PluginJsonSchema;
+    parse(value: unknown): AutomationConversationTargetsListInputV1;
+    safeParse(value: unknown):
+        | Readonly<{ success: true; data: AutomationConversationTargetsListInputV1 }>
+        | Readonly<{ success: false; error: unknown }>;
+}> = AutomationConversationTargetsListInputV1ProtocolSchema;
+
+export const AutomationConversationTargetsListResultV1Schema: Readonly<{
+    jsonSchema: PluginJsonSchema;
+    parse(value: unknown): AutomationConversationTargetsListResultV1;
+    safeParse(value: unknown):
+        | Readonly<{ success: true; data: AutomationConversationTargetsListResultV1 }>
+        | Readonly<{ success: false; error: unknown }>;
+}> = AutomationConversationTargetsListResultV1ProtocolSchema;
 
 type AutomationConversationEventActorsV1 = NonNullable<NonNullable<AutomationConversationAdmitInputV1['hostEvidence']>['eventActors']>;
 /** Identity-only native evidence; shared by the input and its private recovery owner. */

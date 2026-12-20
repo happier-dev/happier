@@ -35,6 +35,10 @@ import type {
     AutomationResultDeliverySourceV1,
 } from './automations/index.js';
 import type { ProtocolComposableSchema } from './protocol/protocolFacade.js';
+import {
+    AutomationConversationTargetsListInputV1ProtocolSchema,
+    AutomationConversationTargetsListResultV1ProtocolSchema,
+} from '@happier-dev/protocol/automations/automationConversationTargetsV1';
 
 const source = {
     kind: 'automationResult',
@@ -79,6 +83,18 @@ const conversationAdmissionInput = {
 } as const;
 
 describe('Automation result-delivery public projection', () => {
+    it('projects the canonical conversation target page without an SDK parser or eligibility policy', async () => {
+        const publicAutomations = await import('./automations/index.js');
+        expect(publicAutomations.AutomationConversationTargetsListInputV1Schema)
+            .toBe(AutomationConversationTargetsListInputV1ProtocolSchema);
+        expect(publicAutomations.AutomationConversationTargetsListResultV1Schema)
+            .toBe(AutomationConversationTargetsListResultV1ProtocolSchema);
+        const page = { items: [{ automationId: 'workflow-1', label: 'Workflow', execution: { targetType: null, enabled: false } }], nextCursor: null };
+        expect(publicAutomations.AutomationConversationTargetsListInputV1Schema.parse({ cursor: null })).toEqual({ cursor: null });
+        expect(publicAutomations.AutomationConversationTargetsListResultV1Schema.parse(page)).toEqual(page);
+        expect(publicAutomations.AutomationConversationTargetsListResultV1Schema.safeParse({ ...page, recipe: 'private' }).success).toBe(false);
+    });
+
     it('declares the realm-neutral /automations package subpath', async () => {
         const packageJson = JSON.parse(
             await readFile(new URL('../package.json', import.meta.url), 'utf8'),

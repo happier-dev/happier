@@ -55,7 +55,7 @@ import { deliverConversationAutomationResultForInvocation } from './automationRe
 import { startConversationForInvocation } from './conversationStart.js';
 import { listConversationConnectionsForInvocation, listConversationBindingsForInvocation,
   readConversationIngressAttentionForInvocation, readConversationDeliveryAttentionForInvocation,
-  readConversationDeliveryForInvocation } from './readActions.js';
+  readConversationDeliveryForInvocation, listConversationBindingAutomationTargetsForInvocation } from './readActions.js';
 import { BINDINGS_RESOURCE_RUNTIME } from './bindingsResource.js';
 import { createIngressSupervisor } from './checkpointedPollSupervisor.js';
 import {
@@ -365,6 +365,7 @@ type ChannelsActionSchemas = {
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingRead;
   readonly [CONVERSATION_BINDING_BATCH_READ_ACTION_ID]: { readonly inputSchema: typeof CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA };
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingResolve;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingAutomationTargetsList;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingUpdate;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingSetEnabled;
@@ -1038,6 +1039,14 @@ function createChannelsPlugin(): ChannelsPlugin {
         placementBindings: ['secondary'],
         hostAccess: ['account-storage'],
         run: resolveConversationBindingForInvocation,
+      },
+      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList]: {
+        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingAutomationTargetsList,
+        title: 'List Workflow binding targets',
+        description: 'Lists Account Workflows and their execution consequences for conversation binding selection.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
+        placementBindings: ['secondary'],
+        run: listConversationBindingAutomationTargetsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate,

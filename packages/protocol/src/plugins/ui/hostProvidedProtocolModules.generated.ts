@@ -836,6 +836,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1': () => import('../../automations/automationArmedWorkflowMaterialV1.js'),
     '@happier-dev/protocol/automations/automationColumnBoundsV1': () => import('../../automations/automationColumnBoundsV1.js'),
     '@happier-dev/protocol/automations/automationConversationAdmitRefusalReasonsV1': () => import('../../automations/automationConversationAdmitRefusalReasonsV1.js'),
+    '@happier-dev/protocol/automations/automationConversationTargetsV1': () => import('../../automations/automationConversationTargetsV1.js'),
     '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1': () => import('../../automations/automationDefinitionDisplayReaderV1.js'),
     '@happier-dev/protocol/automations/automationDefinitionDisplayV1': () => import('../../automations/automationDefinitionDisplayV1.js'),
     '@happier-dev/protocol/automations/automationEventAdmissionSelectorV1': () => import('../../automations/automationEventAdmissionSelectorV1.js'),

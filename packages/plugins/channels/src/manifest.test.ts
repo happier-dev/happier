@@ -190,6 +190,7 @@ describe('Channels core manifest', () => {
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionRetest,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
     ]);
     for (const id of Object.values(CONVERSATION_MANAGEMENT_ACTION_IDS_V1)) {
       const action = PLUGIN_MANIFEST.contributes?.actions?.find((entry) => entry.id === id);

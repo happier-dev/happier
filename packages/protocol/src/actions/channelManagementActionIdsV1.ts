@@ -23,6 +23,7 @@ export const CONVERSATION_MANAGEMENT_ACTION_IDS_V1 = Object.freeze({
     connectionPairingCancel: 'connection/pairing-cancel-v1',
     bindingRead: 'binding/read-v1',
     bindingResolve: 'binding/resolve-v1',
+    bindingAutomationTargetsList: 'binding/automation-targets-list-v1',
     bindingCreate: 'binding/create-v1',
     bindingUpdate: 'binding/update-v1',
     bindingSetEnabled: 'binding/set-enabled-v1',

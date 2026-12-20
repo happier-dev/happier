@@ -38,6 +38,7 @@ export type ConversationManagementActionDeclarationsV1 = Readonly<{
     connectionPairingCancel: ConversationActionDeclarationV1;
     bindingRead: ConversationActionDeclarationV1;
     bindingResolve: ConversationActionDeclarationV1;
+    bindingAutomationTargetsList: ConversationActionDeclarationV1;
     bindingCreate: ConversationActionDeclarationV1;
     bindingUpdate: ConversationActionDeclarationV1;
     bindingSetEnabled: ConversationActionDeclarationV1;

@@ -5384,6 +5384,12 @@ describe('Channels mounted binding creation', () => {
         }));
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
+      await vi.waitFor(() => {
+        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
+          input: { limit: 100 },
+        }));
+      });
       await fixture.press(await fixture.getByRole('button', { name: 'Build report' }));
       await expect(fixture.getByRole('radio', {
         name: 'Final result',

@@ -473,6 +473,18 @@ caller-scoped Connection Action when the hint names their provider. Pairing,
 Event source definition changes and Collection reset can still require a
 provider census. The hints carry identities only.
 
+## Channel Workflow binding targets (unreleased 0.3)
+
+Channels exposes `binding/automation-targets-list-v1` for binding creation and
+retargeting. The daemon-placed read delegates to the canonical
+`automation.conversation.targets.list` host Action through the Channels
+occurrence's Action service, preserving normal plugin caller provenance.
+Automation owns eligibility, paging and nonsecret execution consequences;
+the SDK projects its exact input/result schemas for the Channels declaration.
+Clients consume this Channels Action rather than invoking the plugin-only host
+Action directly. Matching Protocol, SDK, Channels and UI source reload together;
+the existing target-list shapes, authority checks and wire epoch are unchanged.
+
 ## Channel Session status (unreleased 0.3)
 
 The Channels outward projection consumes accepted input provenance and the

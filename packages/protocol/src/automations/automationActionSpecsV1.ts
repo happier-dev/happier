@@ -13,6 +13,22 @@ import { ACTION_ID_FAMILIES_V1 } from '../actions/actionIds.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 import { PluginWebhookEndpointIdV1Schema } from '../plugins/webhooks/endpointV1.js';
+import {
+  AutomationConversationTargetsListInputV1Schema,
+  AutomationConversationTargetsListResultV1Schema,
+} from './automationConversationTargetsV1.js';
+export {
+  AutomationConversationTargetsListInputV1Schema,
+  AutomationConversationTargetsListResultV1Schema,
+  AutomationConversationTargetsListItemV1Schema,
+  AutomationConversationTargetExecutionV1Schema,
+} from './automationConversationTargetsV1.js';
+export type {
+  AutomationConversationTargetsListInputV1,
+  AutomationConversationTargetsListResultV1,
+  AutomationConversationTargetsListItemV1,
+  AutomationConversationTargetExecutionV1,
+} from './automationConversationTargetsV1.js';
 
 import {
   AutomationHostIdentifierV1Schema as HostIdentifierV1Schema,
@@ -472,42 +488,6 @@ export const AutomationConversationTargetVerifyResultV1Schema = lazyZodSchema(()
 export type AutomationConversationTargetVerifyResultV1 = z.infer<
   typeof AutomationConversationTargetVerifyResultV1Schema
 >;
-
-export const AutomationConversationTargetsListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(100))),
-  cursor: zMini.optional(zMini.nullable(asProtocolZod(AutomationIdV1Schema))),
-}));
-export type AutomationConversationTargetsListInputV1 = z.infer<typeof AutomationConversationTargetsListInputV1Schema>;
-
-/**
- * Binding an Automation to a conversation delegates unattended execution to an
- * external sender, so selection and the final binding confirmation need the
- * Automation's nonsecret execution consequences, not only its name. These are
- * Account-owned columns; no prompt, recipe, secret, or template content is
- * projected, and nothing here is readable only in plain mode.
- */
-export const AutomationConversationTargetExecutionV1Schema = lazyZodSchema(() => z.strictObject({
-  targetType: z.nullable(z.enum(['new_session', 'existing_session', 'execution_run'])),
-  enabled: z.boolean(),
-}));
-export type AutomationConversationTargetExecutionV1 = z.infer<
-  typeof AutomationConversationTargetExecutionV1Schema
->;
-
-export const AutomationConversationTargetsListItemV1Schema = lazyZodSchema(() => z.strictObject({
-  automationId: asProtocolZod(AutomationIdV1Schema),
-  label: z.string().check(z.minLength(1), z.maxLength(256)),
-  execution: AutomationConversationTargetExecutionV1Schema,
-}));
-export type AutomationConversationTargetsListItemV1 = z.infer<typeof AutomationConversationTargetsListItemV1Schema>;
-
-export const AutomationConversationTargetsListResultV1Schema = lazyZodSchema(() => z.strictObject({
-  items: z.array(AutomationConversationTargetsListItemV1Schema).check(z.maxLength(100)),
-  nextCursor: zMini.nullable(asProtocolZod(AutomationIdV1Schema)),
-}));
-export type AutomationConversationTargetsListResultV1 = z.infer<typeof AutomationConversationTargetsListResultV1Schema>;
-
-
 
 function compareUnsignedDecimalStrings(left: string, right: string): number {
   if (left.length !== right.length) return left.length - right.length;
