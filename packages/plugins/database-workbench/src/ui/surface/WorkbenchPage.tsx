@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -23,7 +24,13 @@ import {
   usePluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
-import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import {
+  isPluginActionConfirmationDeclined,
+  projectPluginActionControlExecutionV1,
+  type PluginActionExecution,
+  useHostDatabaseWorkbench,
+  usePluginSurfaceActivity,
+} from '@happier-dev/plugin-ui/hostApi';
 import {
   WorkbenchProvider,
   useDatabaseMachineDisplayName,
@@ -194,6 +201,7 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   const { data: page, error: readError } = useResource(resource);
   const nextCursor = page?.nextCursor;
   const [openError, setOpenError] = React.useState<unknown>();
+  const [migrationExecution, setMigrationExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   const error = openError ?? readError;
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
@@ -218,7 +226,16 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
     <ItemGroup title={t('plugins.database.catalogue.connections', 'Connections')}
       action={teamId ? undefined : <Action.Control action={DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1} variant="plain"
         title={t('plugins.database.catalogue.migrate', 'Migrate saved connections from this Machine')}
-        reviewedInput={{}} controller={{ prepare: () => ({ input: {} }), onSettled: retry }} />}>
+        reviewedInput={{}} controller={{
+          prepare: () => ({ input: {} }),
+          onSettled: value => {
+            const result = projectPluginActionControlExecutionV1(value, t);
+            if (isPluginActionConfirmationDeclined(result)) return;
+            setMigrationExecution(result);
+            if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) retry();
+          },
+        }} />}>
+      {!teamId ? <Action.Failure execution={migrationExecution} /> : null}
       {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
       {page?.targets.length === 0 ? <EmptyState layout="line"

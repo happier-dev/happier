@@ -574,6 +574,59 @@ async function settle(rounds = 10) {
 }
 
 describe('Database workbench surfaces', () => {
+  it.each([
+    { title: 'shows the typed failure of a refused catalogue migration', refuses: true },
+    { title: 'refreshes the catalogue after a successful migration', refuses: false },
+  ])('settles the catalogue migration correctly: $title', async ({ refuses }) => {
+    const code = 'plugin_action_current_intent_unavailable';
+    const reason = 'The migration could not open its confirmation';
+    const presented = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async ({ failure }) => ({
+      reason: failure.errorCode === code ? reason : 'Unexpected failure',
+      nextStep: null,
+      technicalDetails: [],
+    }));
+    const connection = {
+      ...descriptor, label: 'Migrated connection',
+      target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'migrated' },
+    };
+    let migrated = false;
+    const control = createPluginUiActionControlTestHost(async () => {
+      if (refuses) return { ok: false, errorCode: code, error: code, effectAttempted: false };
+      migrated = true;
+      return { ok: true, result: { migrated: 1 } };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'catalogue-migration', mountNonce: 'catalogue-migration' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: async request => request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)
+          ? projectNativeJsonValueForTransport({ targets: migrated ? [connection] : [], completeness: { complete: true } })
+          : { teams: [], queries: [] },
+        actionControl: control.handler,
+        presentActionFailure: presented,
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('No saved connections')).toBeTruthy();
+      await act(async () => control.press('Migrate saved connections from this Machine'));
+      await settle();
+      if (refuses) {
+        expect(presented).toHaveBeenCalledWith(expect.objectContaining({
+          failure: expect.objectContaining({ errorCode: code, effectAttempted: false }),
+        }));
+        expect(await fixture.getByText(reason)).toBeTruthy();
+      } else {
+        expect(await fixture.getByText(connection.label)).toBeTruthy();
+      }
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([false, true])('uses target write access for editable relations (canWrite: %s)', async canWrite => {
     const target = canWrite ? descriptor.target
       : { ...scope, source: { kind: 'sqlite_file' as const, path: 'data/preview.sqlite', readOnly: true as const } };
