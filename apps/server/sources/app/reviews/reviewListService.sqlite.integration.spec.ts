@@ -575,4 +575,42 @@ describe('Review metadata demand', () => {
         expect(await admitDetail(accountReview!)).toMatchObject({ level: 'view' });
         for (const reviewId of memberReviews) expect(await admitDetail(reviewId)).toBeNull();
     });
+
+    it('projects Artifact and ReviewMetadata columns in one candidate query without a second findMany round-trip', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const projectSourceId = randomUUID();
+        const kind = encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 });
+        const startedAt = new Date(1_700_000_000_000);
+        const createdIds: string[] = [];
+        for (let index = 0; index < 3; index += 1) {
+            const id = randomUUID();
+            createdIds.push(id);
+            const at = new Date(1_700_000_000_000 + index * 1000);
+            await db.artifact.create({ data: {
+                id, accountId: owner.id, kind, header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                createdAt: at, updatedAt: at,
+                reviewMetadata: { create: {
+                    projectSourceId, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                    currentRoundOrdinal: index + 1, startedAt, finishedAt: at, sourceSessionId: `sess-${index}`, sourceSessionSeq: index + 10,
+                } },
+            } });
+        }
+        let artifactFindManyCalls = 0;
+        const stop = observePrismaRequests(db, { before: ({ model, action }) => {
+            if (model === 'Artifact' && action === 'findMany') artifactFindManyCalls += 1;
+        } });
+        let page;
+        try {
+            page = await inTx(tx => listReviewsInTx(tx, { actorAccountId: owner.id, projectSourceId, limit: 2 }));
+        } finally {
+            stop();
+        }
+        expect(page.items.map(item => item.reviewId)).toEqual([createdIds[2], createdIds[1]]);
+        expect(page.items[0]).toMatchObject({
+            projectSourceId, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+            currentRoundOrdinal: 3, sourceSessionId: 'sess-2', sourceSessionSeq: 12,
+        });
+        expect(page.cursor).toBeTruthy();
+        expect(artifactFindManyCalls).toBe(0);
+    });
 });
