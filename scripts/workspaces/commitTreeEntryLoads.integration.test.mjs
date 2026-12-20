@@ -734,6 +734,7 @@ test('Action DTO publication skips SDK implementation edits but keeps additions 
   assert.equal(await publicationRenderScope(options), 'none');
   assert.deepEqual((await renderRegisteredProductOutputs(options)).entries, []);
   assert.equal(await publicationRenderScope({ ...options, tree: support }), 'full');
+  assert.equal((await renderRegisteredProductOutputs({ ...options, tree: support, scopedOnly: true })).requiresFullPreparation, true);
   assert.equal(await publicationRenderScope({ ...options, base: support }), 'full');
   assert.equal(await publicationRenderScope({ ...options, paths: [sdk, 'packages/protocol/src/actions/actionSpecs.ts'] }), 'full');
   assert.equal(await publicationRenderScope({ ...options, paths: [sdk, 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts'] }), 'full');
@@ -813,6 +814,55 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
   assert.equal(rerender('scripts/workspaces/workspacePackageBuildLock.mjs'), true);
   assert.equal(rerender('packages/protocol/scripts/generate-exports.mjs'), true);
   assert.equal(rerender('apps/cli/package.json'), true);
+});
+
+test('type-only Protocol and plugin UI packets render Protocol exports in scoped preparation', async t => {
+  const protocol = 'packages/protocol/src/actions/approval.ts';
+  const ui = 'packages/plugin-ui/src/ShareSheet.tsx';
+  const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+  const props = 'export type Props = { note: string };\n';
+  const component = 'export const Sheet = () => <></>;\n';
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import '../../../../${protocol}';
+      import '../../../../${ui}';
+      throw Error('unexpected bundled render');`,
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': '',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+    'packages/plugin-ui/package.json': '{"name":"@happier-dev/plugin-ui"}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
+    'packages/protocol/scripts/generate-exports.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'projected');`,
+    [protocol]: props,
+    [ui]: props + component,
+    [output]: 'old',
+  });
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'initial' });
+  const change = (path, content) => {
+    write(path, content);
+    git('add', path);
+    return { repo, base, tree: git('write-tree'), paths: [path], env: process.env };
+  };
+  for (const [path, runtime] of [[protocol, ''], [ui, component]]) {
+    const typeEdit = change(path, props.replace('string', 'string | number') + runtime);
+    assert.equal(await publicationRenderScope(typeEdit), 'scoped', path);
+    assert.deepEqual((await renderBundledProductOutputs({ ...typeEdit, scopedOnly: true })).files, []);
+    const rendered = await renderRegisteredProductOutputs({ ...typeEdit, scopedOnly: true });
+    assert.deepEqual(rendered.entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
+    const valueEdit = change(path, props + runtime + 'export const value = true;\n');
+    assert.equal(await publicationRenderScope(valueEdit), 'full', path);
+    assert.equal((await renderBundledProductOutputs({ ...valueEdit, scopedOnly: true })).requiresFullPreparation, true);
+    change(path, props + runtime);
+  }
+  const jsxRuntimeEdit = change(ui, '/** @jsxRuntime classic */\n' + props + component);
+  assert.equal(await publicationRenderScope(jsxRuntimeEdit), 'full');
 });
 
 test('revision bundles resolve candidate-only entry points and never load primary workspace dist', async t => {

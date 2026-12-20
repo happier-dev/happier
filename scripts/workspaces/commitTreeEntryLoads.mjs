@@ -631,23 +631,29 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-// The manifest inspector consumes Protocol and its SDK facades as ESM. A type
-// edit can reach the generator through a barrel without changing that runtime.
-// Match the loader's ordinary import elision so side-effect changes stay visible.
-async function sameProtocolRuntime(git, base, tree, path, mixedPacket) {
+// A shared type edit can reach a plugin through a barrel without changing
+// its runtime. Match the loader's import elision to retain side-effect changes.
+async function sameSharedSourceRuntime(git, base, tree, path, mixedPacket) {
+  const pluginUi = path.startsWith('packages/plugin-ui/src/');
   if (!base || base === tree || !(path.startsWith('packages/protocol/src/')
+    || pluginUi
     || (mixedPacket && path.startsWith(SDK_ROOT + '/src/protocol/')))
-    || !path.endsWith('.ts') || path.endsWith('.d.ts')) return false;
+    || !(path.endsWith('.ts') || (pluginUi && path.endsWith('.tsx'))) || path.endsWith('.d.ts')) return false;
   const blobs = [base, tree].map(rev => git(['--literal-pathspecs', 'ls-tree', rev, '--', path])
     .toString().match(/^100644 blob ([0-9a-f]+)\t/u)?.[1]);
   if (!blobs.every(Boolean) || blobs[0] === blobs[1]) return false;
   try {
     const { transform } = createRequire(import.meta.resolve('tsx/esm/api'))('esbuild');
-    const emit = async oid => (await transform(git(['cat-file', 'blob', oid]), {
-      loader: 'ts', format: 'esm', sourcefile: path, keepNames: true, target: 'node' + process.versions.node,
-    })).code;
-    const [before, after] = await Promise.all(blobs.map(emit));
-    return before === after;
+    const sources = blobs.map(oid => git(['cat-file', 'blob', oid]));
+    const loader = path.endsWith('.tsx') ? 'tsx' : 'ts';
+    const matches = async jsx => {
+      const [before, after] = await Promise.all(sources.map(source => transform(source, {
+        loader, jsx, format: 'esm', sourcefile: path, keepNames: true, target: 'node' + process.versions.node,
+      })));
+      return !before.warnings.length && !after.warnings.length && before.code === after.code;
+    };
+    // The CLI inspector and Plugin UI compile JSX with different runtimes.
+    return await matches('transform') && (loader === 'ts' || await matches('automatic'));
   } catch {
     return false;
   }
@@ -690,7 +696,7 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     if (paths.some(path => generatorReadsPath(generator, path))) return new Set(bundled.keys());
     const runtimePaths = [];
     for (const path of paths) {
-      if (!await sameProtocolRuntime(git, base, tree, path, mixedPacket)) runtimePaths.push(path);
+      if (!await sameSharedSourceRuntime(git, base, tree, path, mixedPacket)) runtimePaths.push(path);
     }
     if (!runtimePaths.length) continue;
     if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
@@ -1564,8 +1570,14 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   }
   if (selected.size || generatorChanged || paths.some(isPluginProductOutput)) return 'full';
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
-  if (dto || protocolExports) return 'full';
+  if (dto) return 'full';
   const scope = runtimeInputScope({ repo, base, tree, paths, git });
+  if (protocolExports) {
+    // Keep the Protocol exports writer for type edits. A single shared runtime-
+    // equivalent edit can borrow capacity when it selects no inline writer.
+    return scope === 'none' && paths.length === 1 && await sameSharedSourceRuntime(git, base, tree, paths[0])
+      ? 'scoped' : 'full';
+  }
   // A shared edit can reach a plugin through an import. Use scoped admission
   // for selection, and return to full preparation if multiple plugins read it.
   return scope === 'none' && sharedRoots.size && git(['ls-tree', '--name-only', tree, '--', BUNDLED_MANIFEST_GRAPH.entry]).length
@@ -1591,19 +1603,20 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   // and generator reads for these leaves too, without relaxing config inputs.
   const fixtureData = path => /^packages\/tests\/src\/testkit\/liveQa\/fixtures\/.*\.(?:json|txt)$/u.test(path)
     && !COMMIT_RESOLUTION_CONFIG.test(path);
-  if (selectBundledManifestChecks(moved).generatorChanged
+  const { generatorChanged, sharedRoots } = selectBundledManifestChecks(moved);
+  if (generatorChanged
     || moved.some(path => (!COMMIT_SOURCE_PATH.test(path) && path !== SDK_API_CENSUS && !fixtureData(path)) || isPluginProductOutput(path))) return;
-  // Capturing the whole workspace tooling directory does not make every
-  // script a writer input. Follow imports and literal reads for existing
-  // sources, keeping additions and deletions as resolution changes.
+  // Follow the same shared source roots as initial selection. The fresh
+  // walk below resolves additions and deletions against the relevant tree.
   const walkedEdits = new Set(changes.filter(({ status, path }) => status === 'M'
-    && (path.startsWith('packages/protocol/src/') || path.startsWith('scripts/workspaces/')))
+    && path.startsWith('scripts/workspaces/'))
     .map(({ path }) => path));
   // SDK and Protocol captures include rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
   // Workspace devDependencies also capture test launchers, helpers and E2E suites.
   // Check their source through the same import walk and literal inputs below.
   const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path) && path !== SDK_API_CENSUS
+    && !(/^packages\/[^/]+\/src\//u.test(path) && sharedRoots.has(path.split('/').slice(0, 2).join('/')))
     && !walkedEdits.has(path)
     && !/^packages\/tests\/(?:scripts|src\/testkit|suites)\//u.test(path));
   if (recordedGeneratedInputsChanged(direct, other)
@@ -1748,6 +1761,7 @@ export async function renderRegisteredProductOutputs(options, previous) {
   const { protocolExports } = selected;
   const dto = selected.dto && !(options.rollingOwnsOutputs && canDeferSdkDeclarations(paths)
     && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
+  if (options.scopedOnly && dto) return { requiresFullPreparation: true };
   // Compare the actual post-routing trees. Changes outside the mounted capture
   // cannot affect Protocol exports unless they change resolution or membership.
   const protocolOnly = protocolExports && !dto;

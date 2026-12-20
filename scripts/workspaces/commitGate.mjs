@@ -632,7 +632,7 @@ async function publishFrozenCommit({
           }
           if (!inline) {
             const rendered = await renderRuntimeGeneratedOutputs({
-              ...options, tree: bundledTree, translations, scopedOnly: scopedOnly && !bundled, paths: [...paths],
+              ...options, tree: bundledTree, translations, scopedOnly, paths: [...paths],
             });
             if (rendered.requiresFullPreparation) return rendered;
             actionRoutingMs = rendered.actionRoutingMs;
@@ -645,9 +645,10 @@ async function publishFrozenCommit({
           const inlineMs = Math.round(performance.now() - started) - bundledMs;
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
           const projections = await renderRegisteredProductOutputs({
-            ...options, tree: inlineTree, rollingOwnsOutputs: true,
+            ...options, tree: inlineTree, rollingOwnsOutputs: true, scopedOnly,
             recordRefusedInputs: inputs => { refusedInputs = [...bundledInputs, ...inputs, ...inline.inputs]; },
           }, previousRuntime?.projections);
+          if (projections.requiresFullPreparation) return projections;
           const projectedEntries = projections.entries.map(([path, output]) => [
             path, output === null ? null : decodeOutput(output),
           ]);

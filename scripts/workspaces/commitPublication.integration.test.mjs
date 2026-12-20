@@ -1066,6 +1066,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
   'unrelated fixture source', 'read fixture source', 'reload workspace planner', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
+  'unrelated database source', 'packet-imported database source',
   'lazy CLI source', 'plugin reads lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
@@ -1078,6 +1079,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const appSourceReplay = scenario.endsWith(' source');
     const pluginReplay = scenario.endsWith(' plugin source');
     const sdkReplay = scenario.endsWith(' SDK declaration source');
+    const databaseReplay = scenario.endsWith(' database source');
     const packetImportsSource = scenario.startsWith('packet-imported ');
     const alsoImported = scenario === 'also imported tooling source';
     const packaging = scenario === 'packaging-only source' || alsoImported;
@@ -1109,6 +1111,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const compiler = 'scripts/workspaces/commitPackageTypecheck.mjs';
     const importedCli = 'apps/cli/src/unrelated/generatorInput.mjs';
     const packetInput = sdkReplay ? 'packages/plugin-sdk/src/actions/dtos/example.generated.ts'
+      : databaseReplay ? 'packages/databases/src/connection/postgresql.mjs'
       : pluginReplay ? 'packages/plugins/other/src/provider.mjs' : 'apps/cli/src/unrelated/packetInput.mjs';
     const renderLog = join(mkdtempSync(join(tmpdir(), 'happier-bundle-replay-')), 'runs');
     t.after(() => rmSync(dirname(renderLog), { recursive: true, force: true }));
@@ -1187,7 +1190,9 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
       [entry]: entrySource('before'),
       'apps/cli/package.json': JSON.stringify({ name: '@fixture/cli',
+        ...(databaseReplay && { dependencies: { '@fixture/databases': '*' } }),
         ...(fixtureReplay && { devDependencies: { '@fixture/tests': '*' } }) }),
+      ...(databaseReplay && { 'packages/databases/package.json': '{"name":"@fixture/databases"}' }),
       ...(fixtureReplay && { 'packages/tests/package.json': '{"name":"@fixture/tests"}', [fixturePath]: '""' }),
       'apps/ui/package.json': '{"name":"@fixture/ui"}',
       'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
@@ -1267,7 +1272,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         commit('packages/plugin-sdk/API.md', 'updated census');
         parent = commit(packetInput, 'export type Result = number;');
       } else if (appSourceReplay) {
-        const path = packaging ? compiler : packetImportsSource || pluginReplay ? packetInput : importedCliSource || lazyCommand ? importedCli
+        const path = packaging ? compiler : packetImportsSource || pluginReplay || databaseReplay ? packetInput : importedCliSource || lazyCommand ? importedCli
           : scenario === 'unrelated CLI source' || scenario === 'unselected reader of CLI source' ? unrelatedCli : unrelatedStack;
         parent = commit(path, importedCliSource || lazyCommand ? 'export const suffix = " latest";' : 'export const unrelated = 1;');
       } else if (!viewerReplay) parent = commit(schema, 'new parent');
