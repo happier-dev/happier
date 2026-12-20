@@ -25,7 +25,7 @@ import { OrganizationPolicyInvalidHelp, OrganizationPolicyManagedLine } from '@/
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { t } from '@/text';
 
-import { WelcomeActionCard, WelcomeHomeDoor, WelcomeWayButton } from './WelcomeActionCard';
+import { WelcomeActionCard, WelcomeHomeDoor, WelcomeWays, type WelcomeWay } from './WelcomeActionCard';
 import { WelcomeActionList, type WelcomeActionAdmission } from './WelcomeActionList';
 import { WelcomeHeadline } from './WelcomeHeadline';
 import type { WelcomeEntryViewModel } from './welcomeEntryViewModel';
@@ -135,12 +135,8 @@ function WelcomeDoors({
             onPressedChange={onDoorPressedChange}
             disabled={!interaction} onPress={interaction ? () => interaction.onAction(index) : noAction} />;
     };
-    const renderWay = ({ index, display }: WelcomeEntryViewModel['quietWays'][number]) => {
-        const actionId = actionIdAt(index);
-        return <WelcomeWayButton key={actionId} testID={display.testID} actionId={actionId} title={display.title}
-            subtitle={display.subtitle} iconName={display.iconName} disabled={!interaction}
-            onPress={interaction ? () => interaction.onAction(index) : noAction} />;
-    };
+    const quietWays = model.quietWays.map(({ index, display }): WelcomeWay => ({ ...display, actionId: actionIdAt(index),
+        disabled: !interaction, onPress: interaction ? () => interaction.onAction(index) : noAction }));
     // A computer's shell takes the self-hosting door to its top-right corner; a phone keeps it under the column.
     const selfHostingInCorner = useShellCornerDoor(model.selfHosting ? {
         testID: model.selfHosting.display.testID, label: model.selfHosting.display.title, onPress: interaction?.onSelfHosting,
@@ -150,9 +146,8 @@ function WelcomeDoors({
         ? { disclosure: model.retention, onRetry: interaction?.onRetryRetention }
         : null);
     const hasWays = model.quietWays.length > 0 || waysLeading != null;
-    // A lone way in is named (a captionless mark alone reads as a riddle), and the "or" only parts it from something
-    // above it: the doors, or a host's own content where the Welcome has no heading.
-    const loneWay = waysLeading == null && model.quietWays.length === 1 ? model.quietWays[0]! : null;
+    // The "or" only parts the ways from something above them: the doors, or a host's own content where the Welcome has
+    // no heading.
     const waysParted = model.doors.length > 0 || model.primaryDoorPending === true || model.heading == null;
     const noticeAction = interaction?.onNoticeAction;
     const firstRun = useFirstRunWorkflowMotion();
@@ -228,17 +223,8 @@ function WelcomeDoors({
                             // The ways row (owner 2026-11-19): a centred "or", then round marks without captions.
                             <View testID="welcome-quiet-ways" style={[styles.quietWays, waysParted ? null : styles.quietWaysAlone]}>
                                 {waysParted ? <StepOrDivider label={t('common.or')} /> : null}
-                                {loneWay ? (
-                                    <WelcomeActionCard {...loneWay.display} presentation="pill" primary={false}
-                                        actionId={actionIdAt(loneWay.index)} disabled={!interaction}
-                                        onPressedChange={onDoorPressedChange}
-                                        onPress={interaction ? () => interaction.onAction(loneWay.index) : noAction} />
-                                ) : (
-                                    <View role="group" aria-label={model.quietWaysTitle} style={[styles.waysRow, compact ? styles.waysRowCompact : null]}>
-                                        {waysLeading}
-                                        {model.quietWays.map(renderWay)}
-                                    </View>
-                                )}
+                                <WelcomeWays ways={quietWays} leading={waysLeading} label={model.quietWaysTitle} compact={compact}
+                                    onPressedChange={onDoorPressedChange} />
                             </View>
                         ) : null}
                     </View>}
@@ -525,18 +511,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // Lab Approve: 44 px wells 20 px apart on one line, centred under the "or" (a longer row reaches past the doors'
     // width evenly on both sides rather than wrapping under itself).
-    waysRow: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s20,
-    },
-    // A phone spreads the row across the column (lab phone Approve), so every way fits on the one line.
-    waysRowCompact: {
-        alignSelf: 'stretch',
-        justifyContent: 'space-between',
-        gap: 0,
-    },
     // The headline's own sentence (`lead`), well above the doors' subtitles and the trust line (`body`).
     intro: {
         ...Typography.variant('lead'),

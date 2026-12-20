@@ -202,13 +202,14 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
 
     const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry} /> : null;
     // A state standing in for the page names the phone header itself (its route title is only the parent's "Artifacts"):
-    // nothing while the Artifact is unknown, the state's own title once it settles (G3b). A pane leaves its host's title.
+    // nothing while the Artifact is unknown, then what the page is, an Artifact, once it settles, so the header never
+    // repeats the state the body says (G3b). A pane leaves its host's title.
     const titled = (title: string | null, node: React.ReactElement) => props.presentation === 'page'
         ? <><NavigationChromeTitle title={title} />{node}</> : node;
     if (artifact === null || body.state === 'missing') {
         if (body.state === 'loading') return titled(null, <View style={styles.bodyPlaceholder} testID="artifact:bodyLoading" />);
-        if (failure) return titled(t('artifacts.error'), failure);
-        return titled(t('artifacts.notFound'),
+        if (failure) return titled(t('artifacts.kind'), failure);
+        return titled(t('artifacts.kind'),
             <SurfaceStateCard
                 testID="artifact:notFound"
                 kind="empty"
@@ -223,7 +224,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         );
     }
     if (artifact.isDecrypted === false) {
-        return titled(t('settingsAccount.restoreRequiredTitle'),
+        return titled(t('artifacts.kind'),
             <SurfaceStateCard
                 testID="artifact:locked"
                 kind="warning"

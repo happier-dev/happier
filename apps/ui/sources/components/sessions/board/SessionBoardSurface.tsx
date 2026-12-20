@@ -19,7 +19,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { motionTokens, resolveInPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -1227,6 +1227,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                             size="small"
                             display="inverted"
                             testID={`${testID}-focused-back`}
+                            // A way back to the whole Board, never a heading over the item its tab already names.
+                            leading={<Icon name="caret-left" size={ICON_SIZE.xs} />}
                             title={t('sessionBoard.title')}
                             onPress={props.onLeaveFocusedItem}
                         />

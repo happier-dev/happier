@@ -9,7 +9,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { resolveHomeDisplayLabel, resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeNameOrHost, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import {
@@ -236,7 +236,8 @@ export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnav
         const profile = getServerProfileById(serverId);
         return renderHomeAdmissionRecovery({
             admission, summary, returnTo,
-            home: resolveHomeDisplayLabel(profile, serverId, serverId),
+            // Named inside the card's sentences ("Sign in again to use this Home").
+            home: resolveHomeSentenceLabel(profile, serverId, serverId),
             unreachableHome: resolveHomeNameOrHost(profile),
             prepaint: stage === 'prepaint', children,
         });

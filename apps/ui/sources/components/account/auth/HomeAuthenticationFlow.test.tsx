@@ -165,6 +165,25 @@ describe('HomeAuthenticationFlow', () => {
         expect(screen.findByTestId('home-auth-key_challenge-provision-keyed')).toBeTruthy();
     });
 
+    it('names a lone way behind the door (a captionless mark alone reads as a riddle), and keeps several as marks', async () => {
+        const { WelcomeActionCard, WelcomeWayButton } = await import('@/components/onboarding/preAuth/WelcomeActionCard');
+        const target = { kind: 'saved_profile', profileRef: 'srv_home' } as const;
+        const render = (actions: readonly (typeof keyAction)[]) => renderScreen(<AuthProvider initialCredentials={null}>
+            <HomeAuthenticationFlow target={target} actions={actions} methodsLayout="doorAndWays" returnTo="/"
+                onAuthenticated={vi.fn()} onBack={vi.fn()} />
+        </AuthProvider>);
+
+        const lone = await render([keyAction, oauthAction]);
+        const named = lone.findAllByType(WelcomeActionCard).filter(card => card.props.presentation === 'pill');
+        expect(named.map(card => card.props.title)).toHaveLength(1);
+        expect(lone.findAllByType(WelcomeWayButton)).toHaveLength(0);
+        await lone.unmount();
+
+        const several = await render([keyAction, oauthAction, mtlsAction]);
+        expect(several.findAllByType(WelcomeWayButton)).toHaveLength(2);
+        await several.unmount();
+    });
+
     it('does not run any action on arrival when the caller did not choose one', async () => {
         await renderScreen(<AuthProvider initialCredentials={null}>
             <HomeAuthenticationFlow

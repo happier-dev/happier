@@ -18,7 +18,7 @@ import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginF
 import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/EmailPasswordAuthPanel';
 import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
-import { WelcomeActionCard, WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { WelcomeActionCard, WelcomeWays } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { CertificateAuthenticationProblem } from './CertificateAuthenticationProblem';
 import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
 import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
@@ -378,14 +378,12 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 {ways.length > 0 ? (
                     <>
                         <StepOrDivider label={t('common.or')} />
-                        <View style={styles.waysRow}>
-                            {ways.map((homeAction) => {
-                                const presentation = methodPresentation(homeAction);
-                                return <WelcomeWayButton key={homeActionTestId(homeAction)} testID={homeActionTestId(homeAction)}
-                                    title={presentation.title} subtitle={presentation.description} iconName={presentation.iconName}
-                                    onPress={() => runHomeAction(homeAction)} />;
-                            })}
-                        </View>
+                        <WelcomeWays ways={ways.map((homeAction) => {
+                            const presentation = methodPresentation(homeAction);
+                            return { testID: homeActionTestId(homeAction), title: presentation.title,
+                                subtitle: presentation.description, iconName: presentation.iconName,
+                                onPress: () => runHomeAction(homeAction) };
+                        })} />
                     </>
                 ) : null}
             </View>
@@ -411,17 +409,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // The door at the doors' width, then the ways a section below it (lab direction A).
+    // The door on the step's text edge, as wide as its heading, then the ways a section below it (lab direction A).
     doorAndWays: {
         width: '100%',
-        maxWidth: 380,
-        alignSelf: 'center',
         gap: theme.space.s24,
-    },
-    waysRow: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s20,
     },
 }));

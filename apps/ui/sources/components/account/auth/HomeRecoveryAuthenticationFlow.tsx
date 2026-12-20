@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
 import { describeHomeAuthEntryRefusal } from './homeAuthenticationActionPresentation';
 import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 
@@ -37,6 +37,8 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
     const catalog = useExactSavedHomeAuthenticationCatalog(profile);
     useRouteLaunchCurtainHold(catalog.state === 'loading', profile?.id);
     const homeLabel = profile ? resolveHomeDisplayLabel(profile, profile.id) : null;
+    // The heading names it inside a sentence ("Sign in again to use this Home"); the context line above keeps the label.
+    const homeInSentence = profile ? resolveHomeSentenceLabel(profile, profile.id) : null;
     // One signed-out step (lab direction A "Sign in to … again"): the Home it recovers above the heading, then its
     // ways in; a Home that cannot answer says so in the same frame.
     const step = (content: Readonly<{
@@ -60,7 +62,7 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
         </AuthRouteStepFrame>
     );
 
-    const heading = t('server.homes.signInAgainTitle', { name: homeLabel ?? props.profileRef });
+    const heading = t('server.homes.signInAgainTitle', { name: homeInSentence ?? props.profileRef });
     if (!profile || !profile.serverIdentityId?.trim()) {
         return step({
             testID: 'home-recovery-authentication-target-step',
@@ -97,7 +99,7 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
     if (catalog.state === 'ready' && loginActions.length > 0) {
         return step({
             testID: 'home-recovery-authentication',
-            title: t('server.homes.signInAgainTitle', { name: label }),
+            title: heading,
             subtitle: t('server.homes.signInAgainDescription'),
             body: <HomeAuthenticationFlow
                 target={{ kind: 'saved_profile', profileRef: profile.id }}

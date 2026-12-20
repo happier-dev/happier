@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HomeMark } from '@/components/homes/HomeMark';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { homeAdministrationOverviewPath, homeAdministrationRuntimePath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { resolveHomeDisplayAddress, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayName, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { useHomeSignIn } from '@/components/settings/server/navigation/useHomeSignIn';
 import { HomeDeviceApprovalSection } from '@/components/settings/server/sections/HomeDeviceApprovalSection';
 import { resolveCurrentHomeAttention, resolveHomeRowActions, type HomeRowMenuAction } from '@/components/settings/server/sections/homeRowActions';
@@ -153,8 +153,8 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
                 <AttentionBanner
                     testID="settings.homes.home.attention"
                     title={attention === 'signIn'
-                        ? t('server.homes.signInAgainTitle', { name: row.title })
-                        : t('server.homes.unavailableTitle', { name: row.title })}
+                        ? t('server.homes.signInAgainTitle', { name: resolveHomeSentenceLabel(row.profile, row.profile.id) })
+                        : t('server.homes.unavailableTitle', { name: resolveHomeSentenceLabel(row.profile, row.profile.id) })}
                     description={attention === 'signIn'
                         ? t('server.homes.signInAgainDescription')
                         : t('server.homes.unavailableDescription')}

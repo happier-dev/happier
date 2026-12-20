@@ -269,6 +269,45 @@ export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Read
     );
 });
 
+/** One way in under the doors: a round mark in a row, or a named pill when it stands alone. */
+export type WelcomeWay = Readonly<{
+    testID: string;
+    actionId?: string;
+    title: string;
+    pendingTitle?: string;
+    subtitle?: string;
+    iconName?: IconName;
+    accentColor?: string | null;
+    disabled?: boolean;
+    onPress: () => Promise<void> | void;
+}>;
+
+/**
+ * The ways in under the doors (owner 2026-11-19): round marks without captions, in one centred row (spread across the
+ * column on a phone). A lone way is named instead, as a pill with its glyph and title: a captionless mark alone reads
+ * as a riddle. `leading` marks come first in the row and keep it a row.
+ */
+export function WelcomeWays(props: Readonly<{
+    ways: readonly WelcomeWay[];
+    leading?: React.ReactNode;
+    /** The row's group name for assistive technology. */
+    label?: string;
+    compact?: boolean;
+    onPressedChange?: (pressed: boolean) => void;
+}>): React.ReactElement {
+    const lone = props.leading == null && props.ways.length === 1 ? props.ways[0]! : null;
+    if (lone) {
+        return <WelcomeActionCard {...lone} presentation="pill" primary={false} onPressedChange={props.onPressedChange} />;
+    }
+    return (
+        <View role="group" aria-label={props.label} style={[stylesheet.waysRow, props.compact ? stylesheet.waysRowCompact : null]}>
+            {props.leading}
+            {props.ways.map(way => <WelcomeWayButton key={way.actionId ?? way.testID} testID={way.testID} actionId={way.actionId}
+                title={way.title} subtitle={way.subtitle} iconName={way.iconName} disabled={way.disabled} onPress={way.onPress} />)}
+        </View>
+    );
+}
+
 /**
  * The Home door: the chosen Home's address (or "Run your own Home") as a pill that opens the Home choice. It names the
  * Home only; a Home that can't be used is said once, where the doors stand (owner 2026-12-01). The shell's top-right
@@ -351,4 +390,16 @@ const stylesheet = StyleSheet.create((theme) => ({
     title: {  ...Typography.variant('heading'),  },
     rowTitle: {  ...Typography.variant('label'),  },
     subtitle: {  ...Typography.variant('body'),  },
+    waysRow: {
+        flexDirection: 'row',
+        alignSelf: 'center',
+        justifyContent: 'center',
+        gap: theme.space.s20,
+    },
+    // A phone spreads the row across the column (lab phone Approve), so every way fits on the one line.
+    waysRowCompact: {
+        alignSelf: 'stretch',
+        justifyContent: 'space-between',
+        gap: 0,
+    },
 }));

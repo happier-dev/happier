@@ -1428,7 +1428,7 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it.each([{ status: 404, title: 'artifacts.notFound' }, { status: 403, title: 'artifacts.error' }] as const)('names the phone header by its state once a cold Artifact fails to open, never leaving it blank (G3b, HTTP $status)', async ({ status, title }) => {
+    it.each([{ status: 404, state: 'artifacts.notFound' }, { status: 403, state: 'artifacts.error' }] as const)('names the phone header by its kind once a cold Artifact fails to open, never blank and never the state its body already says (G3b, HTTP $status)', async ({ status, state }) => {
         await setup('document', undefined, false,
             request => request.path === '/v1/artifacts/document'
                 ? Response.json({ error: status === 404 ? 'not_found' : 'forbidden' }, { status }) : undefined, true);
@@ -1438,7 +1438,8 @@ describe('Artifact composed view reads', () => {
         const publisher = { setTitle: (value: string | null | undefined) => { chromeTitles.push(value); } };
         const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><OpenView id="document" /></NavigationTitleChromeProvider>);
         try {
-            await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t(title)));
+            await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t('artifacts.kind')), { timeout: 10_000 });
+            expect(screen.getTextContent()).toContain(t(state));
         } finally {
             await screen.unmount();
         }

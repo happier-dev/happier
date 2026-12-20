@@ -21366,6 +21366,8 @@ const enArtifacts = {
   updateError: 'Failed to update artifact. Please try again.',
   deleteError: 'Failed to delete artifact. Please try again.',
   notFound: 'Artifact not found',
+  /** The kind, naming a page whose Artifact can't be shown (its own title is unknown). */
+  kind: 'Artifact',
   backToArtifacts: 'Back to Artifacts',
   notFoundReason: 'It may have been deleted, or it isn’t shared with you.',
   discardChanges: 'Discard changes?',
@@ -23847,7 +23849,7 @@ const enProjects = {
       emptyArea: "No widgets here yet.",
       layoutUnavailable: "Widget layout couldn’t be loaded. Your layout hasn’t been replaced.",
       pluginUnavailable: "This widget’s plugin is unavailable.",
-      definitionUnavailable: "This widget’s private definition is unavailable.",
+      definitionUnavailable: "This widget isn’t available to you.",
       definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} made this widget. Only they can see how it’s built.`,
       definitionUnavailableReason: "Only the person who made it can see how it’s built.",
       definitionOwnerOnly: 'Only its owner can open this widget.',

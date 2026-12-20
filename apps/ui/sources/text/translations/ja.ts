@@ -18839,6 +18839,7 @@ settingsSession: {
     deleteError:
       "アーティファクトを削除できませんでした。もう一度お試しください。",
     notFound: "アーティファクトが見つかりません",
+    kind: 'アーティファクト',
     backToArtifacts: 'アーティファクトに戻る',
     notFoundReason: '削除されたか、あなたと共有されていない可能性があります。',
     discardChanges: "変更を破棄しますか？",
@@ -21010,7 +21011,7 @@ settingsSession: {
         emptyArea: "ここにはまだウィジェットがありません。",
         layoutUnavailable: "ウィジェットのレイアウトを読み込めませんでした。レイアウトは置き換えられていません。",
         pluginUnavailable: "このウィジェットのプラグインは利用できません。",
-        definitionUnavailable: "このウィジェットの非公開定義は利用できません。",
+        definitionUnavailable: "このウィジェットは利用できません。",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} がこのウィジェットを作成しました。構成を見られるのはその人だけです。`,
         definitionUnavailableReason: "構成を見られるのは作成した人だけです。",
         definitionOwnerOnly: 'このウィジェットを開けるのは所有者だけです。',

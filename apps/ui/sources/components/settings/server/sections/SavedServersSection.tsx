@@ -25,7 +25,7 @@ import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serve
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import {
     resolveCurrentHomeAttention,
     resolveHomeRowActions,
@@ -122,6 +122,8 @@ export function SavedServersSection(props: SavedServersSectionProps) {
     const current = namedRows.find((row) => row.isActive) ?? null;
     const saved = namedRows.filter((row) => row !== current);
     const attention = current ? resolveCurrentHomeAttention(current.summary) : null;
+    // The banner names the current Home inside its sentence ("Sign in again to use this Home").
+    const currentInSentence = current ? resolveHomeSentenceLabel(current.profile, current.profile.id, props.activeServerId) : '';
 
     const renderHomeRow = (row: HomeRowModel) => {
         const { profile, accessibleName } = row;
@@ -239,8 +241,8 @@ export function SavedServersSection(props: SavedServersSectionProps) {
                 <AttentionBanner
                     testID="current-home-attention"
                     title={attention === 'signIn'
-                        ? t('server.homes.signInAgainTitle', { name: current.label })
-                        : t('server.homes.unavailableTitle', { name: current.label })}
+                        ? t('server.homes.signInAgainTitle', { name: currentInSentence })
+                        : t('server.homes.unavailableTitle', { name: currentInSentence })}
                     description={attention === 'signIn'
                         ? t('server.homes.signInAgainDescription')
                         : t('server.homes.unavailableDescription')}
