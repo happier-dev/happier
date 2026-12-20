@@ -534,6 +534,7 @@ function buildKeyboard({ commands, bindings, groups: appGroups, en }) {
 function buildSettings({ en }) {
   const sa = en.settingsActions;
   const pr = en.workflows.triggers.guided.profile;
+  const profilePage = en.approvalProfilePage;
   const st = sa.status ?? {};
   const need = (v, what) => {
     if (typeof v !== 'string') throw new Error(`Settings → Actions copy missing: ${what}`);
@@ -548,12 +549,12 @@ function buildSettings({ en }) {
     },
     profiles: {
       title: need(pr.sectionTitle, 'profile.sectionTitle'),
-      description: need(pr.sectionDescription, 'profile.sectionDescription'),
+      description: need(profilePage.sectionDescription, 'approvalProfilePage.sectionDescription'),
       add: need(pr.add, 'profile.add'),
       followsAccount: need(pr.followsAccount, 'profile.followsAccount'),
       changedOne: call(pr.actionsChanged, { count: 1 }, 'profile.actionsChanged'),
       changedMany: call(pr.actionsChanged, { count: 2 }, 'profile.actionsChanged').replace('2', '{n}'),
-      pageDescription: need(pr.pageDescription, 'profile.pageDescription'),
+      pageDescription: need(profilePage.inheritDescription, 'approvalProfilePage.inheritDescription'),
       accountSettings: need(pr.applies.yourSettings, 'profile.applies.yourSettings'),
       share: need(pr.share, 'profile.share'),
     },

@@ -766,6 +766,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedContributorOccurrenceId` (text): Expected contributor occurrence id
 - `clientId` (text): Client id
 - `messageActionReference` (json): Message action reference
+- `requiredReadOnly` (json): Required read only
 
 ## `action.operations.cancel`
 
@@ -7248,6 +7249,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `patch.ingress` (json): Ingress
 - `patch.ownServer` (json): Own-server release policy
 - `patch.definition` (json): Deployment definition
+- `patch.serviceEdit` (json): Single-service definition edit
 - `patch.railpack` (json): Build overrides
 - `patch.bindings` (json): Variable bindings
 - `patch.retainPreviousDeployments` (number): Retained previous deployments
@@ -7260,7 +7262,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `contentArtifactId` (text, required): Prepared content
 - `contentHeaderVersion` (number, required): Content header revision
 - `contentBodyVersion` (number, required): Content body revision
-- `patch.serviceEdit` (json): Service edit
 - `patch.savedHealthWatcherPin` (json): Saved health watcher pin
 
 ## `deployments.health.current`
@@ -7582,14 +7583,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `serverId` (text, required): Home
-- `projectSourceId` (text, required): Project source
+- `projectSourceId` (text): Project source
+- `newProject` (json): New Project and owner
 - `environmentId` (text): Environment
 - `target` (json, required): Deployment target
 - `fields` (json, required): Target inspection fields
 - `controllerMachineId` (text): Controller Machine
 - `credentialRef` (json): Connected account
 - `hostedCredential` (json): Hosted credential
-- `newProject` (json): New project
 - `brokerInspection` (json): Broker inspection
 
 ## `deployments.targets.link`
@@ -28526,6 +28527,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `limit` (integer): Limit
 - `cursor` (json): Cursor
+- `query` (text): Query
 
 ## `teams.logo.remove`
 
@@ -32084,8 +32086,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `lineage` (json, required): Lineage
-- `latestVersion` (text, required): Latest version
+- `lineage` (json): Lineage
+- `latestVersion` (json, required): Latest version
+- `definitionId` (json): Definition id
 
 ## `workflow.subjects.list`
 
