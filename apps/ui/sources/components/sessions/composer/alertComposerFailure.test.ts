@@ -14,6 +14,7 @@ vi.mock('@/text', async () => {
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { stopSessionAndRunAction } from '@/components/sessions/sessionStopArchiveFlow';
 import {
     alertComposerActionResultFailure,
     alertComposerError,
@@ -45,6 +46,20 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('points to Keep stopped in the open Session when Stop succeeded and its hold could not be saved', async () => {
+        const code = 'session_metadata_update_failed';
+        await stopSessionAndRunAction({
+            stopSession: async () => ({ success: false, code, holdFailure: code, stopped: true }),
+            stopErrorMessage: 'Stop failed',
+        }).catch(alertComposerError);
+
+        expect(openedAlert()).toMatchObject({
+            title: t('sessionInfo.stopSessionHoldFailedTitle'),
+            message: 'sessionInfo.stopSessionHoldFailedInSession',
+            disclosed: { code },
+        });
+    });
+
     it.each(['approval_canceled', 'approval_rejected'])('stays quiet when the person declined the confirmation (%s)', code => {
         // A choice the person made is not a failure: nothing ran and nothing is wrong.
         alertComposerError(new HappyError(code, false, { code }));

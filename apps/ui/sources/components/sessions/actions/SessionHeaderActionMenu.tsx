@@ -117,7 +117,7 @@ import {
 } from '@/components/sessions/actions/sessionActionIds';
 import { buildSessionMetadataStabilitySignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { HappyError } from '@/utils/errors/errors';
-import { readSessionStopFailureTitle } from '@/components/sessions/sessionStopArchiveFlow';
+import { readOpenSessionStopHoldFailure } from '@/components/sessions/sessionStopArchiveFlow';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -284,7 +284,8 @@ function readCurrentSessionActionTargetSnapshot(
 
 function showSessionHeaderActionError(error: unknown, title?: string): void {
   if (error instanceof HappyError) {
-    alertActionFailure({ title: readSessionStopFailureTitle(error) ?? title, reason: error.message, code: error.code ?? null, requestId: error.requestId, failureCause: error.failureCause,
+    const holdFailure = readOpenSessionStopHoldFailure(error);
+    alertActionFailure({ title: holdFailure?.title ?? title, reason: holdFailure?.reason ?? error.message, code: error.code ?? null, requestId: error.requestId, failureCause: error.failureCause,
       context: { ...readSafeFailureDetails(error.details),
         ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }) } });
     return;

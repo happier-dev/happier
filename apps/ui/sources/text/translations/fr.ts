@@ -11364,6 +11364,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     sessionStopped: "Session arrêtée",
     stopSessionHoldFailedTitle: 'L’arrêt n’a pas été enregistré',
     stopSessionHoldFailed: 'L’agent peut redémarrer à ton prochain message. Ouvre la session si nécessaire. Choisis Garder à l’arrêt au-dessus du champ de message.',
+    stopSessionHoldFailedInSession: 'L’agent peut redémarrer à ton prochain message. Choisis Garder à l’arrêt au-dessus du champ de message.',
     inactiveNextMessageCanRestart: 'Arrêtée · Le prochain message peut la relancer',
     keepSessionStopped: 'Garder à l’arrêt',
     /** The short label where the Session is already in view (a row's swipe action). */

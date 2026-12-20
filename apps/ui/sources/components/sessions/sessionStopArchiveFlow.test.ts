@@ -27,7 +27,7 @@ vi.mock('@/text', async () => {
 describe('stopSessionAndMaybeArchive', () => {
     beforeEach(() => { storage.setState(storage.getInitialState(), true); });
     it('names the failed hold only when Stop was confirmed', async () => {
-        const { readSessionStopFailureTitle, stopSessionAndRunAction } = await import('./sessionStopArchiveFlow');
+        const { readOpenSessionStopHoldFailure, stopSessionAndRunAction } = await import('./sessionStopArchiveFlow');
         const holdFailure = 'metadata_privacy_upgrade_required';
         const receipt = { success: false, code: holdFailure, holdFailure, stopped: true };
         const run = (code: string, stopped: boolean) => stopSessionAndRunAction({
@@ -36,11 +36,11 @@ describe('stopSessionAndMaybeArchive', () => {
         });
         const failedHold = await run(holdFailure, true).catch(error => error);
         expect(failedHold).toMatchObject({ message: 'sessionInfo.stopSessionHoldFailed', code: holdFailure });
-        expect(readSessionStopFailureTitle(failedHold)).toBe('sessionInfo.stopSessionHoldFailedTitle');
+        expect(readOpenSessionStopHoldFailure(failedHold)?.title).toBe('sessionInfo.stopSessionHoldFailedTitle');
 
         const failedStop = await run('stop_denied', false).catch(error => error);
         expect(failedStop).toMatchObject({ message: 'Failed to stop', code: 'stop_denied' });
-        expect(readSessionStopFailureTitle(failedStop)).toBeUndefined();
+        expect(readOpenSessionStopHoldFailure(failedStop)).toBeUndefined();
     });
     it('asks the Home to archive when a preceding Stop already retired the captured active target', async () => {
         const archiveSession = vi.fn(async () => ({ success: true }));

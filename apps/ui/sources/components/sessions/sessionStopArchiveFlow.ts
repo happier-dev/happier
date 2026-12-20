@@ -90,9 +90,13 @@ function didSessionStopHoldFail(result: SessionMutationResult): boolean {
 
 const SESSION_STOP_HOLD_WRITE_FAILURE = Symbol('sessionStopHoldWriteFailure');
 
-export function readSessionStopFailureTitle(error: unknown): string | undefined {
+export function readOpenSessionStopHoldFailure(error: unknown): { title: string; reason: string } | undefined {
     return error instanceof HappyError && error.cause === SESSION_STOP_HOLD_WRITE_FAILURE
-        ? t('sessionInfo.stopSessionHoldFailedTitle') : undefined;
+        ? {
+            title: t('sessionInfo.stopSessionHoldFailedTitle'),
+            reason: t('sessionInfo.stopSessionHoldFailedInSession'),
+        }
+        : undefined;
 }
 
 function canAttemptArchiveAfterUnavailableStop(address: SessionAddress, result: SessionMutationResult): boolean {

@@ -9664,6 +9664,7 @@ export const ru: TranslationStructure = {
     sessionStopped: "Сессия остановлена",
     stopSessionHoldFailedTitle: 'Остановка не сохранена',
     stopSessionHoldFailed: 'Агент может запуститься снова после следующего сообщения. При необходимости откройте сессию. Выберите Оставить остановленной над полем сообщения.',
+    stopSessionHoldFailedInSession: 'Агент может запуститься снова после следующего сообщения. Выберите Оставить остановленной над полем сообщения.',
     inactiveNextMessageCanRestart: 'Остановлена · Следующее сообщение может её возобновить',
     keepSessionStopped: 'Оставить остановленной',
     stopSessionControlUnavailable: 'Happier не удалось подключиться к управлению сессией. Убедитесь, что машина сессии и демон в сети, и попробуйте снова.',
