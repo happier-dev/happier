@@ -24,4 +24,18 @@ describe('shared code-block presentation', () => {
       hasHeaderRight: false,
     }).shouldOverlayCopyButton).toBe(true);
   });
+
+  it.each([null, 'text', ' PlainText ', 'txt'])('omits the syntax label for a plain block (%s) and retains its controls', language => {
+    expect(resolveHappierCodeBlockLayout({
+      language,
+      showHeaderRow: true,
+      showCopyButton: true,
+      hasHeaderLeft: false,
+      hasHeaderRight: true,
+    })).toEqual({
+      language: undefined,
+      shouldRenderHeaderRow: true,
+      shouldOverlayCopyButton: false,
+    });
+  });
 });

@@ -22,7 +22,8 @@ export function resolveHappierCodeBlockLayout(input: Pick<
   HappierCodeBlockBehaviorInput,
   'language' | 'showHeaderRow' | 'showCopyButton' | 'hasHeaderLeft' | 'hasHeaderRight'
 >) {
-  const language = normalizeHappierCodeLanguage(input.language);
+  const syntax = normalizeHappierCodeLanguage(input.language);
+  const language = syntax === 'text' || syntax === 'plaintext' || syntax === 'txt' ? undefined : syntax;
   const header = input.showHeaderRow && (Boolean(language) || input.hasHeaderLeft || input.hasHeaderRight);
   return {
     language,
