@@ -54,17 +54,20 @@ await replayReviewJourney('P02-F8', async owner => {
   assert.equal(viewerOccurrence?.priorRunCount ?? 0, 0);
 
   async function openFromHistory(page, item) {
-    await open(page, '/');
-    await visible(page, 'tabbar-tab-workflows').click();
-    await visible(page, 'workflows-column:view:runs').click();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await open(page, '/workflows/runs');
     const search = page.locator(
       'input[data-testid="workflows-runs-search"], input[data-testid="workflow-runs:search"], [data-testid="workflow-runs:search"] input',
     ).filter({ visible: true }).last();
-    const revealSearch = visible(page, 'workflows-runs-search:toggle');
-    await search.or(revealSearch).first().waitFor();
-    if (!await search.isVisible()) await revealSearch.click();
-    await search.fill(hunt.title);
-    await visible(page, `workflow-runs:row:${item.runId}`).click();
+    await search.waitFor();
+    const row = visible(page, `workflow-runs:row:${item.runId}`);
+    if (!await row.isVisible()) {
+      await search.fill(hunt.title);
+      const more = visible(page, 'workflow-runs:collection:continuation:more');
+      await row.or(more).first().waitFor();
+      if (!await row.isVisible()) await more.click();
+    }
+    await row.click();
     await page.waitForURL(url => url.pathname === `/workflows/runs/${item.runId}`);
     await expect(visible(page, 'workflow-run-screen')).toBeVisible();
     if (item === current) {
