@@ -1365,6 +1365,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/encryption/clientEncryptionRequirement',
     '@happier-dev/protocol/encryption/storagePolicyDecisions',
     '@happier-dev/protocol/env/parseBooleanEnv',
+    '@happier-dev/protocol/env/windowsSystemEnvironment',
     '@happier-dev/protocol/ephemeralRunner/actionIdsV1',
     '@happier-dev/protocol/ephemeralRunner/actionsV1',
     '@happier-dev/protocol/ephemeralRunner/activation',

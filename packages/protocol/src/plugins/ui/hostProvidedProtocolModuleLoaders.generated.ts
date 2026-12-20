@@ -1366,6 +1366,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/encryption/clientEncryptionRequirement': () => require('@happier-dev/protocol/encryption/clientEncryptionRequirement'),
     '@happier-dev/protocol/encryption/storagePolicyDecisions': () => require('@happier-dev/protocol/encryption/storagePolicyDecisions'),
     '@happier-dev/protocol/env/parseBooleanEnv': () => require('@happier-dev/protocol/env/parseBooleanEnv'),
+    '@happier-dev/protocol/env/windowsSystemEnvironment': () => require('@happier-dev/protocol/env/windowsSystemEnvironment'),
     '@happier-dev/protocol/ephemeralRunner/actionIdsV1': () => require('@happier-dev/protocol/ephemeralRunner/actionIdsV1'),
     '@happier-dev/protocol/ephemeralRunner/actionsV1': () => require('@happier-dev/protocol/ephemeralRunner/actionsV1'),
     '@happier-dev/protocol/ephemeralRunner/activation': () => require('@happier-dev/protocol/ephemeralRunner/activation'),

@@ -23,12 +23,26 @@ describe('buildOpenCodeManagedServerSpawnSpec launch environment', () => {
     for (const key of OPENCODE_DATA_ROOT_OVERRIDE_ENV_KEYS) expect(env).not.toHaveProperty(key);
   });
 
-  it('keeps a Windows launch environment spelling of the command lookup', () => {
+  it('keeps the Windows system folders, temp folders and command lookup in their Windows spelling', () => {
     // Platform boundary: Windows environment names are case-insensitive.
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
     onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
 
-    expect(launchEnvironment({ Path: 'C:\\Windows\\System32' })).toMatchObject({ Path: 'C:\\Windows\\System32' });
+    const windows = {
+      Path: 'C:\\Windows\\System32',
+      SystemRoot: 'C:\\Windows',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      PATHEXT: '.COM;.EXE;.BAT;.CMD',
+      windir: 'C:\\Windows',
+      TEMP: 'C:\\Users\\qa\\AppData\\Local\\Temp',
+      Tmp: 'C:\\Users\\qa\\AppData\\Local\\Temp',
+    };
+    const env = launchEnvironment({ ...windows, USERPROFILE: 'C:\\requester-home', APPDATA: 'C:\\requester-home\\AppData' });
+
+    expect(env).toMatchObject(windows);
+    // USERPROFILE is the Windows home: forwarding it repoints the data root like HOME.
+    expect(env).not.toHaveProperty('USERPROFILE');
+    expect(env).not.toHaveProperty('APPDATA');
   });
 });
