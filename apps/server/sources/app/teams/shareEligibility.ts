@@ -5,6 +5,7 @@ import { resolveGrantableTeamsForActorInTx } from '@/app/teams/queries';
 import { resolveGrantableTeamGroupsForActorInTx } from '@/app/teams/groups/grantableGroups';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { TeamActorContext } from '@/app/teams/actorContext';
 
 /**
  * The one share-eligibility rule for every shareable resource (Sessions, Machines,
@@ -444,6 +445,8 @@ export async function resolveShareSubjectsInTx(
     subjects: readonly ShareSubject[];
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;
+    /** Already admitted in this operation's exact transaction; never retain across requests. */
+    actorContexts?: ReadonlyMap<string, TeamActorContext>;
   }>,
 ): Promise<
   readonly Readonly<{
@@ -451,13 +454,17 @@ export async function resolveShareSubjectsInTx(
     removalEligibility: ShareSubjectResolution;
   }>[]
 > {
+  if (params.subjects.length === 0) return [];
   const accountIds = params.subjects.flatMap((subject) =>
     subject.kind === 'account' ? [subject.accountId] : [],
   );
-  const accountResolutions = await resolveShareAccountSubjectsInTx(tx, {
-    ...params,
-    subjectAccountIds: accountIds,
-  });
+  const accountResolutions =
+    accountIds.length > 0
+      ? await resolveShareAccountSubjectsInTx(tx, {
+          ...params,
+          subjectAccountIds: accountIds,
+        })
+      : [];
   const accountsById = new Map(
     accountIds.map((id, index) => [id, accountResolutions[index]!]),
   );
@@ -468,21 +475,40 @@ export async function resolveShareSubjectsInTx(
       ),
     ),
   ];
-  const teams = (
-    await Promise.all(
-      portableQueryChunks({
-        values: teamIds,
-        bindingsPerValue: 1,
-        fixedBindings: 1,
-      }).map((ids) =>
-        tx.team.findMany({
-          where: { id: { in: [...ids] } },
-          select: { id: true, archivedAt: true },
-        }),
-      ),
-    )
-  ).flat();
-  const teamsById = new Map(teams.map((team) => [team.id, team]));
+  const teamsById = new Map<string, { id: string; archivedAt: Date | null }>();
+  const missingTeamIds: string[] = [];
+  for (const teamId of teamIds) {
+    const context = params.actorContexts?.get(teamId);
+    if (
+      context &&
+      context.actorAccountId === params.actorAccountId &&
+      context.team.id === teamId
+    ) {
+      teamsById.set(teamId, {
+        id: context.team.id,
+        archivedAt: context.team.archivedAt,
+      });
+    } else {
+      missingTeamIds.push(teamId);
+    }
+  }
+  if (missingTeamIds.length > 0) {
+    const teams = (
+      await Promise.all(
+        portableQueryChunks({
+          values: missingTeamIds,
+          bindingsPerValue: 1,
+          fixedBindings: 1,
+        }).map((ids) =>
+          tx.team.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, archivedAt: true },
+          }),
+        ),
+      )
+    ).flat();
+    for (const team of teams) teamsById.set(team.id, team);
+  }
   const groupIds = [
     ...new Set(
       params.subjects.flatMap((subject) =>
@@ -490,48 +516,56 @@ export async function resolveShareSubjectsInTx(
       ),
     ),
   ];
-  const groups = (
-    await Promise.all(
-      portableQueryChunks({
-        values: groupIds,
-        bindingsPerValue: 1,
-        fixedBindings: 1,
-      }).map((ids) =>
-        tx.teamGroup.findMany({
-          where: { id: { in: [...ids] } },
-          select: {
-            id: true,
-            teamId: true,
-            archivedAt: true,
-            team: { select: { archivedAt: true } },
-          },
-        }),
-      ),
-    )
-  ).flat();
+  const groups =
+    groupIds.length > 0
+      ? (
+          await Promise.all(
+            portableQueryChunks({
+              values: groupIds,
+              bindingsPerValue: 1,
+              fixedBindings: 1,
+            }).map((ids) =>
+              tx.teamGroup.findMany({
+                where: { id: { in: [...ids] } },
+                select: {
+                  id: true,
+                  teamId: true,
+                  archivedAt: true,
+                  team: { select: { archivedAt: true } },
+                },
+              }),
+            ),
+          )
+        ).flat()
+      : [];
   const groupsById = new Map(groups.map((group) => [group.id, group]));
   const needsDiscovery =
     !params.removingExistingGrant && !params.hasExistingGrant;
-  const grantableTeamIds = needsDiscovery
-    ? await resolveGrantableTeamsForActorInTx(tx, {
-        actorAccountId: params.actorAccountId,
-        teamIds: [
-          ...teamIds,
-          ...params.subjects.flatMap((subject) =>
-            subject.kind === 'group' ? [subject.teamId] : [],
-          ),
-        ],
-      })
-    : new Set<string>();
-  const grantableGroups = needsDiscovery
-    ? await resolveGrantableTeamGroupsForActorInTx(tx, {
-        actorAccountId: params.actorAccountId,
-        groups: params.subjects.flatMap((subject) =>
-          subject.kind === 'group' ? [subject] : [],
-        ),
-        grantableTeamIds,
-      })
-    : new Map<string, never>();
+  const discoveryTeamIds = [
+    ...teamIds,
+    ...params.subjects.flatMap((subject) =>
+      subject.kind === 'group' ? [subject.teamId] : [],
+    ),
+  ];
+  const grantableTeamIds =
+    needsDiscovery && discoveryTeamIds.length > 0
+      ? await resolveGrantableTeamsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          teamIds: discoveryTeamIds,
+          actorContexts: params.actorContexts,
+        })
+      : new Set<string>();
+  const groupSubjects = params.subjects.flatMap((subject) =>
+    subject.kind === 'group' ? [subject] : [],
+  );
+  const grantableGroups =
+    needsDiscovery && groupSubjects.length > 0
+      ? await resolveGrantableTeamGroupsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          groups: groupSubjects,
+          grantableTeamIds,
+        })
+      : new Map<string, never>();
   const results: {
     eligibility: ShareSubjectResolution;
     removalEligibility: ShareSubjectResolution;
