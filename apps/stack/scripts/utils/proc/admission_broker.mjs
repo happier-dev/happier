@@ -2514,16 +2514,19 @@ export function createAdmissionBroker({ root,
   }
   function admittedAncestor(pid, inheritedDiskSlot) {
     const activeOwners = new Map();
-    let hasAppSeat = false;
+    let appSeatOwners;
     for (const slot of slots.values()) {
       if (slot.floorKiB > 0 && (slot.admitted || slot.recovered)) {
         activeOwners.set(slot.pid, slot);
-        hasAppSeat ||= Boolean(slot.appSeatUnit);
+        if (slot.appSeatUnit) {
+          appSeatOwners ??= new Map();
+          appSeatOwners.set(slot.appSeatUnit, appSeatOwners.has(slot.appSeatUnit) ? null : slot);
+        }
       }
     }
     if (activeOwners.size === 0) return;
     if (inheritedDiskSlot === pid && activeOwners.has(pid)) return activeOwners.get(pid);
-    const requestPid = pid;
+    let appSeatUnit;
     // The process tree is authoritative even when a launcher dropped the
     // inherited markers. Only the live slot listener can own a grant.
     while (pid > 1) {
@@ -2537,15 +2540,12 @@ export function createAdmissionBroker({ root,
       if (!Number.isSafeInteger(parent) || parent === pid) return;
       const slot = activeOwners.get(parent);
       if (slot) return slot;
+      // Build launchers may enter a jobs scope before requesting admission.
+      // Walk to the nearest App Seat service without losing an ordinary owner.
+      if (appSeatOwners && !appSeatUnit) appSeatUnit = readAppSeatAdmissionUnit(pid);
       pid = parent;
     }
-    // The user manager reparents App Seats. Only the exact QA unit bound to
-    // a live startup slot can inherit from that launcher.
-    const unit = hasAppSeat ? readAppSeatAdmissionUnit(requestPid) : undefined;
-    if (unit) {
-      const owners = [...activeOwners.values()].filter(slot => slot.appSeatUnit === unit);
-      if (owners.length === 1) return owners[0];
-    }
+    return appSeatOwners?.get(appSeatUnit) ?? undefined;
   }
 
   function accept(socket) {

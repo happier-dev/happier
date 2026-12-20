@@ -19,6 +19,8 @@ import { HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.
 const exec = promisify(execFile);
 const real = process.platform === 'linux' && process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS === '1';
 const custody = fileURLToPath(new URL('../dev_targets/remote_execution_custody.sh', import.meta.url));
+const jobPriority = fileURLToPath(new URL('./native_process_priority.sh', import.meta.url));
+const processIdentity = fileURLToPath(new URL('./native_process_identity.sh', import.meta.url));
 const clientModule = JSON.stringify(new URL('./admission_client.mjs', import.meta.url).href);
 const cgroup = async pid => (await readFile(`/proc/${pid}/cgroup`, 'utf8')).trim();
 
@@ -63,7 +65,8 @@ test('a detached App Seat startup builds within its launcher reservation', {
       '--slice=happier-qa.slice', `--unit=${label}`, `--working-directory=${fixture.root}`,
       `--setenv=HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT}`,
       `--setenv=HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE}`,
-      '--', process.execPath, fixture.path('build.mjs'),
+      '--', '/bin/bash', '-c', '. "$1"; . "$2"; shift 2; (exec_in_jobs_scope "$@"); exit $?',
+      'app-seat-home', processIdentity, jobPriority, process.execPath, fixture.path('build.mjs'),
     ], { signal: t.signal });
     return stdout.trim().split('\n').map(line => JSON.parse(line));
   };
@@ -81,7 +84,7 @@ test('a detached App Seat startup builds within its launcher reservation', {
       const builds = await buildInUnit(unit, env);
       assert.deepEqual(builds.map(result => result.className ?? result.refusal), ['source-bundle', 'validation']);
       for (const build of builds) {
-        assert.ok(build.group.endsWith(`/happier-qa.slice/${unit}`));
+        assert.match(build.group, /\/happier-jobs\.slice\/happier-jobs-\d+-\d+\.scope$/u);
         assert.equal(build.slot, env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
         assert.equal(build.reserved, floorKiB);
         assert.equal(build.waiting, 0);
