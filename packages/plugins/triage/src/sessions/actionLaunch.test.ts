@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 
 import {
     readTriageActionExecutionPlacementV1,
@@ -106,6 +107,32 @@ describe('where a pressed action runs', () => {
             prompt: 'Explain this item', profileId: 'profile-a', checkoutIntent: 'none',
             placement: { kind: 'exactTarget', serverId: 'server-9', machineId: 'machine-9' },
             directoryIntent: { kind: 'managed' },
+        }]);
+    });
+
+    it.each([true, false])('opens the composer with Work and a managed directory (one exact Machine: %s)', async exact => {
+        const preset = readBuiltInSessionPreset('builtin:work');
+        if (!preset?.placement) throw new Error('Work must provide directory intent');
+        const placement = resolveTriageActionPlacementV1({
+            workspaceMode: 'reference_only', profile: { placement: preset.placement }, forge: FORGE,
+            projects: exact ? [project({ projectId: 'only', rootPath: '/unselected/repo' })] : [],
+        });
+        const seeds: TriageNewSessionSeedV1[] = [];
+        const result = await requestTriageNewSessionAuthoringV1({
+            version: () => ({ methods: ['openNewSession'] }),
+            openNewSession: async seed => { seeds.push(seed); },
+            selectActionInput: async () => { throw new Error('No prepared checkout is required'); },
+        }, {
+            entries: [], promptText: 'Explain this item', profileId: preset.id,
+            checkoutIntent: 'none', placement: readTriageActionExecutionPlacementV1(placement),
+        });
+        expect(result.status).toBe('seeded');
+        expect(seeds).toEqual([{
+            prompt: 'Explain this item', profileId: preset.id, checkoutIntent: 'none',
+            ...(exact ? {
+                placement: { kind: 'exactTarget', serverId: 'server-1', machineId: 'machine-1' },
+                directoryIntent: { kind: 'managed' },
+            } : {}),
         }]);
     });
 

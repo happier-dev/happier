@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import '../../../../ui/sources/dev/vitestSetup';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -88,7 +89,7 @@ it('resets and edits through the real UI front door after the Session prepared p
   let homeRecovered = false;
   let roleRevision = 1;
   let accountOverrides = RoleOverrideRecordV1Schema.parse({ v: 1, overrides: {
-    builder: { roleId: 'builder', instructionsOverride: 'ACCOUNT_CONTEXT', workspaceWrites: 'deny' },
+    builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('ACCOUNT_CONTEXT'), workspaceWrites: 'deny' },
   } });
   const refreshing = createDeferred();
   const refreshed = createDeferred();
@@ -155,7 +156,7 @@ it('resets and edits through the real UI front door after the Session prepared p
   try {
     await runWithServerHttpBaseUrl(serverUrl, async () => {
       const prepared = await roleContext.resolvePromptContext();
-      expect(prepared?.role?.instructions).toBe('ACCOUNT_CONTEXT');
+      expect(prepared?.role?.instructions).toEqual(roleInstructionsFromTextV1('ACCOUNT_CONTEXT'));
       expect(prepared?.role?.secondOpinion).toBe('encouraged');
       expect(prepared?.role?.workspaceWrites).toBe('allow');
       expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog?.status).toBe('loading');
@@ -183,7 +184,7 @@ it('resets and edits through the real UI front door after the Session prepared p
         .toEqual({ ok: true, result: { updated: true } });
       expect(readSessionRolesV1(metadata)?.notes).toBe('UPDATED_SESSION_NOTES');
       expect(artifactListReads).toBe(preparedArtifactReads);
-      expect((await roleContext.resolvePromptContext())?.role?.instructions).toBe('ACCOUNT_CONTEXT');
+      expect((await roleContext.resolvePromptContext())?.role?.instructions).toEqual(roleInstructionsFromTextV1('ACCOUNT_CONTEXT'));
       // A new explicit person attempt may prepare again after a real outage.
       await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: { status: 'loading' } });
       await roleContext.prepare(undefined, true);
@@ -196,16 +197,16 @@ it('resets and edits through the real UI front door after the Session prepared p
       const accountExecutor = createCliActionExecutor({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
         serverId: home.serverId, serverHttpBaseUrl: serverUrl, savedSecretOperationContext: operation,
         readRoleSources: sources, ...{ getSessionRoleContext: () => roleContext } });
-      expect(await accountExecutor.execute('roles.override.set', { roleId: 'builder', instructionsOverride: 'UPDATED_ACCOUNT_CONTEXT' },
+      expect(await accountExecutor.execute('roles.override.set', { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('UPDATED_ACCOUNT_CONTEXT') },
         { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'roles.override.set' } }))
         .toEqual({ ok: true, result: { updated: true } });
-      expect((await roleContext.resolvePromptContext())?.role?.instructions).toBe('UPDATED_ACCOUNT_CONTEXT');
+      expect((await roleContext.resolvePromptContext())?.role?.instructions).toEqual(roleInstructionsFromTextV1('UPDATED_ACCOUNT_CONTEXT'));
       expect(await accountExecutor.execute('roles.override.reset', { roleId: 'builder' }, {
         surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'roles.override.reset' },
       }))
         .toEqual({ ok: true, result: { updated: true } });
       expect(accountOverrides.overrides).toEqual({});
-      expect((await roleContext.resolvePromptContext())?.role?.instructions).not.toContain('ACCOUNT_CONTEXT');
+      expect((await roleContext.resolvePromptContext())?.role?.instructions).not.toEqual(roleInstructionsFromTextV1('ACCOUNT_CONTEXT'));
       current = false;
       expect(await roleActions.setSessionOverride(sessionId, { roleId: 'builder', secondOpinion: 'encouraged' }, { serverId: home.serverId }))
         .toMatchObject({ ok: false, errorCode: 'account_role_overrides_unavailable' });

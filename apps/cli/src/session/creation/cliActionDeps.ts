@@ -1342,6 +1342,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(projectFilesSource ? { projectFilesSource } : {}),
           ...(discussionParticipant ? { discussionParticipant } : {}),
           ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+          ...(context?.admittedPresetSecretBindingsV1 ? {
+            admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1,
+          } : {}),
           ...(onboardingInput && checkoutCreationDraft ? { checkoutCreationDraft } : {}),
           requestedPermissionMode: resolvedPermissionMode ?? null,
           ...(sessionAllowedTools !== undefined ? { allowedTools: sessionAllowedTools } : {}),
@@ -1355,6 +1358,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           agentSessionStartupInstructionsMarkerV1: startupInstructionsMarker,
           ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
           ...(input.admittedInput?.initialToolCalls ? { initialToolCalls: input.admittedInput.initialToolCalls } : {}),
+          ...(input.admittedInput?.codingPromptBehaviorOverrides ? {
+            codingPromptBehaviorOverrides: input.admittedInput.codingPromptBehaviorOverrides,
+          } : {}),
+          ...(input.admittedInput?.projectContext ? { projectContext: input.admittedInput.projectContext } : {}),
           ...(input.admittedInput?.sideChatUiRouteV1 ? { sideChatUiRouteV1: input.admittedInput.sideChatUiRouteV1 } : {}),
           checkout: immutableCheckout,
         },

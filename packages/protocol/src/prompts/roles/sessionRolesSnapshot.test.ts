@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { SessionRolesV1Schema, SessionRolesConfigurationSetRpcV1Schema, snapshotSessionRolesAtSpawnV1, readSessionRolesV1, readSessionRoleIdV1, readSessionAnswersWorkerQuestionsV1, writeSessionRoleIdV1ToMetadata, writeSessionRoleConfigurationV1ToMetadata } from './sessionRolesSnapshot.js';
 import { resolveRoleSelectionV1 } from './resolveRoleSelectionV1.js';
@@ -8,6 +9,30 @@ import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 
 describe('session role instruction blocks', () => {
+  it('renders the selected Role with only referenced instructions', () => {
+    const rendered = renderSessionRoleBlockV1({
+      role: {
+        roleId: 'documentation-role',
+        name: 'Documentation',
+        enabled: true,
+        runsAs: { kind: 'session' },
+        workspaceWrites: 'allow',
+        secondOpinion: 'off',
+        instructions: [{
+          kind: 'reference',
+          scope: 'user_prompt',
+          id: 'editorial-guidelines',
+          ref: { kind: 'doc', artifactId: 'private-guidelines-doc' },
+          enabled: true,
+        }],
+      },
+    });
+
+    expect(rendered).toContain('role_id="documentation-role"');
+    expect(rendered).toContain('name="Documentation"');
+    expect(rendered).not.toContain('private-guidelines-doc');
+  });
+
   it('teaches send, both ask modes, exact answer/pass and selector inspection with executable Action examples', () => {
     for (const context of [
       { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' } },
@@ -47,8 +72,7 @@ describe('session role instruction blocks', () => {
     const rendered = renderSessionRoleBlockV1({
       modality: 'voice',
       role: { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator',
-        instructions: 'Help the user choose the next task.', workspaceWrites: 'deny',
-        profileId: 'private-profile', profileUnavailable: true },
+        instructions: roleInstructionsFromTextV1('Help the user choose the next task.'), workspaceWrites: 'deny' },
       availableRoles: [{ ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' }],
       notes: 'Keep the conversation focused on the launch.',
       worker: { leadSessionId: 'private-lead', taskBoundary: 'Discuss the launch only' },
@@ -58,7 +82,7 @@ describe('session role instruction blocks', () => {
     expect(rendered).toContain('Discuss the launch only');
     expect(rendered).toContain('do not change the workspace');
     for (const operational of ['action.spec', 'session.spawn_new', 'execution.run.start',
-      'session.update.post', 'prompt_doc', 'private-profile', 'private-memory',
+      'session.update.post', 'prompt_doc', 'private-memory',
       'private-lead', 'role_id=', 'native subagent']) {
       expect(rendered).not.toContain(operational);
     }
@@ -73,11 +97,11 @@ describe('session role instruction blocks', () => {
 
   it('renders current instructions and second-opinion policy, with FIN owning frozen workflow-step delivery', () => {
     const context = { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder',
-      instructions: 'IMPLEMENT_CURRENT_BRIEF', secondOpinion: 'encouraged' as const }, source: 'dispatch' as const };
+      instructions: roleInstructionsFromTextV1('IMPLEMENT_CURRENT_BRIEF'), secondOpinion: 'encouraged' as const }, source: 'dispatch' as const };
     const rendered = renderSessionRoleBlockV1(context);
     expect(rendered).toContain('IMPLEMENT_CURRENT_BRIEF');
     expect(rendered).toContain('Consider a second opinion');
-    expect(renderSessionRoleBlockV1({ ...context, role: { ...context.role, instructions: 'UPDATED_BRIEF' } }))
+    expect(renderSessionRoleBlockV1({ ...context, role: { ...context.role, instructions: roleInstructionsFromTextV1('UPDATED_BRIEF') } }))
       .toContain('UPDATED_BRIEF');
     expect(renderSessionRoleBlockV1({ ...context, originKind: 'run_step' })).toBe('');
     expect(renderSessionRoleBlockV1({ ...context, originKind: 'run_step', source: 'workflow_step' }))
@@ -128,7 +152,7 @@ describe('session role instruction blocks', () => {
 });
 
 describe('session role spawn snapshot', () => {
-  const roles: ResolvedRolesSnapshotV1 = { builder: { roleId: 'builder', name: 'Lead Builder', instructions: 'Lead private role instructions', engine: { agentTargetKey: 'agent:codex', modelId: 'lead-model', effort: 'high' }, runsAs: { kind: 'session' }, profileId: 'lead-profile', workspaceWrites: 'deny', secondOpinion: 'encouraged', enabled: true } };
+  const roles: ResolvedRolesSnapshotV1 = { builder: { roleId: 'builder', name: 'Lead Builder', instructions: roleInstructionsFromTextV1('Lead private role instructions'), engine: { agentTargetKey: 'agent:codex', modelId: 'lead-model', effort: 'high' }, runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'encouraged', enabled: true } };
 
   it('uses the draft worker publication Action for a frozen workflow step', () => {
     expect(renderSessionRoleBlockV1({ source: 'workflow_step', originKind: 'run_step',
@@ -154,10 +178,10 @@ describe('session role spawn snapshot', () => {
 
   it('keeps stored role context while dropping additive fields recursively', () => {
     const snapshot = { ...snapshotSessionRolesAtSpawnV1({ leadSessionId: 'lead', roles, notes: 'Keep notes' }), roleId: 'builder',
-      overrides: { builder: { roleId: 'builder', instructionsOverride: 'Session instructions' } } };
+      overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Session instructions') } } };
     const stored = { ...snapshot, future: true,
       overrides: { builder: { ...snapshot.overrides.builder, future: true } },
-      sessionRoles: { builder: { ...roles.builder, future: true,
+      sessionRoles: { builder: { ...roles.builder, profileId: 'retired-link', future: true,
         engine: { ...roles.builder.engine, future: true }, runsAs: { kind: 'session', future: true } } },
     };
     const metadata = { work: { sessionRolesV1: stored } };

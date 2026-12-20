@@ -416,6 +416,19 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(reopened.agentTarget).toBeNull();
         expect(reopened.connectedServices).toEqual({ v: 2, bindingsByServiceId: bindings });
     });
+    it('retains a selected Role through the transient composer handoff and into Session admission', () => {
+        const authoredAgentChoice = { kind: 'role' as const, roleId: 'reviewer' };
+        const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            directory: '/workspace/project', prompt: 'Review the change', connectedServices: null,
+            authoredAgentChoice,
+        });
+        const temp = buildNewSessionTempDataFromAuthoringDraft({ draft, machineId: 'machine-1' });
+        const reopened = buildNewSessionAuthoringDraftFromTempData(temp);
+        const admission = { draft: reopened, creationKey: 'role-handoff', permissionMode: 'default', configurationUpdatedAtMs: 1 };
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft(admission)).toMatchObject({ roleId: 'reviewer' });
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(admission)).toMatchObject({ roleId: 'reviewer' });
+    });
     it('retains Project files with its placement through reopen and both Session admission paths', () => {
         const sessionPlacement = { kind: 'machine' as const,
             target: { serverId: 'server-1', machineId: 'machine-1' },

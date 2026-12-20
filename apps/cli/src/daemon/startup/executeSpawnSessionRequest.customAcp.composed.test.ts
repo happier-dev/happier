@@ -17,10 +17,13 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { RestrictedSessionStartValuesV1Schema, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import {
+  PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadRequestV1Schema,
+  ProfileRowReadWithTransferV1Schema, sealProfileRecordContentV1,
+} from '@happier-dev/protocol/profiles/profileRecordV1';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { sessionProcessEnvironment, readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
@@ -33,6 +36,8 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MachineSessionTerminalCaptureRequestV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
+  type MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SESSION_BIRTH_PROJECT_HEADER_V1, SessionBirthLaunchWitnessV1Schema, readSessionBirthProjectHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
@@ -113,7 +118,10 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { retainRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
@@ -257,7 +265,9 @@ vi.mock('socket.io-client', async importOriginal => {
   const actual = await importOriginal<typeof import('socket.io-client')>();
   return { ...actual, io: (...args: Parameters<typeof actual.io>) => {
     const auth = args[1]?.auth;
-    return auth && typeof auth === 'object' && Reflect.get(auth, 'clientType') === 'user-scoped'
+    const isLoopbackRelayCaller = typeof args[0] === 'string' && args[0].startsWith('http://127.0.0.1:')
+      && auth && typeof auth === 'object' && 'uiCaller' in auth;
+    return isLoopbackRelayCaller || (auth && typeof auth === 'object' && Reflect.get(auth, 'clientType') === 'user-scoped')
       ? actual.io(...args) : storage.io(...args);
   } };
 });
@@ -552,11 +562,15 @@ function machineAdmissionResponse(body: unknown, installation: Awaited<ReturnTyp
   return homeResponse(valid ? { v: 1, ok: true } : { error: 'access_denied' }, valid ? 200 : 403);
 }
 
-async function installDirectoryPreflightRelay(channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>,
-  machine: ApiMachineClient) {
+async function installMachineReadinessRelay(channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>,
+  machine: ApiMachineClient, requester?: Readonly<{ accountId: string; token: string; methods: readonly string[];
+    operationProtocol: Readonly<{ capabilities: MachineOperationProtocolCapabilitiesV1; revision: number }>;
+    observe: (method: string) => void }>) {
   const installation = await readOrCreateInstallationIdentity();
   const previousDatabase = preflightHome.database;
-  preflightHome.database = createInstalledMachineRpcDatabaseBoundary({ machineId: 'df38-machine', ownerAccountId: 'df38-owner', installation });
+  preflightHome.database = createInstalledMachineRpcDatabaseBoundary({ machineId: 'df38-machine', ownerAccountId: 'df38-owner', installation,
+    ...(requester ? { metadata: fixtureMachineMetadata(), operationProtocol: requester.operationProtocol,
+      members: [{ accountId: requester.accountId, accessLevel: 'view' }] } : {}) });
   const manager: unknown = Reflect.get(machine, 'rpcHandlerManager');
   if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing installed directory preflight receiver');
   const previousIo = storage.io.getMockImplementation();
@@ -565,16 +579,18 @@ async function installDirectoryPreflightRelay(channel: Awaited<ReturnType<typeof
   let relay: Awaited<ReturnType<typeof createInstalledMachineRpcRelay>>;
   try {
     relay = await createInstalledMachineRpcRelay({ manager, machineId: 'df38-machine', transportOwnerAccountId: 'df38-owner',
-      methods: [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT], ui: { installation, ownerAccountId: 'df38-owner' } });
+      methods: requester?.methods ?? [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT],
+      ui: { installation, ownerAccountId: 'df38-owner' } });
   } finally {
     if (previousIo) storage.io.mockImplementation(previousIo); else storage.io.mockReset();
   }
-  const stopForwarding = forwardInstalledMachineRpc(channel, relay);
+  const stopForwarding = forwardInstalledMachineRpc(channel, relay, requester);
   return async () => { stopForwarding(); await relay.close(); preflightHome.database = previousDatabase; };
 }
 
 function forwardInstalledMachineRpc(channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>,
-  relay: Awaited<ReturnType<typeof createInstalledMachineRpcRelay>>) {
+  relay: Awaited<ReturnType<typeof createInstalledMachineRpcRelay>>,
+  requester?: Readonly<{ accountId: string; token: string; observe: (method: string) => void }>) {
   // Redirect only the network endpoint. The actual client CALL carrier passes
   // through Home admission and each installed daemon owner.
   const detach: Array<() => void> = [];
@@ -584,7 +600,14 @@ function forwardInstalledMachineRpc(channel: Awaited<ReturnType<typeof createReq
         || typeof packet.method !== 'string' || !packet.method.startsWith('df38-machine:') || !('params' in packet)) {
         throw new Error(`Unexpected directory preflight transport method: ${packet && typeof packet === 'object' && 'method' in packet ? String(packet.method) : 'missing'}`);
       }
-      void relay.invokeUiRaw(packet.method.slice('df38-machine:'.length), packet.params, { packet }).then(acknowledge);
+      const method = packet.method.slice('df38-machine:'.length);
+      if (requester && socket.handshake.auth.token !== requester.token) {
+        acknowledge({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        return;
+      }
+      requester?.observe(method);
+      void relay.invokeUiRaw(method, packet.params, { packet,
+        ...(requester ? { actorAccountId: requester.accountId } : {}) }).then(acknowledge);
     };
     socket.on(SOCKET_RPC_EVENTS.CALL, receive);
     detach.push(() => socket.off(SOCKET_RPC_EVENTS.CALL, receive));
@@ -1143,6 +1166,146 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.runnerWrapperPid = 0;
       storage.runnerCommand = '';
     }
+  });
+
+  it.each(['legacy', 'V2'] as const)('respawns with current %s Profile values and the original explicit invocation value', async format => {
+    installPlainLaunchFeatures();
+    const sessionId = 'cprofilevalues00000000001';
+    const id = 'selected-profile';
+    let revision = 1;
+    const createProfile = (profileValue: string) => {
+      const common = { id, name: 'Selected Profile', createdAt: 1, updatedAt: revision };
+      const environment = [{ name: 'PROFILE_VALUE', value: profileValue }, { name: 'EXPLICIT_VALUE', value: 'profile-default' }];
+      const definition = format === 'legacy'
+        ? { kind: 'legacy', profile: AIBackendProfileSchema.parse({ ...common, environmentVariables: environment }) }
+        : { kind: 'inline', profile: LaunchProfileV2Schema.parse({ ...common, v: SESSION_PRESET_BODY_VERSION,
+            extraEnvironmentVariables: environment }) };
+      return ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [], secretBindings: {}, definition });
+    };
+    let profile = createProfile('before-edit');
+    let row: V2SessionByIdResponse['session'] | undefined;
+    const homeRequests: string[] = [];
+    const accountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+    const previousGet = vi.mocked(axios.get).getMockImplementation()!;
+    const reads = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      homeRequests.push(`GET ${path}`);
+      if (path === '/v1/account/entity-rows/profiles/reference-guard') return homeResponse({ status: 'ready', revision });
+      if (path === '/v1/account/entity-rows/profiles/transfer') return homeResponse({ status: 'absent' });
+      if (path === '/v1/account/entity-rows/profiles') return homeResponse({ status: 'listed', rows: [{ id, revision,
+        content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain',
+          material: null, record: profile }) }], nextCursor: null, complete: true, diagnostics: [],
+        referenceGuardRevision: revision, transferControl: { status: 'absent' } });
+      if (path === '/v1/account/encryption') return homeResponse({ mode: 'plain', updatedAt: 1 });
+      // With no transfer manifest, the real catalog confirms that the native Account has no predecessor roots.
+      if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 4 });
+      if (path === '/v1/artifacts') return homeResponse(artifactListResponse(String(url), []));
+      if (path === '/v1/account/authoring-memory/lastUsedProfile') return homeResponse({ status: 'absent' });
+      if (path === `/v2/sessions/${sessionId}` && row) return homeResponse({ session: row });
+      return previousGet(url, config);
+    });
+    const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      homeRequests.push(`POST ${path}`);
+      if (path === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
+      if (path === '/v1/sessions') {
+        expect(row).toBeUndefined();
+        row = createFixturePlainSession(body, sessionId);
+        return fixturePlainSessionBirthResponse(row, config);
+      }
+      if (path.endsWith('/access-key')) return homeResponse({ success: true });
+      return previousPost(url, body, config);
+    });
+    const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+    const spawn = async (stored?: NonNullable<TrackedSession['spawnOptions']>) => {
+      const input = { ...params('alpha', async () => true), deviceLocalSecretStorage };
+      const sessionHost = createDaemonSessionHost({ processEnv: input.processEnv!, directory: storage.home, logDebug: () => {} });
+      let runner: ChildProcess | undefined;
+      const launched = Promise.withResolvers<{ profile: string | undefined; explicit: string | undefined }>();
+      const registered = Promise.withResolvers<void>();
+      storage.runnerWrapperPid = process.pid;
+      storage.runnerSpawn = (_args, environment) => {
+        launched.resolve({ profile: environment.PROFILE_VALUE, explicit: environment.EXPLICIT_VALUE });
+        runner = new ChildProcess();
+        return runner;
+      };
+      const request = executeSpawnSessionRequest({
+        ...input, sessionHost, onTrackedSessionRegistered: registered.resolve, options: stored
+        ? { ...stored, existingSessionId: sessionId, spawnNonce: 'respawn-profile-values',
+            beforeSessionRunnerLaunch: input.options.beforeSessionRunnerLaunch }
+        : { ...input.options, profileId: id, terminal: { mode: 'plain' }, spawnNonce: 'first-profile-values',
+            spawnActionContext: { admittedPresetSecretBindingsV1: { requirements: [], bindings: {} } },
+            environmentVariables: { EXPLICIT_VALUE: 'invocation' } },
+      });
+      try {
+        const [launchedValues] = await Promise.race([
+          Promise.all([launched.promise, registered.promise]),
+          request.then(result => {
+            const phase = stored ? 'Respawn' : 'Start';
+            const snapshot = getActiveAccountSettingsSnapshot();
+            const catalog = snapshot?.profileCatalog;
+            const diagnostic = {
+              result,
+              catalog: { status: catalog?.status ?? 'absent',
+                ...(catalog?.status === 'unavailable' ? { reason: catalog.reason } : {}) },
+              accountScopeMatches: snapshot?.scopeKey === resolveAccountSettingsScopeKey(input.credentials),
+              accountLifetimeMatches: getActiveAccountSettingsSnapshotLifetimeToken() === accountLifetime,
+              homeRequests,
+            };
+            throw new Error(`${phase} settled before runner registration: ${JSON.stringify(diagnostic)}`);
+          }),
+        ]);
+        const [tracked] = input.trackedSessionsByKey.values();
+        if (!tracked) throw new Error('Registered runner is missing from tracked Sessions');
+        if (tracked.acceptedSpawnMarkerGate) await expect(tracked.acceptedSpawnMarkerGate).resolves.toBe(true);
+        const report = createOnHappySessionWebhook({ trackedSessionsByKey: input.trackedSessionsByKey,
+          spawnAwaiterByKey: input.spawnAwaiterByKey, deviceLocalSecretStorage, readCredentialsFn: async () => null });
+        await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
+          undefined, undefined, tracked.trackingKey);
+        await expect(request).resolves.toMatchObject({ type: 'success', sessionId });
+        if (!tracked.spawnOptions) throw new Error('Tracked Session has no respawn options');
+        return { options: tracked.spawnOptions, launchedValues };
+      } finally {
+        runner?.emit('exit', 0, null);
+        await closeFixtureSessionHosts();
+        storage.runnerSpawn = null;
+        storage.runnerWrapperPid = 0;
+        storage.runnerCommand = '';
+      }
+    };
+    try {
+      const first = await spawn();
+      expect(first.launchedValues).toEqual({ profile: 'before-edit', explicit: 'invocation' });
+      expect.soft(first.options.environmentVariables).not.toHaveProperty('PROFILE_VALUE');
+      expect(first.options.environmentVariables).toMatchObject({ EXPLICIT_VALUE: 'invocation' });
+      revision += 1;
+      profile = createProfile('after-edit');
+      const resumed = await spawn(first.options);
+      expect(resumed.launchedValues).toEqual({ profile: 'after-edit', explicit: 'invocation' });
+    } finally {
+      reads.mockRestore();
+      writes.mockRestore();
+    }
+  });
+
+  it('refuses a private Preset at raw Restricted start before Agent validation or Session birth', async () => {
+    const effects: string[] = [];
+    const post = vi.mocked(axios.post);
+    const previousPost = post.getMockImplementation()!;
+    post.mockImplementation(async (url, body, config) => {
+      if (new URL(String(url)).pathname === '/v1/sessions') effects.push('birth');
+      return previousPost(url, body, config);
+    });
+    const launch = params('unavailable-agent', async () => { effects.push('runner'); return false; });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'df38-owner', sid: 'installed-sign-in',
+      restrictedMachine: { v: 1, homeId: 'df38-home', machineId: 'df38-machine', installationId: 'installed' },
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    const result = await executeSpawnSessionRequest({ ...launch, credentials: { token, encryption: null },
+      options: { ...launch.options, profileId: 'private-preset' } });
+    expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error', code: 'credential_scope_denied' } });
+    expect(effects).toEqual([]);
   });
 
   it('refuses a busy local guest at Session birth before any target preparation or runner launch', async () => {
@@ -2954,7 +3117,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       spawnSession: async () => { throw new Error('The configured Agent uses the installed direct spawn transport'); },
       stopSession: async () => true, requestShutdown() {},
     }));
-    const closePreflight = await installDirectoryPreflightRelay(requesterChannel, machine);
+    const closePreflight = await installMachineReadinessRelay(requesterChannel, machine);
     const withModel = scenario === 'explicit';
     const unsupportedBinding = scenario === 'unsupported_binding';
     const cancellation = new AbortController();
@@ -3233,7 +3396,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       undefined, { createProjectFiniteRuntime: finite });
     await activateSessionsRoleForMachineClient(projectMachine, projectMachine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },
       stopSession: async () => true, requestShutdown() {} }));
-    const closePreflight = await installDirectoryPreflightRelay(requesterChannel, projectMachine);
+    const closePreflight = await installMachineReadinessRelay(requesterChannel, projectMachine);
     const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
     const spawnResultResolverByKey: ExecuteSpawnSessionRequestParams['spawnResultResolverByKey'] = new Map();
     const spawnWebhookTimeoutByKey = new Map<SessionTrackingKey, NodeJS.Timeout>();
@@ -4270,6 +4433,282 @@ describe('Custom ACP fresh daemon launch composition', () => {
       ? undefined : { mode: 'default', updatedAt: 17 });
   });
 
+  it('opens the forwarded Preset Saved Secret on the receiving Machine as the requester', async () => {
+    installPlainLaunchFeatures();
+    const restoreRequest = installAxiosRequestMethodAdapter();
+    onTestFinished(restoreRequest);
+    const requesterAccountId = 'df38-secret-requester';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: requesterAccountId,
+      tokenEpoch: 0, provenance: { v: 1, kind: 'terminal', authority: 'present_user' },
+    })).toString('base64url')}.signature`, encryption: null };
+    // The source terminal signed into the same Home as a different person.
+    // Read its real stored credential from a separate configuration directory.
+    const machineHome = storage.home;
+    const sourceHome = await mkdtemp(join(tmpdir(), 'happier-forwarded-preset-source-'));
+    onTestFinished(() => rm(sourceHome, { recursive: true, force: true }));
+    const sourceCredentials = await (async () => {
+      storage.home = sourceHome;
+      try {
+        await writeStoredCredentialsForServerId('df38-home', credentials);
+        const stored = await readStoredCredentialsForServerId('df38-home');
+        if (!stored) throw new Error('Requester terminal has no stored credential');
+        return stored;
+      } finally {
+        storage.home = machineHome;
+      }
+    })();
+    const installedToken = storage.credentials.token;
+    const secretRef = formatSharedSavedSecretRefV1('preset-launch-secret');
+    const material = { [requesterAccountId]: 'requester fixture material', 'df38-owner': 'custodian fixture material' };
+    const profile = ProfileRecordV1Schema.parse({
+      v: 1, id: 'guest-preset', enabled: true, secretBindings: { TOKEN: secretRef },
+      definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({
+        id: 'guest-preset', name: 'Guest Preset', envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
+      }) },
+    });
+    const storedProfile = { revision: 1, content: sealProfileRecordContentV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile,
+    }) };
+    const installation = await readOrCreateInstallationIdentity();
+    const attribution = { accountId: requesterAccountId, serverId: 'df38-home', machineId: 'df38-machine',
+      installationId: installation.installationId };
+    const lifecycleBoundary = {
+      machineId: 'df38-machine', daemonToken: installedToken, isHomeCurrent: () => true,
+      getObservedServerIdentityId: () => 'srv_df38_owner', readInstallation: () => installation,
+    };
+    const beforeGet = vi.mocked(axios.get).getMockImplementation()!;
+    const beforePost = vi.mocked(axios.post).getMockImplementation()!;
+    let allowRequesterMaterial = false;
+    let operationProtocol: Readonly<{ capabilities: MachineOperationProtocolCapabilitiesV1; revision: number }> | undefined;
+    const materialAccounts: string[] = [];
+    const sessionId = 'csavedsecret0000000000001';
+    let births = 0;
+    let session: V2SessionByIdResponse['session'] | undefined;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      const bearer = AxiosHeaders.from(config?.headers).get('Authorization');
+      const actor = bearer === `Bearer ${credentials.token}` ? requesterAccountId : 'df38-owner';
+      if (path === '/v1/account/profile') return homeResponse({ id: actor });
+      if (path === '/v1/account/encryption') return homeResponse({ mode: 'plain', updatedAt: 1 });
+      if (path === '/v1/account/encryption/currentness') return homeResponse(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+      if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 4 });
+      if (path === '/v1/auth/ping') return homeResponse({ ok: true });
+      if (path === '/v2/changes') {
+        return homeResponse({ changes: [], nextCursor: Number(new URL(String(url)).searchParams.get('after') ?? 0) });
+      }
+      if (path === `/v2/sessions/${sessionId}`) {
+        return actor === requesterAccountId && session ? homeResponse({ session }) : homeResponse({ error: 'Session not found' }, 404);
+      }
+      if (path === '/v1/machines/df38-machine') return homeResponse({ machine: {
+        ...createAvailableSessionSpawnMachineSnapshot('df38-machine'), installationId: installation.installationId,
+        metadata: encodePlainMachineStoredContent(fixtureMachineMetadata()), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+        operationProtocolCapabilities: operationProtocol?.capabilities ?? null,
+        operationProtocolCapabilitiesRevision: operationProtocol?.revision ?? 0,
+        access: { custodian: { accountId: 'df38-owner', displayName: 'Owner' },
+          role: actor === requesterAccountId ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } });
+      if (path === '/v1/account/entity-rows/profiles/reference-guard') return homeResponse({ status: 'ready', revision: 1 });
+      if (path === '/v1/account/entity-rows/profiles/transfer') return homeResponse({ status: 'absent' });
+      if (path === '/v1/account/authoring-memory/lastUsedProfile') return homeResponse({ status: 'absent' });
+      if (path === '/v1/account/entity-rows/profiles') return homeResponse({ status: 'listed',
+        rows: actor === requesterAccountId ? [{ id: profile.id, ...storedProfile }] : [],
+        nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
+      if (path === '/v1/account/saved-secrets/resources/materials') {
+        materialAccounts.push(actor);
+        return homeResponse(SavedSecretResourceMaterialsResponseV1Schema.parse({
+          resources: actor === requesterAccountId && !allowRequesterMaterial ? [] : [{
+            resourceId: 'preset-launch-secret', encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'preset-launch-secret', mode: 'plain',
+              content: { v: 1, name: 'TOKEN', kind: 'token', value: material[actor] } }),
+            entry: { ref: secretRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: actor,
+              name: 'TOKEN', kind: 'token', revision: 1, materialStatus: 'ready',
+              capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+          }],
+        }));
+      }
+      if (path === '/v1/artifacts') return homeResponse(artifactListResponse(String(url), []));
+      return beforeGet(url, config);
+    });
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+        const request = ProfileRowReadRequestV1Schema.parse(body);
+        expect(request).toEqual({ id: profile.id, includeTransferControl: true });
+        expect(AxiosHeaders.from(config?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+        // This requester has a stored legacy row without an active transfer,
+        // which sends the real client through the retained catalog opener.
+        return homeResponse(ProfileRowReadWithTransferV1Schema.parse({
+          row: { status: 'present', ...storedProfile },
+          transferControl: { status: 'absent' },
+        }));
+      }
+      if (path === '/v1/machines/df38-machine/admission/verify') return machineAdmissionResponse(body, installation);
+      if (path === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
+      if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
+      if (path === '/v1/account/project-rows/list') return homeResponse({ status: 'listed', coverage: 'complete', rows: [] });
+      if (path === '/v1/sessions') {
+        expect(AxiosHeaders.from(config?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+        births++;
+        session = { ...createFixturePlainSession(body, sessionId), metadataVersion: 0 };
+        return fixturePlainSessionBirthResponse(session, config);
+      }
+      if (path === `/v1/access-keys/${sessionId}/${attribution.machineId}`) {
+        const requester = AxiosHeaders.from(config?.headers).get('Authorization') === `Bearer ${credentials.token}`;
+        return requester && session ? homeResponse({ success: true }) : homeResponse({ error: 'Session or machine not found' }, 404);
+      }
+      return beforePost(url, body, config);
+    });
+    // Native Agent readiness and Session spawn have distinct exact-Machine ports.
+    const machine = new ApiMachineClient(installedToken, { id: attribution.machineId, encryptionMode: 'plain',
+      metadata: fixtureMachineMetadata(), metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, undefined,
+      { resolveCurrentServerIdentityId: () => 'srv_df38_owner' });
+    onTestFinished(() => machine.shutdown());
+    await activateSessionsRoleForMachineClient(machine, machine.setRPCHandlers({
+      spawnSession: async () => { throw new Error('The receiving Session lifecycle owns the spawn'); },
+      stopSession: async () => true, requestShutdown() {},
+    }));
+    // The real Machine publisher supplies the enrolled facts observed by the
+    // Home admission below. Only its Socket.IO acknowledgement is substituted.
+    const publication = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+      if (event !== MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
+        throw new Error('Unexpected Machine publication transport: ' + event);
+      }
+      const request = MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse(payload);
+      expect(request.machineId).toBe(attribution.machineId);
+      operationProtocol = { capabilities: request.capabilities, revision: 1 };
+      return { v: 1, result: 'success', revision: operationProtocol.revision };
+    } });
+    Reflect.set(machine, 'socket', publication);
+    try {
+      await machine.refreshProviderBrokerIngressAdvertisement(FeaturesResponseSchema.parse({
+        features: {}, capabilities: { machines: { requesterExecutionIsolation: { protocolVersions: [1] } } },
+      }));
+    } finally {
+      Reflect.set(machine, 'socket', null);
+    }
+    if (!operationProtocol) throw new Error('Machine did not publish its operation capabilities');
+    const readinessMethods: string[] = [];
+    const closeReadiness = await installMachineReadinessRelay(requesterHome, machine, {
+      accountId: requesterAccountId, token: sourceCredentials.token, operationProtocol,
+      methods: [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, RPC_METHODS.CAPABILITIES_DETECT],
+      observe: method => { readinessMethods.push(method); },
+    });
+    onTestFinished(closeReadiness);
+    let runnerSecretDigest: string | undefined;
+    let spawnResult: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
+    const readSpawnResult = () => spawnResult;
+    const launch = params('alpha', async () => {
+      const bootstrapDirectory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
+      const [file] = await readdir(bootstrapDirectory);
+      storage.runnerBootstrapPath = join(bootstrapDirectory, file!);
+      storage.sourceChecks = [];
+      storage.runnerSpawn = (_args, environment) => {
+        runnerSecretDigest = createHash('sha256').update(environment.TOKEN ?? '').digest('hex');
+        throw new Error('Observed the receiving Machine launch environment');
+      };
+      return true;
+    });
+    try {
+      // The requester, rather than the test, supplies the Preset inputs through
+      // the Action owner and the receiving Machine's lifecycle handler.
+      const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId, spawnSession: async options => {
+        const admitted = options.requesterSessionBootstrap;
+        if (!admitted) throw new Error('Receiving lifecycle omitted requester custody');
+        const context = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: admitted,
+          activeServerDir: configuration.activeServerDir, connectedServicesMaterializationBaseDir: launch.connectedServicesMaterializationBaseDir,
+          resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
+            machineId: attribution.machineId, machineIdProvider: () => attribution.machineId, runtimeId: 'preset-secret-guest',
+            happyHomeDir: storage.home, logger: { debug() {}, info() {}, warn() {} },
+            processEnv: { NODE_ENV: 'test', HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+            trackedSessionsByKey: launch.trackedSessionsByKey, connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+          } });
+        if (!context) throw new Error('Receiving Machine could not open requester runtime');
+        try {
+          spawnResult = await executeSpawnSessionRequest({ ...launch, options: { ...launch.options, ...options },
+            requesterSessionRuntimeContext: context });
+          return spawnResult;
+        } finally { await context.dispose(); }
+      } });
+      const invoke = async (creationKey: string) => {
+        const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, homeServerIdentityId: 'srv_df38_owner',
+          boundary: { serverId: attribution.serverId, serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
+          verifyMachineAdmissionCurrent: signal => verifyRequesterSessionMachineAdmissionCurrent({
+            credentials, attribution, sessionId: creationKey, serverHttpBaseUrl: configuration.serverUrl, boundary: lifecycleBoundary, signal,
+          }) });
+        if (!prepared) throw new Error('Requester bootstrap failed at the Machine boundary');
+        bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap: prepared.admitted, boundary: lifecycleBoundary });
+        const sourceLifetime = new AbortController();
+        try {
+          // The terminal and receiving daemon share this test process. Capture
+          // the terminal's own Settings without replacing the daemon's Account.
+          const serverHttpBaseUrl = configuration.serverUrl;
+          const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
+            credentials: sourceCredentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+            honorAccountSettingsModeEnv: false, expectedAccountEncryptionMode: 'plain', signal: sourceLifetime.signal,
+          }));
+          const savedSecretOperationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl,
+            () => createInvocationSavedSecretOperationContextV1({
+              credentials: sourceCredentials, snapshot, serverHttpBaseUrl,
+              isCurrent: async () => !sourceLifetime.signal.aborted,
+            }));
+          const deps = createCliActionDeps({ credentials: sourceCredentials, token: sourceCredentials.token,
+            sessionId: '', mode: 'plain', ctx: null, serverId: attribution.serverId, serverHttpBaseUrl,
+            savedSecretOperationContext,
+            actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+              const current = savedSecretOperationContext.readSnapshot();
+              if (!current) throw new Error('Requester terminal has no live Settings');
+              return current;
+            }, savedSecretOperationContext),
+            sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: attribution.machineId,
+              spawnLifecycleHandler: (request, context) => handler(request, { ...context, requesterSessionBootstrap: prepared.admitted }) }),
+          });
+          return await createActionExecutor(deps).execute('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+            creationKey, executionTarget: { serverId: attribution.serverId, machineId: attribution.machineId },
+            directory: { kind: 'managed' }, agentTarget: launch.options.agentTarget,
+            profileId: profile.id, connectedServices: { v: 2, bindingsByServiceId: {} },
+          }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, signal: sourceLifetime.signal });
+        } finally {
+          sourceLifetime.abort();
+          await prepared.cleanupOnFailure();
+        }
+      };
+      const refused = await invoke('secret-guest-refused');
+      expect(refused, JSON.stringify({ refused, readinessMethods })).toMatchObject({ ok: false });
+      expect(readinessMethods).toContain(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+      expect(readinessMethods).toContain(RPC_METHODS.CAPABILITIES_DETECT);
+      // A shared reference omitted from a ready catalog is forbidden to this requester.
+      expect(spawnResult, !refused.ok ? refused.errorCode : undefined).toMatchObject({
+        type: 'error', errorDetail: { providerError: { code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden' } },
+      });
+      expect(materialAccounts).toContain(requesterAccountId);
+      expect(materialAccounts).not.toContain('df38-owner');
+      expect(births).toBe(0);
+      expect(runnerSecretDigest).toBeUndefined();
+
+      allowRequesterMaterial = true;
+      const readsBeforeRetry = materialAccounts.length;
+      const permitted = await invoke('secret-guest-admitted');
+      expect(materialAccounts.slice(readsBeforeRetry)).toEqual(expect.arrayContaining([requesterAccountId]));
+      expect(materialAccounts).not.toContain('df38-owner');
+      expect(births).toBe(1);
+      const received = readSpawnResult();
+      const receiveFailure = received?.type === 'error' ? received : undefined;
+      const diagnostic = JSON.stringify({
+        action: permitted.ok ? 'ok' : permitted.errorCode,
+        receive: receiveFailure?.errorCode,
+        launch: receiveFailure?.errorDetail?.kind === 'launch_error' ? receiveFailure.errorDetail.code : undefined,
+      });
+      expect(runnerSecretDigest, diagnostic).toBe(createHash('sha256').update(material[requesterAccountId]).digest('hex'));
+    } finally {
+      storage.runnerSpawn = null;
+      storage.runnerBootstrapPath = '';
+      storage.sourceChecks = null;
+      vi.mocked(axios.get).mockImplementation(beforeGet);
+      vi.mocked(axios.post).mockImplementation(beforePost);
+    }
+  });
+
   it('verifies member Machine authority once per start and independently admits the next start', async () => {
     installPlainLaunchFeatures();
     const memberCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'df38-member' })).toString('base64url')}.signature`,
@@ -4655,7 +5094,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   it("starts another person's Session with the launch profile its start brought", async () => {
     const { result, ...reached } = await launchForAnotherPerson({ profileId: 'their-profile', environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
       undefined, RestrictedSessionStartValuesV1Schema.parse({
-        launchProfile: LaunchProfileV2Schema.parse({ v: 2, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
+        launchProfile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
     // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });

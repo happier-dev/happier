@@ -89,6 +89,7 @@ import { dispatchSessionTranscript } from './executor/session/transcript.js';
 import { dispatchAccountSecurity } from './executor/account/security.js';
 import { dispatchWorkspaceSync } from './executor/workspace/sync.js';
 import { dispatchCode } from './executor/code.js';
+import { projectSessionSpawnStartV1, type SessionStartDocumentsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 import type { CoreInvocation, CoreOptions, PreparedCoreAdmission, PrivatePrepareResult, ActionHomeEquivalence, DispatchFacts, DiscussionPublicationPolicy } from './executor/coreInvocation.js';
 import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateReviewFactsEqualV1, projectDeploymentTemplateInstantiationResultV1 } from '../deployments/deploymentTemplateInstantiationV1.js';
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
@@ -134,7 +135,7 @@ import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineSetupPlanOrApplyActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { continueManagedAgentAcquireApproval } from './executor/managedAgentAcquireApprovalContinuation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
-import { readStartLaunchProfileIdV1, type LaunchProfileRevisionV1 } from '../profiles/launchProfileRevisionV1.js';
+import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from './invocationAuthority.js';
@@ -662,7 +663,7 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, readStartLaunchProfileAtAdmissionV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, resolveProfileSkillSeedsAtAdmissionV1,
+  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
@@ -840,6 +841,14 @@ function readConfirmedRequesterDisclosureV1(preview: unknown) {
   const effectiveAccessClass = MachineAccessClassV1Schema.safeParse(disclosure.effectiveAccessClass);
   return custodianAccountId && effectiveAccessClass.success
     ? { custodianAccountId, effectiveAccessClass: effectiveAccessClass.data } : undefined;
+}
+
+function readWorkflowDiscussionReservation(
+  actionId: string,
+  caller: ActionExecutorContext['actionCaller'] | ApprovalRequestV2['executionOriginV1']['caller'],
+) {
+  return isDiscussionInviteActionIdV1(actionId) && caller?.kind === 'workflowRun'
+    ? caller.discussionModelReservation : undefined;
 }
 
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
@@ -1048,6 +1057,28 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (!selection) return undefined;
     return createApprovalAutomaticChecksV1(selection, humanApprovalRequired);
   };
+  const retainSessionStartProfileForApproval = async (
+    actionId: ActionId, input: unknown, context: ActionExecutorContext,
+    caller: NonNullable<ApprovalRequestV2['executionOriginV1']>['caller'],
+  ): Promise<ActionExecuteFailure | Readonly<{ ok: true; launchProfile?: ApprovedLaunchProfileV1 }>> => {
+    const profileId = readStartLaunchProfileIdV1(actionId, input);
+    if (profileId === undefined || readWorkflowDiscussionReservation(actionId, caller)) return { ok: true };
+    const captured = context.approvedLaunchProfile;
+    const nestedKind = readNestedSessionStartKindV1(actionId);
+    if (captured?.profileId === profileId && (!nestedKind || captured.nested?.kind === nestedKind)) {
+      return { ok: true, launchProfile: captured };
+    }
+
+    // An already prepared scoped root can require recording just its version.
+    // A nested carrier needs the prepared selection before it can ask.
+    if (nestedKind) {
+      return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', details: { reason: 'launch_profile_unrecorded' } };
+    }
+    const opened = await readSessionStartPresetV1(profileId, deps, context);
+    if (!opened.ok) return opened;
+    return { ok: true, launchProfile: { profileId, revision: readLaunchProfileRevisionV1(opened.profile) } };
+  };
+
   async function createActionApprovalRequest(args: Readonly<{
     actionId: ActionId; input: unknown; actionArgs: unknown; preview: unknown; context: ActionExecutorContext;
     approval: NonNullable<ApprovalRequestV2['approval']>; sharedRequesterRequest: boolean;
@@ -1060,8 +1091,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     /** The scope admission's result for this invocation; the Session resource rung keys on it. */
     approvalScope?: ActionApprovalPolicyScopeV1;
     globalEnvironmentScope?: true;
-    /** The Profile version this invocation's own admission already read. */
-    launchProfileRevision?: LaunchProfileRevisionV1;
     /** Opened inside the private host-child dispatch; replay re-admits it the same way. */
     hostChild?: boolean;
     onEffectDispatch?: () => void;
@@ -1102,14 +1131,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || executionOriginV1.machineId !== ctx.defaultSessionMachineId || executionOriginV1.accountId !== ctx.runtimeAccountId)) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     }
-    const launchProfileId = readStartLaunchProfileIdV1(actionId, input);
-    let launchProfile: ApprovalRequestV2['launchProfile'];
-    if (launchProfileId !== undefined) {
-      const opened = args.launchProfileRevision ? { ok: true as const, revision: args.launchProfileRevision }
-        : await readStartLaunchProfileAtAdmissionV1(launchProfileId, deps, ctx);
-      if (!opened.ok) return opened;
-      launchProfile = { profileId: launchProfileId, revision: opened.revision };
-    }
+    const profileAdmission = await retainSessionStartProfileForApproval(actionId, input, ctx, executionOriginV1.caller);
+    if (!profileAdmission.ok) return profileAdmission;
+    const { launchProfile } = profileAdmission;
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const now = Date.now();
     const requestedSurface = parseActionSurfaceKey(ctx.surface);
@@ -1130,6 +1154,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(environmentApprovalScope !== undefined ? { environmentApprovalScope } : {}),
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(args.discussionDraftReview ? { discussionDraftReview: true as const } : {}),
+      ...((actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || launchProfile) && context.admittedPresetSecretBindingsV1
+        ? { admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1 } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
       ...(launchProfile ? { launchProfile } : {}),
       ...(args.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: args.handoffTargetReplacementApproval } : {}),
@@ -1161,7 +1187,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   const actionPolicyContext = (actionId: string, ctx: ActionExecutorContext): ActionExecutorContext => {
     const caller = ctx.actionCaller;
     if (caller?.kind !== 'workflowRun') return ctx;
-    const reservation = isDiscussionInviteActionIdV1(actionId) ? caller.discussionModelReservation : undefined;
+    const reservation = readWorkflowDiscussionReservation(actionId, caller);
     if (reservation?.policySurface) return { ...ctx, surface: reservation.policySurface };
     const action = ActionIdSchema.safeParse(actionId);
     const surface = caller.authenticatedStarterV1 ? caller.authenticatedStarterPolicySurface : undefined;
@@ -2240,8 +2266,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
-      // A request from before its Profile version was recorded can't run what the person saw: ask again.
-      if (!request.launchProfile && readStartLaunchProfileIdV1(request.actionId, request.actionArgs) !== undefined) {
+      // A predecessor request whose start selection was never recorded needs another Ask.
+      if (!readWorkflowDiscussionReservation(request.actionId, request.executionOriginV1.caller)
+        && readStartLaunchProfileIdV1(request.actionId, request.actionArgs) !== undefined
+        && (!request.launchProfile || readNestedSessionStartKindV1(request.actionId) && !request.launchProfile.nested)) {
         return await persistExecutionFailure(request, { ...buildApprovalOriginFailure('launch_profile_unrecorded'), effectAttempted: false });
       }
       const admission = await admitApprovalRequesterDecisionV1({ request, context: args.ctx });
@@ -2716,6 +2744,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(request.actionId === 'workspace.sync.conflict.resolve'
         ? { actionRequestId: args.artifactId }
         : {}),
+      ...(request.admittedPresetSecretBindingsV1
+        ? { admittedPresetSecretBindingsV1: request.admittedPresetSecretBindingsV1 } : {}),
       ...(persistedDirectoryApproval?.success
         ? { sessionCreationDirectoryApproval: persistedDirectoryApproval.data }
         : {}),
@@ -3053,6 +3083,136 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       invocationServices: _parentServices, executeHostReviewedChildAction: _parentHostChildAction,
       workflowAgentStartScope: _parentTriggerStart, ...caller } = context;
     return caller;
+  };
+
+  // Ordinary starts and explicit Ask prepare the same launch under the original requester.
+  const prepareSessionStart = async (
+    actionId: ActionId,
+    input: unknown,
+    context: ActionExecutorContext,
+    startOperand: NonNullable<ReturnType<typeof readSessionStartOperandV1>>,
+    executeHostChild: (id: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
+    options?: Readonly<{ hostInternal: boolean; approvalReplay: boolean }>,
+  ): Promise<ActionExecuteFailure | Readonly<{ ok: true; input: unknown; context: ActionExecutorContext;
+    agentStartContext?: ActionExecutorContext['agentStartContext'];
+    freshSessionTarget?: SessionSpawnNewActionInputV2['agentTarget'];
+    callerPermission?: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> }>> => {
+    const { approvalReplay = false, hostInternal = false } = options ?? {};
+    let preparedInput = input;
+    let ctx = context;
+    const spokenModelName = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      ? readNonEmptyString(readRecord(input).spokenModelName) : undefined;
+    let startDocuments: SessionStartDocumentsV1 | undefined;
+    const directSessionStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+    const parsedStart = startOperand.input;
+    const authoredSession = directSessionStart ? parsedStart as SessionSpawnNewActionInputV2 : undefined;
+    const freshSessionTarget = authoredSession?.agentTarget && readSessionSpawnConfigurationSource(authoredSession) !== 'retained'
+      ? authoredSession.agentTarget : undefined;
+    const profileId = typeof parsedStart.profileId === 'string' ? parsedStart.profileId : undefined;
+    const discussionStart = isDiscussionInviteActionIdV1(actionId);
+    const reservesWorkflowParticipant = readWorkflowDiscussionReservation(actionId, ctx.actionCaller);
+    const includesSessionStart = directSessionStart || profileId !== undefined && !reservesWorkflowParticipant;
+    const readStartInput = () => discussionStart
+      ? projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(parsedStart))
+      : SessionSpawnNewActionInputV2Schema.parse(parsedStart);
+    const admittedAgentStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(input));
+    const carriesWorkflowSessionStart = ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart
+      && parsedStart.agentTarget && parsedStart.executionTarget;
+    const scopedStart = directSessionStart && ctx.externalActionExecutionAuthorization?.binding.actionId === actionId
+      && ctx.externalActionExecutionAuthorization.binding.restrictedTarget === true;
+    const carriesReviewedPresetStart = profileId !== undefined && ctx.approvedLaunchProfile?.profileId === profileId
+      && (approvalReplay || directSessionStart && hostInternal);
+    const needsSessionStart = includesSessionStart && !approvalReplay && !carriesReviewedPresetStart
+      && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && !admittedAgentStart;
+    const sessionStartCaller = needsSessionStart && isAgentCaller(ctx) ? resolveAgentEffectivePermission(ctx) : undefined;
+    if (sessionStartCaller && !sessionStartCaller.ok) return sessionStartCaller.error;
+    let preparedSessionStart: ActionExecutorContext['agentStartContext'];
+    if (needsSessionStart && !sessionStartCaller) {
+      const input = readStartInput();
+      const opened = await openPersonSessionStartV1(input, deps, ctx);
+      if (!opened.ok) return opened;
+      if (opened.documents.preset || opened.documents.role) startDocuments = opened.documents;
+      ctx = opened.context;
+    } else if (needsSessionStart && sessionStartCaller) {
+      const input = readStartInput();
+      const opened = await openSessionStartPresetV1(input, deps, ctx);
+      if (!opened.ok) return opened;
+      const { preset, roleId, admittedPresetSecretBindingsV1 } = opened;
+      if (admittedPresetSecretBindingsV1) ctx = { ...ctx, admittedPresetSecretBindingsV1 };
+      if (roleId || !input.agentTarget || !input.executionTarget) {
+        const start = await resolveActionAgentStartContextV1(deps,
+          { ...ctx, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
+          undefined, { readBotPause: true, ...(!roleId && freshSessionTarget ? { freshSessionTarget } : {}) });
+        if (start && 'ok' in start) return start;
+        if (!start) return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable');
+        preparedSessionStart = start;
+        const role = roleId ? start.roles[roleId] : undefined;
+        if (roleId && !role?.enabled) {
+          return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
+        }
+        const parent = start.caller.kind === 'session' ? {
+          agentTarget: start.baseline.configuration?.agentTarget,
+          executionTarget: ctx.serverId && start.baseline.machineId
+            ? { serverId: ctx.serverId, machineId: start.baseline.machineId } : undefined,
+        } : undefined;
+        startDocuments = { preset, role, parent };
+        ctx = { ...ctx, agentStartContext: start };
+      } else if (preset) startDocuments = { preset };
+    }
+    // Replay and host children spend the Session selection that their parent admitted.
+    let nestedStart: ApprovedLaunchProfileV1['nested'];
+    if (includesSessionStart && !carriesWorkflowSessionStart && !carriesReviewedPresetStart && !scopedStart) {
+      const applyStartInput = (input: SessionSpawnNewActionAuthoringInputV2) => {
+        if (discussionStart) {
+          nestedStart = { kind: 'discussion', selection: projectDiscussionProfileSelectionV1(admitSessionSpawnNewActionInputV2(input)) };
+        } else {
+          if (!directSessionStart) nestedStart = { kind: 'copy' };
+          preparedInput = startOperand.withInput(input);
+        }
+      };
+      const prepare = ctx.externalActionExecutionAuthorization?.binding.actionId === DEPLOYMENT_PREPARE_ACTION_ID_V1
+        && readHostAdmittedReviewedChildRoleV1(ctx, actionId, input) === DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1
+        ? undefined : deps.prepareSessionSpawnNewInput;
+      try {
+        const input = readStartInput();
+        if (!prepare && startDocuments) {
+          const routingFor = deps.readSessionStartAgentRouting;
+          if (routingFor) {
+            const start = projectSessionSpawnStartV1(input, { documents: startDocuments, routingFor, managed: {} });
+            if (!start.ok) return { ok: false as const, errorCode: start.refusal.code, error: start.refusal.code, details: start.refusal };
+            applyStartInput(start.input);
+          } else if (startDocuments.preset || startDocuments.role) {
+            return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'selection_unavailable');
+          } else if (startDocuments.parent) {
+            const { agentTarget, executionTarget } = startDocuments.parent;
+            const target = agentTarget && parseBackendTargetKeyV2(buildBackendTargetKeyV2(agentTarget));
+            applyStartInput({ ...input,
+              agentTarget: input.agentTarget ?? target, executionTarget: input.executionTarget ?? executionTarget });
+          }
+        }
+        if (spokenModelName) {
+          const named = await prepareVoiceNamedModelSpawn(SessionSpawnNewActionInputV2Schema.parse(preparedInput), spokenModelName,
+            ctx, prepare && ((input, context) => prepare(input, context, startDocuments)), (input, context) => executeHostChild('action.options.resolve', input, context));
+          if (!named.ok) return named;
+          preparedInput = named.input;
+          ctx = named.context;
+        } else if (prepare) {
+          const prepared = await prepare(input, ctx, startDocuments);
+          applyStartInput(prepared.input);
+          if (directSessionStart) ctx = { ...ctx, sessionCreationDefaults: prepared.defaults };
+        }
+      } catch (error) {
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return failure;
+        throw error;
+      }
+    }
+    const launchProfileRevision = startDocuments?.preset ? readLaunchProfileRevisionV1(startDocuments.preset) : undefined;
+    if (profileId !== undefined && launchProfileRevision) {
+      ctx = { ...ctx, approvedLaunchProfile: { profileId, revision: launchProfileRevision, ...(nestedStart ? { nested: nestedStart } : {}) } };
+    }
+    return { ok: true, input: preparedInput, context: ctx, agentStartContext: preparedSessionStart,
+      freshSessionTarget, callerPermission: sessionStartCaller };
   };
 
   const executeCore = async (
@@ -3502,34 +3662,23 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           admittedProjectActionPlacement: undefined };
       }
     }
-    const spokenModelName = actionId === 'session.spawn_new' && !existingAdmission
-      ? readNonEmptyString(readRecord(parsed.data).spokenModelName) : undefined;
-    // Prepare (including Import) already issued the Session recipe from its
-    // admitted root. Preserve it for preflight and creation-key materialization;
-    // the native launch owner still applies runtime defaults.
-    if (actionId === 'session.spawn_new' && !existingAdmission) {
-      const prepare = ctx.externalActionExecutionAuthorization?.binding.actionId === DEPLOYMENT_PREPARE_ACTION_ID_V1
-        && readHostAdmittedReviewedChildRoleV1(ctx, actionId, parsed.data) === DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1
-        ? undefined : deps.prepareSessionSpawnNewInput;
-      try {
-        if (spokenModelName) {
-          const named = await prepareVoiceNamedModelSpawn(SessionSpawnNewActionInputV2Schema.parse(parsed.data), spokenModelName,
-            ctx, prepare, (input, context) => executeHostChild('action.options.resolve', input, context));
-          if (!named.ok) return named;
-          parsed = { success: true as const, data: named.input };
-          ctx = named.context;
-        } else if (prepare) {
-          const prepared = await prepare(SessionSpawnNewActionInputV2Schema.parse(parsed.data), ctx);
-          parsed = { success: true as const, data: prepared.input };
-          ctx = { ...ctx, sessionCreationDefaults: prepared.defaults };
-        }
-      } catch (error) {
-        const failure = parseActionExecuteFailure(error);
-        if (failure) return failure;
-        throw error;
-      }
+    const directSessionStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+    let preparedSessionStart: ActionExecutorContext['agentStartContext'];
+    let sessionStartCaller: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> | undefined;
+    let freshSessionTarget: SessionSpawnNewActionInputV2['agentTarget'];
+    const startOperand = !existingAdmission ? readSessionStartOperandV1(actionId, parsed.data) : undefined;
+    if (startOperand) {
+      const prepared = await prepareSessionStart(actionId, parsed.data, ctx, startOperand, executeHostChild,
+        { hostInternal, approvalReplay: options?.approvalReplay === true });
+      if (!prepared.ok) return prepared;
+      parsed = { success: true as const, data: prepared.input };
+      ctx = prepared.context;
+      preparedSessionStart = prepared.agentStartContext;
+      sessionStartCaller = prepared.callerPermission;
+      freshSessionTarget = prepared.freshSessionTarget;
     }
     const discussionParticipantLaunch = existingAdmission?.discussionParticipantLaunch
+      ?? (directSessionStart && hostInternal ? ctx.reservedDiscussionParticipantLaunch : undefined)
       ?? (actionId === 'session.spawn_new' && readRecord(parsed.data).discussionParticipant !== undefined
         ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewActionInputV2Schema>)) : undefined);
     admittedInput = redactMemoryActionInput(actionId, parsed.data);
@@ -3923,7 +4072,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? readRecord(admittedInput).sessionId : undefined;
       const caller = userRoleStart ? { ok: true as const, effectiveCallerMode: 'yolo' }
         : automationRoleStart ? { ok: true as const, effectiveCallerMode: ctx.agentStartContext!.callerPermissionCeiling }
-          : resolveAgentEffectivePermission(ctx);
+          : sessionStartCaller ?? resolveAgentEffectivePermission(ctx);
       if (!caller.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, caller.error);
       const ceiling = typeof caller.effectiveCallerMode === 'string'
         ? parseAgentPermissionIntentV1Alias(caller.effectiveCallerMode) : null;
@@ -3940,20 +4089,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : request.childSelection === 'agentDefault');
       const attachedRoleFreeRun = roleFreeNativeRun && !explicitRunDefault && request.sessionId !== null
         && readRecord(request.target).kind !== 'detached' && request.resumeHandle === undefined;
-      const sessionSpawn = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !roleSelected
-        ? admittedInput as SessionSpawnNewActionInputV2 : undefined;
-      const freshSessionTarget = sessionSpawn?.agentTarget && readSessionSpawnConfigurationSource(sessionSpawn) !== 'retained'
-        ? sessionSpawn.agentTarget : undefined;
       const review = actionId === REVIEW_START_ACTION_ID_V1 && agentStartAction ? admittedInput as ReviewStartInput : undefined;
       const engineReviewer = review?.reviewers.length === 1 ? review.reviewers[0] : undefined;
       const attachedReviewRoleId = engineReviewer?.kind === 'engine' && review?.target?.kind !== 'detached'
         ? engineReviewer.roleId ?? review?.roleId : undefined;
-      const resolved = admittedWorkflowLeafStart ? ctx.agentStartContext : await resolveActionAgentStartContextV1(deps,
+      const resolved = admittedWorkflowLeafStart ? ctx.agentStartContext : preparedSessionStart ?? await resolveActionAgentStartContextV1(deps,
         { ...ctx, callerPermissionMode: caller.effectiveCallerMode }, typeof targetSessionId === 'string' ? targetSessionId : undefined,
         {
           ...(explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
-          ...(freshSessionTarget ? { freshSessionTarget } : {}),
+          ...(!roleSelected && freshSessionTarget ? { freshSessionTarget } : {}),
           ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),
           ...(agentStartAction && !userRoleStart ? { readBotPause: true } : {}),
         });
@@ -4567,23 +4712,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const confirmedReviewDigest = nativeConfirmation ? ctx.presentUserConfirmation?.reviewDigest : undefined;
     if (!existingAdmission) admittedInput = materializeSessionCreationActionInput(actionId,
       discussionParticipantLaunch ? parsed.data : admittedInput, ctx);
-    // A start's Profile is admitted once, here: its skills and tool-call choice join the admitted input, so an
-    // approval request, a confirmation and dispatch carry them. Dispatch never reads the Profile again, and a
-    // Profile edited while a person decides doesn't change what they approved.
-    let withAdmittedProfile = (input: unknown): unknown => input;
-    let launchProfileRevision: LaunchProfileRevisionV1 | undefined;
-    if (actionId === 'session.spawn_new' && !existingAdmission && options?.approvalReplay !== true) {
-      const request = readRecord(admittedInput);
-      const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(request, deps, ctx);
-      if (!profileAdmission.ok) return profileAdmission;
-      launchProfileRevision = profileAdmission.profileRevision;
-      const { capabilitySelection } = profileAdmission.input;
-      const initialToolCalls = request.initialToolCalls ?? profileAdmission.profileToolCalls;
-      withAdmittedProfile = input => ({ ...readRecord(input),
-        ...(capabilitySelection === undefined ? {} : { capabilitySelection }),
-        ...(initialToolCalls === undefined ? {} : { initialToolCalls }) });
-      admittedInput = withAdmittedProfile(admittedInput);
-    }
     const nativeReview = nativeConfirmation
       ? recordPresentUserApprovalV1({ ...nativeConfirmation, input: admittedInput,
         ...(confirmedReviewDigest ? { reviewDigest: confirmedReviewDigest } : {}) }) : null;
@@ -4940,7 +5068,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const created = await createActionApprovalRequest({ actionId, input: admittedInput,
               actionArgs: prepared.actionArgs, preview: prepared.preview, context: ctx, sharedRequesterRequest, hostChild: hostInternal,
               onEffectDispatch: options?.onEffectDispatch,
-              ...(launchProfileRevision ? { launchProfileRevision } : {}),
               humanApprovalRequired: false, approval: { flow: retainsAutomaticInvocation ? 'blocking' : 'deferred', result: baseApprovalRouting.result },
               approvalScope, globalEnvironmentScope });
             if (!created.ok) return created;
@@ -5076,7 +5203,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // Native confirmation and prepared dispatch retain the same admitted facts.
             // Re-entering as fresh caller input would discard resolved consequences and choices.
             const reviewedAdmission = { ...retainPreparedAdmission(executionInput, executionContext), reviewAdmitted: true as const };
-            return await executeCoreTerminal(actionId, discussionParticipantLaunch ? withAdmittedProfile(parsed.data) : executionInput,
+            return await executeCoreTerminal(actionId, discussionParticipantLaunch ? parsed.data : executionInput,
               executionContext, true, legacyMetadataLabel, reviewedAdmission);
           });
         }
@@ -5098,7 +5225,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             const admission: PreparedCoreAdmission = {
               actionId,
-              input: discussionParticipantLaunch ? withAdmittedProfile(parsed.data) : admittedInput,
+              input: discussionParticipantLaunch ? parsed.data : admittedInput,
               context: { ...ctx, bypassApprovals: true },
               ...(legacyMetadataLabel ? { legacyMetadataLabel } : {}),
             };
@@ -5162,7 +5289,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionArgs: preparedApproval.actionArgs, preview: preparedApproval.preview, context: ctx, hostChild: hostInternal,
           onEffectDispatch: options?.onEffectDispatch,
           deciderRequirement: approvalRouting.deciderRequirement,
-          ...(launchProfileRevision ? { launchProfileRevision } : {}),
           ...(baseApprovalRouting.approvalProfileSource ? { approvalProfileSource: baseApprovalRouting.approvalProfileSource } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result,
             ...(baseApprovalRouting.profile ? { profile: baseApprovalRouting.profile } : {}) }, sharedRequesterRequest,
@@ -6807,7 +6933,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if (discussionActionId === 'discussion.invite') {
           const invite = (parsed.data as z.infer<typeof DiscussionInviteInputV1Schema>);
-          const reservation = ctx.actionCaller?.kind === 'workflowRun' ? ctx.actionCaller.discussionModelReservation : undefined;
+          const reservation = readWorkflowDiscussionReservation(discussionActionId, ctx.actionCaller);
           if (reservation && (invite.participant.kind !== 'model' || invite.discussionId !== reservation.discussionId
             || invite.participant.participantSlotId !== reservation.participantSlotId)) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -6825,8 +6951,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         });
         const failure = readActionFailureEnvelope(result);
         if (failure) return failure;
-        if (discussionActionId === 'discussion.invite' && ctx.actionCaller?.kind === 'workflowRun'
-          && ctx.actionCaller.discussionModelReservation) {
+        if (readWorkflowDiscussionReservation(discussionActionId, ctx.actionCaller)) {
           // Same invitation policy/approval/replay, narrower effect custody.
           return { ok: true, result };
         }
@@ -6842,8 +6967,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               || modelParticipant.participant.participantSlotId !== invite.participant.participantSlotId) {
               return invalidActionOutputFailure();
             }
+            const nestedProfileStart = ctx.approvedLaunchProfile?.nested;
+            const selectedLaunch = nestedProfileStart?.kind === 'discussion'
+              ? applyDiscussionProfileSelectionV1(modelParticipant.launch, nestedProfileStart.selection)
+              : modelParticipant.launch;
             const started = await executeHostChild('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
-              ...modelParticipant.launch,
+              ...selectedLaunch,
               // The requested target was proved to be this captured Home before
               // reservation. A saved device-local connection alias is not a new
               // Machine/model selection and cannot route another client's retry.
@@ -6852,7 +6981,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               discussionParticipant: { discussionId: invite.discussionId,
                 participantSlotId: modelParticipant.participant.participantSlotId },
               initialTriggers: [],
-            })), ctx);
+            })), { ...ctx, reservedDiscussionParticipantLaunch: modelParticipant.launch });
             if (!started.ok || isDeferredApprovalResult(started)) return started;
             const sessionStart = SessionSpawnNewActionResultV1Schema.safeParse(started.result);
             if (!sessionStart.success || (sessionStart.data.type === 'success' && modelParticipant.sessionId !== null
@@ -8817,7 +8946,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!String(data.summary ?? '').trim()) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
-        const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, targetArgs, ctx);
+        const startOperand = readSessionStartOperandV1(targetActionId, targetArgs);
+        let preparedTargetArgs = targetArgs;
+        if (startOperand) {
+          const preparedStart = await prepareSessionStart(targetActionId, targetArgs, ctx, startOperand, executeHostChild);
+          if (!preparedStart.ok) return preparedStart;
+          ctx = preparedStart.context;
+          preparedTargetArgs = preparedStart.input;
+        }
+        const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, preparedTargetArgs, ctx);
         // Explicit requests retain the same native preparation and demanded
         // effects as ordinary admission, so approval replays the reviewed plan.
         const targetScope = await readActionApprovalScopeAdmissionV1({ actionId: targetActionId, spec: targetSpec,
@@ -8869,6 +9006,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         });
         if (!originAdmission.ok) return originAdmission;
         const { origin: executionOriginV1 } = originAdmission;
+        const profileAdmission = await retainSessionStartProfileForApproval(targetActionId, preparedTargetInput, ctx, executionOriginV1.caller);
+        if (!profileAdmission.ok) return profileAdmission;
+        const { launchProfile } = profileAdmission;
         if (ctx.signal?.aborted) {
           return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         }
@@ -8899,6 +9039,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(environmentApprovalScope !== undefined ? { environmentApprovalScope } : {}),
           ...(approvalRouting.deciderRequirement ? { deciderRequirement: approvalRouting.deciderRequirement } : {}),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
+          ...(launchProfile ? { launchProfile } : {}),
+          ...(launchProfile && ctx.admittedPresetSecretBindingsV1
+            ? { admittedPresetSecretBindingsV1: ctx.admittedPresetSecretBindingsV1 } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result },
           actionId: targetActionId,
           actionArgs: approvalActionArgs,
@@ -9689,13 +9832,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         error: 'plugin_action_caller_required',
       }));
     }
-    if ((actionId === 'session.spawn_new' || actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) && isAgentCaller(ctx)) {
-      const authoring = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
-        ? BotTemplateInstantiateAgentAuthoringInputV1Schema.safeParse(input ?? {})
-        : SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(input ?? {});
+    if (actionId === 'session.spawn_new' && isAgentCaller(ctx)) {
+      const authoring = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(input ?? {});
+      if (!authoring.success) return settlePrepareResult(actionId, actionInputValidationFailure(authoring.error));
+      input = authoring.data;
+    }
+    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 && isAgentCaller(ctx)) {
+      const authoring = BotTemplateInstantiateAgentAuthoringInputV1Schema.safeParse(input ?? {});
       if (!authoring.success) return settlePrepareResult(actionId,
         actionInputValidationFailure(authoring.error));
-      const authored = 'creation' in authoring.data ? authoring.data.creation : authoring.data;
+      const authored = authoring.data.creation;
       if (authored.executionTarget === undefined || authored.agentTarget === undefined) {
         // Both intercepted and direct invocations resolve inherited choices at
         // the authenticated start owner before strict creation-input parsing.
@@ -9720,7 +9866,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { executionTarget: { serverId: ctx.serverId, machineId: startContext.baseline.machineId } } : {}),
           ...(authored.agentTarget === undefined && agentTarget ? { agentTarget } : {}),
         };
-        input = 'creation' in authoring.data ? { ...authoring.data, creation } : creation;
+        input = { ...authoring.data, creation };
       }
     }
     if (ctx.bypassActionInterception || (!deps.interceptActionExecution && !deps.observeActionExecution)

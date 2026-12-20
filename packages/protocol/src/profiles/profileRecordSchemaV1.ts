@@ -9,6 +9,7 @@ import { ProfileRecordIdV1Schema, LaunchProfileIdV2Schema } from './v2/profileId
 export { ProfileRecordIdV1Schema } from './v2/profileId.js';
 import { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
 export { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
+import { SessionPresetStartsAsV1Schema, SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
 import { AccountSettingsCleanupV1Schema, AccountSettingsStoredContentEnvelopeSchema } from '../account/settings/accountSettingsStoredContentEnvelope.js';
 import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -52,7 +53,12 @@ export const ProfileRecordV1Schema = lazyZodSchema(() => z.strictObject({
     z.strictObject({ kind: z.literal('artifact'), artifactId: z.string().check(z.minLength(1)) }),
     z.strictObject({ kind: z.literal('legacy'), profile: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(AIBackendProfileSchema) }),
   ]),
-  enabled: z.boolean(), promptStack: z.array(PromptStackEntryV1Schema),
+  enabled: z.boolean(), promptStack: z._default(z.array(PromptStackEntryV1Schema), []),
+  /** Private conversion of attachments on a retained Artifact or legacy definition. */
+  convertedSetup: z.optional(z.strictObject({
+    startsAs: z.optional(SessionPresetStartsAsV1Schema),
+    capabilitySelection: SessionSetupBodyV1Schema.shape.capabilitySelection,
+  })),
   skillSeeds: z._default(z.array(z.string().check(z.minLength(1))), []),
   secretBindings: ProfileSecretBindingOverridesV1Schema,
 }).check(z.superRefine((record, context) => {

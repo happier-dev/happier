@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
@@ -289,7 +290,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
         records, diagnostics: [], referenceGuardRevision: 519 },
       acpCatalog: { revision: 4, record: openedAcp.record, migrationSource: openedAcp.migrationSource },
       promptLibrary: [{ revision: 5, record: { key: 'role-overrides', value: { v: 1, overrides: {
-        reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Review only' },
+        reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Review only') },
       } } } }],
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
     });
@@ -304,7 +305,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     expect(openPromptLibraryContentV1({ mode: 'e2ee', key: 'role-overrides',
       material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), content: request.promptLibrary?.items[0]?.content,
     })).toEqual({ status: 'opened', record: { key: 'role-overrides', value: { v: 1, overrides: {
-      reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Review only' },
+      reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Review only') },
     } } } });
     expect(request.profileRows?.expectedReferenceGuardRevision).toBe(519);
     expect(request.profileRows?.transferControl.expectedRevision).toBe(6);

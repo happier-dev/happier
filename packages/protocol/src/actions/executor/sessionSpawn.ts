@@ -204,15 +204,13 @@ export function buildSessionSpawnNewArgs(
     context: ctx,
   };
   const leadSessionId = normalizeId(ctx.defaultSessionId);
-  if (leadSessionId && ctx.agentStartContext) {
-    args.initialSessionRolesV1 = {
-      ...snapshotSessionRolesAtSpawnV1({
-        leadSessionId,
-        roles: ctx.agentStartContext.roles,
-        notes: ctx.sessionRoleConfiguration?.notes,
-      }),
-      ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
-    };
+  const roleId = typeof data.roleId === 'string' ? data.roleId : undefined;
+  if (ctx.agentStartContext && (leadSessionId || roleId)) {
+    args.initialSessionRolesV1 = snapshotSessionRolesAtSpawnV1({
+      leadSessionId, roleId,
+      roles: ctx.agentStartContext.roles,
+      notes: ctx.sessionRoleConfiguration?.notes,
+    });
   }
   assignIfDefined(args, 'legacyMetadataLabel', legacyMetadataLabel);
   assignIfDefined(args, 'actionRequestId', ctx.actionRequestId ?? undefined);

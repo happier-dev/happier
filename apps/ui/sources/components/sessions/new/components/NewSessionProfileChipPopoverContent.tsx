@@ -4,10 +4,10 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { ProfilesList } from '@/components/profiles/ProfilesList';
 
-type Props = Readonly<{
-    maxHeight: number;
-    profilesListProps: React.ComponentProps<typeof ProfilesList>;
-}>;
+type Props = Readonly<{ maxHeight: number } & (
+    | { profilesListProps: React.ComponentProps<typeof ProfilesList>; children?: never }
+    | { profilesListProps?: never; children: React.ReactNode }
+)>;
 
 const MAX_PROFILE_LIST_HEIGHT = 560;
 
@@ -17,7 +17,7 @@ export function NewSessionProfileChipPopoverContent(props: Props) {
     return (
         <View style={[styles.container, { height: boundedHeight, maxHeight: boundedHeight }]}>
             <View style={styles.listContainer}>
-                <ProfilesList {...props.profilesListProps} />
+                {props.profilesListProps ? <ProfilesList {...props.profilesListProps} /> : props.children}
             </View>
         </View>
     );

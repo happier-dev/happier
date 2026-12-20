@@ -462,7 +462,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                     actionId: 'session.spawn_new', externalActionExecutionAuthorization: context!.callerInputAuthorization }),
                 ...(hostReviewedChild ? { hostReviewedChild } : {}),
             }
-            : hostReviewedChild || restrictedLocalActionPair
+            : hostReviewedChild || restrictedLocalActionPair || localActionContext?.admittedPresetSecretBindingsV1
                 ? {
                     ...buildActionExecutorContextForRpc({
                         ...context,
@@ -595,7 +595,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         if (typeof directory !== 'string' || directory.length === 0) {
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Directory is required' };
         }
-        if (!parsedTransportRequest.data.agentTarget && !parsedTransportRequest.data.backendTarget) {
+        if (!parsedTransportRequest.data.agentTarget && !parsedTransportRequest.data.backendTarget && !effectiveProfileId) {
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,

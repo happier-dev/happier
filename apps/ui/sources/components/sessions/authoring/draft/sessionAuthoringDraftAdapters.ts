@@ -11,7 +11,7 @@ import {
     parseConnectedServicesBindingsByServiceIdFromAgentOptionState,
 } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAuthoringInputV2, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAuthoringInputV2, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2, type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedAcquireAgentStartV1Schema, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { countSessionStructuredInputAttachmentsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
@@ -89,10 +89,7 @@ type ExistingSessionAuthoringSnapshotSession = Pick<
 
 export type { ExistingSessionAuthoringSnapshotSession };
 
-type StrictSessionSpawnNewInputV2 = Omit<SessionSpawnNewInputV2, 'agentTarget'> & Readonly<{
-    creationKey: SessionCreationKeyV1;
-    agentTarget?: AgentExecutionTargetV1;
-}>;
+type TargetedSessionStart = SessionSpawnNewTargetedAuthoringInputV2 & Readonly<{ creationKey: SessionCreationKeyV1 }>;
 
 // Execution APIs retain exact-Machine shapes; authoring and reentry retain
 // the canonical field-catalog union without flattening it.
@@ -413,6 +410,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         agentTarget: params.agentTarget ? AgentExecutionTargetV1Schema.parse(params.agentTarget) : null,
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.profileId === '' ? '' : normalizeOptionalString(params.profileId),
+        ...(params.authoredAgentChoice ? { authoredAgentChoice: params.authoredAgentChoice } : {}),
         approvalProfileId: params.approvalProfileId,
         ...(params.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.multiProviderPoolId }),
         environmentVariables: params.environmentVariables ?? null,
@@ -470,6 +468,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     agentTarget?: SessionAuthoringDraft['agentTarget'];
     transcriptStorage?: SessionAuthoringDraft['transcriptStorage'];
     profileId?: SessionAuthoringDraft['profileId'];
+    authoredAgentChoice?: SessionAuthoringDraft['authoredAgentChoice'];
     approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
     multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
     environmentVariables?: SessionAuthoringDraft['environmentVariables'];
@@ -519,7 +518,8 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         displayText: params.displayText ?? params.prompt,
         agentTarget: params.agentTarget ?? null,
         transcriptStorage: params.transcriptStorage ?? null,
-        profileId: params.profileId ?? null,
+        profileId: params.authoredAgentChoice?.kind === 'role' ? null : params.profileId ?? null,
+        ...(params.authoredAgentChoice ? { authoredAgentChoice: params.authoredAgentChoice } : {}),
         approvalProfileId: params.approvalProfileId,
         multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: params.environmentVariables ?? null,
@@ -618,6 +618,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         agentTarget,
         transcriptStorage: source.source.transcriptStorage ?? null,
         profileId: resolveNewSessionSourceProfileId(source) ?? null,
+        authoredAgentChoice: source.source.authoredAgentChoice,
         approvalProfileId: source.source.approvalProfileId,
         multiProviderPoolId: source.source.multiProviderPoolId,
         environmentVariables: null,
@@ -1223,6 +1224,7 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(params.draft.agentTarget ? { agentTarget: params.draft.agentTarget } : {}),
         ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}),
         ...(fields.profileId ? { profileId: fields.profileId } : {}),
+        ...(params.draft.authoredAgentChoice?.kind === 'role' ? { roleId: params.draft.authoredAgentChoice.roleId } : {}),
         ...(fields.approvalProfileId === undefined ? {} : { approvalProfileId: fields.approvalProfileId }),
         permissionMode: params.permissionMode,
         ...(fields.agentModeId ? { agentModeId: fields.agentModeId } : {}),
@@ -1406,19 +1408,48 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
     };
 }
 
+type OrdinarySessionStartParams = SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>
+    & Readonly<{ selectedDirectoryPath?: string }>;
+
+type SessionStartAuthoredFields = Readonly<{
+    directory: boolean;
+    permission: boolean;
+    transcriptStorage: boolean;
+    modelSelection: SessionAuthoringDraft['modelSelection'];
+}>;
+
 /** Ordinary creation binds the real enrolled execution target. */
+export function buildSessionSpawnNewInputV2FromAuthoringDraft(params: OrdinarySessionStartParams):
+    TargetedSessionStart & Pick<SessionSpawnNewInputV2, 'directory'>;
 export function buildSessionSpawnNewInputV2FromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>
-        & Readonly<{ selectedDirectoryPath?: string }>,
-): StrictSessionSpawnNewInputV2 {
+    params: OrdinarySessionStartParams & Readonly<{ authoredFields?: SessionStartAuthoredFields }>,
+): TargetedSessionStart;
+export function buildSessionSpawnNewInputV2FromAuthoringDraft(
+    params: OrdinarySessionStartParams & Readonly<{ authoredFields?: SessionStartAuthoredFields }>,
+): TargetedSessionStart {
     if (!params.draft.executionTarget) throw new Error('New Session authoring draft requires executionTarget');
     const executionTarget = requireMachineAuthoringTarget(params.draft.executionTarget);
     const spawnFields = resolveSessionAuthoringSpawnInput(params);
-    const directory = spawnFields.directory.kind === 'path' && params.selectedDirectoryPath !== undefined
-        ? { kind: 'path' as const, path: params.selectedDirectoryPath }
-        : spawnFields.directory;
+    const authoredFields = params.authoredFields;
+    const directory = authoredFields?.directory === false ? undefined
+        : spawnFields.directory.kind === 'path' && params.selectedDirectoryPath !== undefined
+            ? { kind: 'path' as const, path: params.selectedDirectoryPath }
+            : spawnFields.directory;
+    const configuration = spawnFields.configuration;
+    const hasConfiguration = configuration.mode.value != null || Object.keys(configuration.options).length > 0
+        || configuration.providerEnvironment !== undefined || configuration.providerSessionResume !== undefined;
+    const model = authoredFields?.modelSelection;
     const authored = {
         ...spawnFields,
+        ...(authoredFields ? {
+            permissionMode: authoredFields.permission ? spawnFields.permissionMode : undefined,
+            transcriptStorage: authoredFields.transcriptStorage ? spawnFields.transcriptStorage : undefined,
+            modelSelection: model ?? undefined,
+            configuration: hasConfiguration || model === null ? {
+                ...configuration,
+                ...(model === null ? { model: { ...configuration.model, value: null, selectionSource: 'explicit' as const } } : {}),
+            } : undefined,
+        } : {}),
         directory,
         executionTarget: executionTarget.target,
         ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),
@@ -1427,7 +1458,7 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
     };
     const { organizationPlacement: _sectionPlacement, ...selection } = projectSessionSpawnNewActionAuthoringInputV2(authored);
-    return { ...selection, executionTarget: executionTarget.target, organizationPlacement: authored.organizationPlacement,
+    return { ...selection, executionTarget: executionTarget.target, directory, organizationPlacement: authored.organizationPlacement,
         creationKey: SessionCreationKeyV1Schema.parse(params.creationKey) };
 }
 
@@ -1498,6 +1529,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         agentTarget: params.draft.agentTarget,
         ...(backendTarget ? { backendTarget } : {}),
         selectedProfileId: params.draft.profileId,
+        ...(params.draft.authoredAgentChoice ? { authoredAgentChoice: params.draft.authoredAgentChoice } : {}),
         approvalProfileId: params.draft.approvalProfileId,
         ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
         transcriptStorage: params.draft.transcriptStorage ?? undefined,
@@ -1602,6 +1634,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.entryIntent ? { entryIntent: params.entryIntent } : {}),
         ...(params.draft.checkoutCreationDraft ? { checkoutCreationDraft: params.draft.checkoutCreationDraft } : {}),
         selectedProfileId: params.draft.profileId ?? null,
+        ...(params.draft.authoredAgentChoice ? { authoredAgentChoice: params.draft.authoredAgentChoice } : {}),
         approvalProfileId: params.draft.approvalProfileId,
         multiProviderPoolId: params.draft.multiProviderPoolId,
         selectedSecretId: params.selectedSecretId,

@@ -244,7 +244,6 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["launch_profiles.enabled.set",{"rpcMethod":"launch_profiles.enabled.set","mcpToolName":"launch_profiles_enabled_set"}],
     ["launch_profiles.favorite.set",{"rpcMethod":"launch_profiles.favorite.set","mcpToolName":"launch_profiles_favorite_set"}],
     ["launch_profiles.delete",{"rpcMethod":"launch_profiles.delete","mcpToolName":"launch_profiles_delete"}],
-    ["launch_profiles.prompt_stack.update",{"rpcMethod":"launch_profiles.prompt_stack.update","mcpToolName":"launch_profiles_prompt_stack_update"}],
     ["launch_profiles.secrets.select",{"rpcMethod":"launch_profiles.secrets.select","mcpToolName":"launch_profiles_secrets_select"}],
     ["launch_profiles.legacy.preview",{"rpcMethod":"launch_profiles.legacy.preview","mcpToolName":"launch_profiles_legacy_preview"}],
     ["launch_profiles.legacy.convert",{"rpcMethod":"launch_profiles.legacy.convert","mcpToolName":"launch_profiles_legacy_convert"}],

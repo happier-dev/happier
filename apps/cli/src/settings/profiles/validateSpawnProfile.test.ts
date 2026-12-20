@@ -28,7 +28,9 @@ describe('validateSpawnProfileEnvironment', () => {
       definition: { kind: 'legacy' as const, profile },
     } }], diagnostics: [], referenceGuardRevision: 1 };
     expect(resolveCanonicalSpawnProfile({ rawSettings: { profileEnabledById: { [profile.id]: false } },
-      profileId: profile.id, profileCatalog })).toEqual({ ok: true, kind: 'legacy' });
+      profileId: profile.id, profileCatalog })).toMatchObject({
+      ok: true, kind: 'legacy', profile: { id: profile.id, profileRecordRevision: 1 },
+    });
     expect(resolveCanonicalSpawnProfile({ rawSettings: { profileEnabledById: { [profile.id]: true } },
       profileId: profile.id, profileCatalog: { ...profileCatalog, records: profileCatalog.records.map(row => ({
         ...row, record: { ...row.record, enabled: false },
@@ -139,7 +141,7 @@ describe('validateSpawnProfileEnvironment', () => {
       rawSettings: {},
       profileId: 'deepseek',
       reservedEnvironmentVariableNames: new Set(['ANTHROPIC_BASE_URL']),
-    })).toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
+    })).toMatchObject({ ok: false, reason: 'profile_resume_unavailable' });
 
     const retained = getHistoricalBuiltInAiLaunchProfileV1('deepseek');
     if (!retained) throw new Error('Actual historical predecessor definition is unavailable');
@@ -148,12 +150,15 @@ describe('validateSpawnProfileEnvironment', () => {
       profileId: 'deepseek',
       reservedEnvironmentVariableNames: new Set(['ANTHROPIC_BASE_URL']),
     })).toEqual({ ok: true, kind: 'legacy' });
+    // Cold restore consumes the opened predecessor definition, including its legacy environment.
     expect(resolveCanonicalSpawnProfile({ rawSettings: { profiles: [retained] }, profileId: 'deepseek',
       profileCatalog: { status: 'ready', source: 'legacy', authority: 'inactive', control: null,
         controlRevision: 'absent', records: [], diagnostics: [], referenceGuardRevision: 'absent' } }))
-      .toEqual({ ok: true, kind: 'legacy' });
+      .toMatchObject({ ok: true, kind: 'legacy', profile: {
+        id: retained.id, environmentVariables: retained.environmentVariables,
+      } });
     expect(resolveCanonicalSpawnProfile({ rawSettings: { profiles: [retained] }, profileId: 'deepseek',
       profileCatalog: { ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 1 } }))
-      .toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
+      .toMatchObject({ ok: false, reason: 'profile_resume_unavailable' });
   });
 });

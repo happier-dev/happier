@@ -88,6 +88,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     transcriptStorage: BuildResolvedInputs['transcriptStorage'];
     useProfiles: boolean;
     selectedProfileId: string | null;
+    authoredAgentChoice?: BuildResolvedInputs['authoredAgentChoice'];
     approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
     multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
     resumeSessionId: string;
@@ -197,6 +198,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         agentTarget: params.agentTarget,
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.useProfiles ? (params.selectedProfileId ?? null) : null,
+        authoredAgentChoice: params.authoredAgentChoice,
         approvalProfileId: params.approvalProfileId,
         multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: null,
@@ -256,6 +258,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.teamCredentialBindings,
         params.initialTriggers,
         params.selectedProfileId,
+        params.authoredAgentChoice,
         params.approvalProfileId,
         params.multiProviderPoolId,
         params.sessionConfigOptionOverrides,

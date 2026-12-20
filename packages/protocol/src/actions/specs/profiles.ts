@@ -6,19 +6,6 @@ import {
 } from '../../profiles/profileActionsV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { z } from '../../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-
-const ProfileSaveCliInput = lazyZodSchema(() => z.strictObject({
-  id: inputs['launch_profiles.save'].shape.id,
-  expectedRevision: inputs['launch_profiles.save'].shape.expectedRevision,
-  profile: inputs['launch_profiles.save'].shape.profile,
-  secretBindings: inputs['launch_profiles.save'].shape.secretBindings,
-  legacyCloneSource: inputs['launch_profiles.save'].shape.legacyCloneSource,
-  expectedArtifactRevision: inputs['launch_profiles.save'].shape.expectedArtifactRevision,
-  skill: z.optional(z.array(z.string().check(z.minLength(1)))),
-}));
-
 /** Shared observations expose outcome/identity, never private definitions or credential mappings. */
 function projectProfileObservation(input: unknown): unknown {
   const value = readRecord(input);
@@ -61,11 +48,6 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
     approvalPresentation: { summary: () => null, projectInput: input => input },
     inputHints: { description: summary, fields: [] },
     ...(!client ? { cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' as const }],
-      ...(id === 'launch_profiles.save' ? { inputSchema: ProfileSaveCliInput,
-        bindInput: (raw: unknown) => {
-          const { skill, ...input } = readRecord(raw);
-          return { ...input, ...(Array.isArray(skill) ? { skillSeeds: skill } : {}) };
-        } } : {}),
     } } : {}),
   } satisfies ProfileActionSpec<TId>;
 }
@@ -92,8 +74,6 @@ function createProfileActionSpecsV1() {
     'Keep a launch profile at the top of the list, or stop doing so.', {}),
   profileSpec('launch_profiles.delete', 'Delete launch profile',
     'Remove a launch profile. Sessions already started with it keep running.', { danger: true }),
-  profileSpec('launch_profiles.prompt_stack.update', 'Update launch profile context',
-    'Change the instructions and context a launch profile gives its sessions.', {}),
   profileSpec('launch_profiles.secrets.select', 'Select launch profile secret',
     'Choose which saved secret a launch profile uses for one of its values.', { danger: true }),
   profileSpec('launch_profiles.legacy.preview', 'Preview profile from an earlier version',

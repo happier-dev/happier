@@ -5,6 +5,8 @@ import type { AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/rea
 import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 
 import { EnvironmentVariablesList, type EnvironmentVariableAddition } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
+import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
@@ -74,11 +76,13 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const [preferredModelSelection, setPreferredModelSelection] = React.useState(props.profile.preferredModelSelection);
     const [placement, setPlacement] = React.useState(props.profile.placement);
     const [checkout, setCheckout] = React.useState(props.profile.checkout);
-    const [toolCalls, setToolCalls] = React.useState(props.profile.toolCalls);
     const [codingPromptBehaviorOverrides, setCodingPromptBehaviorOverrides] = React.useState(
         props.profile.codingPromptBehaviorOverrides,
     );
-    const [skillSeeds, setSkillSeeds] = React.useState<readonly string[]>(props.profile.skillSeeds ?? []);
+    const [toolCalls, setToolCalls] = React.useState(props.profile.toolCalls);
+    const [startsAs, setStartsAs] = React.useState(props.profile.startsAs ?? null);
+    const [roleMenuOpen, setRoleMenuOpen] = React.useState(false);
+    const [selectedSkillIds, setSelectedSkillIds] = React.useState<readonly string[]>(props.profile.capabilitySelection?.skills?.forceIncludeSkillIds ?? []);
     const skillsLibrary = useSkillsLibrary();
     const initialSnapshot = React.useRef(JSON.stringify({
         name: props.profile.name,
@@ -90,14 +94,17 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         preferredModelSelection: props.profile.preferredModelSelection,
         placement: props.profile.placement,
         checkout: props.profile.checkout,
-        toolCalls: props.profile.toolCalls,
         codingPromptBehaviorOverrides: props.profile.codingPromptBehaviorOverrides,
-        skillSeeds: props.profile.skillSeeds ?? [],
+        toolCalls: props.profile.toolCalls,
+        startsAs: props.profile.startsAs ?? null,
+        selectedSkillIds: props.profile.capabilitySelection?.skills?.forceIncludeSkillIds ?? [],
     }));
     const { entries, projection: daemonProjection, serverId } = useSlimProfileAgentEntries(
         props.machineId,
         props.serverId,
     );
+    const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, serverId);
+    const currentRole = roles.find(role => role.roleId === startsAs?.roleId);
     const reservedEnvironmentVariableNames = React.useMemo(
         () => getAllAgentProviderOwnedEnvironmentKeys(
             daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null,
@@ -116,9 +123,10 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             preferredModelSelection,
             placement,
             checkout,
-            toolCalls,
             codingPromptBehaviorOverrides,
-            skillSeeds,
+            toolCalls,
+            startsAs,
+            selectedSkillIds,
         }) !== initialSnapshot.current || JSON.stringify({
             envVarRequirements: requirements.derivedEnvVarRequirements,
             secretBindings: requirements.profileSecretBindings,
@@ -137,8 +145,9 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         props.onDirtyChange,
         requirements.derivedEnvVarRequirements,
         requirements.profileSecretBindings,
-        skillSeeds,
         toolCalls,
+        startsAs,
+        selectedSkillIds,
     ]);
 
     const handleSave = React.useCallback(() => {
@@ -160,9 +169,10 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 preferredModelSelection,
                 placement,
                 checkout,
-                toolCalls,
                 codingPromptBehaviorOverrides,
-                skillSeeds,
+                toolCalls,
+                startsAs,
+                selectedSkillIds,
             },
             Date.now,
             reservedEnvironmentVariableNames,
@@ -191,8 +201,9 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         props,
         initialProfile,
         reservedEnvironmentVariableNames,
-        skillSeeds,
         toolCalls,
+        startsAs,
+        selectedSkillIds,
         requirements.derivedEnvVarRequirements,
         requirements.readPrivateSecretBindingsForSave,
         requirements.notifySaveUnavailable,
@@ -246,6 +257,25 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 onPreferredAgentChange={setPreferredAgentTargetKey}
                 onPreferredModelChange={setPreferredModelSelection}
             >
+                <DropdownMenu
+                    open={roleMenuOpen}
+                    onOpenChange={setRoleMenuOpen}
+                    variant="selectable"
+                    rowKind="item"
+                    showCategoryTitles={false}
+                    selectedId={startsAs?.roleId ?? ''}
+                    itemTrigger={{
+                        title: t('newSession.wizardSection.startAs'),
+                        subtitle: currentRole?.name ?? (startsAs ? t(roleStatus === 'loading' ? 'common.loading' : 'common.unavailable') : t('common.default')),
+                        showSelectedDetail: false,
+                        showSelectedSubtitle: false,
+                    }}
+                    items={[
+                        { id: '', title: t('common.default') },
+                        ...roles.filter(role => role.unavailable !== 'role').map(role => ({ id: role.roleId, title: role.name, subtitle: role.purpose })),
+                    ]}
+                    onSelect={roleId => setStartsAs(roleId ? { kind: 'role', roleId } : null)}
+                />
                 <SlimProfilePlacementFields
                     machineId={props.machineId}
                     serverId={serverId}
@@ -268,7 +298,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 onChange={(choice) => setToolCalls(choice === 'default' ? undefined : choice)}
             />
 
-            <ProfileSkillSeedsSection seeds={skillSeeds} library={skillsLibrary} onChange={setSkillSeeds} />
+            <ProfileSkillSeedsSection seeds={selectedSkillIds} library={skillsLibrary} onChange={setSelectedSkillIds} />
 
             {props.header ? null : (
                 <ProfileEditActions saveAs={false} onSave={handleSave} onCancel={props.onCancel} />

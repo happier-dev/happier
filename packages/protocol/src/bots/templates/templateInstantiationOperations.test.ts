@@ -32,6 +32,8 @@ import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
 import { createProfileOperations } from '../../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 const baseId = '7e23f798-230a-42f3-931f-e38b20736333';
@@ -44,7 +46,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   executionContext: Partial<ActionExecutorContext> = {},
   copy?: { catalog: { value: McpServerCatalogV1; revision: number }; baseId: string; sessionId: string },
   softwareAuthorizationUnavailable = false,
-  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
+  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute' | 'readSessionStartAgentRouting'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
   const instanceBaseId = copy?.baseId ?? baseId;
   const instanceSessionId = copy?.sessionId ?? sessionId;
   let selectedRelease: BotTemplateReleaseV1 = carried ? { ...release, content: { ...release.content,
@@ -305,7 +307,11 @@ describe('template instantiation through ordinary creation', () => {
 
   it('holds an approved Copy to the Profile version its request showed', async () => {
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
-    const profile = { v: 2, id: 'bot-profile', name: 'Bot Profile', createdAt: 1, updatedAt: 1 };
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const targetKey = buildBackendTargetKeyV2(target);
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'bot-profile', name: 'Bot Profile', createdAt: 1, updatedAt: 1,
+      toolCalls: 'hidden', capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } } };
+    let profileReads = 0;
     const row = { revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
       enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [] }) };
     const f = fixture(false, false, false, false, false, false, false, {
@@ -316,10 +322,14 @@ describe('template instantiation through ordinary creation', () => {
       agentStartContext: { caller, baseline: { machineId: 'machine', directory: '~', configuration: {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
-    }, undefined, false, { profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+    }, undefined, false, { readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
       // Account catalog persistence is the boundary; the Profile reader stays real.
-      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
-        controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 }),
+      readCatalog: () => {
+        profileReads += 1;
+        return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
+          controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 };
+      },
       writeRecord: async () => { throw new Error('A Copy must not change the Profile'); },
       deleteRecord: async () => { throw new Error('A Copy must not delete the Profile'); },
     }) }) });
@@ -329,9 +339,13 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.approval()).toMatchObject({ launchProfile: { profileId: profile.id, revision: { record: 1 } } });
     // The Profile changes while the person has not decided yet.
     row.revision = 2;
+    row.record = ProfileRecordV1Schema.parse({ ...row.record, definition: { kind: 'inline',
+      profile: { ...profile, toolCalls: 'shown', capabilitySelection: { skills: { forceIncludeSkillIds: ['deploy'] } } } } });
     await f.approve();
     expect(f.birthInput(), JSON.stringify(f.approval()?.execution)).toMatchObject({
-      admittedInput: { profileId: profile.id, profileRevision: { record: 1 } } });
+      admittedInput: { profileId: profile.id, profileRevision: { record: 1 }, initialToolCalls: 'hidden',
+        capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } } } });
+    expect(profileReads).toBe(1);
   });
 
   it('accepts native review of an unchanged received release after the host binds its omitted revision', async () => {

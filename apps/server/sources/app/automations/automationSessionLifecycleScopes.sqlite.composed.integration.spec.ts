@@ -54,7 +54,9 @@ import { readOrCreateInstallationIdentity } from '../../../../cli/src/daemon/ide
 import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/commitDaemonLaunchSession';
 import { resolveSpawnLaunchProfileDefaults } from '../../../../cli/src/daemon/spawn/resolveSpawnLaunchProfileDefaults';
 import { readProfilesFromAccountSettings } from '../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
-import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { bindRawSpawnStartCorrespondence } from '../../../../cli/src/session/shared/sessionCreationCorrespondence';
 import { readSessionLaunchHeaderV1, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -138,20 +140,23 @@ describe('Session lifecycle scoped admission', () => {
         }), encryption: null };
         const directory = harness.baseDir;
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
-        const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
-            definition: { kind: 'inline', profile: { v: 2, id: presetId,
-                name: 'Matching Preset', createdAt: 1, updatedAt: 1 } },
+        const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, secretBindings: {},
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId,
+                name: 'Matching Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
         });
         const profileCatalog = { status: 'ready', source: 'destination', authority: 'active', control: null,
             controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
         } as const;
         const admitted = await resolveSpawnLaunchProfileDefaults({
-            options: { directory, profileId: presetId, agentTarget, machineId: current.machineId },
-            effectiveBackendTarget: agentTarget, rawSettings: {}, profileCatalog,
+            options: { directory, profileId: presetId, machineId: current.machineId },
+            rawSettings: {}, profileCatalog,
             profilesSnapshot: readProfilesFromAccountSettings({}, undefined, undefined, profileCatalog),
         });
-        if (!admitted.ok) throw new Error(`The daemon refused the selected Preset: ${JSON.stringify(admitted.result)}`);
-        const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'daemon.spawn', creationKey: randomUUID() });
+        if (!admitted.ok || !admitted.startRecipe) throw new Error('Expected the daemon to admit the selected Preset');
+        expect(buildBackendTargetKeyV2(admitted.startRecipe.agentTarget)).toBe(buildBackendTargetKeyV2(agentTarget));
+        const correspondence = bindRawSpawnStartCorrespondence({
+            recipe: admitted.startRecipe, execution: { machineId: current.machineId, directory: { kind: 'path', path: directory } },
+        });
         const posts: Array<{ launch: unknown; owner: unknown }> = [];
         await withAuthenticatedTestApp((app) => {
             featuresRoutes(app);
@@ -167,8 +172,8 @@ describe('Session lifecycle scoped admission', () => {
             const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
             const api = await ApiClient.create(credentials);
             const create = () => runWithServerHttpBaseUrl(serverUrl, () => commitDaemonLaunchSession({
-                api, credentials, options: { ...admitted.options, sessionCreationTag: tag },
-                directory, accountSettings: {}, localBirthMachineId: current.machineId,
+                api, credentials, directory, accountSettings: {}, localBirthMachineId: current.machineId,
+                options: { ...admitted.options, sessionCreationCorrespondence: correspondence, sessionCreationTag: correspondence.sessionCreationTag },
             }));
             const first = await create();
             expect(first, JSON.stringify(first)).toMatchObject({ ok: true, session: { created: true } });

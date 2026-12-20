@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -46,7 +47,7 @@ export function WorkflowRolesEditor(props: Readonly<{
         let ordinal = 1;
         while (roleIds.includes(`workflow_role_${ordinal}`) || catalog.entries.some((entry) => entry.roleId === `workflow_role_${ordinal}`)) ordinal += 1;
         props.onEdit([{ kind: 'upsert_role', role: { roleId: `workflow_role_${ordinal}`, name: t('roles.settings.newRoleName'),
-            instructions: '', runsAs: { kind: 'session' } } }]);
+            instructions: [], runsAs: { kind: 'session' } } }]);
     };
     return <View>
         {catalog.status === 'failed' ? <View>
@@ -72,8 +73,13 @@ export function WorkflowRolesEditor(props: Readonly<{
                             testID={`${prefix}-name`} editable={editable} onChangeText={(name) => { if (editable) props.onEdit([{ kind: 'upsert_role', role: { ...inline, name } }]); }} />
                     </FieldItem>
                     <FieldItem label={t('roles.settings.instructionsTitle')}>
-                        <FieldTextInput value={inline.instructions} multiline accessibilityLabel={t('roles.settings.instructionsTitle')}
-                            testID={`${prefix}-instructions`} editable={editable} onChangeText={(instructions) => { if (editable) props.onEdit([{ kind: 'upsert_role', role: { ...inline, instructions } }]); }} />
+                        <FieldTextInput value={readRoleInlineInstructionsV1(inline.instructions)} multiline accessibilityLabel={t('roles.settings.instructionsTitle')}
+                            testID={`${prefix}-instructions`} editable={editable} onChangeText={(text) => {
+                                if (editable) props.onEdit([{
+                                    kind: 'upsert_role',
+                                    role: { ...inline, instructions: replaceRoleInlineInstructionsV1(inline.instructions, text) },
+                                }]);
+                            }} />
                     </FieldItem>
                 </> : null}
                 {effective.ok ? <>

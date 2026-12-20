@@ -25,7 +25,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { API_TOKEN_FULL_GRANT_V1, freezeActionCompletionContractV1, getActionSpec,
+import { API_TOKEN_FULL_GRANT_V1, ExecutionRunStartResponseSchema, freezeActionCompletionContractV1, getActionSpec,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
@@ -33,13 +33,14 @@ import { API_TOKEN_FULL_GRANT_V1, freezeActionCompletionContractV1, getActionSpe
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ManagedListInputV1Schema, ManagedListOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import type { Socket } from 'socket.io';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { createSessionNotificationContextFixture, createSessionRecordFixture, createCompactSessionListRowFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture, createCompactSessionListRowFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMessageReplyCapabilityV1Schema, SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -55,6 +56,9 @@ import { updateSettings, writeStoredCredentialsForServerId, writeDaemonState } f
 import { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createExecutionRunLiveWorkProducer } from '@/daemon/executionRunRegistry';
+import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkProducerV1 } from '@/daemon/lifecycle/managedActivity';
+import { projectMachineWorkSummary } from '@/daemon/machines/machineWorkSummary';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -64,6 +68,12 @@ import { commitActivePromptLibraryCatalog, getActiveAccountSettingsSnapshotLifet
   resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
+  sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -1785,8 +1795,6 @@ describe('production terminal Workflow recovery transport', () => {
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const rootId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c';
     const childId = '33333333-3333-4333-8333-333333333333';
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
         rootRecordId: rootId, nextSequence: '2', frontier: { nextBlockOrdinal: 1, paused: false } } }));
@@ -1823,6 +1831,9 @@ describe('production terminal Workflow recovery transport', () => {
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
+      }
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: {
@@ -1899,26 +1910,45 @@ describe('production daemon detached Workflow admission', () => {
     finally { releaseDetached = async () => {}; }
   });
 
-  it.each(['bound', 'misbound', 'missing-home', 'stopped-guest'] as const)('completes Session then detached leaves through the admitted Run receiver (%s)', async binding => {
+  it.each(['bound', 'misbound', 'missing-home', 'stopped-guest', 'preset-empty', 'preset-disabled', 'guest-session-preset',
+    'carries admitted Bob Workflow custody through its real detached Action child Run into the sole inventory'] as const)(
+    'completes Session then detached leaves through the admitted Run receiver (%s)', async binding => {
     // Registered before the installed fixture so its shutdown, bootstrap and
     // Home cleanup finish before these surrounding boundaries are restored.
     onTestFinished(() => {
       releaseHome(); releaseHome = () => {};
+      mocks.fetchAccountEncryptionCurrentness.mockReset();
       vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); reloadConfiguration(); resetInMemoryAccountSettingsContextForTests();
     });
-    const accountId = 'requester';
+    const bobWorkflow = binding === 'carries admitted Bob Workflow custody through its real detached Action child Run into the sole inventory';
+    const accountId = bobWorkflow ? 'bob' : 'requester';
     const stoppedGuest = binding === 'stopped-guest';
-    const custodianAccountId = stoppedGuest ? 'other-machine-owner' : accountId;
+    const presetCase = binding === 'preset-empty' || binding === 'preset-disabled';
+    const guestPresetSession = binding === 'guest-session-preset';
+    const ready = binding === 'bound' || presetCase || bobWorkflow;
+    const overrides = binding === 'preset-disabled' || guestPresetSession ? { responseOptions: 'disabled' as const } : undefined;
+    let preset = presetCase || guestPresetSession ? LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
+      id: 'release-review', name: 'Release review', createdAt: 1, updatedAt: 1,
+      codingPromptBehaviorOverrides: overrides }) : null;
+    const authoredPresetSelection = preset ? { profileId: preset.id,
+      initialToolCalls: 'hidden' as const, permissionModeUpdatedAt: 123 } : {};
+    let profileReads = 0;
+    const custodianAccountId = bobWorkflow ? 'alice' : stoppedGuest || guestPresetSession ? 'other-machine-owner' : accountId;
     const machineRole = stoppedGuest ? 'use' : 'manage';
     const machineId = 'machine';
-    const runId = 'detached-owner-run';
+    const runId = bobWorkflow ? '7be4d65c-d3b7-4868-a416-b18d9ee29c1c' : 'detached-owner-run';
     const homeId = 'srv_detached_home';
     const home = 'https://session-home.test';
     const pluginId = 'acme.workflow-detached';
     const serverId = configuration.activeServerId;
-    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
-      session: 'detached-workflow', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null,
-      credentialProvenance: 'stored_session' as const };
+    const accountCredentials = (sub: string) => ({
+      token: `fixture.${Buffer.from(JSON.stringify({ sub, tokenEpoch: 0,
+        session: 'detached-workflow', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const,
+    });
+    const credentials = accountCredentials(accountId);
+    const separateCustodian = bobWorkflow || guestPresetSession;
+    const installedCredentials = separateCustodian ? accountCredentials(custodianAccountId) : credentials;
     const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
       approvalWaivedSurfaces: { 'execution.run.start': ['rpc', 'agent'] } } });
     // Reuse installed Machine admission and Project/native launch ownership. The
@@ -1927,7 +1957,8 @@ describe('production daemon detached Workflow admission', () => {
     const nativeSocketClient = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
     mocks.io.mockImplementation(nativeSocketClient.io);
     const installed = await createInstalledProjectAgentLaunchFixture({ prepareProject: false, preserveLaunchEnvironment: true,
-      serverId, homeServerIdentityId: homeId, accountActionCredentials: credentials, accountSettings: settings,
+      serverId, homeServerIdentityId: homeId, accountActionCredentials: installedCredentials, accountSettings: settings,
+      ...(separateCustodian ? { additionalAccountCredentials: [credentials, installedCredentials] } : {}),
       machineAccess: { custodianAccountId, role: machineRole },
       machineRpcMethods: [RPC_METHODS.CAPABILITIES_DESCRIBE],
       agentIsolationEnabled: false, agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) } });
@@ -1943,10 +1974,15 @@ describe('production daemon detached Workflow admission', () => {
     let finishNative: (() => void) | undefined;
     const observation = new AbortController();
     let coordination: Promise<unknown> | undefined;
+    let workflowProducer: LiveWorkProducerV1 | undefined;
+    const workflowOwners = createLiveWorkProducerGroup(() => workflowProducer ? [workflowProducer] : []);
+    const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer(), workflowOwners] });
     releaseDetached = async () => {
       observation.abort();
       finishNative?.();
       await coordination?.catch(() => undefined);
+      inventory.dispose();
+      workflowOwners.dispose();
       const failures: unknown[] = [];
       const releaseOwned = async (release: () => Promise<unknown>) => {
         try { await release(); }
@@ -2023,7 +2059,7 @@ describe('production daemon detached Workflow admission', () => {
     const pool = { v: 2 as const, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId: 'codex-pool' },
     } };
-    const role = ResolvedRoleV1Schema.parse({ roleId: 'reviewer', name: 'Reviewer', instructions: '',
+    const role = ResolvedRoleV1Schema.parse({ roleId: 'reviewer', name: 'Reviewer', instructions: [],
       engine: { agentTargetKey: 'happier.agent.claude/claude' }, runsAs: { kind: 'background_run', intent: 'review' },
       workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
     const sessionId = 'detached-sibling-session';
@@ -2045,31 +2081,18 @@ describe('production daemon detached Workflow admission', () => {
       if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return await nativeCallExactMachineRpc(request);
       throw new Error(`Unexpected sibling Session RPC: ${request.method}`);
     });
-    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+    const define = (profileId: string): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {}, blocks: guestPresetSession ? [{
+      kind: 'step', id: 'guest-session', document: { text: 'Session first', references: [], attachments: [] }, input: [],
+      execution: { conversation: { kind: 'fresh' }, agentTarget, profileId, connectedServices: null }, result: { kind: 'text' },
+    }] : bobWorkflow ? [{ kind: 'step', id: 'inspect', document: { text: 'Inspect.', references: [], attachments: [] },
+      input: [], execution: { conversation: { kind: 'fresh' }, agentTarget, permissionMode: 'read-only', connectedServices: null },
+      result: { kind: 'text' },
+    }] : [
       ...(stoppedGuest ? [] : [{ kind: 'step' as const, id: 'session', document: { text: 'Session first', references: [], attachments: [] }, input: [],
         execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId } }, result: { kind: 'text' as const } }]),
       { kind: 'step', id: 'review', document: { text: 'fixture', references: [], attachments: [] }, input: [],
-        execution: { roleId: role.roleId, connectedServices: pool }, result: { kind: 'text' } },
-    ] };
-    const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition,
-      roleSelection: { settingsRoles: { [role.roleId]: role } },
-      roleOverrides: [{ roleId: role.roleId, engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }],
-      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
-        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
-        origin: { kind: 'direct', ...(stoppedGuest ? { originSessionId: sessionId } : {}),
-          authenticatedStarterV1: { requestRef: 'detached-starter', requester: { serverId, accountId } } },
-        authorization: { principal: { kind: 'host' } } },
-      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
-    if (!materialized.ok) throw new Error(materialized.error.code);
-    expect(materialized.snapshot.materializedLeaves).toMatchObject([
-      ...(stoppedGuest ? [] : [{ executionTarget: { kind: 'session' } }]),
-      { executionTarget: { kind: 'detached_run' }, selection: { agentTarget, connectedServices: pool } },
-    ]);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: materialized.snapshot }));
-    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+        execution: { roleId: role.roleId, connectedServices: pool, ...authoredPresetSelection }, result: { kind: 'text' } },
+    ] });
     // The run's connected-service materializer is reached over its ordinary
     // daemon HTTP boundary, independently of the real Action RPC receiver.
     let materializations = 0;
@@ -2118,6 +2141,10 @@ describe('production daemon detached Workflow admission', () => {
       startedWithCliVersion: 'fixture', controlToken: 'detached-fixture-control' });
     vi.spyOn(axios, 'get').mockImplementation(async (url, requestOptions) => {
       const path = new URL(String(url)).pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        expect(new URL(String(url)).origin).toBe(home);
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 0 }) };
+      }
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
       if (path.endsWith('/messages/reply-capability')) return { status: 200,
         data: SessionMessageReplyCapabilityV1Schema.parse({ v: 1, protocolVersions: [1] }) };
@@ -2136,19 +2163,107 @@ describe('production daemon detached Workflow admission', () => {
         localId: null, createdAt: 2, updatedAt: 2,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Session complete' } } } }] } };
       if (path.endsWith('/pending')) return { status: 200, data: { pending: [], version: 0 } };
-      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v1/account/profile' && !separateCustodian) return { status: 200, data: { id: accountId } };
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: MachinePublishedRowV1Schema.parse({
         id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: installationIdentity.installationId,
         access: { custodian: { accountId: custodianAccountId, displayName: 'Machine custodian' }, role: machineRole, resourceMode: 'plain', accessState: 'ready' },
       }) } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (preset && path === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) {
+        return { status: 200, data: { status: 'ready', revision: preset.updatedAt } };
+      }
+      if (preset && (path === PROFILE_TRANSFER_ROUTE_V1 || path === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`)) {
+        return { status: 200, data: { status: 'absent' } };
+      }
+      if (path === PROFILE_ROWS_ROUTE_V1 && preset) {
+        profileReads++;
+        const opened = guestPresetSession && requestOptions?.headers?.Authorization !== `Bearer ${credentials.token}`
+          ? { ...preset, id: 'custodian-only-preset' } : preset;
+        const record = ProfileRecordV1Schema.parse({ v: 1, id: opened.id, enabled: true,
+          definition: { kind: 'inline', profile: opened }, secretBindings: {} });
+        return { status: 200, data: ProfileRowsListResponseV1Schema.parse({ status: 'listed',
+          rows: [{ id: record.id, revision: preset.updatedAt, content: sealProfileRecordContentV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record,
+          }) }], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: preset.updatedAt,
+          transferControl: { status: 'absent' } }) };
+      }
       if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
         content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }) }] } };
       return await readInstalledHome(url, requestOptions);
     });
+    // Fresh Session input reads currentness after native startup. Keep that real
+    // reader and answer only its Home HTTP request in this composition.
+    const { fetchAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentness');
+    mocks.fetchAccountEncryptionCurrentness.mockImplementation(fetchAccountEncryptionCurrentness);
+    const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
+    if (!snapshot.scopeKey) throw new Error('detached-settings-unavailable');
+    const catalog = await loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows: async () =>
+      PromptLibraryRowsListResponseV1Schema.parse((await axios.get(`${home}${PROMPT_LIBRARY_ROWS_ROUTE_V1}`)).data) });
+    expect(commitActivePromptLibraryCatalog({ scopeKey: snapshot.scopeKey,
+      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog })).toBe(true);
+    const admit = (id = preset?.id ?? '') => materializeWorkflowAcceptedSnapshotV1({ definition: define(id),
+      roleSelection: { settingsRoles: { [role.roleId]: role } },
+      roleOverrides: [{ roleId: role.roleId, engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }],
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: bobWorkflow ? 'detached_run' : 'session' },
+        ...(bobWorkflow ? { metadata: { title: 'Detached inspection' } } : {}),
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+        origin: { kind: 'direct', ...(stoppedGuest ? { originSessionId: sessionId } : {}),
+          authenticatedStarterV1: { requestRef: 'detached-starter', requester: { serverId, accountId } } },
+        authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        ...(presetCase || guestPresetSession ? { readLaunchProfile: async (id: string) => {
+          const { visibleProfiles } = await runWithServerHttpBaseUrl(home, () => readAccountLaunchProfiles(settings, credentials));
+          return visibleProfiles.find(profile => profile.id === id) ?? null;
+        } } : {}) } });
+    if (guestPresetSession) {
+      // The same protected Machine accepts work on either path. Only the original requester may open its selected row.
+      await expect(admit('custodian-only-preset')).resolves.toEqual({ ok: false,
+        error: { code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'guest-session' } });
+    }
+    const materialized = await admit();
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    expect(materialized.snapshot.materializedLeaves).toMatchObject(guestPresetSession ? [
+      { blockId: 'guest-session', executionTarget: { kind: 'session' }, selection: {
+        agentTarget, profileId: preset?.id, codingPromptBehaviorOverrides: overrides,
+      } },
+    ] : [
+      ...(stoppedGuest || bobWorkflow ? [] : [{ executionTarget: { kind: 'session' } }]),
+      { executionTarget: { kind: 'detached_run' }, selection: { agentTarget, connectedServices: bobWorkflow ? null : pool,
+        ...authoredPresetSelection, ...(presetCase ? { codingPromptBehaviorOverrides: overrides ?? {} } : {}) } },
+    ]);
+    const requesterWorkAttributionV1 = { serverId, accountId, machineId, installationId: installationIdentity.installationId };
+    const acceptedBinding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId, runId };
+    const sealed = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: acceptedBinding, acceptedSnapshot: materialized.snapshot });
+    let acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealed);
+    if (bobWorkflow) {
+      if (sealed.t !== 'plain' || !sealed.v || typeof sealed.v !== 'object' || Array.isArray(sealed.v)) {
+        throw new Error('Missing canonical plain Workflow payload');
+      }
+      // A newer storage writer's display metadata is not the held Machine admission.
+      const persisted = { ...sealed, v: { ...sealed.v, content: {
+        ...materialized.snapshot, metadata: { ...materialized.snapshot.metadata,
+          requesterWorkAttributionV1: { ...requesterWorkAttributionV1, accountId: 'alice', machineId: 'authored-decoy-machine' },
+        },
+      } } };
+      expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: acceptedBinding, envelope: persisted }))
+        .toEqual({ kind: 'available', content: materialized.snapshot });
+      acceptedEnvelope = JSON.stringify(persisted);
+    }
+    if (preset) {
+      expect(profileReads).toBeGreaterThan(0);
+      preset = LaunchProfileV2Schema.parse({ ...preset, updatedAt: 2,
+        codingPromptBehaviorOverrides: { responseOptions: 'agent' } });
+      const edited = await admit();
+      if (!edited.ok) throw new Error(JSON.stringify(edited.error));
+      expect(edited.snapshot.materializedLeaves.at(-1)?.selection.codingPromptBehaviorOverrides)
+        .toEqual({ responseOptions: 'agent' });
+    }
+    const profileReadsAfterAdmission = profileReads;
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, requestOptions) => {
       if (new URL(String(url)).pathname === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
       if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage') {
@@ -2156,27 +2271,32 @@ describe('production daemon detached Workflow admission', () => {
       }
       return await writeInstalledHome(url, body, requestOptions);
     });
-    const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
-    if (!snapshot.scopeKey) throw new Error('detached-settings-unavailable');
-    const catalog = await loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows: async () =>
-      PromptLibraryRowsListResponseV1Schema.parse((await axios.get(`${home}${PROMPT_LIBRARY_ROWS_ROUTE_V1}`)).data) });
-    expect(commitActivePromptLibraryCatalog({ scopeKey: snapshot.scopeKey,
-      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog })).toBe(true);
     const nativeRequests: string[] = [];
+    let scopedCapabilityReads = 0;
     const requesterIdentities: ReturnType<typeof selectHostRequesterExecutionIdentity>[] = [];
     const receiverRefusals: string[] = [];
-    const rpcSocket = createApiSessionSocketStub({ async emitWithAck(event, payload) {
-      if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object' || !('method' in payload)
-        || typeof payload.method !== 'string' || !payload.method.endsWith(RPC_METHODS.CAPABILITIES_DESCRIBE)) {
-        throw new Error('Unexpected detached Workflow socket request');
-      }
-      return { ok: true, result: await receiver.handleRequest({ method: payload.method, params: {},
-        callerAuthority: 'account_automation', machineAdmission: { actorAccountId: accountId, custodianAccountId,
-          machineId, installationId: installationIdentity.installationId, role: machineRole, encryptionMode: 'plain' } }) };
-    } });
-    mocks.io.mockImplementation((...args: Parameters<typeof nativeSocketClient.io>) =>
-      args[0] === installed.f.channel.serverUrl ? nativeSocketClient.io(...args) : rpcSocket);
-    const requesterWorkAttributionV1 = { serverId, accountId, machineId, installationId: installationIdentity.installationId };
+    // Home relays the coordinator's actual requester-scoped call to the installed
+    // Machine capability handler. The requester currentness fixture uses this same socket server.
+    const installCapabilityRelay = (peer: Socket) => {
+      peer.on(SOCKET_RPC_EVENTS.CALL, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+        if (packet.method !== `${machineId}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`) {
+          acknowledge({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE });
+          return;
+        }
+        if (peer.handshake.auth.token !== credentials.token) {
+          acknowledge({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: RPC_ERROR_MESSAGES.FORBIDDEN });
+          return;
+        }
+        scopedCapabilityReads++;
+        void receiver.handleRequest({ ...packet, callerAuthority: 'account_automation', machineAdmission: {
+          actorAccountId: accountId, custodianAccountId, machineId,
+          installationId: installationIdentity.installationId, role: machineRole, encryptionMode: 'plain',
+        } }, result => acknowledge({ ok: true, result }), 'authenticated_home_socket');
+      });
+    };
+    installed.f.channel.server.on('connection', installCapabilityRelay);
+    onTestFinished(() => { installed.f.channel.server.off('connection', installCapabilityRelay); });
+    let nativeRunId: string | undefined;
     transport = createWorkflowRunMachineTransport({ runId, credentials,
       requesterWorkAttributionV1: binding === 'misbound'
         ? { ...requesterWorkAttributionV1, installationId: 'different-installation' } : requesterWorkAttributionV1,
@@ -2184,11 +2304,23 @@ describe('production daemon detached Workflow admission', () => {
         getObservedServerIdentityId: async () => binding === 'missing-home' ? null : homeId },
       machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId,
         installationId: installationIdentity.installationId, role: machineRole, encryptionMode: 'plain' },
-      isCurrent: async () => true,
+      isCurrent: async () => installed.f.isHomeCurrent(),
+      ...(separateCustodian ? { signal: observation.signal } : {}),
       transport: { machineId, invoke: async (method, input, options) => {
         nativeRequests.push(method);
+        // Describe may take the installed Machine's direct transport. Observe
+        // the production receiver's requester context on that route as well.
+        if (method === RPC_METHODS.CAPABILITIES_DESCRIBE && (bobWorkflow || presetCase)) {
+          expect(options?.rpcContext?.machineAdmission).toMatchObject({
+            actorAccountId: accountId, custodianAccountId, machineId,
+          });
+          expect(options?.rpcContext?.requesterSessionBootstrap?.attribution).toEqual(requesterWorkAttributionV1);
+          scopedCapabilityReads++;
+        }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
-          expect(input).toMatchObject({ backendTarget: agentTarget, connectedServices: pool, cwd: directory });
+          expect(input).toMatchObject({ backendTarget: agentTarget, connectedServices: bobWorkflow ? null : pool, cwd: directory,
+            ...(presetCase ? { launchProfileId: authoredPresetSelection.profileId,
+              codingPromptBehaviorOverrides: overrides ?? {} } : {}) });
           const requester = options?.rpcContext?.requesterSessionBootstrap;
           requesterIdentities.push(selectHostRequesterExecutionIdentity({
             sessionRequester: requester?.attribution,
@@ -2197,6 +2329,10 @@ describe('production daemon detached Workflow admission', () => {
           }));
         }
         const response = await receiver.invokeLocal(method, input, options);
+        if (bobWorkflow && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+          expect(response).toMatchObject({ runId: expect.any(String) });
+          nativeRunId = ExecutionRunStartResponseSchema.parse(response).runId;
+        }
         if (response && typeof response === 'object' && 'errorCode' in response && typeof response.errorCode === 'string') {
           receiverRefusals.push(response.errorCode);
         }
@@ -2210,16 +2346,43 @@ describe('production daemon detached Workflow admission', () => {
       acquireRuntimeRegistryLease: async () => ({ registry: admitted!.registry, source: 'active', durableRevision: 1, release: async () => {} }),
       observeActionExecution: operations.observeExecution });
     const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId, serverId });
+    const workflowStartup: unknown[] = [];
     const coordinate = runtime.createCoordinatorForMachine({ machineId, serverIdentityId: homeId, requesterWorkAttributionV1,
+      ...(guestPresetSession ? { sessionStartup: async ({ request, actionAdmission }: Parameters<import('./sessionStepExecutor').WorkflowSessionStartup>[0]) => {
+        // Boundary to the native startup operation. The coordinator and conversation owner built this request from the accepted leaf.
+        workflowStartup.push({ requestAccountMatches: request.credentials.token === credentials.token,
+          profileId: request.profileId, input: actionAdmission?.input,
+          requester: actionAdmission?.context.requesterWorkAttributionV1 });
+        return { sessionId };
+      } } : {}),
       managedMachineAction,
       machineAdmissionTransport: async request => { sessionLocalId = request.localId;
         return { status: 'accepted', localId: request.localId }; },
       machineActionDirectTargetTransport: transport.transport,
-      ...(stoppedGuest ? { resolveActionRequesterContext: transport.resolveActionRequesterContext } : {}) });
+      ...(stoppedGuest || presetCase || separateCustodian ? { resolveActionRequesterContext: transport.resolveActionRequesterContext } : {}) });
+    const reopenProgress = (row: ReturnType<typeof storage.rows>[number]) =>
+      openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'invocation_progress',
+        accountId, runId, recordId: row.index.id, sequence: row.index.sequence,
+        parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+        envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
     const coordinating = coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, signal: observation.signal,
-      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      ...(bobWorkflow ? { registerLiveWorkProducer(producer: LiveWorkProducerV1) {
+        workflowProducer = producer;
+        workflowOwners.notifyChanged();
+        return () => { workflowProducer = undefined; workflowOwners.notifyChanged(); };
+      } } : {}) });
     coordination = coordinating;
     void coordinating.catch(() => undefined);
+    if (guestPresetSession) {
+      const result = await coordinating;
+      expect(result, JSON.stringify({ result, nativeRequests, receiverRefusals,
+        progress: storage.rows().map(reopenProgress) })).toMatchObject({ state: 'succeeded' });
+      expect(workflowStartup).toEqual([expect.objectContaining({ requestAccountMatches: true,
+        profileId: preset?.id, input: expect.objectContaining({ profileId: preset?.id,
+          codingPromptBehaviorOverrides: overrides }), requester: requesterWorkAttributionV1 })]);
+      return;
+    }
     if (stoppedGuest) {
       await Promise.race([nativeOpened, coordinating]);
       finishNative?.();
@@ -2230,24 +2393,38 @@ describe('production daemon detached Workflow admission', () => {
       expect(receiverRefusals).not.toContain('execution_run_target_unavailable');
       return;
     }
-    if (binding === 'bound') {
+    if (ready) {
       await Promise.race([nativeOpened, coordinating.then(result => {
-        throw new Error(`Detached leaf never reached native open: ${JSON.stringify({ result, nativeRequests, receiverRefusals,
-          leaves: storage.rows().map(row => row.index.lifecycle) })}`);
+        throw new Error(`Detached leaf never reached native open: ${JSON.stringify({
+          result, nativeRequests, receiverRefusals, progress: storage.rows().map(row => reopenProgress(row)),
+        })}`);
       })]);
+      if (bobWorkflow) {
+        expect(scopedCapabilityReads).toBeGreaterThan(0);
+        expect(receiverRefusals).not.toContain('execution_run_target_unavailable');
+        const snapshot = await vi.waitFor(async () => {
+          expect(nativeRunId).toEqual(expect.any(String));
+          const observed = await inventory.read();
+          expect(observed).toEqual({ coverage: 'complete', items: [
+            { category: 'execution_run', ownerRef: nativeRunId, attribution: requesterWorkAttributionV1, state: 'active' },
+            { category: 'workflow_run', ownerRef: runId, attribution: requesterWorkAttributionV1, state: 'active' },
+          ] });
+          return observed;
+        });
+        expect(projectMachineWorkSummary({ inventory: snapshot, target: requesterWorkAttributionV1,
+          custodianAccountId, requesterIdentities: new Map([['bob', { accountId: 'bob', displayName: 'Bob' }]]) }))
+          .toEqual({ kind: 'current', requesters: [{ accountId: 'bob', displayName: 'Bob', sessions: 0, tasks: 2, terminals: 0 }] });
+      }
       finishNative!();
     }
     const result = await coordinating;
     const steps = storage.rows().filter(row => {
-      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'invocation_progress',
-        accountId, runId, recordId: row.index.id, sequence: row.index.sequence,
-        parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
-        envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
+      const opened = reopenProgress(row);
       expect(opened.kind).toBe('available');
       if (opened.kind !== 'available') throw new Error('detached_stored_progress_unavailable');
       return opened.content.blockKind === 'step';
     });
-    if (binding !== 'bound') {
+    if (!ready) {
       expect(result).toMatchObject({ state: 'interrupted' });
       expect(nativeOpens).toBe(0);
       expect(materializations).toBe(0);
@@ -2256,18 +2433,23 @@ describe('production daemon detached Workflow admission', () => {
       }
       expect(steps.map(row => row.index.lifecycle)).toEqual(['completed', 'failed']);
       const row = steps[1]!;
-      expect(openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'invocation_progress',
-        accountId, runId, recordId: row.index.id, sequence: row.index.sequence,
-        parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
-        envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) }))
+      expect(reopenProgress(row))
         .toMatchObject({ kind: 'available', content: { reason: { code: 'execution_run_protocol_unsupported' } } });
     } else {
-      expect(requesterIdentities).toEqual([expect.objectContaining({ kind: 'isolated', separationRequired: false })]);
+      expect(requesterIdentities).toEqual([expect.objectContaining({ kind: 'isolated', separationRequired: bobWorkflow })]);
       expect(result, JSON.stringify({ result, receiverRefusals, steps: steps.map(row => row.index) })).toMatchObject({ state: 'succeeded' });
       expect(nativeRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toHaveLength(1);
       expect(nativeOpens).toBe(1);
-      expect(materializations).toBe(1);
-      expect(steps.map(row => row.index.lifecycle)).toEqual(['completed', 'completed']);
+      expect(materializations).toBe(bobWorkflow ? 0 : 1);
+      expect(steps.map(row => row.index.lifecycle)).toEqual(bobWorkflow ? ['completed'] : ['completed', 'completed']);
+      if (presetCase) {
+        expect(scopedCapabilityReads).toBeGreaterThan(0);
+        expect(profileReads).toBe(profileReadsAfterAdmission);
+        expect(reopenProgress(steps[1]!)).toMatchObject({ kind: 'available', content: { execution: {
+          kind: 'detached_run', runId: expect.any(String),
+          runtimeSelection: { ...authoredPresetSelection, codingPromptBehaviorOverrides: overrides ?? {} },
+        } } });
+      }
     }
   });
 });
@@ -2778,15 +2960,16 @@ describe('production daemon Workflow policy-only context preparation', () => {
       if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') incomingCodes.push(result.errorCode);
       return { ok: true, result };
     } }));
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const settings = AccountSettingsSchema.parse({});
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
+      }
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: settings }, version: 1 } };
-      if (path === '/v1/artifacts') return { status: 200, data: [] };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
         content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }] } };
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId,
@@ -3277,13 +3460,13 @@ describe('workflow actual Session reuse metadata', () => {
   };
 
   beforeEach(() => {
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-    });
     mocks.fetchSessionById.mockResolvedValue(session);
     mocks.lookupSessionsByTags.mockImplementation(async ({ tags }) => ({ state: 'available', tags, sessions: [] }));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
+      }
       if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200,
         data: { sessions: [], nextCursor: null, hasNext: false } };
       throw new Error(`Unexpected Session lookup read: ${path}`);
@@ -3354,6 +3537,9 @@ describe('workflow actual Session reuse metadata', () => {
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
+      }
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: remoteSession } };
       if (path === `/v2/sessions/${sessionId}/messages/reply-capability`) return {
         status: 200, data: SessionMessageReplyCapabilityV1Schema.parse({ v: 1, protocolVersions: [1] }),

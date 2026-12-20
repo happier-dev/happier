@@ -226,6 +226,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     directoryKind: 'path' | 'managed';
     /** The intent the session is created with; `null` while a folder intent has no path yet. */
     directoryIntent: SessionDirectoryIntentV1 | null;
+    authoredDirectoryIntent: SessionDirectoryIntentV1 | null;
     /** True when a surface fixed the intent; the folder and checkout controls render nothing. */
     directoryIntentFixed: boolean;
     /** The one directory-intent writer: every removal and restoration path calls it. */
@@ -982,6 +983,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
         rememberedPath: selectedTargetInCurrentHome ? selectedPath : '',
         directoryKind,
         directoryIntent,
+        authoredDirectoryIntent: fixedDirectoryIntent || hasAuthoredDirectory || directoryKind === 'managed'
+            || Boolean(normalizePathParam(params.persistedPath)) ? directoryIntent : null,
         directoryIntentFixed: fixedDirectoryIntent !== null,
         setDirectoryIntent,
         setSelectedPath,

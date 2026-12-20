@@ -14,6 +14,7 @@ import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPr
 
 import {
   projectWorkflowRetainedRuntimeSelectionV1,
+  WorkflowProgressEnvelopeV1Schema,
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows';
@@ -1303,7 +1304,7 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
   });
 
-  it('rejects Session-only launch fields that a detached Run cannot consume', async () => {
+  it('refuses to open the origin Session as a detached Run conversation', async () => {
     const actionExecutor = { execute: vi.fn() };
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
       actionExecutor,
@@ -1312,20 +1313,6 @@ describe('workflow detached Execution Run step executor', () => {
       resolveProducerConversation: async () => null,
     });
 
-    const cases = [
-      { execution: { ...baseParams().execution, transcriptStorage: 'direct' } },
-      { execution: { ...baseParams().execution, terminal: null } },
-      { execution: { ...baseParams().execution, windowsRemoteSessionLaunchMode: null } },
-      { execution: { ...baseParams().execution, windowsRemoteSessionConsole: null } },
-      { execution: { ...baseParams().execution, windowsTerminalWindowName: null } },
-      { execution: { ...baseParams().execution, title: 'Nightly review' } },
-      { execution: { ...baseParams().execution, memoryEnabled: false } },
-    ];
-    for (const entry of cases) {
-      await expect(execute(baseParams(entry) as never)).resolves.toEqual({
-        kind: 'needs_attention', code: 'target_unavailable',
-      });
-    }
     await expect(execute(baseParams({ execution: { ...baseParams().execution,
       conversation: { kind: 'origin_session' },
     } }))).resolves.toEqual({ kind: 'needs_attention', code: 'workflow_conversation_unavailable' });
@@ -1599,6 +1586,76 @@ describe('workflow detached Execution Run step executor', () => {
       runId: 'run-resumed',
       providerResumeIdentity,
     }));
+  });
+
+  it('reopens a lost Workflow Run using admitted choices after the current selection changes', async () => {
+    let localInputId = '';
+    let runId = '';
+    const providerResumeIdentity = {
+      kind: 'provider_session.v1' as const,
+      backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const },
+      providerSessionId: 'retained-provider-conversation',
+    };
+    const nativeRequests: unknown[] = [];
+    const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request, context) => {
+      nativeRequests.push(request);
+      localInputId = String(request.localInputId);
+      runId = deriveExecutionRunIdFromActionRequestId(String(context?.actionRequestId));
+      // The native runtime is the boundary. Publish its resume identity to
+      // the real Workflow observation sink and reopen the resulting Progress.
+      const sink = readExecutionRunWorkflowObservationSink(context?.workflowObservationSink);
+      if (!sink) throw new Error('Expected the Workflow observation sink');
+      await sink.commit({ kind: 'provider_resume_identity', runId, localInputId, providerResumeIdentity });
+      return { runId, callId: 'call', sidechainId: 'side' };
+    };
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor: createActionExecutor({
+        executionRunStart,
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+        detachedExecutionRunSend: async () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'gone' }),
+        executionRunGet: async () => completedRun(runId, localInputId, { done: true }),
+      }),
+      workDepth: 0,
+      buildActionContext: execution => ({
+        ...buildWorkflowActionContext(execution),
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          'execution.run.start': ['agent'], 'execution.run.send': ['agent'],
+        } }),
+      }),
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+    });
+    const first = baseParams();
+    const firstExecution = { ...first.execution, conversation: { kind: 'fresh' as const },
+      permissionMode: 'read-only' as const, approvalProfileId: null,
+      codingPromptBehaviorOverrides: { planStepsGuidance: false } };
+    let storedProgress: string | undefined;
+    const original = baseParams({ execution: firstExecution, onExecutionObservation: async (observation: Parameters<NonNullable<Parameters<WorkflowStepExecutor>[0]['onExecutionObservation']>>[0]) => {
+      if (observation.execution.kind === 'detached_run') {
+        storedProgress = JSON.stringify({ ...first.invocation, execution: observation.execution });
+      }
+    } });
+    await expect(execute(original)).resolves.toMatchObject({ kind: 'completed' });
+    if (!storedProgress) throw new Error('Native launch did not publish Workflow Progress');
+    const previous = WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(storedProgress)).execution;
+    expect(previous).toMatchObject({ kind: 'detached_run', providerResumeIdentity, runtimeSelection: {
+      approvalProfileId: null, codingPromptBehaviorOverrides: { planStepsGuidance: false },
+    } });
+
+    await expect(execute(baseParams({
+      invocation: { ...first.invocation, attempt: '1', logicalInvocationRecordId: 'recovery-invocation',
+        recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+      execution: { ...first.execution, approvalProfileId: 'builtin:full-trust',
+        codingPromptBehaviorOverrides: { planStepsGuidance: true },
+        modelSelection: { ...first.execution.modelSelection, ref: { ...first.execution.modelSelection.ref, modelId: 'edited-model' } } },
+      recoveryPreviousExecution: previous,
+      recoveryPreviousWorkspace: first.workspace,
+    }))).resolves.toMatchObject({ kind: 'completed' });
+    expect(nativeRequests).toHaveLength(2);
+    expect(nativeRequests[1]).toMatchObject({
+      resumeHandle: providerResumeIdentity,
+      modelId: 'sonnet', approvalProfileId: null, codingPromptBehaviorOverrides: { planStepsGuidance: false },
+    });
   });
 
   it('fails closed when a vanished retained Run has no matching provider resume identity', async () => {

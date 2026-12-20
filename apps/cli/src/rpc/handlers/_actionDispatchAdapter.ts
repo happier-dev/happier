@@ -126,6 +126,8 @@ export function buildActionExecutorContextForRpc(
     const runtimeAccountId = params.runtimeAccountId ?? externalActionExecutionAuthorization?.binding.accountId
         ?? localActionContext?.runtimeAccountId;
     const privateInvocation = readRequesterAccountActionContext(requesterAuthorization)?.invocation;
+    const admittedPreset = privateInvocation?.admittedPresetSecretBindingsV1
+        ?? localActionContext?.admittedPresetSecretBindingsV1;
     const requesterInvocation = requesterAuthorization && !params.sessionActionOrigin
         && !requesterAuthorization.binding.workflowActionOrigin
         ? privateInvocation : undefined;
@@ -214,6 +216,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.presentUserConfirmation
             ? { presentUserConfirmation: localActionContext.presentUserConfirmation } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
+        ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
         ...(localActionContext?.authenticatedLocalRootCustody
             ? { authenticatedLocalRootCustody: localActionContext.authenticatedLocalRootCustody } : {}),
         ...(localActionContext?.agentStartContext ? { agentStartContext: localActionContext.agentStartContext } : {}),

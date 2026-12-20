@@ -8,9 +8,9 @@ import { ProfileRecordIdV1Schema, ProfileRecordV1Schema, ProfileReferenceGuardRe
   ProfileSecretBindingOverridesV1Schema, ProfileLegacyCloneSourceV1Schema } from './profileRecordSchemaV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
-import type { ProfileOperations } from './profileOperations.js';
+import { readBuiltInSessionPresetOperationV1, type ProfileOperations } from './profileOperations.js';
 import { LaunchProfileListItemV1Schema } from './listProjection.js';
-import { AiLaunchProfileV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1 } from './read.js';
+import { AiLaunchProfileSaveV1Schema, AiLaunchProfileV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1 } from './read.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import {
@@ -20,7 +20,6 @@ import {
 } from '../rpc/providers.js';
 import { SHARED_SAVED_SECRET_REF_V1_PREFIX, formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PROFILE_ACTION_IDS_V1, type ProfileActionIdV1 } from './profileActionIdsV1.js';
-import { PromptStackIntentV1Schema } from '../prompts/library/promptStacksV1.js';
 export { PROFILE_ACTION_IDS_V1, isProfileActionIdV1, type ProfileActionIdV1 } from './profileActionIdsV1.js';
 
 export const ProfileActionIdV1Schema = lazyZodSchema(() => z.enum(PROFILE_ACTION_IDS_V1));
@@ -84,9 +83,8 @@ const CreateInput = lazyZodSchema(() => z.strictObject({
   profile: LaunchProfileV2Schema, expectedRevision: z.literal('absent'),
 }));
 const SaveInput = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, {
-  profile: AiLaunchProfileV1Schema,
+  profile: AiLaunchProfileSaveV1Schema,
   secretBindings: z.optional(ProfileSecretBindingOverridesV1Schema),
-  skillSeeds: z.optional(z.array(z.string().check(z.minLength(1)))),
   legacyCloneSource: z.optional(ProfileLegacyCloneSourceV1Schema),
   expectedArtifactRevision: z.optional(ArtifactRevisionV1Schema),
 })).check(z.superRefine((input, context) => {
@@ -146,7 +144,6 @@ export const PROFILE_ACTION_INPUT_SCHEMAS_V1 = {
   ])),
   'launch_profiles.favorite.set': FavoriteInput,
   'launch_profiles.delete': EditAddress,
-  'launch_profiles.prompt_stack.update': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, { intent: PromptStackIntentV1Schema }))),
   'launch_profiles.secrets.select': lazyZodSchema(() => z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, NamedSecretSelection.shape)),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, { selections: z.array(NamedSecretSelection) })),
@@ -168,7 +165,6 @@ export const PROFILE_ACTION_OUTPUT_SCHEMAS_V1 = {
   'launch_profiles.enabled.set': EnabledResult,
   'launch_profiles.favorite.set': FavoriteResult,
   'launch_profiles.delete': DeleteResult,
-  'launch_profiles.prompt_stack.update': MutationResult,
   'launch_profiles.secrets.select': MutationResult,
   'launch_profiles.legacy.preview': DaemonProviderProfileMigrationPreviewResponseV1Schema,
   'launch_profiles.legacy.convert': DaemonProviderProfileMigrationConfirmResponseV1Schema,
@@ -199,7 +195,6 @@ export function parseProfileActionRequestV1(actionId: ProfileActionIdV1, input: 
     case 'launch_profiles.enabled.set': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'launch_profiles.favorite.set': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'launch_profiles.delete': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'launch_profiles.prompt_stack.update': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'launch_profiles.secrets.select': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'launch_profiles.legacy.preview': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'launch_profiles.legacy.convert': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
@@ -214,7 +209,6 @@ export type ProfileActionHostPortsV1 = Readonly<{
   operations: ProfileOperations | (() => Promise<ProfileOperations>);
   read?: HostOperation<'launch_profiles.read'>;
   save?: HostOperation<'launch_profiles.save'>;
-  readSkillLibrary?: (signal?: AbortSignal) => Promise<readonly Readonly<{ id: string; name: string }>[] >;
   select?: HostOperation<'launch_profiles.select'>;
   favorite?: HostOperation<'launch_profiles.favorite.set'>;
   edit?: HostOperation<'launch_profiles.edit'>;
@@ -233,28 +227,16 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
     const unsupported = (): ActionExecuteFailure => ({ ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${request.actionId}` });
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     switch (request.actionId) {
-      case 'launch_profiles.read': result = ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input); break;
+      case 'launch_profiles.read':
+        result = readBuiltInSessionPresetOperationV1(request.input.id)
+          ?? (ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input));
+        break;
       case 'launch_profiles.search': result = (await resolveOperations()).search(request.input); break;
       case 'launch_profiles.create': result = await (await resolveOperations()).save(request.input); break;
-      case 'launch_profiles.save': {
-        let input = request.input;
-        if (input.skillSeeds?.length && ports.readSkillLibrary) {
-          const items = await ports.readSkillLibrary(context.signal);
-          const skillSeeds: string[] = [];
-          for (const reference of input.skillSeeds) {
-            const byId = items.find(item => item.id === reference);
-            const matches = byId ? [byId] : items.filter(item => item.name === reference);
-            if (matches.length !== 1) return { ok: false, errorCode: 'not_found', error: 'not_found' };
-            skillSeeds.push(matches[0]!.id);
-          }
-          input = { ...input, skillSeeds: [...new Set(skillSeeds)] };
-        }
-        result = ports.save ? await ports.save(input, context) : await (await resolveOperations()).save(input); break;
-      }
+      case 'launch_profiles.save': result = ports.save ? await ports.save(request.input, context) : await (await resolveOperations()).save(request.input); break;
       case 'launch_profiles.duplicate': result = await (await resolveOperations()).duplicate(request.input); break;
       case 'launch_profiles.enabled.set': result = await (await resolveOperations()).setEnabled(request.input); break;
       case 'launch_profiles.delete': result = await (await resolveOperations()).remove(request.input); break;
-      case 'launch_profiles.prompt_stack.update': result = await (await resolveOperations()).updatePromptStack(request.input); break;
       case 'launch_profiles.select': result = ports.select ? await ports.select(request.input, context) : unsupported(); break;
       case 'launch_profiles.favorite.set': result = ports.favorite ? await ports.favorite(request.input, context) : unsupported(); break;
       case 'launch_profiles.edit': result = ports.edit ? await ports.edit(request.input, context) : unsupported(); break;

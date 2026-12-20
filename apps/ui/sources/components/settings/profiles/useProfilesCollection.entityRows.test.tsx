@@ -11,6 +11,7 @@ import { useSaveLaunchProfile } from '@/components/profiles/edit/useSaveLaunchPr
 import { useLaunchProfileEditorDraft } from '@/components/profiles/edit/useLaunchProfileEditorDraft';
 import { LaunchProfileEditForm } from '@/components/profiles/edit/LaunchProfileEditForm';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -20,7 +21,6 @@ import { resetAcpCatalogSnapshotsForTests, getAcpCatalogSnapshot } from '@/sync/
 import { buildSlimProfileSave } from '@/components/profiles/edit/slimProfileDraft';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { useCurrentSecretBindingsByProfileIdMutable } from '@/sync/store/hooks';
-import { useProfilePromptStack } from '@/sync/store/useProfilePromptStack';
 import { isProfileEnabled, readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -61,7 +61,7 @@ import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCat
 installDisconnectedServerSocketBoundary();
 
 const scope = { serverId: 'entity-profile-home', accountId: 'entity-profile-account' };
-const profile = { v: 2 as const, id: 'entity', name: 'Entity', extraEnvironmentVariables: [],
+const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'entity', name: 'Entity', extraEnvironmentVariables: [],
     envVarRequirements: [{ name: 'TOKEN', kind: 'secret' as const, required: true }],
     defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
     createdAt: 1, updatedAt: 1 };
@@ -700,49 +700,7 @@ describe('Profile editor entity writer', () => {
         await hook.unmount();
     });
 
-    it('awaits Profile prompt-stack row ACK without replacing definition, enablement or private bindings', async () => {
-        let acknowledge!: (response: Response) => void;
-        mutation.mockImplementation(() => new Promise(resolve => { acknowledge = resolve; }));
-        const admittedRecord = record;
-        const next = [{ ...record.promptStack[0], enabled: false }];
-        const hook = await renderHook(() => useProfilePromptStack(profile.id));
-        const pending = hook.getCurrent().update({ kind: 'set_enabled', entryId: record.promptStack[0]!.id, enabled: false });
-        let settled = false;
-        void pending.then(() => { settled = true; }, () => { settled = true; });
-        await Promise.resolve();
-        expect(settled).toBe(false);
-        await vi.waitFor(() => expect(mutation).toHaveBeenCalled());
-        expect(hook.getCurrent().entries).toEqual(admittedRecord.promptStack);
-        const [url, init] = mutation.mock.calls[0];
-        expect(new URL(String(url)).origin).toBe('https://profile-writer-home.example.test');
-        const request = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
-        expect(request).toMatchObject({ id: profile.id, operation: 'update', expectedRevision: 7,
-            content: { t: 'plain', v: { ...admittedRecord, promptStack: next } },
-            referencedSavedSecretIds: ['happier:shared-secret:v1:profile-token'] });
-        if (request.content?.t !== 'plain') throw new Error('Expected keyless Plain Account write');
-        record = request.content.v;
-        revision = 8;
-        guardRevision = 4;
-        acknowledge(Response.json({ status: 'updated', revision, cursor: 23, referenceGuardRevision: guardRevision }));
-        await expect(pending).resolves.toBeUndefined();
-        await hook.rerender();
-        expect(hook.getCurrent().entries).toEqual(next);
-        expect(settingsWrites).not.toHaveBeenCalled();
-        expect(getStorage().getState().settingsVersion).toBe(13);
-        await hook.unmount();
-    });
 
-    it('retains the admitted Profile prompt stack when its row CAS conflicts', async () => {
-        mutation.mockResolvedValue(Response.json({ status: 'conflict', revision: 9 }, { status: 409 }));
-        const admittedRecord = record;
-        const hook = await renderHook(() => useProfilePromptStack(profile.id));
-        await expect(hook.getCurrent().update({ kind: 'detach', entryId: record.promptStack[0]!.id })).rejects.toBeInstanceOf(Error);
-        await hook.rerender();
-        expect(hook.getCurrent().entries).toEqual(admittedRecord.promptStack);
-        expect(getProfileCatalogSnapshot(homeScope)?.data).toEqual([{ record: admittedRecord, revision: 7 }]);
-        expect(settingsWrites).not.toHaveBeenCalled();
-        await hook.unmount();
-    });
 
     it('saves a detached MachineLogin draft with its captured source CAS through the mounted editor writer', async () => {
         const legacy = AIBackendProfileSchema.parse({ id: profile.id, name: 'Machine login', authMode: 'machineLogin',

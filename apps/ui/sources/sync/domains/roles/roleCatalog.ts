@@ -5,6 +5,7 @@ import { RoleActionEntryV1Schema } from '@happier-dev/protocol/prompts/roles/rol
 import { resolveRoleDefinitionV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ResolvedRoleV1, RoleInstructionsOverrideV1, WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 /** One `roles.list` item (the Action's result contract): a role document and, for Artifacts, its revision. */
@@ -54,7 +55,7 @@ function isBuiltInRoleIdV1(roleId: string): roleId is BuiltInRoleIdV1 {
     return BUILT_IN_ROLE_IDS.has(roleId);
 }
 
-const BUILT_IN_ROLE_PURPOSE_KEYS = {
+const BUILT_IN_ROLE_PURPOSE_KEYS: Partial<Record<BuiltInRoleIdV1, Parameters<typeof t>[0]>> = {
     orchestrator: 'roles.builtIn.orchestrator',
     planner: 'roles.builtIn.planner',
     builder: 'roles.builtIn.builder',
@@ -63,7 +64,7 @@ const BUILT_IN_ROLE_PURPOSE_KEYS = {
     second_opinion: 'roles.builtIn.second_opinion',
     scout: 'roles.builtIn.scout',
     approval_reviewer: 'roles.builtIn.approval_reviewer',
-} as const satisfies Record<BuiltInRoleIdV1, string>;
+};
 const PLUGIN_ROLE_ID = /^plugin:([^/]+)\/(.+)$/u;
 
 export function roleDisplayName(role: Pick<ResolvedRoleV1, 'roleId' | 'name'>): string {
@@ -138,7 +139,7 @@ export function buildRoleCatalog(input: RoleCatalogInput): ReadonlyArray<RoleCat
 
 /** The executable Artifact body excludes resolver-only identity and diagnostics. */
 export function resolvedRoleToArtifact(role: ResolvedRoleV1): RoleArtifactV1 {
-    const { roleId: _roleId, changedAt: _changedAt, profileUnavailable: _profileUnavailable, ...artifact } = role;
+    const { roleId: _roleId, changedAt: _changedAt, ...artifact } = role;
     return artifact;
 }
 
@@ -148,10 +149,13 @@ export function resolvedRoleToArtifact(role: ResolvedRoleV1): RoleArtifactV1 {
  * — and a built-in the reader rewrote — is described by the first sentence of its instructions.
  */
 export function describeRolePurpose(role: Pick<ResolvedRoleV1, 'roleId' | 'instructions'>): string {
-    if (isBuiltInRoleIdV1(role.roleId) && role.instructions === BUILT_IN_ROLES_V1[role.roleId].instructions) {
-        return t(BUILT_IN_ROLE_PURPOSE_KEYS[role.roleId]);
+    if (isBuiltInRoleIdV1(role.roleId)) {
+        const purpose = BUILT_IN_ROLE_PURPOSE_KEYS[role.roleId];
+        if (purpose && sameStrictJsonValue(role.instructions, BUILT_IN_ROLES_V1[role.roleId].instructions)) {
+            return t(purpose);
+        }
     }
-    const firstLine = role.instructions.trim().split('\n')[0]?.trim() ?? '';
+    const firstLine = readRoleInlineInstructionsV1(role.instructions).trim().split('\n')[0]?.trim() ?? '';
     const sentenceEnd = firstLine.search(/[.!?](\s|$)/u);
     return sentenceEnd >= 0 ? firstLine.slice(0, sentenceEnd + 1) : firstLine;
 }

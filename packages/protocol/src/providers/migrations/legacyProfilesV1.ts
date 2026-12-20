@@ -3,8 +3,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { buildBackendTargetKeyV2, readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { AIBackendProfileSchema, type AIBackendProfile } from '../../profiles/backendProfileSchema.js';
-import { LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from '../../profiles/v2/schema.js';
+import { LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1, SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from '../../profiles/v2/schema.js';
 import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '../selection/v1.js';
 import { createProviderFingerprintV1 } from '../fingerprints.js';
 import { ProviderConnectionV1Schema } from '../connections/v1.js';
@@ -183,7 +184,7 @@ function legacySourceDisposition(
   return 'repair_provider_outputs_only';
 }
 
-function slimLegacyProfile(
+export function slimLegacyProfile(
   profile: AIBackendProfile,
   preferredModelSelection: SessionModelSelectionV1 | null,
   additionallyRemovedEnvironmentVariableNames: readonly string[] = [],
@@ -212,10 +213,11 @@ function slimLegacyProfile(
     || Object.keys(profile.defaultPersistenceModeByTargetKey).length > 0
     || Object.keys(profile.compatibilityByTargetKey).length > 0
     || codingPromptBehaviorOverrides !== undefined
+    || profile.placement !== undefined || profile.checkout !== undefined
     || Boolean(profile.description);
   if (!hasPreferences && !preserveIdentity) return null;
   return StoredLaunchProfileV2Schema.parse({
-    v: 2,
+    v: SESSION_PRESET_BODY_VERSION,
     id: profile.id,
     name: profile.name,
     ...(profile.description ? { description: profile.description } : {}),
@@ -225,6 +227,8 @@ function slimLegacyProfile(
     defaultPersistenceModeByTargetKey: profile.defaultPersistenceModeByTargetKey,
     compatibilityByTargetKey: profile.compatibilityByTargetKey,
     ...(preferredTarget ? { preferredAgentTargetKey: buildBackendTargetKeyV2(preferredTarget) } : {}),
+    ...(profile.placement === undefined ? {} : { placement: profile.placement }),
+    ...(profile.checkout === undefined ? {} : { checkout: profile.checkout }),
     ...(codingPromptBehaviorOverrides ? { codingPromptBehaviorOverrides } : {}),
     ...(preferredModelSelection ? { preferredModelSelection } : {}),
     createdAt: profile.createdAt,
@@ -312,7 +316,7 @@ export function migrateLegacyAiLaunchProfilesV1(
       if (id) retainedProfileIds.add(id);
       continue;
     }
-    const parsedSlim = StoredLaunchProfileV2Schema.safeParse(entry);
+    const parsedSlim = createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(entry);
     if (parsedSlim.success) {
       const canonical = selectionsBySource.get(id) ?? null;
       const repairedSelection = canonical

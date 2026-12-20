@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -51,7 +52,7 @@ describe('role catalog Account lifetime', () => {
         const initial = storage.getState();
         onTestFinished(() => storage.setState(initial, true));
         const roleId = '11111111-1111-4111-8111-111111111111';
-        const role: RoleArtifactV1 = { name: 'Builder', instructions: 'Before save', runsAs: { kind: 'session' },
+        const role: RoleArtifactV1 = { name: 'Builder', instructions: roleInstructionsFromTextV1('Before save'), runsAs: { kind: 'session' },
             workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
         await artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: roleId,
@@ -101,10 +102,10 @@ describe('role catalog Account lifetime', () => {
         storage.getState().activateProfileScope({ serverId: connection.home.id, accountId: 'alice' });
         const catalog = await renderHook(() => useRoleCatalog());
         const entry = () => catalog.getCurrent().entries.find((item) => item.roleId === roleId)!;
-        await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Before save'));
+        await vi.waitFor(() => expect(entry()?.role.instructions).toEqual(roleInstructionsFromTextV1('Before save')));
         const initialLists = lists;
         const detail = await renderHook(() => useRoleCatalogEntry(roleId));
-        await vi.waitFor(() => expect(detail.getCurrent().entry?.role.instructions).toBe('Before save'));
+        await vi.waitFor(() => expect(detail.getCurrent().entry?.role.instructions).toEqual(roleInstructionsFromTextV1('Before save')));
         expect(lists).toBe(initialLists);
         holdRead = true;
         await act(async () => { catalog.getCurrent().refresh(); });
@@ -114,7 +115,7 @@ describe('role catalog Account lifetime', () => {
         await act(async () => { concurrent.getCurrent().refresh(); });
         expect(lists).toBe(initialLists + 1);
         await act(async () => {
-            expect(await roleActions.update(roleId, { ...role, instructions: 'Saved instructions' }, entry().revision!)).toMatchObject({ ok: true });
+            expect(await roleActions.update(roleId, { ...role, instructions: roleInstructionsFromTextV1('Saved instructions') }, entry().revision!)).toMatchObject({ ok: true });
             invalidateRoleCatalog();
             invalidateRoleCatalog();
         });
@@ -124,11 +125,11 @@ describe('role catalog Account lifetime', () => {
             expect(catalog.getCurrent().entries).toEqual([]);
             expect(lists).toBe(initialLists + 1);
         } else {
-            await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Saved instructions'));
+            await vi.waitFor(() => expect(entry()?.role.instructions).toEqual(roleInstructionsFromTextV1('Saved instructions')));
             expect(lists).toBe(initialLists + 2);
             expect(entry().revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
             await act(async () => {
-                expect(await roleActions.update(roleId, { ...role, instructions: 'Next edit' }, entry().revision!)).toMatchObject({ ok: true });
+                expect(await roleActions.update(roleId, { ...role, instructions: roleInstructionsFromTextV1('Next edit') }, entry().revision!)).toMatchObject({ ok: true });
             });
             expect(artifacts.read(roleId)?.bodyVersion).toBe(3);
         }

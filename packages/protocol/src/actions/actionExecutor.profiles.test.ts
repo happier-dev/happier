@@ -49,7 +49,7 @@ function catalogStore(artifacts: ReadonlyMap<string, ArtifactSharingResourceV1> 
 }
 
 const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-const authored = LaunchProfileV2Schema.parse({ v: 2, id: 'profile-1', name: 'Private', createdAt: 1, updatedAt: 1 });
+const authored = LaunchProfileV2Schema.parse({ v: 3, id: 'profile-1', name: 'Private', createdAt: 1, updatedAt: 1 });
 
 async function artifactEditStore() {
   const profile = { ...authored, id: 'published', name: 'Published' };
@@ -98,28 +98,26 @@ describe('Profile entity Actions', () => {
       .toMatchObject({ ok: true, result: { profile: { preferredModelSelection } } });
   });
 
-  it('F8 edits only the captured private Profile stack through Actions and refuses a stale revision', async () => {
+  // Role instructions and Preset tool selection replace both private Profile attachment writers in r16 U2.
+  it('rejects predecessor attachment writes without changing the saved Preset', async () => {
     const store = catalogStore();
-    const neighbor = { id: 'skill', ref: { kind: 'bundle' as const, artifactId: 'skill-artifact' }, enabled: true,
-      placement: 'skill_instructions' as const };
-    const record = ProfileRecordV1Schema.parse({ v: 1, id: authored.id, definition: { kind: 'inline', profile: authored },
-      enabled: false, secretBindings: { TOKEN: formatSharedSavedSecretRefV1('resource') }, promptStack: [neighbor] });
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: authored.id,
+      definition: { kind: 'inline', profile: authored }, enabled: false,
+      secretBindings: { TOKEN: formatSharedSavedSecretRefV1('resource') } });
     store.rows.set(authored.id, { record, revision: 4 });
     const executor = createActionExecutor({
-      profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
-    const entry = { id: 'doc', ref: { kind: 'doc', artifactId: 'doc-artifact' }, enabled: true, placement: 'system_append' };
-    expect(await executor.execute('launch_profiles.prompt_stack.update', { id: authored.id, expectedRevision: 4,
-      intent: { kind: 'attach', entry } }, context)).toMatchObject({ ok: true, result: { status: 'updated', revision: 5 } });
-    expect(await executor.execute('launch_profiles.prompt_stack.update', { id: authored.id, expectedRevision: 5,
-      intent: { kind: 'set_enabled', entryId: 'doc', enabled: false } }, context))
-      .toMatchObject({ ok: true, result: { status: 'updated', revision: 6 } });
-    expect(store.rows.get(authored.id)?.record).toEqual({ ...record, promptStack: [neighbor, { ...entry, enabled: false }] });
-    expect(await executor.execute('launch_profiles.prompt_stack.update', { id: authored.id, expectedRevision: 4,
-      intent: { kind: 'detach', entryId: 'skill' } }, context)).toMatchObject({ ok: true, result: { status: 'conflict', revision: 6 } });
-    expect(store.writes).toHaveLength(2);
-    expect(await executor.execute('launch_profiles.prompt_stack.update', { id: authored.id,
-      intent: { kind: 'detach', entryId: 'skill' } }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-    expect(store.writes).toHaveLength(2);
+      profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }),
+    });
+    await expect(executor.execute('action.spec.get', { id: 'launch_profiles.prompt_stack.update' }, context))
+      .resolves.toMatchObject({ ok: false, details: { issues: [{ code: 'unknown_action', path: ['id'] }] } });
+    const stack = [{ id: 'doc', enabled: true, placement: 'system_append', ref: { kind: 'doc', artifactId: 'guide' } }];
+    await expect(executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: 4,
+      profile: { ...authored, promptStack: stack } }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    await expect(executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: 4,
+      profile: authored, skillSeeds: ['lint'] }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(store.rows.get(authored.id)).toEqual({ record, revision: 4 });
   });
   it('saves an admitted converted row without rewriting its retained identity or metadata and cannot mint it at an unknown numeric revision', async () => {
     const id = ` ${'converted-profile-'.repeat(20)} `;
@@ -340,7 +338,7 @@ describe('Profile entity Actions', () => {
     expect(await executor.execute('launch_profiles.save', { operation: 'save', payload: {} }, context))
       .toMatchObject({ ok: false });
     expect(await executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: 0,
-      profile: { ...authored, v: 3 } }, context)).toMatchObject({ ok: false });
+      profile: { ...authored, v: authored.v + 1 } }, context)).toMatchObject({ ok: false });
     expect(store.rows.size).toBe(0);
   });
 

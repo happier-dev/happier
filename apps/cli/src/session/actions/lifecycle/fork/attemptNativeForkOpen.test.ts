@@ -86,16 +86,20 @@ describe('attemptNativeForkOpen', () => {
         const sourceTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'managed-parent' });
         const profileId = 'retained-launch-profile';
         const secretReferenceOverlay = { v: 1 as const, bindings: { OPENROUTER_API_KEY: { ref: 'saved-secret-1' } } };
+        const admittedPresetSecretBindingsV1 = { requirements: [],
+            bindings: { OPENROUTER_API_KEY: { ref: 'saved-secret-1' } } };
+        const codingPromptBehaviorOverrides = { responseOptions: 'disabled' as const };
         const directory = kind === 'managed' ? '/source-managed-allocation' : '/source';
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: sourceTag, recipe: {
             execution: { machineId: 'a', directory: kind === 'managed' ? { kind } : { kind, path: directory } },
             organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
-            modelSelection: null, profileId, secretReferenceOverlay, requestedPermissionMode: null, agentModeId: null,
+            modelSelection: null, profileId, secretReferenceOverlay, admittedPresetSecretBindingsV1, requestedPermissionMode: 'safe-yolo', agentModeId: null,
+            codingPromptBehaviorOverrides,
             configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
             terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         } });
-        const metadata = { ...parentMetadata, sessionDirectoryV1: { v: 1, kind }, sessionCreationCorrespondenceV1: correspondence };
+        const metadata = { ...parentMetadata, permissionMode: 'read-only', permissionModeUpdatedAt: 4, sessionDirectoryV1: { v: 1, kind }, sessionCreationCorrespondenceV1: correspondence };
         const admittedTarget = await resolveSessionForkBackendTarget({ credentials, parentMetadata: metadata });
         if (!admittedTarget.ok) throw new Error(admittedTarget.errorMessage);
         const spawnSession = vi.fn<ForkSpawnSession>(async () => ({ type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'Boundary rejection' }));
@@ -110,8 +114,10 @@ describe('attemptNativeForkOpen', () => {
         });
         const request = spawnSession.mock.calls[0]?.[0];
         expect(request).toMatchObject({
-            profileId, secretReferenceOverlay,
+            profileId, secretReferenceOverlay, permissionMode: 'read-only',
+            spawnActionContext: { admittedPresetSecretBindingsV1 },
             sessionCreationCorrespondence: { recipe: {
+                admittedPresetSecretBindingsV1, codingPromptBehaviorOverrides, requestedPermissionMode: 'read-only',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
             } },
         });
@@ -138,6 +144,9 @@ describe('attemptNativeForkOpen', () => {
             sessionId: 'host-child', rawSession: { machineId: 'a', path: childPath }, metadata: childMetadata,
         })).toMatchObject({
             existingSessionId: 'host-child', directory: childPath, profileId, secretReferenceOverlay,
+            sessionCreationCorrespondence: { recipe: {
+                admittedPresetSecretBindingsV1, codingPromptBehaviorOverrides, requestedPermissionMode: 'read-only',
+            } },
             sessionCreationTag: expect.stringMatching(/^create:v1:/),
         });
         expect(request?.sessionCreationTag).not.toBe(sourceTag);

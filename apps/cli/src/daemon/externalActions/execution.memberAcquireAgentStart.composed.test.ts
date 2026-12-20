@@ -1,4 +1,10 @@
 import axios from 'axios';
+import nacl from 'tweetnacl';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { encodeRequesterCredentials } from '@/persistence';
+import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import type { SessionSpawnDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -15,6 +21,18 @@ import {
   projectExternalActionApprovalDecisionAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { SessionLookupByTagsRequestV2Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadRequestV1Schema,
+  ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema,
+} from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalExecutionV2Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -25,7 +43,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/rpc/socket';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -164,6 +182,10 @@ type AcquireCase = Readonly<{
   guestPairingLifetimeMs?: number;
   /** The member's Session runs on a Machine another person holds custody of, as a Use guest. */
   sessionHost?: 'custodian machine';
+  /** Start under the same installed Session dispatcher using an Account-private Preset. */
+  startPreset?: 'requester-preset' | 'custodian-preset';
+  startApprovalProfileId?: null;
+  sessionHomeUrl?: string;
 }>;
 
 // A Session agent's managed acquire with agentStart on the member's installed
@@ -183,6 +205,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     credentialProvenance: 'stored_session' as const,
   };
   const ownerCredentials = { token: accountToken('owner'), encryption: null };
+  const actionId = acquire.startPreset ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
   if (acquire.guestEnrollment) {
     const payload = await createCliPayloadFixture();
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload.payloadRoot);
@@ -192,11 +215,55 @@ async function runMemberAcquire(acquire: AcquireCase) {
     });
   }
   const policyFor = (policy: 'ask' | 'allow') => normalizeActionsSettingsV1(policy === 'ask'
-    ? { v: 1, actions: { 'machines.managed.acquire': { approvalRequiredSurfaces: ['agent'] } } }
-    : { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } });
+    ? { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }
+    : { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
   // The owner waives Agent acquires on its own Account, so an Ask at its
   // controller can only come from the member's policy.
   const ownerSettings = { actionsSettingsV1: policyFor('allow') };
+  let titleUpdates: 'disabled' | 'initial' = 'disabled';
+  let presetRevision = 1;
+  const transferControl = { status: 'present' as const, revision: 1, content: { t: 'plain' as const, v: {
+    v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [],
+  } } };
+  const profileRowForAccount = (account: string | null | undefined) => {
+    const id = account === 'requester' ? 'requester-preset' : 'custodian-preset';
+    const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, definition: { kind: 'inline', profile: {
+      v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,
+      startsAs: { kind: 'role', roleId: 'assistant' },
+      toolCalls: 'hidden', codingPromptBehaviorOverrides: { sessionTitleUpdates: titleUpdates },
+    } }, secretBindings: {} });
+    return { id, revision: presetRevision, content: { t: 'plain' as const, v: record } };
+  };
+  let committedChild: ReturnType<typeof V2SessionByIdResponseSchema.parse>['session'] | undefined;
+  const spawned: { request: Parameters<SessionSpawnDirectTargetTransport['spawnedSession']['spawn']>[0]; accountId?: string }[] = [];
+  const spawnTransport: SessionSpawnDirectTargetTransport = {
+    machineId: 'machine',
+    prepare: (request, options) => prepareSessionCreationTarget({ request, signal: options?.signal }),
+    spawnedSession: {
+      // The installed Action executor builds the native launch. Only the runner process is substituted.
+      spawn: async (request, options) => {
+        spawned.push({ request, accountId: options?.localActionContext?.runtimeAccountId });
+        // The process boundary reports a native birth. Publish its real owner
+        // metadata through Home so the client can authenticate the created row.
+        const id = 'guest-preset-child';
+        const metadata = buildCommittedLaunchMetadata({ options: request, directory: request.directory });
+        const fields = buildSessionMetadataEnvelopeCreateFields({
+          credentials, metadata, agentState: null, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+          writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+        });
+        committedChild = V2SessionByIdResponseSchema.parse({ session: {
+          ...createSessionNotificationContextFixture(id),
+          // Home gives a new layout-one Session metadata version zero.
+          encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion, metadataVersion: 0,
+          metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+          displayProjectionV1: fields.displayProjectionV1,
+        } }).session;
+        return { type: 'success', sessionId: id,
+          sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+      },
+      resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
+    },
+  };
   const h = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control,
     undefined,
@@ -218,7 +285,9 @@ async function runMemberAcquire(acquire: AcquireCase) {
       }),
       accountActionCredentials: credentials,
       requesterCredentials: credentials,
+      ...(acquire.startPreset ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
       homeServerIdentityId: homeId,
+      ...(acquire.sessionHomeUrl ? { serverUrl: acquire.sessionHomeUrl } : {}),
       accountSettings: { actionsSettingsV1: policyFor(acquire.memberPolicy) },
       resolveServerFeaturesSnapshot: () => ({
         status: 'ready',
@@ -305,7 +374,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse
   >[] = [];
   /** Approval Artifacts by id, with the Account whose Home stored them. */
-  const artifacts = new Map<string, Record<string, unknown>>();
+  const artifacts = new Map<string, Record<string, unknown> & { id: string }>();
   onTestFailed(() => console.error('Member acquire boundary outcomes', JSON.stringify({ homeRequests,
     origins: mints.map(mint => mint.sessionActionOrigin), artifacts: [...artifacts.keys()] })));
   vi.mocked(axios.get).mockImplementation(async (...args) => {
@@ -313,16 +382,31 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const account = readRequestAccount(args[1]);
     paths.push(`GET ${path}`);
     homeRequests.push(`${account} GET ${path}`);
-    // No Role or prompt Artifacts exist; the Asks are the only Artifacts, each in its Account.
+    if (acquire.startPreset && path === '/v2/sessions/guest-preset-child') {
+      return account === 'requester' && committedChild
+        ? { status: 200, data: { session: committedChild } }
+        : { status: 404, data: { error: 'not_found' } };
+    }
+    if (acquire.startPreset) {
+      if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
+      if (path === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 200, data: { status: 'absent' } };
+      if (path === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 1 } };
+      if (path === PROFILE_ROWS_ROUTE_V1) {
+        return { status: 200, data: ProfileRowsListResponseV1Schema.parse({ status: 'listed',
+          rows: [profileRowForAccount(account)], nextCursor: null,
+          complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl }) };
+      }
+    }
+    // The test Asks are the only Artifacts, each in its Account.
     if (path === '/v1/artifacts')
       return { status: 200, data: artifactListResponse(String(args[0]),
         [...artifacts.values()].filter(artifact => artifact.ownerAccountId === account)) };
     // Neither Account has Action automations; Home answers its empty index.
     if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)
       return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
-    // The owner's controller daemon authenticates as the owner.
-    if (path === '/v1/account/profile' && account === 'owner')
-      return { status: 200, data: { id: 'owner' } };
+    // Home returns the person authenticated by each enrolled daemon's bearer.
+    if (path === '/v1/account/profile' && (account === 'owner' || account === 'custodian'))
+      return { status: 200, data: { id: account } };
     if (path === '/v2/account/settings' && account === 'owner')
       return { status: 200, data: { content: { t: 'plain', v: ownerSettings }, version: 0 } };
     // The live calling Session records the permission mode its turn runs under,
@@ -357,17 +441,38 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const account = readRequestAccount(args[2]);
     paths.push(`POST ${path}`);
     homeRequests.push(`${account} POST ${path}`);
+    if (acquire.startPreset && path === PROFILE_RECORD_READ_ROUTE_V1) {
+      const request = ProfileRowReadRequestV1Schema.parse(args[1]);
+      expect(request).toEqual({ id: acquire.startPreset, includeTransferControl: true });
+      const { id, revision, content } = profileRowForAccount(account);
+      return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({
+        row: request.id === id ? { status: 'present', revision, content } : { status: 'absent' },
+        transferControl,
+      }) };
+    }
+    if (acquire.startPreset && path === '/v2/sessions/lookup-by-tags') {
+      const lookup = SessionLookupByTagsRequestV2Schema.parse(args[1]);
+      if (account !== 'requester') return { status: 403, data: { error: 'access_denied' } };
+      return { status: 200, data: lookup.matchExternalIdentity ? { sessions: [], externalIdentities: [] } : { sessions: [] } };
+    }
     // The Agent target's plugin availability is a Home read.
     const availability = readBundledPluginAvailabilityHttpFixture(path, args[1]);
     if (availability !== undefined) return { status: 200, data: availability };
+    if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], artifactId => {
+      const artifact = artifacts.get(artifactId);
+      return artifact && artifact.ownerAccountId === account ? artifact : null;
+    });
     const artifactId = path.startsWith('/v1/artifacts/') ? path.slice('/v1/artifacts/'.length) : null;
     if (path === '/v1/artifacts' || (artifactId && artifacts.has(artifactId))) {
       const mutation = readCarrierMutation(args[1]);
+      const id = artifactId ?? mutation.id;
+      if (typeof id !== 'string') throw new Error('Artifact write must identify its row');
       const previous = artifactId ? artifacts.get(artifactId) : undefined;
       const version = Number(previous?.bodyVersion ?? 0) + 1;
-      const artifact: Record<string, unknown> = {
+      const artifact = {
         ...previous,
         ...mutation,
+        id,
         ownerAccountId: previous?.ownerAccountId ?? account,
         access: 'owner',
         publicAudience: 'none',
@@ -378,7 +483,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
         createdAt: 1,
         updatedAt: version,
       };
-      artifacts.set(String(artifact.id), artifact);
+      artifacts.set(id, artifact);
       return {
         status: 200,
         data: {
@@ -505,7 +610,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
         : { status: 503, data: { error: 'unavailable' } };
     }
-    if (path !== '/v1/actions/machines.managed.acquire/execution-authorization')
+    if (path !== `/v1/actions/${actionId}/execution-authorization`)
       return await homeWrite(...args);
     // Home signs the origin the source host sends; this boundary echoes it into the root.
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(
@@ -520,14 +625,15 @@ async function runMemberAcquire(acquire: AcquireCase) {
         binding: {
           accountId: 'requester',
           // Home binds the receiver the request names.
-          custodianAccountId: request.machineId === 'machine' ? 'requester' : 'owner',
+          custodianAccountId: request.machineId === 'machine'
+            ? acquire.sessionHost === 'custodian machine' ? 'custodian' : 'requester' : 'owner',
           serverIdentityId: homeId,
           authentication: { kind: 'terminal', tokenEpoch: 0 },
           accountEncryptionMode: 'plain',
           machineId: request.machineId,
           installationId: controller.installationId,
-          admittedMachineRole: 'manage',
-          actionId: 'machines.managed.acquire',
+          admittedMachineRole: request.machineId === 'machine' && acquire.sessionHost === 'custodian machine' ? 'use' : 'manage',
+          actionId,
           requestId: request.envelope.requestId,
           target: request.envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(
@@ -591,10 +697,17 @@ async function runMemberAcquire(acquire: AcquireCase) {
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
-    actionId: 'machines.managed.acquire',
+    actionId,
     requestId: h.operationBase().requestId,
     toolCallId: 'tool-acquire',
-    input: {
+    input: acquire.startPreset ? {
+      creationKey: 'agent-preset-start',
+      executionTarget: { serverId: h.requester.bootstrap.attribution.serverId, machineId: 'machine' },
+      directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+      profileId: acquire.startPreset,
+      ...(acquire.startApprovalProfileId === null ? { approvalProfileId: null } : {}),
+    } : {
       selection: { kind: 'preset', homeId, id: 'team-preset', revision: 1 },
       // The preset's controller places the acquire on a Machine, so it needs a Machine root.
       ...(acquire.namesController ? { controller } : {}),
@@ -645,6 +758,35 @@ async function runMemberAcquire(acquire: AcquireCase) {
       currentMachineId: 'machine', currentAccountId: 'requester', currentInstallationId: h.f.installation.installationId,
       verifyExecutionAuthorization: async () => true, signal: h.signal });
   };
+  const decideGuestPreset = async (artifactId: string, accountId: 'requester' | 'custodian') => {
+    const owner = h.daemon.externalActionIngressOwner;
+    if (!owner) throw new Error('Missing installed Action ingress');
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const input = { artifactId, decision: 'approve', serverIdentityId: homeId };
+    const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: `decide-preset:${accountId}`, target, input });
+    const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+    const role = accountId === 'requester' ? 'use' : 'manage';
+    const installationId = h.f.installation.installationId;
+    const actionId = APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `decide-root:${accountId}`, binding: {
+      accountId, custodianAccountId: 'custodian', serverIdentityId: homeId,
+      authentication, accountEncryptionMode: 'plain', machineId: target.machineId, installationId, admittedMachineRole: role,
+      actionId, requestId: envelope.requestId, target,
+      approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(input),
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    } });
+    const executionAuthorization = accountId === 'requester'
+      ? sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
+        credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: 'custodian' }),
+        installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes })
+      : root;
+    return executeExternalAction({ ...owner, actionId, envelope, executionAuthorization,
+      principal: { accountId, authority: 'present_user', authentication },
+      currentMachineId: target.machineId, currentAccountId: 'custodian', currentInstallationId: installationId,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'custodian',
+        machineId: target.machineId, installationId, role, encryptionMode: 'plain' },
+      verifyExecutionAuthorization: async () => true, signal: h.signal });
+  };
   const retry = async () => {
     // The test Home admits the exact requester's Retry. Keep the controller's
     // real operation runner and native bootstrap below that admission boundary.
@@ -688,7 +830,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
     });
   };
   return { h, credentials, controller, outcome, paths, homeRequests, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
-    approvals, readApproval, controllerRequests, requesterOccurrences, retry, installationAnswers, pairingApprovals, controllerReceived };
+    approvals, readApproval, controllerRequests, requesterOccurrences, retry, installationAnswers, pairingApprovals, controllerReceived,
+    spawned, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
 }
 
 // Ruling O-MACH 2026-11-24 13:42Z (S-IDENTITY step 5a) moves the requester's
@@ -1182,4 +1325,80 @@ it("a Use guest's Session on another person's Machine acquires an owner's delega
     'requester POST /v1/actions/machines.managed.acquire']));
   expect(run.homeRelayed.map(body => body.executionAuthorization?.binding)).toEqual([expect.objectContaining({
     accountId: 'requester', custodianAccountId: 'owner', machineId: OWNER_MACHINE_ID, managedAcquireDelegation: true })]);
+}, 180_000);
+
+it.each(['requester-preset', 'custodian-preset'] as const)(
+  "a guest Session on another person's Machine admits only its own Start as Preset and Role (%s)",
+  async startPreset => {
+    const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'ask',
+      sessionHost: 'custodian machine', startPreset });
+    // An active transfer now opens the requested Profile through the addressed reader.
+    const profileReads = run.homeRequests.filter(request => request.endsWith(`POST ${PROFILE_RECORD_READ_ROUTE_V1}`));
+    expect(profileReads.length, JSON.stringify(run.outcome)).toBeGreaterThan(0);
+    expect(new Set(profileReads)).toEqual(new Set([`requester POST ${PROFILE_RECORD_READ_ROUTE_V1}`]));
+    if (startPreset === 'custodian-preset') {
+      expect(run.outcome).toMatchObject({ ok: true, result: { outcome: {
+        ok: false, errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' },
+      } } });
+      expect(run.approvals('requester')).toEqual([]);
+      // Home signs the incoming Session invocation. The refused Preset produces no child effect.
+      expect(run.mints).toEqual([expect.objectContaining({
+        envelope: expect.objectContaining({ target: { kind: 'machine', machineId: 'machine' } }),
+        sessionActionOrigin: expect.objectContaining({ caller: expect.objectContaining({
+          kind: 'session', sessionId: run.h.sessionId,
+        }) }),
+        sessionActionSource: expect.objectContaining({ machineId: 'machine' }),
+      })]);
+      expect(run.spawned).toEqual([]);
+      return;
+    }
+    expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: {
+      ok: true, result: { kind: 'approval_request_created' },
+    } } });
+    const [ask] = run.approvals('requester');
+    expect(await run.readApproval(ask?.id)).toMatchObject({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+      actionArgs: { profileId: startPreset, roleId: 'assistant', initialToolCalls: 'hidden',
+        codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } },
+      executionOriginV1: { accountId: 'requester', caller: { kind: 'session', sessionId: run.h.sessionId } },
+    });
+    expect(run.approvals('custodian')).toEqual([]);
+  }, 180_000);
+
+it.each(['omitted', 'cleared'] as const)("replays the guest's admitted Preset after an edit and refuses the installed custodian's decision (%s)", async approval => {
+  const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'ask',
+    sessionHost: 'custodian machine', startPreset: 'requester-preset',
+    // Each case owns a separate Home socket. Currentness is shared by Account and Home URL.
+    sessionHomeUrl: `https://session-home-${approval}.test`,
+    ...(approval === 'cleared' ? { startApprovalProfileId: null } : {}) });
+  const [ask] = run.approvals('requester');
+  expect(ask?.id, JSON.stringify(run.outcome)).toBeDefined();
+  const id = String(ask?.id);
+  expect(run.spawned).toEqual([]);
+
+  const refused = await run.decideGuestPreset(id, 'custodian');
+  expect(refused, JSON.stringify(refused)).toMatchObject({ kind: 'response',
+    response: { execution: { ok: false, errorCode: 'approval_not_found' } } });
+  const pending = await run.readApproval(id);
+  expect(pending).toMatchObject({ status: 'open',
+    launchProfile: { profileId: 'requester-preset', revision: { record: 1 } },
+  });
+  if (approval === 'cleared') expect(pending.actionArgs).toHaveProperty('approvalProfileId', null);
+  else expect(pending.actionArgs).not.toHaveProperty('approvalProfileId');
+  expect(run.spawned).toEqual([]);
+
+  run.editPreset();
+  const decided = await run.decideGuestPreset(id, 'requester');
+  expect(decided, JSON.stringify(decided)).toMatchObject({ kind: 'response', response: {
+    execution: { ok: true, result: { status: 'executed', execution: { ok: true } } },
+  } });
+  expect(run.spawned).toEqual([{ accountId: 'requester', request: expect.objectContaining({
+    profileId: 'requester-preset',
+    profileRevision: { record: 1 },
+    ...(approval === 'cleared' ? { approvalProfileId: null } : {}),
+    initialSessionRolesV1: expect.objectContaining({ roleId: 'assistant',
+      sessionRoles: expect.objectContaining({ assistant: expect.objectContaining({ name: 'Assistant' }) }) }),
+    sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({
+      codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' },
+    }) }),
+  }) }]);
 }, 180_000);

@@ -604,6 +604,7 @@ describe('workflow progress v1', () => {
         },
       },
       projectContext,
+      codingPromptBehaviorOverrides: { responseOptions: 'disabled' },
       conversation: { kind: 'shared_run' },
       workspace: { kind: 'reuse_original' },
     });
@@ -642,6 +643,7 @@ describe('workflow progress v1', () => {
         },
       },
       projectContext,
+      codingPromptBehaviorOverrides: { responseOptions: 'disabled' },
     });
 
     const progress = WorkflowProgressEnvelopeV1Schema.parse({

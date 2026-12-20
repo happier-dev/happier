@@ -3757,6 +3757,7 @@ export function projectChildExternalActionRequesterInvocation(input: Readonly<{
       selectedProviderConnection: _selectedProviderConnection,
       requesterPolicy: _policy,
       refuseOnApprovalRequired: _refuseOnApprovalRequired,
+      admittedPresetSecretBindingsV1: _presetBindings,
       ...caller
     } = input.retainedInvocation;
     return caller;

@@ -1,5 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js';
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../providers/ids.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
@@ -113,6 +115,11 @@ export const RoleRunsAsV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
 ]));
 export type RoleRunsAsV1 = z.infer<typeof RoleRunsAsV1Schema>;
 
+export function readRoleStartKindRefusalV1(role: Readonly<{ roleId: string; runsAs: RoleRunsAsV1 }>, kind: RoleRunsAsV1['kind']) {
+  if (role.runsAs.kind === kind) return undefined;
+  return { code: 'role_runs_as_mismatch' as const, roleId: role.roleId };
+}
+
 /** All role editors use the task profile when a session role becomes a background run. */
 export const DEFAULT_ROLE_BACKGROUND_INTENT_V1 = 'task' as const;
 
@@ -125,16 +132,24 @@ export function resolveRoleRunsAsKindV1(kind: RoleRunsAsV1['kind'], current?: Ro
 
 export const RoleArtifactV1Schema = lazyZodSchema(() => z.strictObject({
   name: z.string().check(z.minLength(1)),
-  instructions: z.string(),
+  instructions: RoleInstructionsV1Schema,
   engine: z.optional(RoleEngineV1Schema),
   runsAs: RoleRunsAsV1Schema,
-  profileId: z.optional(z.string().check(z.minLength(1))),
   workspaceWrites: z.enum(['allow', 'deny']),
   secondOpinion: z.enum(['off', 'encouraged']),
   canDelegateToOtherRoles: z.optional(z.boolean()),
   enabled: z.boolean(),
 }));
 export type RoleArtifactV1 = z.infer<typeof RoleArtifactV1Schema>;
+
+/** Published Role documents and retained Role Artifacts use the same stored codec. */
+export function readStoredRoleBodyV1(body: unknown): RoleArtifactV1 | null {
+  if (typeof body !== 'string') return null;
+  let content: unknown;
+  try { content = JSON.parse(body); } catch { return null; }
+  const role = createStoredReadSchema(RoleArtifactV1Schema).safeParse(content);
+  return role.success ? role.data : null;
+}
 
 /** Ordinary Role writers and restores share one body-derived header projection. */
 export function buildRoleArtifactHeaderV1(role: RoleArtifactV1): Readonly<Record<string, unknown>> {

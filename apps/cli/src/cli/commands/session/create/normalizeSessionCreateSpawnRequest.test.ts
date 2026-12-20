@@ -52,6 +52,21 @@ describe('normalizeSessionCreateSpawnRequest', () => {
       .resolves.toMatchObject({ input: { directory: { kind: 'path', path: '/repo/project ' } } });
   });
 
+  it('leaves the Work Preset Agent open and qualifies a CLI model against the admitted Agent', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-session-create-work-' }, async () => {
+      const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
+        '--profile', 'builtin:work', '--model', 'selected-model']);
+      const result = await normalizeSessionCreateSpawnRequest(spawnRequest, createDeps({
+        readAgentDefinitions: () => { throw new Error('The receiving Machine resolves the Preset Agent'); },
+      }));
+      expect(result.input).not.toHaveProperty('agentTarget');
+      expect(result.input).toMatchObject({
+        profileId: 'builtin:work',
+        modelSelectionInput: { modelId: 'selected-model', updatedAt: 100 },
+      });
+    });
+  });
+
   it('authors an exact Agent and model without opening the local Agent catalog', async () => {
     const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
       '--agent', 'agent:happier.agent.muse/muse', '--model', 'meta/muse-spark-1.3-contributor']);

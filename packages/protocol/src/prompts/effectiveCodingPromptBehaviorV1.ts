@@ -3,6 +3,7 @@ import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.j
 import {
   applyCodingPromptBehaviorOverridesV1,
   resolveCodingPromptBehaviorV1,
+  type CodingPromptBehaviorOverridesV1,
   type CodingPromptBehaviorV1,
 } from './codingPromptBehaviorV1.js';
 
@@ -19,6 +20,8 @@ import {
  */
 export function resolveEffectiveCodingPromptBehaviorV1(params: Readonly<{
   settings: unknown;
+  /** Sparse behavior captured at admission, including an explicit empty override. */
+  admittedOverrides?: CodingPromptBehaviorOverridesV1;
   profileId?: string | null | undefined;
   /** Null is authoritative absence and must never recover from retained Settings. */
   selectedProfile?: AiLaunchProfile | null;
@@ -26,6 +29,7 @@ export function resolveEffectiveCodingPromptBehaviorV1(params: Readonly<{
   artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>;
 }>): CodingPromptBehaviorV1 {
   const base = resolveCodingPromptBehaviorV1(params.settings);
+  if (params.admittedOverrides !== undefined) return applyCodingPromptBehaviorOverridesV1(base, params.admittedOverrides);
   const profileId = typeof params.profileId === 'string' ? params.profileId.trim() : '';
   if (!profileId) return base;
   if (params.selectedProfile !== undefined) {

@@ -17,6 +17,22 @@ vi.mock('react-native', async () => {
 const { RolesRailDetailView } = await import('./RolesRailDetail');
 
 describe('RolesRailDetailView', () => {
+  it('can select a Role before choosing an Agent that replaces its unavailable default', async () => {
+    const onChoose = vi.fn();
+    const screen = await renderScreen(
+      <RolesRailDetailView
+        value={null}
+        allowEngineOverride
+        onChange={onChoose}
+        roles={[{ roleId: 'reviewer', name: 'Reviewer', purpose: '', unavailable: 'engine' }]}
+      />,
+    );
+
+    await screen.pressByTestIdAsync('roles-rail-option:reviewer');
+    expect(onChoose).toHaveBeenCalledWith('reviewer');
+    await screen.unmount();
+  });
+
   it('says the chosen role and its model as "Uses", not "Effective:"', async () => {
     const screen = await renderScreen(
       <RolesRailDetailView

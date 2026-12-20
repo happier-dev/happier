@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createE2eeAccountScopedStorageFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { describe, expect, it } from 'vitest';
 
@@ -327,7 +328,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
       authoringMemory: [{ key: 'lastUsedProfile', revision: 3, value: 'profile-a' }],
       acpCatalog: { revision: 4, record: openedAcp.record, migrationSource: openedAcp.migrationSource },
       promptLibrary: [{ revision: 5, record: { key: 'role-overrides', value: { v: 1, overrides: {
-        reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Review only' },
+        reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Review only') },
       } } } }],
       projectTrust: [{ project: { serverId: 'home', projectId: 'project' }, revision: 4,
         value: { project: { serverId: 'home', projectId: 'project' }, reviewedEffectDigest: 'effect', approvedAtMs: 1 } }],
@@ -353,7 +354,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     expect(request.acpCatalog).toEqual({ expectedRevision: 4, content: { t: 'plain', v: acpPayload, envelopeMetadata } });
     expect(request.promptLibrary).toEqual({ items: [{ key: 'role-overrides', expectedRevision: 5,
       content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {
-        reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Review only' },
+        reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Review only') },
       } } } },
     }] });
     expect(request.projectTrust).toEqual({ items: [{ project: { serverId: 'home', projectId: 'project' }, expectedRevision: 4,

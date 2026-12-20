@@ -61,6 +61,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     terminal: SpawnSessionOptions['terminal'];
     admittedTerminalRequest?: ResolvedTerminalRequest;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
+    transientProfileEnvironmentNames?: readonly string[];
     daemonSpawnHooks: DaemonSpawnHooks | null;
     pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
     processEnv: NodeJS.ProcessEnv;
@@ -293,6 +294,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         extraEnvForChild,
         excludedEnvironmentVariableKeys: [
             ...(spawnEnvironment.providerEnvKeys ?? []),
+            ...(input.transientProfileEnvironmentNames ?? []),
             HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY,
             HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY,
             'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',

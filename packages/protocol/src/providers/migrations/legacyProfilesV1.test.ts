@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIBackendProfileSchema } from '../../profiles/backendProfileSchema.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordV1.js';
-import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { normalizeBackendTargetKeyV2Input } from '../../backends/targets/backendTargetRefV2.js';
 import { getBuiltInBackendProfile } from '../../profiles/builtInBackendProfiles.js';
 import { resolveVisibleBuiltInAiLaunchProfilesV1 } from '../../profiles/visibilityV1.js';
@@ -70,7 +70,7 @@ it.each(['azure-openai', 'gemini-api-key', 'gemini-vertex'])('duplicates the act
   if (!after || after.kind !== 'slim') throw new Error('Expected acknowledged current source');
   const draft = createProfileDuplicateDraftV1({ profile: after.profile, sourceRow: { record: converted, revision: 9 },
     newProfileId: `${id}-copy`, name: 'Copy', now: 30 });
-  expect(draft).toMatchObject({ status: 'draft', secretBindings: source.secretBindings, profile: { v: 2, enabled: false,
+  expect(draft).toMatchObject({ status: 'draft', secretBindings: source.secretBindings, profile: { v: SESSION_PRESET_BODY_VERSION, enabled: false,
     preferredModelSelection: { ref: { agentTargetKey: normalizeBackendTargetKeyV2Input(agentTargetKey), providerConnectionId: 'pc-converted', modelId: 'selected-model' } },
     extraEnvironmentVariables: preset.environmentVariables.filter(variable => !removed.includes(variable.name)) } });
 });
@@ -84,7 +84,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     }, { lastUsedProfile: null });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.settings.profiles).toEqual([expect.objectContaining({ v: 2, id: 'work',
+    expect(result.settings.profiles).toEqual([expect.objectContaining({ v: SESSION_PRESET_BODY_VERSION, id: 'work',
       preferredAgentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:review' })]);
   });
 
@@ -179,7 +179,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
       secretBindingsByProfileId: { [id]: record.secretBindings }, promptStacksV1, unrelated: { keep: true } };
 
     // New authoring remains bounded; representation conversion must not re-author retained data.
-    const authored = { v: 2, id, name: profile.name, extraEnvironmentVariables: publicEnvironment, envVarRequirements: publicRequirements, createdAt: 1, updatedAt: 2 };
+    const authored = { v: SESSION_PRESET_BODY_VERSION, id, name: profile.name, extraEnvironmentVariables: publicEnvironment, envVarRequirements: publicRequirements, createdAt: 1, updatedAt: 2 };
     expect(LaunchProfileV2Schema.safeParse({ ...authored, extraEnvironmentVariables: [], envVarRequirements: [] }).success).toBe(false);
     expect(LaunchProfileV2Schema.safeParse({ ...authored, id: 'new-profile' }).success).toBe(false);
     expect(LaunchProfileV2Schema.safeParse({ ...authored, id: 'new-profile', extraEnvironmentVariables: [], envVarRequirements: [] }).success).toBe(true);
@@ -203,7 +203,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
       expectedSourceFingerprint: createLegacyProfileMigrationSourceFingerprintV1(confirmation) });
     expect(result.ok ? true : result).toBe(true);
     if (!result.ok) throw new Error('expected accepted Provider conversion');
-    expect(result.settings).toMatchObject({ profiles: [{ v: 2, id, name: profile.name, description: profile.description,
+    expect(result.settings).toMatchObject({ profiles: [{ v: SESSION_PRESET_BODY_VERSION, id, name: profile.name, description: profile.description,
       extraEnvironmentVariables: publicEnvironment, envVarRequirements: publicRequirements,
       defaultPermissionModeByTargetKey: profile.defaultPermissionModeByTargetKey,
       defaultPersistenceModeByTargetKey: profile.defaultPersistenceModeByTargetKey,
@@ -233,7 +233,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     }, DEFAULT_PROVIDER_SETTINGS_V1, { migratedAt: 20, candidates: [connectionCandidate('deepseek', 'pc-deepseek')], pendingCustomProfileIds: [] },
     { lastUsedProfile: 'deepseek' }, { profileRecordIds: ['deepseek'] });
     expect(result).toMatchObject({ ok: true, settings: {
-      profiles: [{ v: 2, id: 'deepseek', name: 'My routing profile', extraEnvironmentVariables: [],
+      profiles: [{ v: SESSION_PRESET_BODY_VERSION, id: 'deepseek', name: 'My routing profile', extraEnvironmentVariables: [],
         codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' },
         preferredModelSelection: { ref: { providerConnectionId: 'pc-deepseek' } } }],
       profileEnabledById: { deepseek: true }, favoriteProfiles: ['deepseek'],
@@ -347,7 +347,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     expect(result.providerSettings).toMatchObject({ connections: [{ id: 'pc-deepseek' }],
       secretBindingsByConnectionId: { 'pc-deepseek': { account: { apiKey: 'secret-a' } } } });
     const settings = result.settings as Record<string, unknown>;
-    expect((settings.profiles as Array<Record<string, unknown>>)[0]).toMatchObject({ v: 2, id: 'deepseek' });
+    expect((settings.profiles as Array<Record<string, unknown>>)[0]).toMatchObject({ v: SESSION_PRESET_BODY_VERSION, id: 'deepseek' });
     expect(settings.secretBindingsByProfileId).toEqual({});
     expect(settings.favoriteModelSelectionsV1).toEqual([{
       selection: {
@@ -520,7 +520,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     if (!confirmed.ok) throw new Error('expected confirmed migration');
     expect(confirmed.settings).toMatchObject({
       profiles: [{
-        v: 2,
+        v: SESSION_PRESET_BODY_VERSION,
         id: 'company',
         extraEnvironmentVariables: [{ name: 'RETAINED_TOKEN', value: '${RETAINED_TOKEN}' }],
         envVarRequirements: [{ name: 'RETAINED_TOKEN', kind: 'secret', required: true }],
@@ -608,7 +608,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
       expect(result.ok, fixture.id).toBe(true);
       if (!result.ok) continue;
       const slim = (result.settings.profiles as any[])[0];
-      expect(slim.v).toBe(2);
+      expect(slim.v).toBe(SESSION_PRESET_BODY_VERSION);
       expect(slim.extraEnvironmentVariables).toEqual(fixture.retained);
       for (const migrated of fixture.migrated) {
         expect(slim.extraEnvironmentVariables).not.toContainEqual(migrated);

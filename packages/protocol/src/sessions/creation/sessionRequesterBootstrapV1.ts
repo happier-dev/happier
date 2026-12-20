@@ -1,3 +1,4 @@
+import { AdmittedPresetSecretBindingsV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import type { ExternalActionEncryptionMaterialV2, ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../../providers/providerActionIdsV1.js';
 import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/catalogSchemasV1.js';
@@ -167,6 +168,7 @@ type ExternalActionRequesterInvocationV1Shape = {
   callerInputConstraints: z.ZodMiniOptional<typeof CallerInputConstraintsV1Schema>;
   workspaceWrites: z.ZodMiniOptional<typeof RoleArtifactV1Schema.shape.workspaceWrites>;
   defaultSessionId: z.ZodMiniOptional<z.ZodMiniString>;
+  admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
   sessionCreationDefaults: z.ZodMiniOptional<z.ZodMiniObject<{
     context: typeof ManagedSessionDefaultsContextV1Schema;
     defaultPermissionMode: typeof SessionSpawnNewInputV2Schema.shape.permissionMode;
@@ -218,6 +220,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   callerInputConstraints: z.optional(CallerInputConstraintsV1Schema),
   workspaceWrites: z.optional(RoleArtifactV1Schema.shape.workspaceWrites),
   defaultSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  admittedPresetSecretBindingsV1: z.optional(AdmittedPresetSecretBindingsV1Schema),
   /** Creation-owner selection bound to this request by the existing private admission box. */
   sessionCreationDefaults: z.optional(z.strictObject({
     context: ManagedSessionDefaultsContextV1Schema,
@@ -297,6 +300,7 @@ export function projectExternalActionRequesterInvocationContextV1(
     ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
     ...(context.defaultSessionId != null ? { defaultSessionId: context.defaultSessionId } : {}),
     ...(context.sessionCreationDefaults ? { sessionCreationDefaults: context.sessionCreationDefaults } : {}),
+    ...(context.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1 } : {}),
     ...retained,
   });
   return parsed.success ? parsed.data : null;

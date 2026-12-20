@@ -934,7 +934,13 @@ export const WorkflowRepositoryRunReviewV1Schema = lazyZodSchema(() => z.strictO
   files: z.array(WorkflowRepositoryDefinitionGetResultV1Schema).check(z.minLength(1)),
 }));
 export type WorkflowRepositoryRunReviewV1 = z.infer<typeof WorkflowRepositoryRunReviewV1Schema>;
-export const WorkflowRepositoryRunReviewCustodyV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowRepositoryRunReviewCustodyV1Schema: z.ZodMiniObject<
+  typeof WorkflowRepositoryRunReviewV1Schema.shape & {
+    accepted: typeof WorkflowAcceptedSnapshotV1Schema;
+    trust: z.ZodMiniOptional<typeof WorkflowRepositoryTrustSnapshotV1Schema>;
+  },
+  z.core.$strict
+> = lazyZodSchema(() => z.strictObject({
   ...WorkflowRepositoryRunReviewV1Schema.shape,
   accepted: WorkflowAcceptedSnapshotV1Schema,
   trust: z.optional(WorkflowRepositoryTrustSnapshotV1Schema),

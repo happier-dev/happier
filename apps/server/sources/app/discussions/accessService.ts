@@ -3,8 +3,7 @@ import { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasur
 export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isDeepStrictEqual } from "node:util";
-import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
-import { normalizeSessionCreationSelectionIdentityV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { modelParticipantLaunchesEqual } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
@@ -455,15 +454,6 @@ function projectModelParticipant(row: Readonly<{ participantSlotId: string; mode
     const parsed = DiscussionModelParticipantV1Schema.safeParse({ participant: { kind: "model", participantSlotId: row.participantSlotId },
         launch: row.modelLaunch, sessionId: row.sessionId, answerPolicy: row.answerPolicy, createdAt: row.createdAt.getTime() });
     return parsed.success ? discussionSuccess(parsed.data) : discussionFailure("discussion_invalid_content");
-}
-
-/** The current Home scopes identity. Local Home aliases and display titles can vary at birth. */
-function modelParticipantLaunchesEqual(stored: unknown, launch: DiscussionModelParticipantLaunchV1): boolean {
-    const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(stored);
-    const identity = ({ title: _displayTitle, ...value }: DiscussionModelParticipantLaunchV1) => createCanonicalJsonSigningInput({ ...value,
-        executionTarget: { ...value.executionTarget, serverId: null },
-        ...normalizeSessionCreationSelectionIdentityV1(value) });
-    return parsed.success && identity(parsed.data) === identity(launch);
 }
 
 interface DiscussionParticipantBirthInput {

@@ -11153,22 +11153,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedCandidateFingerprint` (text, required): Expected candidate fingerprint
 - `decision` (json, required): Decision
 
-## `launch_profiles.prompt_stack.update`
-
-**Update launch profile context** — No additional description is published.
-
-- Safety: `safe`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
-
-### Input guidance
-
-- `id` (text, required): Id
-- `expectedRevision` (json, required): Expected revision
-- `intent` (json, required): Intent
-
 ## `launch_profiles.publish`
 
 **Publish launch profile** — No additional description is published.
@@ -24930,6 +24914,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `promptStack` (json): Prompt stack
 - `initialTriggers` (json): Initial triggers
 - `initialToolCalls` (json): Initial tool calls
+- `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
 - `initialAccess` (json): Initial access
 - `manager` (json): Manager
 - `initialVoiceConversation` (json): Initial voice conversation

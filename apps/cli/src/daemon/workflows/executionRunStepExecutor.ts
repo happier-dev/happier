@@ -1,6 +1,6 @@
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { resolveWorkflowStepResultContractV1, WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows';
+import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -108,10 +108,11 @@ async function actionContextFor(
   }>,
 ): Promise<RpcActionExecutorContext> {
   const ownerContext = await deps.buildActionContext({ ...params, workDepth: deps.workDepth });
-  const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId: params.execution.approvalProfileId });
+  const approvalProfileId = observation ? observation.runtimeSelection.approvalProfileId : params.execution.approvalProfileId;
+  const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId });
   return {
     ...ownerContext,
-    ...(params.execution.approvalProfileId === undefined ? {} : { approvalProfileId: params.execution.approvalProfileId }),
+    ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
     approvalProfileChange: workflowContext.approvalProfileChange,
     actionCaller: workflowContext.actionCaller,
     executionRunWorkflowRunId: params.runId,
@@ -397,16 +398,14 @@ function buildNativeAgentRunStartInput(params: Readonly<{
   localInputId: string;
   instructions: string;
   permissionMode: string;
+  selection: WorkflowRetainedRuntimeSelectionV1;
 }>): Record<string, unknown> {
-  const { executionParams, sessionId, localInputId } = params;
-  const selection = executionParams.execution;
+  const { executionParams, sessionId, localInputId, selection } = params;
   const modelSelection = selection.modelSelection;
   const runModelSelection = modelSelection
     ? projectActionWorkflowSelectionInputV1('execution.run.start', {}, { modelSelection })
     : undefined;
-  const toolFree = executionParams.tools !== undefined || executionParams.step.decisionMode !== undefined;
-  const allowedTools = toolFree ? [...(executionParams.tools ?? [])] : selection.allowedTools;
-  const unlistedTools = toolFree ? ('deny' as const) : selection.unlistedTools;
+  const { allowedTools, unlistedTools } = selection;
   return {
     sessionId,
     intent: 'agent',
@@ -418,6 +417,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
+    ...(selection.codingPromptBehaviorOverrides === undefined ? {}
+      : { codingPromptBehaviorOverrides: selection.codingPromptBehaviorOverrides }),
     ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),
     permissionMode: params.permissionMode,
     ...(allowedTools !== undefined ? { allowedTools } : {}),
@@ -459,14 +460,14 @@ function workflowExecutionRunStartContext(
 }
 
 type DetachedRunPreparationParams = Omit<Parameters<WorkflowStepPreparer>[0], 'producerBinding'>
-  & Pick<Parameters<WorkflowStepExecutor>[0], 'producerBinding'>;
+  & Pick<Parameters<WorkflowStepExecutor>[0], 'producerBinding' | 'tools'>;
 
 async function resolveRetainedConversation(
   deps: WorkflowDetachedExecutionRunStepExecutorDeps,
   params: DetachedRunPreparationParams,
-  requestedRuntimeSelection: WorkflowRetainedRuntimeSelectionV1,
+  resolution: ReturnType<typeof resolveWorkflowConversationSelection>,
+  requestedRuntimeSelection?: WorkflowRetainedRuntimeSelectionV1,
 ): Promise<WorkflowExecutionRunConversation | null> {
-  const resolution = resolveWorkflowConversationSelection(params);
   if (resolution.kind === 'unavailable') {
     throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
   }
@@ -475,9 +476,6 @@ async function resolveRetainedConversation(
       throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
     }
     const execution = resolution.execution;
-    if (!areWorkflowRetainedRuntimeSelectionsEqualV1(execution.runtimeSelection, requestedRuntimeSelection)) {
-      throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
-    }
     return {
       runId: execution.runId,
       machineId: params.recoveryPreviousWorkspace.machineId,
@@ -504,7 +502,7 @@ async function resolveRetainedConversation(
     throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
   }
   if (conversation) {
-    if (!areWorkflowRetainedRuntimeSelectionsEqualV1(
+    if (!requestedRuntimeSelection || !areWorkflowRetainedRuntimeSelectionsEqualV1(
       conversation.runtimeSelection,
       requestedRuntimeSelection,
     )) {
@@ -512,14 +510,6 @@ async function resolveRetainedConversation(
     }
   }
   return conversation;
-}
-
-function assertDetachedRunAuthoringSupported(
-  params: DetachedRunPreparationParams,
-): void {
-  if (WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.some((field) => Object.hasOwn(params.execution, field))) {
-    throw new WorkflowExecutionRunCompositionError('target_unavailable');
-  }
 }
 
 function buildWorkflowStructuredInput(
@@ -547,7 +537,15 @@ export async function prepareWorkflowDetachedExecutionRunStep(
       runtimeSelection: params.invocation.execution.runtimeSelection ?? {},
     };
   }
-  assertDetachedRunAuthoringSupported(params);
+  const conversation = resolveWorkflowConversationSelection(params);
+  if (conversation.kind === 'retained') {
+    const retainedConversation = await resolveRetainedConversation(deps, params, conversation);
+    const runtimeSelection = retainedConversation?.runtimeSelection;
+    if (!runtimeSelection?.permissionMode) {
+      throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
+    }
+    return { kind: 'workflow_detached_execution_run', retainedConversation, runtimeSelection };
+  }
   const permission = assertNonEscalatingPermissionMode({
     requestedMode: params.execution.permissionMode ?? 'default',
     callerMode: params.authorization.admittedPermissionCeiling,
@@ -555,17 +553,18 @@ export async function prepareWorkflowDetachedExecutionRunStep(
   if (!permission.ok) {
     throw new WorkflowExecutionRunCompositionError('workflow_permission_escalation_denied');
   }
-  const toolFree = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined;
+  const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
   const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
     ...params.execution,
     permissionMode: permission.normalizedMode,
-    ...(toolFree ? { allowedTools: [], unlistedTools: 'deny' as const } : {}),
+    ...(toolFree ? { allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const } : {}),
   });
   return {
     kind: 'workflow_detached_execution_run',
     retainedConversation: await resolveRetainedConversation(
       deps,
       params,
+      conversation,
       runtimeSelection,
     ),
     runtimeSelection,
@@ -752,7 +751,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         if (sent.errorCode !== 'execution_run_not_found') {
           return classifyActionFailure(sent, { kind: 'send', id: sendContext.actionRequestId, signal: params.signal });
         }
-        const selection = params.execution;
+        const selection = runtimeSelection;
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
         if (!selection.agentTarget || !providerResumeIdentity
           || !areExecutionRunBackendTargetsEqual(
@@ -772,6 +771,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
               sessionId: null,
               localInputId,
               instructions: renderedText,
+              selection: runtimeSelection,
               permissionMode,
             }),
             resumeHandle: providerResumeIdentity,
@@ -789,7 +789,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         acceptedProviderResumeIdentity = providerResumeIdentity;
       }
     } else {
-      const selection = params.execution;
+      const selection = runtimeSelection;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
       await params.beforeInputAdmission(renderedText);
       assertWorkflowAdmissionSignal(params.signal);
@@ -802,6 +802,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             sessionId: null,
             localInputId,
             instructions: renderedText,
+            selection: runtimeSelection,
             permissionMode,
           }),
           ...(structuredInput ? { structuredInput } : {}),

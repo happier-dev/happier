@@ -12,6 +12,37 @@ import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 describe('useNewSessionAuthoringState', () => {
+    it('sends a selected Role through Start as and persists the authored choice', async () => {
+        const choice = { kind: 'role' as const, roleId: 'assistant' };
+        const params: Parameters<typeof useNewSessionAuthoringState>[0] = {
+            automationDraft: DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, automationFeatureEnabled: false,
+            selectedMachineId: null, selectedMachine: null, targetServerId: 'home-a',
+            selectedPath: '/workspace', directoryKind: 'path',
+            executionTarget: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-a' } },
+            organizationPlacement: { folderId: null, tagIds: [] }, checkoutCreationDraft: null,
+            promptStore: createNewSessionPromptStore('Reply ready'), staticAgentId: 'codex',
+            backendTarget: { kind: 'backend', backendId: 'codex' },
+            agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex }, transcriptStorage: 'persisted',
+            useProfiles: true, selectedProfileId: 'restored-preset', authoredAgentChoice: choice, selectedSecretId: null,
+            selectedSecretIdByProfileIdByEnvVarName: {}, getSessionOnlySecretValueEncByProfileIdByEnvVarName: () => ({}),
+            resumeSessionId: '', permissionMode: 'default', modelSelection: null, capabilitySelection: null,
+            agentNewSessionOptions: null, settings: settingsParse({}), effectiveWindowsRemoteSessionLaunchMode: null,
+            windowsRemoteSessionLaunchModeOverride: null, acpSessionModeId: null, sessionConfigOptionOverrides: null,
+            automationRequestedByRoute: false, backendNewSessionOptionStateByTargetKey: {},
+        };
+        const hook = await renderHook(() => useNewSessionAuthoringState(params));
+        try {
+            const mounted = hook.getCurrent();
+            const launch = buildSessionSpawnNewInputV2FromAuthoringDraft({
+                draft: mounted.currentAuthoringDraft, creationKey: 'chosen-role',
+                permissionMode: 'default', configurationUpdatedAtMs: 125, initialMessage: 'Reply ready',
+            });
+            expect(launch.roleId).toBe(choice.roleId);
+            expect(launch.profileId).toBeUndefined();
+            expect(mounted.buildCurrentPersistedDraft()).toMatchObject({ authoredAgentChoice: choice });
+        } finally { await hook.unmount(); }
+    });
+
     it('persists underlying model and placement intent while launch keeps managed defaults', async () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const liveModel = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'managed' } };

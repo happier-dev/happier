@@ -3,8 +3,11 @@ import { buildCodingSessionPromptPlanBaseV1 } from '@happier-dev/protocol/prompt
 import { buildPromptPlanDiagnosticsV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
+import type { CodingPromptBehaviorOverridesV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { AgentToolsDelivery, CodingPromptBehaviorV1, PromptBlockV1, PromptPlanV1, SessionRolePromptContextV1, AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
@@ -50,6 +53,7 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   settings: Record<string, unknown> | null | undefined;
   profileId: string | null | undefined;
   profileCatalog?: ProfileCatalogSnapshotV1;
+  admittedPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
   /** Already admitted Profile; null is authoritative absence. */
   currentProfile?: AiLaunchProfile | null;
   baseOverride?: string | null;
@@ -280,28 +284,29 @@ export async function resolveEffectiveCodingPromptPlan(
     ? args.settings
     : {};
   const toolDelivery = args.toolDelivery;
-  // Account default, then the selected Launch Profile's sparse override —
-  // resolved exactly once here, for the whole prompt. Both the base plan and
-  // the tool-delivery appendix are composed from this one fact, so a profile
-  // can never be honored on one and silently ignored on the other.
+  const admittedRecipe = readSessionCreationCorrespondence(args.sessionMetadata)?.recipe;
+  const admittedOverrides = args.admittedPromptBehaviorOverrides
+    ?? (admittedRecipe ? admittedRecipe.codingPromptBehaviorOverrides ?? {} : undefined);
   const profileId = args.profileId?.trim() ?? '';
-  const profileCatalog = args.profileCatalog ?? (args.currentProfile === undefined && args.credentials && profileId
+  const needsProfile = admittedOverrides === undefined && args.currentProfile === undefined && profileId.length > 0;
+  const profileCatalog = args.profileCatalog ?? (needsProfile && args.credentials
     ? await (await import('@/settings/profiles/hydrateProfileCatalog')).refreshActiveProfileCatalog({ credentials: args.credentials, signal: args.signal })
     : undefined);
   const profileSettings = args.credentials && profileCatalog
     ? readProfileSettingsForAccount({ settings, credentials: args.credentials, profileCatalog }) : settings;
-  const artifactsById = args.currentProfile === undefined && args.credentials && profileId
+  const artifactsById = needsProfile && args.credentials
     ? await loadAccountLaunchProfileArtifacts(profileSettings, args.credentials, args.signal, profileCatalog) : undefined;
-  const selectedProfiles = args.currentProfile === undefined && profileId ? readProfileCollectionFromAccountSnapshot(profileSettings, artifactsById, profileCatalog).entries
+  const selectedProfiles = needsProfile ? readProfileCollectionFromAccountSnapshot(profileSettings, artifactsById, profileCatalog).entries
     .filter((entry) => entry.kind !== 'opaque' && entry.profile.id === profileId) : [];
   const selectedEntry = selectedProfiles.length === 1 ? selectedProfiles[0] : null;
-  const selectedProfile = args.currentProfile !== undefined ? args.currentProfile
+  const selectedProfile = admittedOverrides !== undefined ? null : args.currentProfile !== undefined ? args.currentProfile
     : selectedEntry && selectedEntry.kind !== 'opaque' ? selectedEntry.profile : null;
   if (selectedProfile?.enabled === false) throw Object.assign(new Error('The selected Profile is disabled'), { code: 'profile_disabled' });
   args.signal?.throwIfAborted();
   const codingPromptBehavior = resolveEffectiveCodingPromptBehaviorV1({
     settings,
     profileId: args.profileId,
+    admittedOverrides,
     selectedProfile,
   });
   const promptSettings: Record<string, unknown> = {
@@ -345,7 +350,9 @@ export async function resolveEffectiveCodingPromptPlan(
     credentials: args.credentials,
     settings,
     profileId: args.profileId,
-    profileEntries: args.profileEntries ?? selectedProfile?.promptStack ?? [],
+    profileEntries: args.roleContext?.role
+      ? projectRoleInstructionStackV1(args.roleContext.role.instructions)
+      : admittedOverrides === undefined ? args.profileEntries ?? selectedProfile?.promptStack ?? [] : [],
   });
 
   const promptStackBlocks: PromptBlockV1[] = stackResult.blocks.map((text, index) => ({

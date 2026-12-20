@@ -20,7 +20,8 @@ export function projectLaunchProfileAuthoringPreferencesV1(input: Readonly<{
         || (target?.kind === 'machine' && target.selectionOrigin)) {
         return { status: 'unsupported', reason: 'ephemeralPlacement' };
     }
-    const placement: LaunchProfilePlacementPreferenceV1 = target === undefined ? 'automatic'
+    const placement: LaunchProfilePlacementPreferenceV1 = target === undefined
+        ? input.directoryIntent?.kind === 'managed' ? input.directoryIntent : 'automatic'
         : target === null ? 'ask'
         : { fixed: target.target, ...(input.directoryIntent?.kind === 'managed'
             ? { directoryIntent: input.directoryIntent }

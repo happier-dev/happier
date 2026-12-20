@@ -84,7 +84,7 @@ function projectPortableDefinition(
   if (!remapWorkflowReferences(copy, resolveMember)) return null;
   const roles = copy.roles?.flatMap(role => {
     if (!('instructions' in role)) return [];
-    const { profileId: _profileId, engine: _engine, ...inline } = role;
+    const { engine: _engine, ...inline } = role;
     return [inline];
   });
   const inlineRoles = new Set(roles?.map(role => role.roleId));

@@ -20,7 +20,6 @@ import {
   useActiveServerAccountScope,
 } from '@/sync/domains/state/storage';
 import { randomUUID } from '@/platform/randomUUID';
-import { useAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { t } from '@/text';
 
@@ -37,21 +36,19 @@ import { usePromptStackEntries } from './usePromptStackEntries';
 /**
  * The stack editor of one layer of Context. `coding` is Settings → Context (lab `c-ctx` A/D; plan 65
  * §2 flow 1): the Account's memory defaults, your memory with its load budget, the documents added
- * to every session, then the Voice and launch-profile stacks as destinations. `voice` and `profile`
- * are those destinations: the same document rows on their own page. Every edit is the layer's one
+ * to every session, then the link to Voice Context. Voice edits its own layer on a separate page. Every edit is the layer's one
  * stack writer (`usePromptStackEntries`).
  */
 export const PromptStackEditorScreen = React.memo(
   (
     props: Readonly<{
-      surface: 'coding' | 'voice' | 'profile';
-      profileId?: string | null;
+      surface: 'coding' | 'voice';
       title: string;
     }>,
   ) => {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
-    const stack = usePromptStackEntries(props.surface, props.profileId);
+    const stack = usePromptStackEntries(props.surface);
     const entries = stack.entries;
     const account = props.surface === 'coding';
 
@@ -134,9 +131,7 @@ export const PromptStackEditorScreen = React.memo(
 
     const description = account
       ? t('contextPages.account.description')
-      : props.surface === 'voice'
-        ? t('promptLibrary.voiceStackSubtitle')
-        : t('promptLibrary.surface.profileStackEditorDescription');
+      : t('promptLibrary.voiceStackSubtitle');
 
     return (
       <ItemList>
@@ -272,15 +267,10 @@ export const PromptStackEditorScreen = React.memo(
 
 PromptStackEditorScreen.displayName = 'PromptStackEditorScreen';
 
-/** Settings → Context › Other sessions: the Voice and launch-profile stacks, each on its own page. */
 const OtherSessionStacks = React.memo(function OtherSessionStacks() {
   const router = useRouter();
   const voice = usePromptLibraryCatalogValue('voice').value;
-  const profiles = useAiLaunchProfiles();
   const voiceCount = voice?.entries.length ?? 0;
-  const profileCount = profiles.filter(
-    (profile) => (profile.promptStack?.length ?? 0) > 0,
-  ).length;
   return (
     <ItemGroup title={t('contextPages.account.otherTitle')}>
       <Item
@@ -290,18 +280,6 @@ const OtherSessionStacks = React.memo(function OtherSessionStacks() {
         subtitle={t('promptLibrary.voiceStackSubtitle')}
         detail={voiceCount > 0 ? String(voiceCount) : undefined}
         onPress={() => router.push('/settings/prompts/stacks/voice')}
-      />
-      <Item
-        testID="promptStacks.profiles"
-        icon={<Icon name="sliders-horizontal" />}
-        title={t('contextPages.account.profilesTitle')}
-        subtitle={t('promptLibrary.surface.profileStacksDescription')}
-        detail={
-          profileCount > 0
-            ? t('contextPages.account.profileCount', { count: profileCount })
-            : undefined
-        }
-        onPress={() => router.push('/settings/prompts/stacks/profiles')}
       />
     </ItemGroup>
   );

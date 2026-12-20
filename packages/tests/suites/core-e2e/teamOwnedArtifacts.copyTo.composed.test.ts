@@ -15,11 +15,12 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -78,7 +79,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
 
     it('saves a personal copy at a new identity and reopens the unchanged original', async () => {
         const now = Date.now();
-        const profile = LaunchProfileV2Schema.parse({ v: 2, id: randomUUID(), name: 'Release notes', createdAt: now, updatedAt: now });
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Release notes', createdAt: now, updatedAt: now });
         const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await reviewed(author,
             'launch_profiles.create', { profile, expectedRevision: 'absent' }));
         if (created.status !== 'updated') throw new Error(`Personal Preset creation settled ${created.status}`);
@@ -98,10 +99,10 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         const read = 'session_presets.read' as ActionId;
         const now = Date.now();
         const privateRole = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
-            ...BUILT_IN_ROLES_V1.builder, name: 'Private release guide', instructions: 'Read my private release checklist.',
+            ...BUILT_IN_ROLES_V1.builder, name: 'Private release guide', instructions: roleInstructionsFromTextV1('Read my private release checklist.'),
         } }));
         const privateReplacement = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
-            ...BUILT_IN_ROLES_V1.builder, name: 'Copier-only release guide', instructions: 'Review the restricted notes.',
+            ...BUILT_IN_ROLES_V1.builder, name: 'Copier-only release guide', instructions: roleInstructionsFromTextV1('Review the restricted notes.'),
         } }));
         const privateValue = { name: 'RELEASE_PRIVATE_TOKEN', value: 'private-release-value', isSecret: true };
         const original = {
@@ -193,7 +194,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             return result.crewId;
         }
         const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
-            ...BUILT_IN_ROLES_V1.builder, name: 'Private Crew instructions', instructions: 'Consult my private readiness list.',
+            ...BUILT_IN_ROLES_V1.builder, name: 'Private Crew instructions', instructions: roleInstructionsFromTextV1('Consult my private readiness list.'),
         } }));
         expect(await reviewed(author, 'roles.get', { roleId })).toMatchObject({ roleId });
         expect(await reader.executeReviewed('roles.get', { roleId }))

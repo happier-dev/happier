@@ -7,8 +7,13 @@ import {
   resolvePermissionIntentFromMetadataSnapshot,
   resolveSessionModeOverrideFromMetadataSnapshot,
 } from '@/agent/runtime/permissions/modeFromMetadata';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import {
+  resolveSpawnLaunchProfileDefaults,
+  type ResolveSpawnLaunchProfileDefaultsResult,
+} from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
+import { hasStoredSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -87,6 +92,7 @@ export type ResolveSessionRuntimeSnapshotParams = Readonly<{
 export type ResolveSessionRuntimeSnapshotResult = Readonly<{
   snapshot: SessionRuntimeSnapshot;
   spawnOptions: SpawnSessionOptions;
+  retainedProfileId?: string;
 }>;
 
 type CandidateSource = 'persisted' | 'tracked' | 'incoming';
@@ -527,24 +533,28 @@ export function resolveSessionRuntimeSnapshot(
     explicitResumeId,
     retainedLiveRuntimeOptions,
   );
-  // Live recovery has the same immutable launch provenance as inactive resume;
-  // recover references from that record without acquiring current defaults.
-  const retainedCorrespondence = params.resolutionMode === 'retained_live_process'
+  const sessionId = readSessionId(params.incomingOptions);
+  // The Session owner retains the original recipe across resumed invocations.
+  const persistedCorrespondence = sessionId !== null || params.resolutionMode === 'retained_live_process'
     ? SessionCreationCorrespondenceV1ReadSchema.safeParse(params.persistedMetadata?.sessionCreationCorrespondenceV1)
-    : null;
-  const retainedRecipe = retainedCorrespondence?.success ? retainedCorrespondence.data.recipe : undefined;
-  const profileId = params.incomingOptions.profileId
-    ?? (typeof params.persistedMetadata?.profileId === 'string' ? params.persistedMetadata.profileId : undefined)
-    ?? params.trackedSpawnOptions?.profileId
-    ?? retainedRecipe?.profileId ?? undefined;
-  if (profileId !== undefined) spawnOptions.profileId = profileId;
+    : undefined;
+  if (persistedCorrespondence?.success) {
+    spawnOptions.sessionCreationCorrespondence = persistedCorrespondence.data;
+  } else if (params.incomingOptions.existingSessionId) {
+    delete spawnOptions.sessionCreationCorrespondence;
+  }
+  const retainedRecipe = persistedCorrespondence?.success ? persistedCorrespondence.data.recipe : undefined;
+  const retainedProfileId = typeof params.persistedMetadata?.profileId === 'string' ? params.persistedMetadata.profileId : undefined;
+  const profileId = retainedLiveRuntimeOptions?.profileId ?? (retainedRecipe
+    ? retainedRecipe.profileId
+    : params.incomingOptions.profileId ?? retainedProfileId ?? params.trackedSpawnOptions?.profileId);
+  spawnOptions.profileId = profileId ?? undefined;
   const secretReferenceOverlay = params.incomingOptions.secretReferenceOverlay
     ?? params.trackedSpawnOptions?.secretReferenceOverlay
     ?? retainedRecipe?.secretReferenceOverlay;
   if (secretReferenceOverlay) spawnOptions.secretReferenceOverlay = secretReferenceOverlay;
   // Only the tracked launch of this exact Session can supply missing facts.
   // Server metadata is never a producer of admitted requester attribution.
-  const sessionId = readSessionId(params.incomingOptions);
   if (!spawnOptions.requesterWorkAttributionV1 && sessionId
     && params.trackedSpawnOptions?.requesterWorkAttributionV1
     && readSessionId(params.trackedSpawnOptions) === sessionId) {
@@ -561,5 +571,39 @@ export function resolveSessionRuntimeSnapshot(
   return {
     snapshot,
     spawnOptions,
+    ...(!retainedLiveRuntimeOptions && !retainedRecipe && retainedProfileId && profileId === retainedProfileId ? { retainedProfileId } : {}),
   };
+}
+
+type PresetLaunchInputs = Parameters<typeof resolveSpawnLaunchProfileDefaults>[0];
+type RetainedPresetFacts = Pick<PresetLaunchInputs, 'rawSettings' | 'profileCatalog' | 'artifactsById' | 'profilesSnapshot' | 'readRole'>;
+export type ReadRetainedPreset = (profileId: string) => Promise<
+  | { ok: true; facts: RetainedPresetFacts }
+  | { ok: false; result: SpawnSessionResult }
+>;
+export type RetainedPresetLaunch = Extract<ResolveSpawnLaunchProfileDefaultsResult, { ok: true }>;
+
+export async function resolveColdSessionRuntimeSnapshot(params: ResolveSessionRuntimeSnapshotParams & Readonly<{
+  effectiveBackendTarget: PresetLaunchInputs['effectiveBackendTarget'];
+  effectiveAgentTarget?: PresetLaunchInputs['effectiveAgentTarget'];
+  readRetainedPreset?: ReadRetainedPreset;
+}>): Promise<
+  | { ok: true; options: SpawnSessionOptions; retainedPresetLaunch?: RetainedPresetLaunch }
+  | { ok: false; result: SpawnSessionResult }
+> {
+  const { snapshot, spawnOptions, retainedProfileId } = resolveSessionRuntimeSnapshot(params);
+  if (!retainedProfileId || !params.readRetainedPreset || params.incomingOptions.adoptSessionHolder) {
+    return { ok: true, options: spawnOptions };
+  }
+  const opened = await params.readRetainedPreset(retainedProfileId);
+  if (!opened.ok) return opened;
+  const launch = await resolveSpawnLaunchProfileDefaults({
+    ...opened.facts,
+    options: spawnOptions,
+    effectiveBackendTarget: params.effectiveBackendTarget,
+    effectiveAgentTarget: params.effectiveAgentTarget,
+    retainedModelCleared: snapshot.modelSelection?.value === null,
+    hasStoredSessionRole: hasStoredSessionRolesV1(params.persistedMetadata),
+  });
+  return launch.ok ? { ok: true, options: launch.options, retainedPresetLaunch: launch } : launch;
 }

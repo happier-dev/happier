@@ -93,6 +93,7 @@ import * as reviewComposition from '@happier-dev/protocol/workflows/builtins/rev
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socket.io }));
@@ -1058,7 +1059,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { kind: 'engine', engineId: engine, roleId: 'custom-reviewer', connectedServices: null },
       { kind: 'engine', engineId: engine, roleId: 'custom-reviewer', connectedServices: null },
     ] });
-    let source = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: 'Review as selected.', enabled: true,
+    let source = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review as selected.'), enabled: true,
       workspaceWrites: 'allow', secondOpinion: 'off',
       engine: { agentTargetKey: otherEngine, modelId: 'admitted-model' }, runsAs: { kind: 'background_run', intent: 'task' } });
     const roleReads: string[] = [];

@@ -1,4 +1,29 @@
-export { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { randomUUID } from 'node:crypto';
+import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import type { SpawnSessionOptions } from './spawnSessionContract';
+import { buildSessionCreationCorrespondence, type SessionCreationRecipeInputV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+
+export { buildSessionCreationCorrespondence };
+
+/** A fresh Session owns a snapshot of its admitted Role and write ceiling. */
+export function projectSessionBirthRole(role: ResolvedRoleV1): Pick<SpawnSessionOptions, 'initialSessionRolesV1'> & { workspaceWrites?: 'deny' } {
+  return { initialSessionRolesV1: { roleId: role.roleId, overrides: {}, sessionRoles: { [role.roleId]: role }, notes: '' },
+    ...(role.workspaceWrites === 'deny' ? { workspaceWrites: 'deny' } : {}),
+  };
+}
+
+/** Bind the admitted foreground start recipe to the placement selected by the daemon. */
+export function bindRawSpawnStartCorrespondence(input: Readonly<{
+  recipe: Omit<SessionCreationRecipeInputV1, 'execution' | 'organization'>;
+  execution: SessionCreationRecipeInputV1['execution'];
+  sessionCreationTag?: string | undefined;
+}>) {
+  return buildSessionCreationCorrespondence({
+    identity: input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag }
+      : { callerCreationNamespace: 'daemon.spawn', creationKey: randomUUID() },
+    recipe: { ...input.recipe, execution: input.execution, organization: { folderId: null, tagIds: [] } },
+  });
+}
 
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 

@@ -185,6 +185,29 @@ describe('Session spawn first-dispatch placement origin', () => {
         expect(outgoing[0]?.params).toMatchObject({ agentTarget, executionTarget: { serverId, machineId: 'machine-a' } });
     });
 
+    it('carries the Work Preset into the first ordinary daemon dispatch', async () => {
+        await fetchAndApplyMachines({ credentials: { token }, encryption: null, machineDataKeys: new Map(),
+            request: async () => Response.json([{ ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+                operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 }]),
+            applyMachines: (machines, replace) => getStorage().getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+            replace: true });
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const { readBuiltInSessionPreset } = await import('@happier-dev/protocol/profiles/visibilityV1');
+        const work = readBuiltInSessionPreset('builtin:work');
+        if (!work) throw new Error('Expected the Work Preset');
+        const result = await createDefaultActionExecutor().execute('session.spawn_new', {
+            creationKey: 'work-from-composer', profileId: work.id, agentTarget,
+            executionTarget: { serverId, machineId: 'machine-a' },
+        }, { surface: 'ui', serverId });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+        expect(outgoing).toHaveLength(1);
+        expect(outgoing[0]?.method).toBe(`machine-a:${RPC_METHODS.SESSION_SPAWN_NEW}`);
+        expect(outgoing[0]?.params).toMatchObject({
+            profileId: work.id, agentTarget, directory: { kind: 'managed' }, roleId: work.startsAs?.roleId,
+            initialToolCalls: 'hidden',
+        });
+    });
+
     it('dispatches the admitted section placement as the canonical folder placement', async () => {
         await fetchAndApplyMachines({
             credentials: { token }, encryption: null, machineDataKeys: new Map(),

@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -202,7 +203,7 @@ describe('Work › Roles and Notes', () => {
 
     it.each(['override', 'snapshot'] as const)('renders one inherited difference and resets only its %s layer', async layer => {
         const inherited = snapshotSessionRolesAtSpawnV1({ leadSessionId: 'lead', roles: resolveRolesSnapshotV1({
-            ...(layer === 'snapshot' ? { settingsOverrides: { builder: { roleId: 'builder', instructionsOverride: 'Inherited build instructions.' } } } : {}),
+            ...(layer === 'snapshot' ? { settingsOverrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Inherited build instructions.') } } } : {}),
         }) });
         const produced = writeSessionRoleConfigurationV1ToMetadata({ path: '/repo', host: 'test-machine' }, { ...inherited,
             overrides: layer === 'override' ? { builder: { roleId: 'builder', workspaceWrites: 'deny' } } : {},

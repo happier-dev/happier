@@ -3,7 +3,7 @@ import {
   getRequiredSecretEnvVarNames,
 } from './profileRequirements.js';
 import { isProfileCompatibleWithAgent } from './profileCompatibility.js';
-import { isLaunchProfileV2, type AiLaunchProfile } from './read.js';
+import { isBuiltInAiLaunchProfileV1, isLaunchProfileV2, type AiLaunchProfile } from './read.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
 import { LaunchProfileV2Schema } from './v2/schema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -59,7 +59,7 @@ export function mapAiLaunchProfileToListItemV1(
   return {
     id: profile.id,
     name: profile.name,
-    isBuiltIn: slim ? false : profile.isBuiltIn === true,
+    isBuiltIn: isBuiltInAiLaunchProfileV1(profile),
     ...(profile.description ? { description: profile.description } : {}),
     supportedAgentIds: params.agentIds.filter(agentId => isProfileCompatibleWithAgent(profile, agentId)),
     requiredSecretEnvVarNames: slim ? [] : getRequiredSecretEnvVarNames(profile),

@@ -193,7 +193,7 @@ export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewPar
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
 /** Canonical Approval Profile references for feature Action and configuration schemas. */
 export { ApprovalProfileIdV1ProtocolSchema } from './actionApproval.js';
-export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
+export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
 /** Canonical policy deferral for feature protocols forwarding host Action results. */
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';
 export { ProtocolAutomationTriggerRevisionV1Schema } from './automationTriggerIdentity.js';

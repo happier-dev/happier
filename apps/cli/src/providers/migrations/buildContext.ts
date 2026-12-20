@@ -6,7 +6,7 @@ import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '@happier-dev/
 import { ProviderSettingsMigrationSourceOutcomeV1Schema, isCanonicalProviderSavedSecretIdV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { isLegacyAiLaunchEndpointLikeEnvironmentNameV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ProviderAccountSettingsMigrationCandidateV1, ProviderAccountSettingsMigrationContextV1, ProviderContributionV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 
@@ -177,7 +177,7 @@ export function buildLegacyProfileMigrationContext(input: Readonly<{
         : [];
       const retainedLaunchProfile = retainedEnvironmentVariables.length > 0 || retainedRequirements.length > 0
         ? LaunchProfileV2Schema.parse({
-            v: 2,
+            v: SESSION_PRESET_BODY_VERSION,
             id: sourceProfileId,
             name: entry.definition.name,
             extraEnvironmentVariables: retainedEnvironmentVariables,

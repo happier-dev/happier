@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 import { PluginProjectionV2Schema, resolveRoleSelectionV1 } from '@happier-dev/protocol';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -75,7 +76,7 @@ describe('plugin roles through the canonical projection', () => {
         expect(pluginEntries.every((entry) => entry.pluginDisplayName === 'Roles')).toBe(true);
         const roleId = 'plugin:com.acme.security/reviewer';
         expect(resolveRoleSelectionV1({ roleId, pluginRoles: readPluginRoleSources(registry), settingsOverrides: {
-            [roleId]: { roleId, instructionsOverride: 'Account review instructions.', engine: { agentTargetKey: 'agent:claude' } },
+            [roleId]: { roleId, instructionsOverride: roleInstructionsFromTextV1('Account review instructions.'), engine: { agentTargetKey: 'agent:claude' } },
         } })).toMatchObject({ ok: true, selection: {
             instructions: 'Account review instructions.', engine: { agentTargetKey: 'agent:claude' },
             runsAs: role.runsAs, workspaceWrites: 'deny', changedAt: 'settings',

@@ -5232,7 +5232,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         { capability: 'services', confirmed: true, direct: true },
         { capability: 'ui', confirmed: true, direct: true },
     ] as const)('carries admitted Account intent to nested writes through $capability: confirmed=$confirmed direct=$direct', async ({ capability, confirmed, direct }) => {
-        const [{ createProfileOperations }, { createProfileActionExecuteV1 }, { LaunchProfileV2Schema }, { createPromptDocInLibrary }] = await Promise.all([
+        const [{ createProfileOperations }, { createProfileActionExecuteV1 }, { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION }, { createPromptDocInLibrary }] = await Promise.all([
             import('@happier-dev/protocol/profiles/profileOperations'),
             import('@happier-dev/protocol/profiles/profileActionsV1'),
             import('@happier-dev/protocol/profiles/v2/schema'),
@@ -5279,7 +5279,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             },
             approvalsCreate: async () => { approvals++; return { artifactId: 'nested-profile-approval' }; },
         }));
-        const profileInput = { expectedRevision: 'absent', profile: LaunchProfileV2Schema.parse({ v: 2, id: 'reviewed-default', name: 'Reviewed default',
+        const profileInput = { expectedRevision: 'absent', profile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'reviewed-default', name: 'Reviewed default',
             extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
             compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 }) };
         const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,

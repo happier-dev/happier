@@ -146,7 +146,7 @@ function resolveAuthoringModelState(params: Readonly<{
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
-    implicitProfileModelSelection?: SessionModelSelection | null;
+    inheritedStartModel?: SessionModelSelection | null;
 }>): ResolvedAuthoringModelState {
     const core = isBundledAgentId(params.agentType) ? getAgentCore(params.agentType) : null;
     const temp = readDraftModelSelection({
@@ -157,13 +157,12 @@ function resolveAuthoringModelState(params: Readonly<{
         draft: params.hydratedPersistedAuthoringDraft,
         agentTargetKey: params.agentTargetKey,
     });
-    const profileSelection = params.implicitProfileModelSelection ?? null;
     const rememberedSelection = resolveSessionModelSelectionForAgentTarget(params.rememberedEngineSelection?.modelSelection, params.agentTargetKey);
     const candidate = temp.present
         ? temp.selection
         : persisted.present
             ? persisted.selection
-            : profileSelection ?? rememberedSelection;
+            : params.inheritedStartModel === undefined ? rememberedSelection : params.inheritedStartModel;
     const modelMode = coerceNewSessionModelMode({
         modelMode: candidate?.ref.modelId ?? null,
         modelSelection: candidate,
@@ -190,7 +189,6 @@ function resolveAuthoringAcpSessionModeId(params: Readonly<{
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
-    implicitProfileModelSelection?: SessionModelSelection | null;
 }>): string | null {
     if (typeof params.hydratedTempAuthoringDraft?.acpSessionModeId === 'string') {
         const trimmed = params.hydratedTempAuthoringDraft.acpSessionModeId.trim();
@@ -218,7 +216,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
-    implicitProfileModelSelection?: SessionModelSelection | null;
+    inheritedStartModel?: SessionModelSelection | null;
     managedDefaults?: ManagedSessionDefaultsContext;
     explicitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     teamCredentialCatalog?: NewSessionTeamModelCatalog;
@@ -277,24 +275,21 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
             : null;
         return resolveBackendTargetKeyV2(bundledAgentTarget ?? { kind: 'backend', backendId: params.agentType });
     }, [currentBackendTargetKey, params.agentType]);
-    // A launch profile's model intent names its own Agent target, like a draft does. Once the
-    // person picks another Agent it no longer applies, so it is scoped here with the drafts.
-    const targetScopedImplicitProfileModelSelection = resolveSessionModelSelectionForAgentTarget(
-        params.implicitProfileModelSelection, effectiveModelTargetKey,
-    );
+    const inheritedStartModel = params.inheritedStartModel === null ? null
+        : resolveSessionModelSelectionForAgentTarget(params.inheritedStartModel, effectiveModelTargetKey) ?? undefined;
     const resolvedModelState = React.useMemo(() => resolveAuthoringModelState({
         ...params,
         agentTargetKey: effectiveModelTargetKey,
         hydratedTempAuthoringDraft: targetScopedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft: targetScopedPersistedAuthoringDraft,
-        implicitProfileModelSelection: targetScopedImplicitProfileModelSelection,
+        inheritedStartModel,
     }), [
         effectiveModelTargetKey,
         params.agentType,
         params.rememberedEngineSelection?.modelSelection?.ref.modelId,
         params.rememberedEngineSelection?.modelSelection,
         params.rememberedEngineSelection?.modelSelection?.updatedAt,
-        targetScopedImplicitProfileModelSelection,
+        inheritedStartModel,
         targetScopedPersistedAuthoringDraft?.modelId,
         targetScopedPersistedAuthoringDraft?.modelSelection,
         targetScopedTempAuthoringDraft?.modelId,
@@ -316,20 +311,18 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         || targetScopedTempAuthoringDraft?.modelSelection !== undefined
         || typeof targetScopedTempAuthoringDraft?.modelId === 'string'
         || targetScopedPersistedAuthoringDraft?.modelSelection !== undefined
-        || typeof targetScopedPersistedAuthoringDraft?.modelId === 'string'
-        || targetScopedImplicitProfileModelSelection !== null;
+        || typeof targetScopedPersistedAuthoringDraft?.modelId === 'string';
     const modelSelectionForPersistence = hasExplicitModel
         ? explicitTeamSelection ?? currentModelState.modelSelection
         : undefined;
-    // Remembered engine state is a fallback, whereas a draft, profile or picker
-    // is deliberate intent. The shared owner decides that intent against locks.
-    const explicitModel = hasExplicitModel ? explicitTeamSelection ?? currentModelState.modelSelection
+    // Display the inherited model without writing it into the draft.
+    const selectedModel = hasExplicitModel || inheritedStartModel !== undefined ? explicitTeamSelection ?? currentModelState.modelSelection
         ?? { v: 1 as const, updatedAt: 0, ref: { agentTargetKey: effectiveModelTargetKey,
             providerConnectionId: null, modelId: currentModelState.modelMode } } : undefined;
     const modelDecision = resolveManagedSessionDefaults({ ...params.managedDefaults,
         agentTargetKey: effectiveModelTargetKey,
         explicitChoices: { ...(params.agentTarget ? { defaultAgentTarget: params.agentTarget } : {}),
-            ...(explicitModel ? { modelByAgentTargetKey: { [effectiveModelTargetKey]: explicitModel } } : {}) },
+            ...(selectedModel ? { modelByAgentTargetKey: { [effectiveModelTargetKey]: selectedModel } } : {}) },
     }).model;
     const managedModel = modelDecision.value;
     const modelIsManagedDefault = modelDecision.source !== 'none' && modelDecision.source !== 'explicit';

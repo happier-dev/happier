@@ -39,7 +39,7 @@ export type TeamCredentialDeliveryConfigurationV1 = z.infer<typeof TeamCredentia
 /** Brokered allowances do not govern Direct delivery; all other refusals remain. */
 export function readTeamCredentialDeliveryReadinessV1(
   readiness: TeamCredentialResourceReadinessV1,
-  deliveryMode: TeamCredentialRouteV1,
+  deliveryMode?: TeamCredentialRouteV1,
 ): TeamCredentialResourceReadinessV1 {
   return deliveryMode !== 'brokered' && readiness.kind === 'limit_reached'
     ? { kind: 'available' } : readiness;

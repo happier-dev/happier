@@ -4,7 +4,7 @@ import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
+import { listBuiltInSessionPresets, resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings/secretBindings';
 
@@ -20,7 +20,9 @@ export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIB
         defaultPersistenceModeByTargetKey: profile.defaultPersistenceModeByTargetKey,
         compatibilityByTargetKey: profile.compatibilityByTargetKey,
         compatibility: {},
-        isBuiltIn: false,
+        isBuiltIn: profile.isBuiltIn ?? false,
+        ...(profile.placement ? { placement: profile.placement } : {}),
+        ...(profile.checkout ? { checkout: profile.checkout } : {}),
         defaultEnabled: true,
         createdAt: profile.createdAt,
         updatedAt: profile.updatedAt,
@@ -81,7 +83,7 @@ export function readUiVisibleProfileCatalogSnapshot(
         secretBindingsByProfileId: projectCurrentSecretBindingsByProfileId(projected.profiles),
         persistedProfileIds: snapshot.catalog.status === 'ready' ? snapshot.catalog.records.map(row => row.record.id) : [],
     } });
-    return { ...projected, profiles: [...new Map([...builtinProfiles, ...projected.profiles].map(profile => [profile.id, profile])).values()] };
+    return { ...projected, profiles: [...new Map([...listBuiltInSessionPresets(), ...builtinProfiles, ...projected.profiles].map(profile => [profile.id, profile])).values()] };
 }
 
 /** Selection requires complete admitted visibility and the Profile owner's enablement policy. */

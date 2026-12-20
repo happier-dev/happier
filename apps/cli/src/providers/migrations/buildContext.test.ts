@@ -4,6 +4,8 @@ import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema } from '@happier
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+
 import { buildLegacyProfileMigrationContext } from './buildContext';
 import { MINIMAX_CN_PROVIDER_CONTRIBUTION, MINIMAX_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/minimax/src/provider/contribution';
 
@@ -205,7 +207,7 @@ describe('buildLegacyProfileMigrationContext', () => {
       sourceRevision: 2,
       selectedModelOrigin: 'explicit_process_environment',
       retainedLaunchProfile: {
-        v: 2,
+        v: SESSION_PRESET_BODY_VERSION,
         extraEnvironmentVariables: expect.arrayContaining([
           { name: 'API_TIMEOUT_MS', value: '700000' },
         ]),

@@ -1,10 +1,22 @@
 import { RoleArtifactV1Schema, RoleEngineV1Schema, RoleRunsAsV1Schema, type RoleArtifactV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { BackendTargetRefV2InputSchema, buildBackendTargetKeyV2, readBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
 
 export const LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 = ['executionRunsGuidanceEntries', 'executionRunsGuidanceEnabled'] as const;
 
 export type LegacyRoleArtifactV1 = Readonly<{ artifactId: string; role: RoleArtifactV1 }>;
+
+/** UUIDv8 from the stable Account-owned predecessor identity. */
+export function buildRetainedRoleArtifactIdV1(
+  source: 'happier.role.v1.legacy' | 'happier.role.v1.preset-instructions',
+  accountId: string,
+  id: string,
+): string {
+  const hex = computeCanonicalDomainSeparatedHexDigest(source, [accountId, id]);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 
 export type LegacyRoleInventoryDiagnosticV1 = Readonly<{
   index?: number;
@@ -65,8 +77,7 @@ export function readLegacyRoleInventoryV1(rawSettings: Readonly<Record<string, u
       continue;
     }
     // UUIDv8: Account + the stable predecessor entry id, not mutable role content.
-    const hex = computeCanonicalDomainSeparatedHexDigest('happier.role.v1.legacy', [accountId, entryId]);
-    const artifactId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+    const artifactId = buildRetainedRoleArtifactIdV1('happier.role.v1.legacy', accountId, entryId);
     sourceArtifactIds.add(artifactId);
     if (typeof entry.description !== 'string' || !entry.description.trim()
       || (entry.title !== undefined && typeof entry.title !== 'string')
@@ -108,7 +119,7 @@ export function readLegacyRoleInventoryV1(rawSettings: Readonly<Record<string, u
       ...(examples.length ? ['Examples', ...examples] : []),
     ].join('\n\n');
     result.push({ artifactId, role: RoleArtifactV1Schema.parse({
-      name, instructions, ...(engine ? { engine } : {}),
+      name, instructions: roleInstructionsFromTextV1(instructions), ...(engine ? { engine } : {}),
       runsAs: intent.success ? intent.data : { kind: 'session' },
       workspaceWrites: 'allow', secondOpinion: 'off',
       enabled: rawSettings.executionRunsGuidanceEnabled !== false && entry.enabled !== false,

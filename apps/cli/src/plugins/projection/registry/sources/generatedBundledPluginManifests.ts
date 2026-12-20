@@ -2593,7 +2593,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "enabled",
       "favorite",
       "delete",
-      "prompt_stack",
       "secrets",
       "legacy"
     ]

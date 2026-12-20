@@ -6,6 +6,7 @@ import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/dae
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AccountSettingsV2UpdateRequestSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, BUILT_IN_ROLES_V1, RoleActionOutputSchemasV1,
     buildRoleArtifactHeaderV1, encodePlainArtifactStoredContent, readLegacyRolesV1 } from '@happier-dev/protocol';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -201,10 +202,10 @@ describe('UI machine Agent inventory Action transport', () => {
         expect(JSON.parse(harness.artifacts(serverId).readPlainBody('my-role')!)).toEqual(BUILT_IN_ROLES_V1.reviewer);
         expect(await execute('roles.delete', { roleId: 'builder', expectedRevision: { headerVersion: 0, bodyVersion: 0 } }, context))
             .toMatchObject({ ok: false, errorCode: 'role_read_only' });
-        expect(await execute('roles.override.set', { roleId: 'builder', instructionsOverride: 'Account instructions' }, context))
+        expect(await execute('roles.override.set', { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Account instructions') }, context))
             .toEqual({ ok: true, result: { updated: true } });
         expect(catalog.read('role-overrides')).toEqual({ key: 'role-overrides', value: { v: 1,
-            overrides: { builder: { roleId: 'builder', instructionsOverride: 'Account instructions' } } } });
+            overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Account instructions') } } } });
         expect(catalog.revision('role-overrides')).toBe(2);
         expect(await execute('roles.override.reset', { roleId: 'builder' }, context)).toEqual({ ok: true, result: { updated: true } });
         expect(catalog.read('role-overrides')).toEqual({ key: 'role-overrides', value: { v: 1, overrides: {} } });
@@ -271,7 +272,7 @@ describe('UI machine Agent inventory Action transport', () => {
     it('preserves the persisted override winner when the Prompt Library row CAS refuses a stale revision', async () => {
         const serverId = await addHome({ name: 'Conflicting Roles Home', serverUrl: 'https://conflicting-roles.test', accountId: 'alice' });
         const winner = { key: 'role-overrides' as const, value: { v: 1 as const,
-            overrides: { builder: { roleId: 'builder', instructionsOverride: 'Concurrent winner' } } } };
+            overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Concurrent winner') } } } };
         const catalog = createPromptLibraryCatalogBoundary({ revision: 4 });
         let concurrentWrite = false;
         catalogs.set(serverId, async (path, init) => {
@@ -285,7 +286,7 @@ describe('UI machine Agent inventory Action transport', () => {
             return catalog.handle(path, init);
         });
         expect(await createDefaultActionExecutor().execute('roles.override.set', {
-            roleId: 'builder', instructionsOverride: 'Stale replacement',
+            roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Stale replacement'),
         }, { surface: 'ui', serverId })).toMatchObject({ ok: false, errorCode: 'conflict' });
         expect(catalog.read('role-overrides')).toEqual(winner);
         expect(catalog.revision('role-overrides')).toBe(5);
@@ -308,7 +309,7 @@ describe('UI machine Agent inventory Action transport', () => {
             return response;
         });
         const pending = createDefaultActionExecutor().execute('roles.override.set', {
-            roleId: 'builder', instructionsOverride: 'Retired Account instructions',
+            roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Retired Account instructions'),
         }, { surface: 'ui', serverId, expectedAccountId: 'alice' });
         await reachedTransport;
         try { await harness.switchAccount(serverId, 'bob'); }
@@ -395,10 +396,10 @@ describe('UI machine Agent inventory Action transport', () => {
             pluginDisplayName: 'Roles plugin',
         });
         expect(RoleActionOutputSchemasV1['roles.list'].parse(result.result).items.some((entry) => entry.roleId === 'plugin:withdrawn/reviewer')).toBe(false);
-        expect(await execute('roles.override.set', { roleId: 'plugin:acme/reviewer', instructionsOverride: 'Account plugin override' }, context))
+        expect(await execute('roles.override.set', { roleId: 'plugin:acme/reviewer', instructionsOverride: roleInstructionsFromTextV1('Account plugin override') }, context))
             .toEqual({ ok: true, result: { updated: true } });
         expect(catalog.read('role-overrides')).toEqual({ key: 'role-overrides', value: { v: 1, overrides: {
-            'plugin:acme/reviewer': { roleId: 'plugin:acme/reviewer', instructionsOverride: 'Account plugin override' },
+            'plugin:acme/reviewer': { roleId: 'plugin:acme/reviewer', instructionsOverride: roleInstructionsFromTextV1('Account plugin override') },
         } } });
         expect(await execute('roles.delete', { roleId: 'plugin:acme/reviewer', expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, context))
             .toMatchObject({ ok: false, errorCode: 'role_read_only' });

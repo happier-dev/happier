@@ -3,15 +3,16 @@ import { prepareArtifactHeaderForRevisionV1 } from './artifactHeaderRestorationV
 import { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 import { ArtifactHtmlBundleV1Schema } from './artifactHtmlV1.js';
 import { WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
 import { AIBackendProfileSchema } from '../profiles/backendProfileSchema.js';
 import { LaunchProfileArtifactV1Schema } from '../launchProfiles/launchProfileArtifactV1.js';
 
 it('restores retained role revisions through the canonical stored body projection', () => {
-  const canonical = { name: 'Role', instructions: 'Do the work', runsAs: { kind: 'session' },
+  const canonical = { name: 'Role', instructions: roleInstructionsFromTextV1('Do the work'), runsAs: { kind: 'session' },
     workspaceWrites: 'deny', secondOpinion: 'off', enabled: true };
   expect(RoleArtifactV1Schema.parse(canonical)).toEqual(canonical);
-  const body = { ...canonical, runsAs: { ...canonical.runsAs, retired: true }, retired: true };
+  const body = { ...canonical, instructions: 'Do the work', runsAs: { ...canonical.runsAs, retired: true }, retired: true };
   const input = { artifactId: 'role', header: { kind: 'role.v1', name: 'Old name' }, body: JSON.stringify(body),
     expectedRevision: { headerVersion: 2, bodyVersion: 2 }, nextRevision: { headerVersion: 3, bodyVersion: 3 } };
   expect(prepareArtifactHeaderForRevisionV1(input)).toEqual({ kind: 'role.v1', name: 'Role' });

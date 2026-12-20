@@ -1,4 +1,10 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+  CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
+  ConnectedAccountCatalogRowMutationV1Schema,
+  ConnectedAccountCatalogRowReadResponseV1Schema,
+  type ConnectedAccountCatalogRowReadResponseV1,
+} from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
@@ -36,9 +42,13 @@ import { beginActiveSavedSecretCatalogRefresh, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { deriveSettingsSecretsKeyForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createSessionSpawnComposedBoundary } from '@/session/creation/sessionSpawnComposed.testkit';
 import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testkit';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 }
+  from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -66,6 +76,7 @@ type BaseContext = Parameters<Parameters<typeof withRealForegroundAdmissionFixtu
 type RequestOverrides = NonNullable<Parameters<BaseContext['prepare']>[0]>;
 type SettingsOptions = Readonly<{
   version: number;
+  defaultPermissionMode?: 'acceptEdits';
   corruptProfileSecret?: boolean;
   providerSecretValue?: string;
   providerSecretUpdatedAt?: number;
@@ -85,6 +96,7 @@ type FixtureOptions = Readonly<{
   sharedSecretHttpStatus?: number;
   providerSecretMode?: 'plain' | 'e2ee';
   requesterCustody?: boolean;
+  onSessionBirthCommitted?: () => void;
 }>;
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
@@ -197,7 +209,9 @@ type ProviderContext = BaseContext & Readonly<{
   scopeKey: string;
   publishSettings(options: SettingsOptions): Promise<void>;
   publishProfileRecord(record: ProfileRecordV1, revision: number): void;
+  publishSharedSecretFailure(failure: SharedFailure): void;
   bootstrapFiles(): Promise<readonly string[]>;
+  sessionBirths: Readonly<ReturnType<typeof createSessionSpawnComposedBoundary>['births']>;
 }>;
 
 /** Physical plugins plus actual settings/secret codecs; only Home HTTP is replaced. */
@@ -230,8 +244,21 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       ? `e30.${Buffer.from(JSON.stringify({ sub: 'foreground-account' })).toString('base64url')}.fixture`
       : 'foreground-account-token', encryption: { type: 'legacy', secret: accountSecret } };
     const material = { type: 'legacy' as const, secret: accountSecret };
+    const sessionBoundary = options.onSessionBirthCommitted ? createSessionSpawnComposedBoundary({
+      credentials, accountId: 'foreground-account', machineId: 'machine-1', serverId: configuration.activeServerId,
+    }) : undefined;
+    if (sessionBoundary) {
+      app.addHook('onSend', async (request, reply, payload) => {
+        if (request.method === 'POST' && request.url === '/v1/sessions' && reply.statusCode === 200
+          && sessionBoundary.births.length > 0) {
+          options.onSessionBirthCommitted?.();
+        }
+        return payload;
+      });
+      sessionBoundary.installRoutes(app);
+    }
     const initialProfile = ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
-      definition: { kind: 'inline', profile: { v: 2, id: 'profile-1', name: 'Profile', createdAt: 1, updatedAt: 1,
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Profile', createdAt: 1, updatedAt: 1,
         envVarRequirements: [{ name: 'PROFILE_SECRET', kind: 'secret', required: true }] } },
       promptStack: [], secretBindings: { PROFILE_SECRET: options.settings?.profileSecretRef ?? 'profile-secret' },
     });
@@ -254,10 +281,39 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
     app.get('/v1/features/authenticated', async () => features);
     app.get('/v2/account/settings', async () => settingsResponse);
     app.get(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`, async () => AuthoringMemoryReadResponseV1Schema.parse({ status: 'absent' }));
+    app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({
+      status: 'listed', rows: [{ key: 'role-overrides', revision: 1, content: sealPromptLibraryContentV1({
+        mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        record: { key: 'role-overrides', value: { v: 1, overrides: {} } },
+      }) }],
+    }));
     app.get('/v1/artifacts', async (request) => artifactListResponse(request.url, []));
     app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 0 }));
     app.get('/v1/account/profile', async () => ({ id: 'foreground-account' }));
-    app.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({ status: 'absent' }));
+    const purposeRowsRoute = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
+    let purposeRow: ConnectedAccountCatalogRowReadResponseV1 = { status: 'absent' };
+    app.get(purposeRowsRoute, async () => purposeRow);
+    if (sessionBoundary) {
+      // A released fork with no retained service selection can initialize the
+      // Purpose row through the real Account catalog owner before it reaches birth.
+      app.post(purposeRowsRoute, async (request, reply) => {
+        if (request.headers.authorization !== `Bearer ${credentials.token}`) {
+          return reply.code(403).send({ error: 'access_denied' });
+        }
+        const startup = ConnectedAccountCatalogRowMutationV1Schema.parse(request.body);
+        const revision = purposeRow.status === 'present' ? purposeRow.revision : -1;
+        if (revision !== -1 || startup.expectedRevision !== 'absent') {
+          return reply.code(409).send({ status: 'conflict', revision });
+        }
+        if (startup.sourceSettingsVersion !== settingsResponse?.version) {
+          return reply.code(409).send({ status: 'settings-conflict', revision: settingsResponse?.version ?? 0 });
+        }
+        purposeRow = ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+          status: 'present', revision: 1, content: startup.content,
+        });
+        return { status: 'updated', revision: 1, cursor: 1 };
+      });
+    }
     app.get('/v1/account/entity-rows/connected-accounts/configurations', async () => ({ status: 'absent' }));
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1, updatedAt: 0,
       signingKeyFingerprint: null, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -287,9 +343,10 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
     app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: profileRow ? [profileRow] : [],
       nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: profileRow?.revision ?? 'absent', transferControl: profileTransfer }));
     app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => providerRow);
+    let sharedSecretFailure = options.sharedSecretFailure;
     app.get('/v1/account/saved-secrets/resources/materials', async (_request, reply) => {
       if (options.sharedSecretHttpStatus) return reply.code(options.sharedSecretHttpStatus).send({ error: 'access_removed' });
-      return sharedMaterial(options, publishedSettings, accountSecret);
+      return sharedMaterial({ ...options, sharedSecretFailure }, publishedSettings, accountSecret);
     });
     try {
       await app.ready();
@@ -334,6 +391,8 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         const secret = (id: string, value: string, updatedAt = 1) => ({ id, name: id, kind: 'apiKey', createdAt: 1, updatedAt,
           encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(value, secretKey, (length) => new Uint8Array(length).fill(3)) } });
         const settings = AccountSettingsSchema.parse({
+          sessionDefaultPermissionModeByTargetKey: params.defaultPermissionMode
+            ? { [agentTargetKey]: params.defaultPermissionMode } : undefined,
           secrets: [params.corruptProfileSecret ? { ...secret('profile-secret', 'unused'), encryptedValue: { _isSecretValue: true, encryptedValue: 'invalid' } }
               : secret('profile-secret', 'profile-plaintext')],
         });
@@ -427,6 +486,8 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
             subscribeAccountSettingsSnapshot: requester.subscribeAccountSettingsSnapshot } : {}),
           ...dependencies,
         }),
+        publishSharedSecretFailure(failure) { sharedSecretFailure = failure; },
+        sessionBirths: sessionBoundary?.births ?? [],
         async bootstrapFiles() {
           const directory = join(base.home, 'tmp', resolveReleaseRingScopedBasename('foreground-agent-runtime-bootstraps', configuration.publicReleaseRing));
           try { return await readdir(directory); }
@@ -442,6 +503,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       restoreAxios?.();
       vi.stubGlobal('fetch', originalFetch);
       resetInMemoryAccountSettingsContextForTests();
+      await sessionBoundary?.close();
       await app.close();
     }
   });

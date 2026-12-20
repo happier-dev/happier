@@ -140,10 +140,11 @@ export function listWorkflowAcceptedLeafSelectionsV1(leaf: WorkflowMaterializedL
   if (leaf.unavailableEngine) return [];
   const participants = leaf.participantBindings ? leaf.participantBindings.selections.map(selected => ({ ...leaf,
     participant: selected.participant, selection: selected.selection, executionTarget: selected.executionTarget,
-    role: selected.role })) : [leaf];
+    role: selected.role, admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 })) : [leaf];
   const engines = participants.flatMap(participantLeaf => participantLeaf.engineBindings
     ? participantLeaf.engineBindings.selections.map(selected => ({ ...participantLeaf,
-      selection: selected.selection, executionTarget: selected.executionTarget, role: selected.role }))
+      selection: selected.selection, executionTarget: selected.executionTarget, role: selected.role,
+      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 }))
     : [participantLeaf]);
   return leaf.sessionBindings ? engines.flatMap(engine => leaf.sessionBindings!.targets.map(target => ({ ...engine,
     selection: { ...engine.selection, conversation: { kind: 'existing_session' as const,
@@ -181,7 +182,8 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
       : undefined;
     if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
     leaf = { ...leaf, participant: selected.participant, selection: selected.selection,
-      executionTarget: selected.executionTarget, role: selected.role };
+      executionTarget: selected.executionTarget, role: selected.role,
+      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 };
   }
   if (leaf.sessionBindings) {
     const value = inputs?.[leaf.sessionBindings.inputName];
@@ -204,7 +206,8 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
     : undefined;
   if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
   return { ...leaf, selection: { ...selected.selection,
-    ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role };
+    ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role,
+    admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 };
 }
 
 // Value-only authoring consumers preserve the flat Session selection type.
@@ -247,7 +250,6 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
       selection.agentTarget = target?.kind === 'agent' ? target : { kind: 'agent', identity };
       const modelSelection = readRoleEngineSessionModelSelectionV1(role.engine, input.roleSelection?.defaultModelSelection);
       if (modelSelection) selection.modelSelection = modelSelection;
-      if (role.profileId !== undefined && selection.profileId === undefined) selection.profileId = role.profileId;
       effort = role.engine.effort;
     } else if ('agentTarget' in engine) {
       selection.agentTarget = engine.agentTarget;

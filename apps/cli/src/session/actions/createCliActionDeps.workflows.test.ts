@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1202,7 +1203,7 @@ describe('createCliActionDeps workflow boundary', () => {
         return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
           status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v:
             key === 'role-overrides' ? { key, value: { v: 1, overrides: { scout: { roleId: 'scout',
-              instructionsOverride: 'Use the admitted Workflow Account.' } } } } : emptyPromptLibraryRecordV1(key) } })),
+              instructionsOverride: roleInstructionsFromTextV1('Use the admitted Workflow Account.') } } } } : emptyPromptLibraryRecordV1(key) } })),
         }) };
       }
       return get(url);
@@ -1322,7 +1323,7 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(captured).not.toBeNull();
     if (!captured) throw new Error('Workflow holder retired');
     if (caller !== 'host_explicit_participant') expect(readAccountRoleOverridesFromSnapshot(captured)).toMatchObject({ status: 'ready', overrides: {
-      scout: { roleId: 'scout', instructionsOverride: 'Use the admitted Workflow Account.' },
+      scout: { roleId: 'scout', instructionsOverride: roleInstructionsFromTextV1('Use the admitted Workflow Account.') },
     } });
     const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit')?.[1];
     expect(admitted).toBeDefined();

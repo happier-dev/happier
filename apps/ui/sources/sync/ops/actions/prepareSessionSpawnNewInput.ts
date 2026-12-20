@@ -2,7 +2,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -10,7 +10,8 @@ import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happ
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
     type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
+import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import type { SessionSetupConnectedAccountsV1, SessionStartConnectedServiceFactsV1, SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { projectAccountManagedSessionDefaults } from '@/sync/ops/teams/managedSessionDefaults';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -24,6 +25,8 @@ type PreparationPorts = Readonly<{
     bindPreset?: (placement: Extract<NonNullable<SessionSpawnNewInputV2['sessionPlacement']>, { kind: 'preset' }>, context: ActionExecutorContext) => Promise<Readonly<{
         input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
     }>>;
+    readSetupConnectedServiceFacts?: (choices: SessionSetupConnectedAccountsV1, target: AgentExecutionTargetV1,
+        executionTarget: SessionSpawnNewInputV2['executionTarget'], context: ActionExecutorContext, overrides: SessionStartConnectedServiceOverridesV1) => Promise<SessionStartConnectedServiceFactsV1>;
     resolveConnectedServices?: (intent: NonNullable<AuthoringInput['connectedServicesAuthIntent']>, target: AgentExecutionTargetV1,
         executionTarget: SessionSpawnNewInputV2['executionTarget'], context: ActionExecutorContext) => Promise<SessionSpawnNewInputV2['connectedServices']>;
 }>;
@@ -35,7 +38,7 @@ function unavailable(reason: string): never {
 
 /** Settle authoring omissions before the existing native Machine/Agent admission. */
 export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
-    return async (rawInput, context) => {
+    return async (rawInput, context, documents) => {
         const input = SessionSpawnNewActionInputV2Schema.parse(rawInput);
         const captured = context.sessionCreationDefaults;
         const retained = readSessionSpawnConfigurationSource(input) === 'retained';
@@ -61,12 +64,13 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const acquiredCreation = input.managedCreation !== undefined;
         const acquiredPlacement = acquiredCreation && input.sessionPlacement?.kind === 'managed' ? input.sessionPlacement : null;
         if (acquiredCreation && !input.executionTarget) return unavailable('machine_target_unavailable');
-        const selected = resolveManagedSessionDefaults({ ...defaultsContext,
-            agentTargetKey: input.agentTarget ? buildBackendTargetKeyV2(input.agentTarget) : '',
-            explicitChoices: { ...(authoredChoices.agentTarget ? { defaultAgentTarget: authoredChoices.agentTarget } : {}),
-                ...(acquiredCreation && input.executionTarget ? { placement: { kind: 'machine', target: input.executionTarget } }
-                    : authoredPlacement && authoredPlacement.kind !== 'managed' ? { placement: authoredPlacement }
-                        : authoredChoices.executionTarget ? { placement: { kind: 'machine', target: authoredChoices.executionTarget } } : {}) } });
+        const selected = prepareSessionSpawnStartV1({
+            ...input,
+            ...(authoredPlacement ? { sessionPlacement: authoredPlacement } : {}),
+            ...(authoredChoices.executionTarget ? { executionTarget: authoredChoices.executionTarget } : {}),
+        }, { documents, managed: defaultsContext, routingFor: () => undefined, deferredRouting: true });
+        if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
+            error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
         let executionTarget = input.executionTarget;
         let managedPresetAcquisition = captured?.managedPresetAcquisition;
         let managedPresetControllerAccess = captured?.managedPresetControllerAccess;
@@ -103,26 +107,28 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             return { input: prepared, defaults };
         }
 
-        const agentTarget = selected.agentTarget.source === 'none'
-            ? await ports.resolveDefaultAgentTarget?.(selected.placement.value?.kind === 'preset' ? null : executionTarget, context)
-            : selected.agentTarget.value;
+        const agentTarget = selected.agentTarget
+            ?? await ports.resolveDefaultAgentTarget?.(selected.placement.value?.kind === 'preset' ? null : executionTarget, context);
         if (!agentTarget) return unavailable('agent_contribution_unavailable');
-        const { modelSelectionInput, connectedServicesAuthIntent, ...authoredInput } = prepared;
-        const modelRef = modelSelectionInput ? resolveSessionModelSelectionInputRefV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
-            providerConnectionId: modelSelectionInput.providerConnectionId ?? null, modelId: modelSelectionInput.modelId }) : undefined;
+        const target = { target: agentTarget, key: buildBackendTargetKeyV2(agentTarget) };
+        const choices = readSessionStartSetupConnectedAccountsV1(input, documents);
+        const setupConnectedServiceFacts = choices === undefined ? undefined
+            : ports.readSetupConnectedServiceFacts ? await ports.readSetupConnectedServiceFacts(choices, agentTarget, executionTarget, context, input)
+                : unavailable('connected_services_unavailable');
+        const selection = selected.complete({
+            setupConnectedServiceFacts,
+            selectedTarget: target, accountTarget: target,
+            member: { memberDefaults: defaultsContext.memberDefaults, memberApprovalProfileSource: defaultsContext.memberApprovalProfileSource },
+        });
+        if (!selection.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selection.refusal.code,
+            error: selection.refusal.code, details: selection.refusal, effectAttempted: false });
+        const { connectedServicesAuthIntent, ...authoredInput } = selection.input;
         const connectedServices = connectedServicesAuthIntent
             ? ports.resolveConnectedServices ? await ports.resolveConnectedServices(connectedServicesAuthIntent, agentTarget, executionTarget, context)
                 : unavailable('connected_services_unavailable') : undefined;
-        const configuration = modelSelectionInput && modelRef === null ? {
-            ...input.configuration,
-            mode: input.configuration?.mode ?? { value: null, updatedAtMs: modelSelectionInput.updatedAt },
-            permissionIntent: input.configuration?.permissionIntent ?? { value: null, updatedAtMs: modelSelectionInput.updatedAt },
-            options: input.configuration?.options ?? {},
-            model: { value: null, updatedAtMs: modelSelectionInput.updatedAt, selectionSource: 'explicit' as const },
-        } : input.configuration;
-        const exact = admitSessionSpawnNewActionInputV2({ ...authoredInput, agentTarget,
-            ...(modelSelectionInput && modelRef ? { modelSelection: { v: 1, ref: modelRef, updatedAt: modelSelectionInput.updatedAt } } : {}),
-            ...(configuration ? { configuration } : {}), ...(connectedServices ? { connectedServices } : {}),
+        const exact = admitSessionSpawnNewActionInputV2({ ...authoredInput, executionTarget,
+            primaryTeamId: prepared.primaryTeamId, sessionPlacement: prepared.sessionPlacement,
+            ...(connectedServices ? { connectedServices } : {}),
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
         return { input: projectSessionSpawnNewActionInputV2(exact), defaults };

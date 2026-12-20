@@ -91,3 +91,43 @@ export function readSecretReferenceOverlayV1Reference(
     ? overlay.bindings[requirementName] ?? null
     : null;
 }
+
+// Preset bindings that are not explicit overrides retain their stable Saved Secret id.
+// Only an exact shared override is revision-bound, as in SecretReferenceOverlayV1.
+const AdmittedSavedSecretBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: SavedSecretReferenceV1Schema.shape.ref,
+  revision: z.optional(z.number().check(z.int(), z.positive())),
+}));
+
+export const AdmittedPresetSecretBindingsV1Schema = lazyZodSchema(() => z.strictObject({
+  requirements: z.array(z.strictObject({ name: SecretRequirementNameSchema, required: z.boolean() })),
+  bindings: z.record(SecretRequirementNameSchema, AdmittedSavedSecretBindingV1Schema),
+  exactNames: z.optional(z.array(SecretRequirementNameSchema)),
+}));
+export type AdmittedPresetSecretBindingsV1 = Readonly<z.infer<typeof AdmittedPresetSecretBindingsV1Schema>>;
+type PresetSecretRequirementV1 = Readonly<{ name: string; kind?: 'secret' | 'config'; required?: boolean }>;
+
+/** Capture requirements and value-free reference intent before a launch can be replayed. */
+export function capturePresetSecretBindingsV1(input: Readonly<{
+  requirements?: readonly PresetSecretRequirementV1[];
+  bindings?: Readonly<Record<string, string>>;
+  overlay?: SecretReferenceOverlayV1;
+}>): { ok: true; admitted: AdmittedPresetSecretBindingsV1 } | { ok: false; requirementName: string } {
+  const requirements = (input.requirements ?? [])
+    .filter(requirement => (requirement.kind ?? 'secret') === 'secret')
+    .map(requirement => ({ name: requirement.name, required: requirement.required === true }));
+  const declaredNames = new Set(requirements.map(requirement => requirement.name));
+  const exactNames = input.overlay ? [...listSecretReferenceOverlayV1BindingNames(input.overlay)] : undefined;
+  const bindings: AdmittedPresetSecretBindingsV1['bindings'] = Object.create(null);
+  for (const { name } of requirements) {
+    const ref = input.bindings?.[name];
+    if (isCanonicalProviderSavedSecretIdV1(ref)) bindings[name] = { ref };
+  }
+  if (input.overlay && exactNames) {
+    for (const name of exactNames) {
+      if (!declaredNames.has(name)) return { ok: false, requirementName: name };
+      bindings[name] = readSecretReferenceOverlayV1Reference(input.overlay, name)!;
+    }
+  }
+  return { ok: true, admitted: { requirements, bindings, ...(exactNames ? { exactNames } : {}) } };
+}

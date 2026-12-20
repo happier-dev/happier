@@ -15,9 +15,8 @@ import { t } from '@/text';
 export type ProfileSkillSeedsLibrary = Pick<SkillsLibrary, 'status' | 'items' | 'unavailableItems' | 'retry'>;
 
 /**
- * "Skills this Profile adds": the library skills added to every session started with this Profile (D21),
- * kept in the draft's `skillSeeds` and saved with the Profile. Rows are the shared capability rows; a
- * seed that has left the library stays visible so it can be removed.
+ * Edits the Preset's selected Skills using the shared capability rows.
+ * A Skill that has left the library stays visible so it can be removed.
  */
 export function ProfileSkillSeedsSection(props: Readonly<{
     seeds: readonly string[];

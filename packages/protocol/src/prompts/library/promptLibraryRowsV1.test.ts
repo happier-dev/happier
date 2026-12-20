@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../roles/roleInstructionsV1.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { PromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema, StoredPromptLibraryRecordV1Schema, openPromptLibraryContentV1, sealPromptLibraryContentV1 } from './promptLibraryRowsV1.js';
@@ -169,7 +170,7 @@ describe('Prompt library Account catalog rows', () => {
 
   it('keeps Plain keyless, binds encrypted content to the catalog address and refuses unavailable material', () => {
     const record = PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1,
-      overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Keep deny' } } } });
+      overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Keep deny') } } } });
     const plain = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record, mode: 'plain', material: null });
     expect(openPromptLibraryContentV1({ key: 'role-overrides', mode: 'plain', material: null, content: plain })).toEqual({ status: 'opened', record });
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(4) };

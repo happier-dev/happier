@@ -1,3 +1,4 @@
+import { AuthoredAgentChoiceV1Schema, type AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
 import type { SessionInitialAccessDraftV1} from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionAuthoringExecutionTargetV2, TemporaryComputerActivationRefV1 } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
@@ -234,6 +235,7 @@ export interface NewSessionDraft {
     entryIntent?: 'session' | 'automation' | 'composer' | null;
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
+    authoredAgentChoice?: AuthoredAgentChoiceV1;
     approvalProfileId?: SessionAuthoringValueV1['approvalProfileId'];
     multiProviderPoolId?: SessionAuthoringValueV1['multiProviderPoolId'];
     selectedSecretId: string | null;
@@ -679,6 +681,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
         const entryIntent = parseDraftEntryIntent((parsed as any).entryIntent);
         const checkoutDraft = readPersistedNewSessionCheckoutDraft(parsed);
         const selectedProfileId = typeof parsed.selectedProfileId === 'string' ? parsed.selectedProfileId : null;
+        const authoredAgentChoice = AuthoredAgentChoiceV1Schema.safeParse(parsed.authoredAgentChoice);
         const approvalProfile = SessionAuthoringValueV1Schema.shape.approvalProfileId.safeParse(parsed.approvalProfileId);
         const multiProviderPoolId = SessionAuthoringValueV1Schema.shape.multiProviderPoolId.safeParse(parsed.multiProviderPoolId);
         const projectContext = SessionAuthoringValueV1Schema.shape.projectContext.safeParse(parsed.projectContext);
@@ -854,6 +857,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(entryIntent ? { entryIntent } : {}),
             ...(checkoutDraft.checkoutCreationDraft ? { checkoutCreationDraft: checkoutDraft.checkoutCreationDraft } : {}),
             selectedProfileId,
+            ...(authoredAgentChoice.success ? { authoredAgentChoice: authoredAgentChoice.data } : {}),
             ...(approvalProfile.success && approvalProfile.data !== undefined ? { approvalProfileId: approvalProfile.data } : {}),
             ...(multiProviderPoolId.success && multiProviderPoolId.data !== undefined ? { multiProviderPoolId: multiProviderPoolId.data } : {}),
             ...(projectContext.success && projectContext.data !== undefined ? { projectContext: projectContext.data } : {}),

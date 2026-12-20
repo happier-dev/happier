@@ -16,6 +16,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
@@ -185,7 +186,9 @@ describe('Authored choices in signed Session and Run ingress', () => {
     expect((await fixture.claimHomeOwner(author)).result.status).toBe('claimed');
     machine = await fixture.enrollDaemon(author, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
     const saved = await runAction('roles.create', { role: {
-      ...BUILT_IN_ROLES_V1.builder, name: 'Release implementation', instructions: 'Check the release evidence.',
+      ...BUILT_IN_ROLES_V1.builder, name: 'Release implementation',
+      // Role writes use the ordered instruction body accepted by the current Action.
+      instructions: roleInstructionsFromTextV1('Check the release evidence.'),
     } });
     roleId = RoleActionOutputSchemasV1['roles.create'].parse(saved).roleId;
   });

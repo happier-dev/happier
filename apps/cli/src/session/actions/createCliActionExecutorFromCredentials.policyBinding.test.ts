@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema, normalizeActionsSettingsV1, RoleActionOutputSchemasV1, readSessionRoleIdV1, createRoleSourceReaderV1, SessionRolesV1Schema } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
@@ -463,7 +464,7 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows:
         PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v:
           key === 'role-overrides' ? { key, value: { v: 1, overrides: { scout: { roleId: 'scout',
-            instructionsOverride: 'Use the requester override.' } } } } : emptyPromptLibraryRecordV1(key) } })) } };
+            instructionsOverride: roleInstructionsFromTextV1('Use the requester override.') } } } } : emptyPromptLibraryRecordV1(key) } })) } };
       if (path === '/v1/artifacts') return readEmptyPlainArtifactListFixture(url, 'requester-role-owner');
       if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
@@ -498,7 +499,7 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
         expect(result.ok ? { ok: true } : result).toEqual({ ok: true });
         expect(result).toMatchObject({ ok: true, result: { roleId: 'scout' } });
         expect(readAccountRoleOverridesFromSnapshot(readSnapshot())).toMatchObject({ status: 'ready',
-          overrides: { scout: { roleId: 'scout', instructionsOverride: 'Use the requester override.' } } });
+          overrides: { scout: { roleId: 'scout', instructionsOverride: roleInstructionsFromTextV1('Use the requester override.') } } });
         expect(getActiveAccountSettingsSnapshot()).toBe(installedAmbient);
       } finally { await prepared.cleanupOnFailure(); }
     });
@@ -520,7 +521,7 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows:
         PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v:
           key === 'role-overrides' ? { key, value: { v: 1, overrides: { scout: { roleId: 'scout',
-            instructionsOverride: 'Use the Account override.' } } } } : emptyPromptLibraryRecordV1(key) } })) } };
+            instructionsOverride: roleInstructionsFromTextV1('Use the Account override.') } } } } : emptyPromptLibraryRecordV1(key) } })) } };
       if (path === '/v1/artifacts') return readEmptyPlainArtifactListFixture(url, `cold-role-${method}`);
       if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };

@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -507,7 +508,7 @@ describe('role Action effects', () => {
     const execute = createRoleActionExecutor({ sessionId: 'lead', accountId: 'account-1',
       readRoleSnapshotInputs: async () => ({ defaultEngine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }) },
         availableAgentTargetKeys: [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })] }),
-      readSessionMetadata: () => ({ work: { sessionRolesV1: { overrides: { builder: { roleId: 'builder', instructionsOverride: 'Lead instruction' } },
+      readSessionMetadata: () => ({ work: { sessionRolesV1: { overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Lead instruction') } },
         sessionRoles: {}, notes: 'Lead notes' }, promptStack: [{ id: 'lead-context', ref: { kind: 'doc', artifactId: 'memory' }, enabled: true, placement: 'system_append' }] } }),
       listReportSessions: async () => [{ sessionId: 'child', ownerAccountId: 'account-1' }, { sessionId: 'foreign', ownerAccountId: 'account-2' }],
       writeReportSessionRoles: async (sessionId, configuration) => {
@@ -653,7 +654,7 @@ describe('role Action effects', () => {
         mutations.push(mutation);
       },
     });
-    const request = { actionId: 'roles.override.set' as const, input: { roleId: 'builder', instructionsOverride: 'Build carefully' }, context: { surface: 'ui' as const, authority: 'present_user' as const } };
+    const request = { actionId: 'roles.override.set' as const, input: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Build carefully') }, context: { surface: 'ui' as const, authority: 'present_user' as const } };
     await expect(execute(request)).rejects.toThrow('Role row transport failed');
     expect(mutations).toEqual([]);
     failTransport = false;

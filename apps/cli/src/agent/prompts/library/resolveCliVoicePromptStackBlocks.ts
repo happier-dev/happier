@@ -39,6 +39,7 @@ import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { recordPromptPreparationFailure, type PromptPreparationStep } from './homeReadPreparationError';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 const StoredVoiceBindingSchema = createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.voiceConversationBindingV1);
@@ -212,7 +213,7 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
       machineId: typeof metadata.machineId === 'string' ? metadata.machineId : args.machineId,
       directory: typeof metadata.path === 'string' ? metadata.path : args.directory,
       scope: accountId ? { ...args.scope, serverId: args.serverId ?? configuration.activeServerId,
-        accountId, sessionId: targetId, profileId: typeof metadata.profileId === 'string' ? metadata.profileId : undefined } : null };
+        accountId, sessionId: targetId, profileId: undefined } : null };
   }
   return { input: args, assertCurrent: async () => {
     assertAccountCurrent();
@@ -248,8 +249,7 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
             signal: input.signal, machineId: input.machineId!, directory: input.directory,
             serverId: input.serverId ?? undefined, operationContext: input.operationContext }))
         : (() => { throw unavailable('project'); })();
-    const profileId: unknown = Reflect.get(metadata, 'profileId');
-    preparedInput = { ...input, profileId: typeof profileId === 'string' ? profileId : null, projectEntries: project.entries,
+    preparedInput = { ...input, profileId: null, projectEntries: project.entries,
       scope: input.scope && input.projectEntries === undefined && project.projectKey
         ? { ...input.scope, projectKey: project.projectKey } : input.scope,
       sessionEntries: StoredSessionPromptStackSchema.parse(work.promptStack ?? []),
@@ -257,6 +257,7 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
       memoryEnabled: readSessionMemoryEnabledV1(metadata) };
   }
   const args = preparedInput;
+  const admittedRoleEntries = args?.roleContext?.role ? projectRoleInstructionStackV1(args.roleContext.role.instructions) : undefined;
   const withRole = (result: Awaited<ReturnType<typeof resolveCliPromptStackSystemAppendBlocks>>) => {
     const role = args?.roleContext ? renderSessionRoleBlockV1({ ...args.roleContext, modality: 'voice' }) : '';
     return { ...result, blocks: role ? [...result.blocks, role] : result.blocks };
@@ -266,6 +267,7 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
   // An unbound global Voice call has no Account authority to demand.
   if (explicitSources || !args?.credentials) return withRole((await resolveCliPromptStackSystemAppendBlocks({
     ...args, settings: undefined, surface: 'voice', profileId: args?.profileId ?? null,
+    profileEntries: admittedRoleEntries ?? args?.profileEntries,
   })));
   const credentials = args.credentials;
   const operation = args.operationContext;
@@ -320,7 +322,7 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
     if (source.status !== 'ready') throw unavailable('prompt-library.sources');
     step = 'artifact';
     const result = await resolveCliPromptStackSystemAppendBlocks({ ...args, settings: undefined, profileId,
-      surface: 'voice', accountEntries: source.accountEntries, profileEntries: source.profileEntries });
+      surface: 'voice', accountEntries: source.accountEntries, profileEntries: admittedRoleEntries ?? source.profileEntries });
     readCurrentAccount();
     return withRole(result);
   } catch (error) {

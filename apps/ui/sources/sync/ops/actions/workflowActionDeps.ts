@@ -714,6 +714,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }),
                 readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, roleId, signal, readRoleSources),
                 readLaunchProfile: (profileId, signal) => readSelectedProfileCatalogProfileInContext(account, profileId, { signal }),
+                readSetupConnectedServiceFacts: async (choices, target, overrides, machine) => {
+                    const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
+                    return readSessionStartConnectedServiceFactsInContext(account, choices, target, machine,
+                        { ...caller, signal: machine.signal }, overrides);
+                },
                 readAcpCatalog: async signal => (await readAcpCatalogInContext(account, signal)).catalog,
                 readWorkflowDefinition: async (ref, signal) => {
                     const source = await resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {

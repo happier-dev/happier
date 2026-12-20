@@ -8,6 +8,7 @@ import type { CapabilityLaunchRestartV1 } from '../reach/capabilityApplyTimingV1
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { resolveSessionCapabilitiesV1 } from '../reach/resolveSessionCapabilitiesV1.js';
 import { SessionSkillPlanV1Schema } from '../prompts/library/skills/resolveSessionSkillPlanV1.js';
 
@@ -50,10 +51,11 @@ describe('session capability Actions at the metadata CAS owner', () => {
     expect(directories).toEqual(['/repo/project ']);
   });
 
-  it('previews admitted Profile seeds through the real Profile reader and keeps explicit Session exclusions', async () => {
+  it('previews a Preset’s capability choices and keeps explicit Session exclusions', async () => {
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile', definition: { kind: 'inline', profile: {
-      v: 2, id: 'profile', name: 'Project work', createdAt: 1, updatedAt: 1,
-    } }, enabled: true, skillSeeds: ['seeded', 'excluded'], secretBindings: {}, promptStack: [] });
+      v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Project work', createdAt: 1, updatedAt: 1,
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['seeded', 'excluded'] } },
+    } }, enabled: true, secretBindings: {}, promptStack: [] });
     // Private Account row persistence and the remote Machine process are the only substituted boundaries.
     const operations = createProfileOperations({
       readCatalog: () => ({ source: 'destination', authority: 'active', controlRevision: 1,

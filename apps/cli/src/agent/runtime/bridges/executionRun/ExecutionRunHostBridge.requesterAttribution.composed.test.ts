@@ -34,8 +34,9 @@ it.each(['protected child', 'ordinary accepted marker', 'legacy metadata only'] 
   source => runRequesterAttributionCase(source),
 );
 
-it('carries admitted Bob Workflow custody through its real detached Action child Run into the sole inventory', async () => {
-  await runRequesterAttributionCase('admitted Workflow');
+it('reopens the accepted Workflow while ignoring future attribution metadata', async () => {
+  const { expectAcceptedWorkflowStorageCompatibility } = await import('./testkit/admittedSessionRun.composed');
+  await expectAcceptedWorkflowStorageCompatibility();
 });
 
 it('delivers a public Session-owned Run its own Agent-qualified workspace skills and supporting files', async () => {

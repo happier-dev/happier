@@ -22,6 +22,7 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readStoredCredentials } from '@/persistence';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import axios, { AxiosHeaders } from 'axios';
@@ -29,6 +30,10 @@ import { ApiClient } from '@/api/api';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { executeSpawnSessionRequest } from '@/daemon/startup/executeSpawnSessionRequest';
+import { attemptNativeForkOpen } from '@/session/actions/lifecycle/fork/attemptNativeForkOpen';
+import { resolveSessionForkBackendTarget } from '@/session/fork/backendTarget';
+import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -190,6 +195,34 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
     },
   );
+
+  it('authors a named modern Preset and model without selecting the receiving Machine Agent locally', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const catalog = getActiveAccountSettingsSnapshot()?.profileCatalog;
+      const row = catalog?.status === 'ready' && catalog.source === 'destination' ? catalog.records[0]?.record : undefined;
+      if (row?.definition.kind !== 'inline') throw new Error('Named Preset fixture unavailable');
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({
+        ...row,
+        definition: { kind: 'inline', profile: {
+          ...row.definition.profile, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
+        } },
+      }), 2);
+      const { normalizeSessionCreateSpawnRequest } = await import('@/cli/commands/session/create/normalizeSessionCreateSpawnRequest');
+      const authored = await normalizeSessionCreateSpawnRequest({
+        directory: fixture.home, profileId: 'Profile', backendTargetKey: null, modelId: 'chosen-model',
+      }, {
+        activeServerId: configuration.activeServerId,
+        defaultAgentId: fixture.agentId,
+        readMachineIdForHome: async () => 'machine-1',
+        readAgentDefinitions: () => { throw new Error('The receiving Machine owns the Preset Agent decision'); },
+        now: () => 50,
+      });
+      expect(authored.input).not.toHaveProperty('agentTarget');
+      expect(authored.input).toMatchObject({
+        profileId: 'profile-1', modelSelectionInput: { modelId: 'chosen-model', updatedAt: 50 },
+      });
+    });
+  });
 
   it('preserves the selected Profile refusal in runner and terminal output', async () => {
     await withForegroundProviderFixture({}, async fixture => {
@@ -549,38 +582,113 @@ describe('foreground admission composed real Provider authorization seam', () =>
       } finally { vi.unstubAllEnvs(); }
     });
   });
-  it('refuses ordinary daemon spawn with a revoked required Profile secret before creating a Session', async () => {
+  it.each([
+    ['an admitted start', true],
+    ['a native fork of a Session created by 0.2', false],
+  ] as const)('refuses %s with a revoked required Profile secret before creating a Session', async (_name, hasReceipt) => {
+    const birthAbort = new AbortController();
     await withForegroundProviderFixture({
       settings: { version: 1, profileSecretRef: 'happier:shared-secret:v1:resource-profile-shared' },
-      sharedSecretFailure: 'reference_forbidden',
+      // The test observes the Home's commit. Stop at that boundary if a
+      // regression lets the fork through, before starting its Agent runner.
+      onSessionBirthCommitted: () => birthAbort.abort(),
     }, async (fixture) => {
       const credentials = await readStoredCredentials();
       if (!credentials) throw new Error('Fixture credentials unavailable');
-      const posts = vi.spyOn(axios, 'post');
+      const references = hasReceipt ? await (async () => {
+        const admitted = await fixture.prepare({ profileRecordRevision: 1 });
+        if (!admitted.ok) throw new Error(admitted.error.code);
+        const selected = admitted.prepared.startRecipe?.admittedPresetSecretBindingsV1;
+        await admitted.prepared.cleanup();
+        expect(selected?.bindings).toEqual({ PROFILE_SECRET: { ref: fixture.sharedReference } });
+        return selected;
+      })() : undefined;
+      fixture.publishSharedSecretFailure('reference_forbidden');
       const gets = vi.spyOn(axios, 'get');
-      const result = await executeSpawnSessionRequest({
-        options: { directory: fixture.directory, machineId: 'machine-1', profileId: 'profile-1',
-          backendTarget: fixture.request().backendTarget, connectedServices: { v: 2, bindingsByServiceId: {} } },
+      const spawn = async (options: SpawnSessionOptions) => await executeSpawnSessionRequest({
+        options: { ...options, machineId: 'machine-1' },
+        signal: birthAbort.signal,
         credentials, api: await ApiClient.create(credentials),
         connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
         connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
         connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
         trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
         spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
-        resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {}, processEnv: {},
+        resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {},
+        processEnv: {
+          [resolveAgentCliOverrideEnvKey(fixture.agentId)]: process.env[resolveAgentCliOverrideEnvKey(fixture.agentId)],
+        },
       });
-      expect(result).toEqual(buildProviderSpawnErrorResult(createProviderErrorV1('provider_secret_missing', { sourceProfileId: 'profile-1',
-        savedSecretReason: 'reference_forbidden' })));
-      expect(gets.mock.calls.filter(([url]) => url.endsWith('/saved-secrets/resources/materials'))).toHaveLength(1);
-      expect(posts.mock.calls.filter(([url]) => /\/sessions(?:\/|$)/.test(url))).toHaveLength(0);
-      expect(await fixture.bootstrapFiles()).toEqual([]);
+      const { type: _type, ...expected } = buildProviderSpawnErrorResult(createProviderErrorV1('provider_secret_missing', {
+        sourceProfileId: 'profile-1', savedSecretReason: 'reference_forbidden',
+      }));
+      try {
+        if (hasReceipt) {
+          const result = await spawn({ directory: fixture.directory, profileId: 'profile-1',
+            spawnActionContext: { surface: 'rpc', admittedPresetSecretBindingsV1: references },
+            backendTarget: fixture.request().backendTarget, connectedServices: { v: 2, bindingsByServiceId: {} } });
+          expect(fixture.sessionBirths).toHaveLength(0);
+          expect(result).toEqual({ type: 'error', ...expected });
+        } else {
+          // A released Session carries the Profile and Codex conversation id in flat metadata.
+          const parentMetadata = { flavor: 'codex', codexSessionId: 'provider-session', profileId: 'profile-1',
+            machineId: 'machine-1', path: fixture.directory };
+          const forkBackendResolution = await resolveSessionForkBackendTarget({ credentials, parentMetadata });
+          if (!forkBackendResolution.ok) throw new Error(forkBackendResolution.errorMessage);
+          const result = await attemptNativeForkOpen({
+            credentials, parentSessionId: 'session-from-0.2', parentMetadata,
+            directory: fixture.directory, forkPoint: { type: 'latest' }, effectiveCutoffSeqInclusive: 1,
+            spawnNonce: 'fork-from-released-preset', forkBackendResolution,
+            inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(parentMetadata, forkBackendResolution.backendTargetV2),
+            signal: birthAbort.signal,
+            spawnSession: spawn, stopSession: async () => { throw new Error('The revoked fork has no child to stop'); },
+          }).catch(error => {
+            if (!birthAbort.signal.aborted) throw error;
+          });
+          expect({
+            sessionBirths: fixture.sessionBirths.length,
+            savedSecretReads: gets.mock.calls.filter(([url]) => url.endsWith('/saved-secrets/resources/materials')).length,
+          }, `A fork must read the Preset credential and stop before Session creation (${result?.ok === false
+            ? result.errorCode : result?.ok === true ? 'success' : 'cancelled after birth'})`).toEqual({
+            sessionBirths: 0, savedSecretReads: 1,
+          });
+          expect(result).toEqual({ ok: false, ...expected, errorCode: 'provider_secret_missing' });
+        }
+        expect(gets.mock.calls.filter(([url]) => url.endsWith('/saved-secrets/resources/materials'))).toHaveLength(1);
+        expect(await fixture.bootstrapFiles()).toEqual([]);
+      } finally {
+        gets.mockRestore();
+      }
     });
   });
 
-  it('refuses a destination Profile changed without a Settings revision before final claim', async () => {
+  it('admits retained permission and skills from the opened foreground Preset', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'legacy', profile: { id: 'profile-1', name: 'Retained Preset',
+          createdAt: 1, updatedAt: 1, defaultPermissionMode: 'read-only' } },
+        convertedSetup: { capabilitySelection: { skills: { forceIncludeSkillIds: ['retained-skill'] } } },
+        secretBindings: {},
+      }), 1);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const admitted = await fixture.prepare({ profileRecordRevision: 1, selection: undefined, permissionMode: undefined });
+      try {
+        expect(admitted).toMatchObject({ ok: true, prepared: {
+          permissionMode: 'read-only',
+          startRecipe: { profileId: 'profile-1', capabilitySelection: { skills: { forceIncludeSkillIds: ['retained-skill'] } } },
+        } });
+      } finally {
+        if (admitted.ok) await admitted.prepared.cleanup();
+      }
+    });
+  });
+
+  it('claims the admitted Saved Secret when the Preset binding changes before launch', async () => {
     await withForegroundProviderFixture({}, async (fixture) => {
       const record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
-        definition: { kind: 'inline', profile: { v: 2, id: 'profile-1', name: 'Profile', createdAt: 1, updatedAt: 1,
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Profile', createdAt: 1, updatedAt: 1,
           envVarRequirements: [{ name: 'PROFILE_SECRET', kind: 'secret', required: true }] } },
         promptStack: [], secretBindings: { PROFILE_SECRET: fixture.sharedReference },
       });
@@ -594,14 +702,14 @@ describe('foreground admission composed real Provider authorization seam', () =>
       const admitted = await fixture.prepare({ selection: undefined, profileRecordRevision: 1 });
       expect(admitted).toMatchObject({ ok: true });
       if (!admitted.ok) throw new Error(admitted.error.code);
-      fixture.publishProfileRecord(record, 2);
+      fixture.publishProfileRecord({ ...record, secretBindings: { PROFILE_SECRET: 'profile-secret' } }, 2);
       // Observe the Home's changed row through the real catalog reader; the
       // HTTP fixture does not publish the Account change carrier itself.
       expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
       expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(settingsVersion);
       await expect(admitted.prepared.claim({ canonicalSessionId: 'canonical-session-stale-profile-row', httpPort: 40123,
         foregroundSatisfiedProfileSecretRequirementNames: [],
-      })).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      })).resolves.toMatchObject({ ok: true, environment: { PROFILE_SECRET: 'shared-profile-plaintext' } });
       await admitted.prepared.cleanup();
     });
   });
@@ -682,9 +790,48 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
-  it('refuses a Provider-bound foreground admission at the feature gate before any Agent runtime bootstrap material exists', async () => {
+  it('uses the named Preset Role and birth choices for the invoked foreground Agent', async () => {
+    await withForegroundProviderFixture({ configFileAgent: true }, async fixture => {
+      const expected = { approvalProfileId: 'profile:review', initialToolCalls: 'hidden',
+        codingPromptBehaviorOverrides: { responseOptions: 'disabled' },
+        capabilitySelection: { skills: { forceIncludeSkillIds: ['review-checklist'] } },
+      };
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Review',
+          createdAt: 1, updatedAt: 1, startsAs: { kind: 'role', roleId: 'builder' },
+          toolCalls: expected.initialToolCalls, approvalProfileId: expected.approvalProfileId,
+          codingPromptBehaviorOverrides: expected.codingPromptBehaviorOverrides,
+          capabilitySelection: expected.capabilitySelection,
+        } }, secretBindings: {},
+      }), 1);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const result = await fixture.prepare({ sessionBirth: {}, selection: undefined });
+      try {
+        expect(result).toMatchObject({ ok: true, prepared: {
+          initialSessionRolesV1: { roleId: 'builder', sessionRoles: { builder: { roleId: 'builder' } } },
+          startRecipe: { profileId: 'profile-1', ...expected },
+        } });
+      } finally {
+        if (result.ok) await result.prepared.cleanup();
+      }
+    });
+  });
+
+  it.each(['invocation', 'preset'] as const)('refuses the %s foreground Provider at the gate before Agent bootstrap', async source => {
     await withForegroundProviderFixture({ providersFeatureEnabled: false }, async (fixture) => {
-      expect(await fixture.prepare()).toEqual({
+      const preferredModelSelection = fixture.request().selection;
+      if (source === 'preset') {
+        fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+          definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Profile',
+            createdAt: 1, updatedAt: 1, preferredModelSelection } }, secretBindings: {},
+        }), 1);
+        const credentials = await readStoredCredentials();
+        if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+        expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      }
+      expect(await fixture.prepare(source === 'preset' ? { selection: undefined } : {})).toEqual({
         ok: false,
         error: createProviderErrorV1('provider_feature_disabled', { connectionId: fixture.connectionId, machineId: 'machine-1' }),
       });
@@ -713,7 +860,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
-  it('binds Profile scope/version through final claim', async () => {
+  it('claims the admitted Profile after unrelated Settings advance', async () => {
     await withForegroundProviderFixture({}, async (fixture) => {
       const admitted = await fixture.prepare({ selection: undefined });
       expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
@@ -722,7 +869,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       await expect(admitted.prepared.claim({
         canonicalSessionId: 'canonical-session-stale-profile', httpPort: 40123,
         foregroundSatisfiedProfileSecretRequirementNames: [],
-      })).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      })).resolves.toMatchObject({ ok: true, environment: { PROFILE_SECRET: 'profile-plaintext' } });
       await admitted.prepared.cleanup();
     });
   });

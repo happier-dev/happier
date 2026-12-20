@@ -3,6 +3,7 @@ import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '../a
 import type { AutomationDefinitionListResponse } from '../automations/automationApiV3.js';
 import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import type { ProfileCatalogSnapshotV1 } from '../profiles/profileCatalogV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import type { MachinePoolListOutputV1 } from './pools/v1.js';
 import { readMachineReferenceCensusV1, type MachineReferenceCensusPortsV1 } from './machineReferenceCensusV1.js';
 
@@ -89,7 +90,7 @@ describe('readMachineReferenceCensusV1', () => {
     await expect(result).resolves.toMatchObject({ coverage: 'partial', unavailable: ['profiles'] });
   });
 
-  it('completely checks private and shared profiles and pages Board bodies without per-Board reads', async () => {
+  it('counts fixed Preset references and ignores managed directories while paging Board bodies without per-Board reads', async () => {
     const machineId = 'machine-one';
     const board = {
       ...createWorkBoardV1({ id: 'board-one', name: 'Board one' }),
@@ -166,7 +167,11 @@ describe('readMachineReferenceCensusV1', () => {
       readProfileCatalog: async () => ({
         status: 'ready', records: [{ record: { v: 1, id: 'profile-one',
           definition: { kind: 'artifact', artifactId: 'profile-one' }, enabled: true,
-          promptStack: [], skillSeeds: [], secretBindings: {} }, revision: 1 }],
+          promptStack: [], skillSeeds: [], secretBindings: {} }, revision: 1 },
+        { record: { v: 1, id: 'managed-preset', definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({
+          v: SESSION_PRESET_BODY_VERSION, id: 'managed-preset', name: 'No folder', createdAt: 1, updatedAt: 1,
+          placement: { kind: 'managed' },
+        }) }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} }, revision: 1 }],
         diagnostics: [], referenceGuardRevision: 'absent',
         authority: 'active', source: 'destination', control: null, controlRevision: 'absent',
       } as ProfileCatalogSnapshotV1),

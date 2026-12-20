@@ -16,7 +16,7 @@ import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
 import { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } from '../widgets/widgetLayoutFragmentArtifactV1.js';
 import { USAGE_NOTICE_ARTIFACT_KIND_V1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '../activity/accountNoticeArtifactKindsV1.js';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '../workflows/workflowDefinitionV1.js';
-import { buildRoleArtifactHeaderV1, RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
+import { buildRoleArtifactHeaderV1, readStoredRoleBodyV1 } from '../prompts/roles/roleArtifactV1.js';
 import { roleArtifactSharingAdapterV1 } from '../prompts/roles/roleArtifactSharingV1.js';
 import { buildLaunchProfileArtifactHeaderV1, launchProfileArtifactSharingAdapterV1, readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { approvalProfileArtifactSharingAdapterV1, buildApprovalProfileArtifactHeaderV1, readApprovalProfileArtifactV1 } from '../actions/approvalProfileArtifactV1.js';
@@ -383,7 +383,9 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
           ? document({ kind: artifactKind, v, title, bundleSchemaId }, bundle) : null;
       }
       case 'role': {
-        const { profileId: _profile, engine, ...role } = RoleArtifactV1Schema.parse(raw);
+        const source = readStoredRoleBodyV1(resource.body);
+        if (!source) return null;
+        const { engine, ...role } = source;
         const { providerConnectionId, modelId, ...agent } = engine ?? {};
         const portable = { ...role, ...(engine ? { engine: { ...agent, agentTargetKey: engine.agentTargetKey,
           ...(!providerConnectionId && modelId ? { modelId } : {}) } } : {}) };

@@ -706,7 +706,7 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     if (step.kind !== 'step') state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'conversation'),
       'Bind Action or Workflow inputs directly; a Session conversation belongs to an Agent step.', step.id));
   }
-  if (step.kind === 'step' && effective.agentTarget == null && !engine && !participant && !boundConversation) {
+  if (step.kind === 'step' && effective.agentTarget == null && effective.profileId == null && !engine && !participant && !boundConversation) {
     state.issues.push(issue(
       'target_unavailable',
       joinPath(path, 'execution', 'agentTarget'),

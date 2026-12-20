@@ -49,7 +49,7 @@ import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } fr
 import { resolveManagedControlControllerTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
-import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -143,9 +143,15 @@ export type CliReviewServices = Readonly<{
   comments?: ActionExecutorDeps['reviewCommentAction'];
 }>;
 
+type PrepareSessionSpawn = NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']>;
+
 type CliActionExecutor = ReturnType<typeof createCliActionExecutorHarness>['executor']
   & Pick<ReturnType<typeof createCliActionExecutorHarness>, 'observeRecordedApprovalExecution'>
-  & Pick<ActionExecutorDeps, 'prepareSessionSpawnNewInput'>
+  & Readonly<{
+    prepareSessionSpawnNewInput?(input: Parameters<PrepareSessionSpawn>[0],
+      context: ActionExecutorContext): Promise<Awaited<ReturnType<PrepareSessionSpawn>>
+        & Readonly<{ context: ActionExecutorContext }>>;
+  }>
   & Readonly<{ resolveReviewServices?(context?: ActionExecutorContext): Promise<CliReviewServices> }>;
 
 export function createCliActionExecutor(params: CliActionExecutorParams): CliActionExecutor {
@@ -794,10 +800,17 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ?? (!requesterPolicy ? actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1 : undefined),
     });
   };
+  const prepareSessionSpawn = harness.deps.prepareSessionSpawnNewInput;
   return { ...harness, executor: {
     admitContributedSessionReadSet: base.admitContributedSessionReadSet,
     observeRecordedApprovalExecution: harness.observeRecordedApprovalExecution,
-    prepareSessionSpawnNewInput: harness.deps.prepareSessionSpawnNewInput,
+    prepareSessionSpawnNewInput: prepareSessionSpawn && (async (input, context) => {
+      const prepared = !context.sessionCreationDefaults && (input.profileId || input.roleId)
+        ? await openPersonSessionStartV1(input, harness.deps, context) : undefined;
+      if (prepared && !prepared.ok) throw createActionExecuteFailureError(prepared);
+      const requester = prepared?.context ?? context;
+      return { ...(await prepareSessionSpawn(input, requester, prepared?.documents)), context: requester };
+    }),
     resolveReviewServices: async context => {
       if (!await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
       const resolvedContext = await resolveContext(context);

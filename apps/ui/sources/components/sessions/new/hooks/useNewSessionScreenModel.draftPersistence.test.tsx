@@ -3708,9 +3708,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(model?.wizardProps?.profiles?.getProfileSubtitleExtra?.({ id: 'profile_workspace' })).toBeNull();
     });
 
-    it('keeps an explicit Default Environment selection when last-used profile state changes', async () => {
-        // A saved draft carries its own profile choice (null is "Default Environment"), so the last-used
-        // profile seeds only a composer that has no saved draft yet.
+    it('starts a new draft as Code even when another Preset was used last', async () => {
+        // r16 Q2 makes Code the default for a fresh draft, independent of authoring memory.
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
         settingsState.useProfiles = true;
@@ -3737,29 +3736,89 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             { ...previousProfile, id: 'profile_new', name: 'New profile' },
         ];
 
-        let model: any = null;
-        const hook = await renderNewSessionScreenModel((nextModel) => {
-            model = nextModel;
-        });
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const readProfiles = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model.wizardProps.profiles;
+            };
+            expect(readProfiles().selectedProfileId).toBeNull();
+            expect(readProfiles().startAsLabel).toBe('Code');
 
-        await waitForModelAssertion(() => {
-            expect(model?.wizardProps?.profiles?.profiles).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: 'profile_previous' }),
-                expect.objectContaining({ id: 'profile_new' }),
-            ]));
-            expect(model?.wizardProps?.profiles?.selectedProfileId).toBe('profile_previous');
-        });
+            authoringMemoryState.lastUsedProfile = 'profile_new';
+            await hook.rerender();
 
-        await act(async () => {
-            model?.wizardProps?.profiles?.onPressDefaultEnvironment?.();
-            await flushHookEffects({ cycles: 1, turns: 2 });
-        });
-        expect(model?.wizardProps?.profiles?.selectedProfileId).toBeNull();
+            expect(readProfiles().selectedProfileId).toBeNull();
+            expect(readProfiles().startAsLabel).toBe('Code');
+        } finally { await hook.unmount(); }
+    });
 
-        authoringMemoryState.lastUsedProfile = 'profile_new';
-        await hook.rerender();
+    it('shows No folder for Work even when the Machine has a remembered folder', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = true;
+        settingsState.useEnhancedSessionWizard = true;
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const readWizard = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model;
+            };
+            expect(readWizard().wizardProps.footer.folderChipState?.kind).toBe('folder');
+            const profiles = readWizard().wizardProps.profiles;
+            const { readBuiltInSessionPreset } = await import('@happier-dev/protocol/profiles/visibilityV1');
+            const { projectAiLaunchProfileForLegacyUi } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+            const builtIn = readBuiltInSessionPreset('builtin:work');
+            if (!builtIn) throw new Error('Expected the built-in Work Preset');
+            // Built-in rows are supplied by the existing ProfilesList, outside the wizard's private row prop.
+            const work = projectAiLaunchProfileForLegacyUi(builtIn);
+            await act(async () => {
+                profiles.onPressProfile(work);
+                await flushHookEffects({ cycles: 1, turns: 2 });
+            });
+            expect(readWizard().wizardProps.profiles.selectedProfileId).toBe(work.id);
+            expect(readWizard().wizardProps.footer.folderChipState).toEqual({ kind: 'none' });
+        } finally { await hook.unmount(); }
+    });
 
-        expect(model?.wizardProps?.profiles?.selectedProfileId).toBeNull();
+    it('shows the inherited Agent and managed folder without authoring an Agent override', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = true;
+        settingsState.useEnhancedSessionWizard = true;
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const profileId = 'alternate-agent-work';
+        settingsState.profiles = [{
+            v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Alternate Agent Work',
+            preferredAgentTargetKey: 'agent:happier.agent.claude/claude',
+            placement: { kind: 'managed' }, createdAt: 1, updatedAt: 1,
+        }];
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const readWizard = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model;
+            };
+            await waitForModelAssertion(() => {
+                expect(readWizard().wizardProps.profiles.profiles).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: profileId }),
+                ]));
+            });
+            const profiles = readWizard().wizardProps.profiles;
+            const preset = profiles.profiles.find(row => row.id === profileId);
+            if (!preset) throw new Error('Expected the saved Preset');
+            expect(readWizard().wizardProps.footer.folderChipState?.kind).toBe('folder');
+            await act(async () => { profiles.onPressProfile(preset); });
+            expect(readWizard().wizardProps.profiles.selectedProfileId).toBe(profileId);
+            expect(readWizard().wizardProps.footer.folderChipState).toEqual({ kind: 'none' });
+            expect(readWizard().wizardProps.agent.agentType).toBe('claude');
+            expect(useCreateNewSessionArgsRef.current).toEqual(expect.objectContaining({
+                authoringDraft: expect.objectContaining({ agentTarget: null }),
+            }));
+        } finally { await hook.unmount(); }
     });
 
     it('persists updated checkout creation draft state after in-memory changes', async () => {

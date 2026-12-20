@@ -9556,6 +9556,7 @@ const enNewSession = {
     actionDefault: newSessionActionDefaultTranslations['en'],
   // Used by new-session screen and launch flows
   title: 'Start New Session',
+  startAsPresets: 'Presets',
   wizardSection: {
     startAs: 'Start as',
     profile: 'Profile',

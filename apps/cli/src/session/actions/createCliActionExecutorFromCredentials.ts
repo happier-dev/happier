@@ -1765,7 +1765,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               const prepared = await prepare(authored.data, signal ? { ...context, signal } : context);
               preparedSessionInput = prepared.input;
               admittedInput = preparedSessionInput;
-              context = { ...context, sessionCreationDefaults: prepared.defaults };
+              context = { ...prepared.context, sessionCreationDefaults: prepared.defaults };
             }
           } catch (error) {
             const failure = { ok: false as const,

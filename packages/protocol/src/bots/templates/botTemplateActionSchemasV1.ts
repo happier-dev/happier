@@ -10,7 +10,7 @@ import { BotTemplateCandidatesV1Schema, BotTemplateContentV1Schema, BotTemplateC
   BotTemplatePreviewResultV1Schema } from './botTemplateV1.js';
 export { BotTemplateArtifactPresentationV1Schema, type BotTemplateArtifactPresentationV1,
   BotTemplatePreviewResultV1Schema, type BotTemplatePreviewResultV1 } from './botTemplateV1.js';
-import { SessionSpawnNewActionInputV2Schema, SessionSpawnNewActionAgentAuthoringInputV2Schema, SessionServerStartSpawnDraftV1Schema,
+import { SessionSpawnNewActionInputV2Schema, SessionSpawnNewActionAgentAuthoringInputV2Schema, projectSessionServerStartSpawnDraftV1,
   admitSessionSpawnNewActionInputV2, type SessionServerStartSpawnDraftV1 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionBotFaceV1AuthoringSchema } from '../../sessions/identity/sessionBotFaceV1.js';
@@ -68,11 +68,7 @@ export const BotTemplateInstantiateAgentAuthoringInputV1Schema = lazyZodSchema((
 /** Original requester admission binds the public draft; host-sealed birth operands stay local. */
 export function projectBotTemplateInstantiationRequesterInputV1(input: BotTemplateInstantiateInputV1):
   Omit<BotTemplateInstantiateInputV1, 'creation'> & Readonly<{ creation: SessionServerStartSpawnDraftV1 }> {
-  const creation = admitSessionSpawnNewActionInputV2(input.creation);
-  return { ...input, creation: SessionServerStartSpawnDraftV1Schema.parse(Object.fromEntries(
-    Object.keys(SessionServerStartSpawnDraftV1Schema.shape).filter(key => Object.hasOwn(creation, key))
-      .map(key => [key, Reflect.get(creation, key)]),
-  )) };
+  return { ...input, creation: projectSessionServerStartSpawnDraftV1(admitSessionSpawnNewActionInputV2(input.creation)) };
 }
 export const BotTemplateDraftResultV1Schema = lazyZodSchema(() => z.strictObject({
   draftArtifactId: ArtifactCreateIdV1Schema, revision: ArtifactRevisionV1Schema,

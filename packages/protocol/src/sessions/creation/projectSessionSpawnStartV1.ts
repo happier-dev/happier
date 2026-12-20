@@ -1,0 +1,124 @@
+import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import type { AiLaunchProfile } from '../../profiles/read.js';
+import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
+import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from './resolveSessionStartV1.js';
+import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
+import type { SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
+import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
+import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import type { SessionSpawnNewActionAuthoringInputV2 } from './sessionSpawnNewInputV2.js';
+
+export type SessionStartDocumentsV1 = Readonly<{
+  preset?: AiLaunchProfile;
+  role?: ResolvedRoleV1;
+  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; executionTarget?: SessionExecutionTargetV1 }>;
+}>;
+export function readSessionStartSetupConnectedAccountsV1(
+  input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent'>,
+  documents: SessionStartDocumentsV1 | undefined,
+) {
+  const profile = documents?.preset;
+  if (input.connectedServices === null || input.connectedServicesAuthIntent && input.connectedServicesAuthIntent.kind !== 'default') return undefined;
+  return profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined;
+}
+
+export type ReadSessionStartRoutingV1 = (target: BackendTargetKeyV2 | string) => SessionStartRoutingV1 | undefined;
+
+/** Exact Session Action projection. The host supplies catalog and managed inventory facts. */
+export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoringInputV2, facts: Readonly<{
+  documents?: SessionStartDocumentsV1;
+  routingFor: ReadSessionStartRoutingV1;
+  managed: ManagedSessionDefaultsContext;
+  accountTarget?: SessionStartRoutingV1;
+  deferredRouting?: boolean;
+  setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
+}>) {
+  const { preset: opened, role, parent } = facts.documents ?? {};
+  const routeTarget = (target: PersistedBackendTargetRefV2) => {
+    const key = buildBackendTargetKeyV2(target);
+    return facts.routingFor(key) ?? (facts.deferredRouting && target.kind === 'agent' ? { target, key } : undefined);
+  };
+  const authoredTarget = input.agentTarget && routeTarget(input.agentTarget);
+  if (input.agentTarget && !authoredTarget) {
+    return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
+  }
+  const preset = opened && projectSessionStartPresetV1(opened);
+  const prepared = prepareSessionStartV1({
+    composer: {
+      target: authoredTarget,
+      modelSelection: input.modelSelection ?? (input.modelSelectionInput !== undefined
+        || input.configuration?.model.value === null && input.configuration.model.selectionSource === 'explicit'
+        || input.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model') ? null : undefined),
+      configuration: input.configuration,
+      permissionMode: input.permissionMode,
+      approvalProfileId: input.approvalProfileId,
+      capabilitySelection: input.capabilitySelection,
+      transcriptStorage: input.transcriptStorage,
+      placement: input.sessionPlacement?.kind === 'managed' ? undefined : input.sessionPlacement,
+      executionTarget: input.executionTarget,
+      directory: input.directory,
+    },
+    preset,
+    role: role && { ok: true, selection: role },
+    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), executionTarget: parent.executionTarget },
+    managed: facts.managed,
+    account: { target: facts.accountTarget },
+    routingFor: facts.routingFor,
+    deferredRouting: facts.deferredRouting,
+    projectContext: input.projectContext,
+    secretReferences: input.secretReferenceOverlay,
+    connectedServiceOverrides: input,
+    useSetupConnectedServices: readSessionStartSetupConnectedAccountsV1(input, facts.documents) !== undefined,
+  });
+  if (!prepared.ok) return prepared;
+  return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> = {}) => {
+    const target = prepared.agentTarget ?? completion.selectedTarget?.target ?? completion.accountTarget?.target;
+    const model = input.modelSelectionInput;
+    const modelSelectionRef = model && target ? resolveSessionModelSelectionInputRefV1({
+      agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: model.providerConnectionId ?? null, modelId: model.modelId,
+    }) : undefined;
+    const decision = prepared.complete({ setupConnectedServiceFacts: facts.setupConnectedServiceFacts,
+      ...completion, ...(model && modelSelectionRef !== undefined
+      ? { modelSelection: modelSelectionRef ? { v: 1, ref: modelSelectionRef, updatedAt: model.updatedAt } : null }
+      : {}) });
+    if (!decision.ok) return decision;
+    const { fields, connected } = decision;
+    const { modelSelectionInput: _modelSelectionInput, ...authored } = input;
+    const automatic = model && modelSelectionRef === null && fields.modelSelection === null;
+    const configuration = automatic ? {
+      ...fields.configuration,
+      mode: fields.configuration?.mode ?? { value: null, updatedAtMs: model.updatedAt },
+      permissionIntent: fields.configuration?.permissionIntent ?? { value: null, updatedAtMs: model.updatedAt },
+      options: fields.configuration?.options ?? {},
+      model: { value: null, updatedAtMs: model.updatedAt, selectionSource: 'explicit' as const },
+    } : fields.configuration;
+    const selected: SessionSpawnNewActionAuthoringInputV2 = {
+      ...authored,
+      agentTarget: fields.agentTarget,
+      executionTarget: fields.sessionPlacement?.kind === 'machine' ? fields.sessionPlacement.target : input.executionTarget,
+      modelSelection: fields.modelSelection ?? undefined,
+      configuration: configuration ?? undefined,
+      permissionMode: fields.permissionMode,
+      approvalProfileId: fields.approvalProfileId,
+      capabilitySelection: fields.capabilitySelection ?? undefined,
+      transcriptStorage: fields.transcriptStorage,
+      directory: fields.directory,
+      sessionPlacement: fields.sessionPlacement ?? input.sessionPlacement,
+      initialToolCalls: input.initialToolCalls ?? fields.initialToolCalls,
+      codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? fields.codingPromptBehaviorOverrides ?? {},
+      ...(connected.bindings ? { connectedServices: connected.bindings } : {}),
+      ...(connected.intents.length ? { teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
+        explicit: input.teamCredentialBindings, admitted: connected.intents,
+      }) } : {}),
+      ...(role && { roleId: role.roleId }),
+    };
+    return { ...decision, input: selected };
+  } };
+}
+
+export function projectSessionSpawnStartV1(...args: Parameters<typeof prepareSessionSpawnStartV1>) {
+  const prepared = prepareSessionSpawnStartV1(...args);
+  return prepared.ok ? prepared.complete() : prepared;
+}

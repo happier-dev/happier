@@ -31,6 +31,7 @@ import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadat
 import { readAgentPrimaryRuntime } from '@/plugins/projection/registry/agentContributionDefinition';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
     retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
+import { retainPresetRoleOnResume } from '@/daemon/sessions/retainPresetRoleOnResume';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -176,11 +177,13 @@ import { retainCommittedTrackedSessionRpcContext } from '../sessionEncryption/wi
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { readAccountStartRoleSelection } from '@/session/roles/roleSources';
+import { projectAdmittedSpawnProfileValues, refuseSpawnLaunchProfile, type ResolveSpawnLaunchProfileDefaultsResult } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
-import { refuseSpawnLaunchProfile, resolveSpawnLaunchProfileDefaults } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import { readProfileSettingsFromAccountSnapshot, readProfilesFromAccountSettings,
+import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
     LaunchSecretReferenceOverlayError,
@@ -347,6 +350,7 @@ export async function executeSpawnSessionRequest(
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
     const suppliedStart = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.startValues;
+    const suppliedProfile = suppliedStart && suppliedStart.launchProfile;
     const suppliedAcpDefinition = suppliedStart?.agent && scopedStartAuthorization
         ? { definition: suppliedStart.agent, accountId: scopedStartAuthorization.binding.accountId } : undefined;
     if (options.requesterSessionBootstrap) {
@@ -497,13 +501,54 @@ export async function executeSpawnSessionRequest(
             return readSnapshot()?.acpCatalog ?? { status: 'unavailable', reason: 'catalog-unobserved' };
         };
         await pluginReloadController.recoverFailedAccountCensus(preparationSignal);
-        let prepared = await prepareExecuteSpawnSessionRequest({
+        let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
+        const refuseScopedPreset = (profileId: string) => scopedSessionRequester
+            ? refuseSpawnLaunchProfile({
+                profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
+            }, `Launch profile '${profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`)
+            : projectSpawnValidationFailure('credential_scope_denied');
+        const readProfileValues = async (profileId: string): Promise<SpawnSessionResult | undefined> => {
+            try {
+                // The Profile owner opens current values under the launch requester.
+                if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
+                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, preparationSignal), preparationSignal)) {
+                    return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
+                }
+                profilesSnapshot = requesterRuntime ? await requesterRuntime.readAccountLaunchProfiles()
+                    : await readAccountLaunchProfiles(activeAccountSettingsSnapshot?.settings, params.credentials);
+            } catch (error) {
+                if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
+                return refuseSpawnLaunchProfile({ profileId, reason: error.code, catalogStatus: error.status }, error.message);
+            }
+            activeAccountSettingsSnapshot = readLaunchSettings();
+        };
+        const readProfileFacts = () => ({
+            rawSettings: readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot),
+            profileCatalog: activeAccountSettingsSnapshot?.profileCatalog,
+            artifactsById: profilesSnapshot?.artifactsById,
+            profilesSnapshot,
+        });
+        const readRole = (roleId: string) => readAccountStartRoleSelection({
+            roleId, credentials: params.credentials, scopeKey: activeAccountSettingsSnapshot?.scopeKey,
+            rawSettings: activeAccountSettingsSnapshot?.rawSettings, operationContext: acpOperationContext,
+            serverUrl: acpOperationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal: preparationSignal,
+        });
+        if (scopedSession && options.profileId && suppliedProfile?.id !== options.profileId) {
+            return refuseScopedPreset(options.profileId);
+        }
+        const prepared = await prepareExecuteSpawnSessionRequest({
             request: {
                 ...params,
                 options,
                 accountSettings: activeAccountSettingsSnapshot?.settings ?? {},
                 omitConnectedServiceDefaults: scopedSession,
+                ...(suppliedProfile ? { admittedScopedProfile: suppliedProfile } : {}),
                 readAcpCatalogSnapshot,
+                readRetainedPreset: async (profileId) => {
+                    if (scopedSession) return { ok: false, result: refuseScopedPreset(profileId) };
+                    const refusal = readBuiltInSessionPreset(profileId) ? undefined : await readProfileValues(profileId);
+                    return refusal ? { ok: false, result: refusal } : { ok: true, facts: { ...readProfileFacts(), readRole } };
+                },
                 ...(acpOperationContext ? { operationContext: acpOperationContext } : {}),
             },
             validateEnvVarRecordStrict,
@@ -518,35 +563,17 @@ export async function executeSpawnSessionRequest(
             logger.warn('[DAEMON] Default Connected Accounts unavailable for Team launch', prepared.connectedServicesDefaultWarning);
         }
         options = { ...options, profileId: prepared.profileId,
+            sessionCreationCorrespondence: prepared.sessionCreationCorrespondence,
             ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
-        let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
-        const suppliedProfile = suppliedStart?.launchProfile;
-        if (options.profileId && scopedSession && suppliedProfile?.id !== options.profileId) {
-            return refuseSpawnLaunchProfile({ profileId: options.profileId, reason: 'profile_catalog_unavailable',
-                catalogStatus: 'unavailable' }, `Launch profile '${options.profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`);
+        const consumesAdmittedPreset = prepared.admittedPreset !== undefined
+            || (prepared.normalizedExistingSessionId !== '' && prepared.sessionCreationCorrespondence !== undefined)
+            || options.nativeForkSource !== undefined
+            || (options.resume !== undefined && options.spawnActionContext !== undefined);
+        if (!suppliedProfile && !prepared.retainedPresetLaunch && options.profileId && consumesAdmittedPreset
+            && !readBuiltInSessionPreset(options.profileId)) {
+            const refusal = await readProfileValues(options.profileId);
+            if (refusal) return refusal;
         }
-        if (options.profileId && suppliedProfile) {
-            profilesSnapshot = { ...readProfilesFromAccountSettings({ profiles: [suppliedProfile] }), artifactsById: new Map() };
-        } else if (options.profileId) {
-            try {
-                // The daemon resolves a selected stable Launch Profile id from
-                // its current catalog; callers never supply the profile overlay.
-                if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
-                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, preparationSignal), preparationSignal)) {
-                    return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
-                }
-                profilesSnapshot = requesterRuntime ? await requesterRuntime.readAccountLaunchProfiles()
-                    : await readAccountLaunchProfiles(activeAccountSettingsSnapshot?.settings, params.credentials);
-            } catch (error) {
-                if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
-                return refuseSpawnLaunchProfile({ profileId: options.profileId,
-                    reason: error.code, catalogStatus: error.status }, error.message);
-            }
-            activeAccountSettingsSnapshot = readLaunchSettings();
-        }
-        const profileSettings = suppliedProfile ? { profiles: [suppliedProfile] }
-            : readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot);
-        const launchProfileArtifacts = profilesSnapshot?.artifactsById;
 
         // Recheck through the same admission owner now that persisted native
         // identity is resolved; an earlier per-Happier-id probe cannot see aliases.
@@ -575,35 +602,17 @@ export async function executeSpawnSessionRequest(
         });
         if (backendDisabledRefusal) return backendDisabledRefusal;
 
-        const profileResolution = resolveSpawnLaunchProfileDefaults({
-            options,
-            effectiveBackendTarget: prepared.effectiveBackendTargetV2,
-            rawSettings: profileSettings,
-            profileCatalog: activeAccountSettingsSnapshot?.profileCatalog,
-            artifactsById: launchProfileArtifacts,
-            profilesSnapshot,
-        });
+        const retainedPresetLaunch = prepared.retainedPresetLaunch;
+        const profileResolution: ResolveSpawnLaunchProfileDefaultsResult = retainedPresetLaunch
+            ?? (suppliedProfile || consumesAdmittedPreset
+                ? projectAdmittedSpawnProfileValues(options, prepared.admittedPreset, profilesSnapshot, suppliedProfile)
+                : { ok: true as const, options });
         if (!profileResolution.ok) return profileResolution.result;
-        if (profileResolution.options !== options) {
-            options = profileResolution.options;
-            prepared = {
-                ...prepared,
-                permissionMode: options.permissionMode,
-                permissionModeUpdatedAt: options.permissionModeUpdatedAt,
-                // Rejoin/resume metadata remains the canonical selection owner.
-                // A sparse profile model is only a fresh-launch default and
-                // must not turn an existing Session into a model transition.
-                modelSelection:
-                    prepared.persistedProviderResumeState.selection
-                    ?? options.modelSelection
-                    ?? prepared.modelSelection,
-                // The caller overlay was validated by preparation and the
-                // profile overlay came from the strict Protocol schema.
-                environmentVariablesValidation: {
-                    ok: true,
-                    env: options.environmentVariables ?? {},
-                },
-            };
+        // The cold snapshot owner already resolved the retained choices.
+        if (retainedPresetLaunch) {
+            options = { ...options, approvalProfileId: retainedPresetLaunch.options.approvalProfileId,
+                transcriptStorage: retainedPresetLaunch.options.transcriptStorage,
+                capabilitySelection: retainedPresetLaunch.options.capabilitySelection };
         }
 
         const {
@@ -692,7 +701,7 @@ export async function executeSpawnSessionRequest(
             },
         });
         const providerDiagnosticRedactionLease = createProviderRedactionLease({
-            values: [],
+            values: profileResolution.admittedEnvironment?.literalSecretValues ?? [],
         });
         launchResourceScope.setSanitizer(
             providerDiagnosticRedactionLease.redact,
@@ -829,7 +838,11 @@ export async function executeSpawnSessionRequest(
                 ? { ok: true }
                 : undefined;
             recordPreparationPhase('plugin_runtime');
-            let profileLaunchEnvironment = environmentVariablesValidation.env;
+            let profileLaunchEnvironment = profileResolution.environment ?? environmentVariablesValidation.env;
+            const transientProfileEnvironmentNames = (profileResolution.admittedEnvironment?.extraEnvironmentVariables ?? [])
+                .filter(({ name }) => !Object.hasOwn(environmentVariablesValidation.env, name))
+                .map(({ name }) => name);
+            const admittedPresetSecrets = profileResolution.admittedPreset;
             if (scopedSession) {
                 const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
                     registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
@@ -839,60 +852,30 @@ export async function executeSpawnSessionRequest(
                         && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.sessionCredentialGrants === true,
                     teamCredentialBindings: options.teamCredentialBindings });
                 if (refusal) return await refuseSpawn(refusal);
-            }
-            // A scoped Session's selected secrets arrive as its own grants, when it is created.
-            if (options.profileId && !scopedSession) {
-                if (!profilesSnapshot) throw new ProfileCatalogUnavailableError('unavailable');
-                const matchingProfiles = profilesSnapshot.visibleProfiles.filter((profile) => profile.id === options.profileId);
-                if (matchingProfiles.length === 1 && activeAccountSettingsSnapshot) {
-                    try {
-                        const savedSecretEnvironment =
-                            await resolveLaunchProfileSavedSecretEnvironment({
-                                profile: matchingProfiles[0]!,
-                                expectedScopeKey: activeAccountSettingsSnapshot.scopeKey ?? '',
-                                operationContext: requesterRuntime?.bootstrap.savedSecretOperationContext,
-                                secretSources: appliedPluginRuntimeLease.registry.secretSources,
-                                signal: preparationSignal,
-                                accountSettings:
-                                    activeAccountSettingsSnapshot.settings,
-                                settingsSecretsReadKeys:
-                                    activeAccountSettingsSnapshot
-                                        .settingsSecretsReadKeys,
-                                savedSecretResources:
-                                    activeAccountSettingsSnapshot
-                                        .savedSecretResources,
-                                foregroundSatisfiedSecretRequirementNames: [],
-                                ...(options.secretReferenceOverlay
-                                    ? {
-                                        secretReferenceOverlay:
-                                            options.secretReferenceOverlay,
-                                    }
-                                    : {}),
-                            });
-                        activeAccountSettingsSnapshot = readLaunchSettings();
-                        profileLaunchEnvironment = Object.freeze({
-                            ...profileLaunchEnvironment,
-                            ...savedSecretEnvironment,
-                        });
-                        providerDiagnosticRedactionLease.add(
-                            Object.values(savedSecretEnvironment),
-                        );
-                    } catch (error) {
-                        if (!(error instanceof LaunchSecretReferenceOverlayError)) {
-                            throw error;
-                        }
-                        return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
-                            error.reason,
-                            { sourceProfileId: options.profileId },
-                        )));
-                    }
-                } else if (options.secretReferenceOverlay) {
-                    return await refuseSpawn(buildProviderSpawnErrorResult(createProviderErrorV1(
-                        'provider_settings_invalid',
+            } else if (admittedPresetSecrets) {
+                const scopeKey = activeAccountSettingsSnapshot?.scopeKey;
+                try {
+                    const savedSecretEnvironment = await resolveLaunchProfileSavedSecretEnvironment({
+                        admitted: admittedPresetSecrets,
+                        expectedScopeKey: scopeKey ?? '',
+                        operationContext: requesterRuntime?.bootstrap.savedSecretOperationContext,
+                        secretSources: appliedPluginRuntimeLease.registry.secretSources,
+                        signal: preparationSignal,
+                        foregroundSatisfiedSecretRequirementNames: [],
+                        ...(allowNativeAccountCredentials ? { machineEnvironment: params.processEnv ?? process.env } : {}),
+                    });
+                    activeAccountSettingsSnapshot = readLaunchSettings();
+                    profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...savedSecretEnvironment });
+                    transientProfileEnvironmentNames.push(...Object.keys(savedSecretEnvironment));
+                    providerDiagnosticRedactionLease.add(Object.values(savedSecretEnvironment));
+                } catch (error) {
+                    if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
+                    return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
+                        error.reason,
                         { sourceProfileId: options.profileId },
                     )));
                 }
-            } else if (!scopedSession && options.secretReferenceOverlay) {
+            } else if (options.secretReferenceOverlay) {
                 return await refuseSpawn(buildProviderSpawnErrorResult(createProviderErrorV1('provider_settings_invalid')));
             }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
@@ -997,8 +980,8 @@ export async function executeSpawnSessionRequest(
                 ...(modelSelection ? { modelSelection } : {}),
                 ...(!preparedProviderRestart && teamModelRow ? { teamModelRow } : {}),
                 profileEnvironmentVariables: profileLaunchEnvironment,
-                launchProfileArtifacts,
-                ...(suppliedProfile ? { suppliedLaunchProfile: suppliedProfile } : {}),
+                launchProfileArtifacts: readProfileFacts().artifactsById,
+                admittedPresetEnvironment: profileResolution.admittedEnvironment,
                 daemonSpawnHooks,
                 persistedProviderBinding: priorBindingMetadata,
                 normalizedExistingSessionId,
@@ -1291,6 +1274,11 @@ export async function executeSpawnSessionRequest(
             // commits here and the runner attaches to the exact committed Session.
             let launchExistingSessionId = normalizedExistingSessionId;
             let launchSessionAttachPayload = sessionAttachPayload;
+            if (retainedPresetLaunch?.retainedRole && normalizedExistingSessionId && sessionAttachPayload) {
+                launchSessionAttachPayload = await retainPresetRoleOnResume({ credentials: params.credentials,
+                    sessionId: normalizedExistingSessionId, role: retainedPresetLaunch.retainedRole,
+                    attach: sessionAttachPayload, signal: preparationSignal });
+            }
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
             let admittedAgentCliLaunch = cloudAgentCliAdmission;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
@@ -1822,6 +1810,7 @@ export async function executeSpawnSessionRequest(
                 terminal: options.terminal,
                 admittedTerminalRequest: selectedTerminalRequest,
                 profileEnvironmentVariables: { ...profileLaunchEnvironment, ...terminalPresentation.environmentOverlay },
+                transientProfileEnvironmentNames,
                 daemonSpawnHooks,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                 processEnv: params.processEnv ?? process.env,

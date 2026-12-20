@@ -1,10 +1,9 @@
-import { isCanonicalProviderSavedSecretIdV1 } from '@happier-dev/protocol/providers/settings/v1';
-import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { capturePresetSecretBindingsV1, type AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { isProfileSecretEnvironmentValuePresent, resolveProfileSecretRequirementSourceV1 } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { AIBackendProfile, LaunchProfileV2, AiLaunchProfileSourceV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
-  type SavedSecretCatalogState,
   type SavedSecretCatalogResourceInputV1,
   type SavedSecretMaterializerV1,
 } from '@/settings/secrets/savedSecretCatalog';
@@ -24,101 +23,56 @@ export class ForegroundProfileSecretRecoveryRequiredError extends Error {
   }
 }
 
-function listDeclaredSecretRequirements(
-  profile: AIBackendProfile | LaunchProfileV2,
-): readonly Readonly<{ name: string; required: boolean }>[] {
-  return (profile.envVarRequirements ?? [])
-    .filter((requirement) => (requirement.kind ?? 'secret') === 'secret')
-    .map((requirement) => Object.freeze({
-      name: requirement.name,
-      required: requirement.required === true,
-    }));
+type ForegroundSecretSelection = Readonly<{
+  profile: (AIBackendProfile | LaunchProfileV2) & AiLaunchProfileSourceV1;
+  accountSettings: Readonly<Record<string, unknown>>;
+  secretReferenceOverlay?: SecretReferenceOverlayV1;
+}>;
+
+/** The predecessor may still keep bindings in Account settings. Open them before acquisition. */
+export function captureLaunchProfileSecretBindings(params: ForegroundSecretSelection | Readonly<{
+  profile: ForegroundSecretSelection['profile'];
+  retainedBindings?: Readonly<Record<string, string>>;
+  secretReferenceOverlay?: SecretReferenceOverlayV1;
+}>): AdmittedPresetSecretBindingsV1 {
+  const { profile } = params;
+  const bindings = profile.enabled !== undefined || profile.profileRecordRevision !== undefined
+    ? profile.secretBindings
+    : { ...profile.secretBindings, ...('accountSettings' in params
+      ? readProfilesFromAccountSettings(params.accountSettings).secretBindingsByProfileId[profile.id]
+      : params.retainedBindings) };
+  const captured = capturePresetSecretBindingsV1({
+    requirements: profile.envVarRequirements,
+    bindings,
+    overlay: params.secretReferenceOverlay,
+  });
+  if (!captured.ok) throw new LaunchSecretReferenceOverlayError('undeclared_requirement', captured.requirementName);
+  return captured.admitted;
 }
 
-/**
- * The one merge for a launch's effective Saved Secret bindings. The optional
- * one-shot overlay overrides the persisted Profile binding for the exact
- * requirements it names and for this launch only; every other requirement
- * keeps its Profile/default binding. Nothing here writes a Profile.
- */
-export function resolveEffectiveLaunchProfileSecretBindings(
-  params: Readonly<{
-    profile: (AIBackendProfile | LaunchProfileV2) & AiLaunchProfileSourceV1;
-    accountSettings: Readonly<Record<string, unknown>>;
-    secretReferenceOverlay?: SecretReferenceOverlayV1 | undefined;
-  }>,
-): Readonly<Record<string, Readonly<{ ref: string; revision?: number }>>> {
-  const profileBindings = params.profile.enabled !== undefined || params.profile.profileRecordRevision !== undefined
-    ? { ...params.profile.secretBindings }
-    : { ...params.profile.secretBindings,
-      ...readProfilesFromAccountSettings(params.accountSettings).secretBindingsByProfileId[params.profile.id] };
-  const declared = listDeclaredSecretRequirements(params.profile);
-  const declaredNames = new Set(declared.map((requirement) => requirement.name));
-
-  const effective: Record<string, Readonly<{ ref: string; revision?: number }>> =
-    Object.create(null);
-  for (const requirement of declared) {
-    const persisted = profileBindings[requirement.name];
-    if (isCanonicalProviderSavedSecretIdV1(persisted)) {
-      effective[requirement.name] = Object.freeze({ ref: persisted });
-    }
-  }
-
-  const overlay = params.secretReferenceOverlay;
-  if (!overlay) return Object.freeze(effective);
-
-  for (const name of listSecretReferenceOverlayV1BindingNames(overlay)) {
-    if (!declaredNames.has(name)) {
-      // A one-shot override for something this Profile does not declare as a
-      // secret requirement is a stale or wrong launch composition. Silently
-      // dropping it would launch with different credentials than the caller
-      // chose, so it fails closed before any materialization.
-      throw new LaunchSecretReferenceOverlayError('undeclared_requirement', name);
-    }
-    const reference = readSecretReferenceOverlayV1Reference(overlay, name)!;
-    effective[name] = Object.freeze(
-      reference.revision === undefined
-        ? { ref: reference.ref }
-        : { ref: reference.ref, revision: reference.revision },
-    );
-  }
-  return Object.freeze(effective);
+export function resolveEffectiveLaunchProfileSecretBindings(params: ForegroundSecretSelection) {
+  return captureLaunchProfileSecretBindings(params).bindings;
 }
 
 export function readForegroundProfileRequiredSecretNamesMissingBinding(
-  params: Readonly<{
-    profile: AIBackendProfile | LaunchProfileV2;
-    accountSettings: Readonly<Record<string, unknown>>;
-    secretReferenceOverlay?: SecretReferenceOverlayV1 | undefined;
-  }>,
+  { requirements, bindings }: AdmittedPresetSecretBindingsV1,
 ): readonly string[] {
-  const effective = resolveEffectiveLaunchProfileSecretBindings(params);
-  return Object.freeze(
-    listDeclaredSecretRequirements(params.profile)
-      .filter((requirement) => (
-        requirement.required
-        && !Object.prototype.hasOwnProperty.call(effective, requirement.name)
-      ))
-      .map((requirement) => requirement.name),
-  );
+  return requirements
+    .filter(requirement => requirement.required && !Object.hasOwn(bindings, requirement.name))
+    .map(requirement => requirement.name);
 }
 
 function materializeLaunchProfileSavedSecretEnvironment(
   params: Readonly<{
-    profile: (AIBackendProfile | LaunchProfileV2) & AiLaunchProfileSourceV1;
-    accountSettings: Readonly<Record<string, unknown>>;
-    settingsSecretsReadKeys: readonly Uint8Array[];
+    admitted: AdmittedPresetSecretBindingsV1;
+    machineEnvironment?: NodeJS.ProcessEnv;
     foregroundSatisfiedSecretRequirementNames: readonly string[];
-    savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
     savedSecretMaterializer: SavedSecretMaterializerV1 | null;
-    savedSecretCatalogState?: SavedSecretCatalogState;
-    isCurrent?: () => boolean;
-    secretReferenceOverlay?: SecretReferenceOverlayV1 | undefined;
     /** Foreground admission alone needs to prompt for an unbound required secret. */
     requireEveryRequiredBinding?: boolean;
   }>,
 ): Readonly<Record<string, string>> {
-  const secretRequirements = listDeclaredSecretRequirements(params.profile);
+  const { requirements: secretRequirements, bindings: effectiveBindings, exactNames } = params.admitted;
   const secretRequirementNames = new Set(
     secretRequirements.map((requirement) => requirement.name),
   );
@@ -134,12 +88,7 @@ function materializeLaunchProfileSavedSecretEnvironment(
       'Foreground Profile secret satisfaction must contain unique canonical requirement names',
     );
   }
-  const effectiveBindings = resolveEffectiveLaunchProfileSecretBindings(params);
-  const overlayNames = new Set(
-    params.secretReferenceOverlay
-      ? listSecretReferenceOverlayV1BindingNames(params.secretReferenceOverlay)
-      : [],
-  );
+  const overlayNames = new Set(exactNames);
   const materializer = params.savedSecretMaterializer;
   const overlay: Record<string, string> = {};
   const recoveryRequirementNames: string[] = [];
@@ -148,9 +97,13 @@ function materializeLaunchProfileSavedSecretEnvironment(
     if (foregroundNames.has(requirement.name)) {
       continue;
     }
-    const binding = effectiveBindings[requirement.name];
-    if (!binding) {
-      if (requirement.required && params.requireEveryRequiredBinding !== true) {
+    const source = resolveProfileSecretRequirementSourceV1({
+      savedReference: Object.hasOwn(effectiveBindings, requirement.name) ? effectiveBindings[requirement.name] : undefined,
+      machineEnvironmentReady: isProfileSecretEnvironmentValuePresent(params.machineEnvironment?.[requirement.name]),
+      required: requirement.required,
+    });
+    if (source.kind !== 'saved_reference') {
+      if (source.kind === 'missing' && params.requireEveryRequiredBinding !== true) {
         throw new LaunchSecretReferenceOverlayError('reference_missing', requirement.name);
       }
       continue;
@@ -159,7 +112,7 @@ function materializeLaunchProfileSavedSecretEnvironment(
     if (!materializer) throw new LaunchSecretReferenceOverlayError('reference_unavailable', requirement.name);
     const resolvedValue = materializeSavedSecretReferenceBinding({
       requirementName: requirement.name,
-      binding,
+      binding: source.reference,
       materializer,
       exactReference: isOverlayBinding,
       required: requirement.required && params.requireEveryRequiredBinding !== true,
@@ -182,27 +135,37 @@ function materializeLaunchProfileSavedSecretEnvironment(
   return Object.freeze(overlay);
 }
 
-/** Daemon launches reobserve authorization before consuming persisted Profile bindings. */
+/** Acquire admitted Saved Secret references under the original requester's Account. */
 export async function resolveLaunchProfileSavedSecretEnvironment(
-  params: Omit<Parameters<typeof materializeLaunchProfileSavedSecretEnvironment>[0], 'requireEveryRequiredBinding' | 'savedSecretMaterializer'> & Readonly<{
+  params: Readonly<{
+    foregroundSatisfiedSecretRequirementNames: readonly string[];
+    /** Only the admitted requester's own Machine environment, supplied by the launch owner. */
+    machineEnvironment?: NodeJS.ProcessEnv;
     expectedScopeKey: string;
     operationContext?: SavedSecretOperationContextV1;
     secretSources: SavedSecretCatalogRefreshInputV1['secretSources'];
     signal?: AbortSignal;
-  }>,
+  }> & (Readonly<{ admitted: AdmittedPresetSecretBindingsV1 }> | (ForegroundSecretSelection & Readonly<{
+    settingsSecretsReadKeys: readonly Uint8Array[];
+    savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
+  }>)),
 ): Promise<Readonly<Record<string, string>>> {
-  const bindings = resolveEffectiveLaunchProfileSecretBindings(params);
-  const requiredNames = new Set(listDeclaredSecretRequirements(params.profile)
-    .filter(requirement => requirement.required).map(requirement => requirement.name));
-  const exactNames = new Set(params.secretReferenceOverlay
-    ? listSecretReferenceOverlayV1BindingNames(params.secretReferenceOverlay) : []);
+  const admitted = 'admitted' in params ? params.admitted : captureLaunchProfileSecretBindings(params);
+  const requiredNames = new Set(admitted.requirements.filter(requirement => requirement.required).map(requirement => requirement.name));
+  const exactNames = new Set(admitted.exactNames);
+  const { bindings } = admitted;
   const demanded = Object.entries(bindings).filter(([name]) =>
     !params.foregroundSatisfiedSecretRequirementNames.includes(name));
   if (demanded.length === 0) {
     params.signal?.throwIfAborted();
-    return materializeLaunchProfileSavedSecretEnvironment({ ...params, savedSecretMaterializer: null });
+    return materializeLaunchProfileSavedSecretEnvironment({
+      admitted,
+      machineEnvironment: params.machineEnvironment,
+      foregroundSatisfiedSecretRequirementNames: params.foregroundSatisfiedSecretRequirementNames,
+      savedSecretMaterializer: null,
+    });
   }
-  const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({
+  const { materializer } = await readSavedSecretMaterializerForOperation({
     expectedScopeKey: params.expectedScopeKey,
     references: demanded.map(([name, binding]) => ({ ...binding, required: requiredNames.has(name) || exactNames.has(name) })),
     operationContext: params.operationContext,
@@ -219,29 +182,27 @@ export async function resolveLaunchProfileSavedSecretEnvironment(
   });
   params.signal?.throwIfAborted();
   return materializeLaunchProfileSavedSecretEnvironment({
-    ...params,
-    accountSettings: snapshot.settings,
-    settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
-    savedSecretResources: snapshot.savedSecretResources,
-    savedSecretCatalogState: snapshot.savedSecretCatalogState,
+    admitted,
+    machineEnvironment: params.machineEnvironment,
+    foregroundSatisfiedSecretRequirementNames: params.foregroundSatisfiedSecretRequirementNames,
     savedSecretMaterializer: materializer,
   });
 }
 
 export function resolveForegroundProfileSavedSecretEnvironment(
   params: Readonly<{
-    profile: (AIBackendProfile | LaunchProfileV2) & AiLaunchProfileSourceV1;
-    accountSettings: Readonly<Record<string, unknown>>;
-    settingsSecretsReadKeys: readonly Uint8Array[];
     foregroundSatisfiedSecretRequirementNames: readonly string[];
-    savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
     savedSecretMaterializer: SavedSecretMaterializerV1 | null;
+  }> & (Readonly<{ admitted: AdmittedPresetSecretBindingsV1 }> | (ForegroundSecretSelection & Readonly<{
+    settingsSecretsReadKeys: readonly Uint8Array[];
+    savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
     isCurrent?: () => boolean;
-    secretReferenceOverlay?: SecretReferenceOverlayV1 | undefined;
-  }>,
+  }>)),
 ): Readonly<Record<string, string>> {
   return materializeLaunchProfileSavedSecretEnvironment({
-    ...params,
+    admitted: 'admitted' in params ? params.admitted : captureLaunchProfileSecretBindings(params),
+    foregroundSatisfiedSecretRequirementNames: params.foregroundSatisfiedSecretRequirementNames,
+    savedSecretMaterializer: params.savedSecretMaterializer,
     requireEveryRequiredBinding: true,
   });
 }

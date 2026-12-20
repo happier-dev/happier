@@ -479,6 +479,7 @@ import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREM
 import { createProjectSourceActionDeps, type ListedProjectSourceRequirements } from '@/sync/api/projects/projectSourceActions';
 import { createUiProjectSourceRecipientDelivery } from '@/sync/api/deployments/deploymentContentRecipients';
 import { createUiProjectSessionDefaultsActionDeps, createUiManagedSessionDefaultsContextLoader } from '@/sync/api/projects/projectSessionDefaultsActions';
+import { openPersonSessionStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
@@ -4072,6 +4073,10 @@ function deferActionPort<T>(create: () => T): () => T {
         if (bound.kind === 'refused') throw createActionExecuteFailureError({ ok: false, errorCode: bound.code, error: bound.code, effectAttempted: false });
         return { input: bound.input, ...(bound.controllerAccess ? { controllerAccess: bound.controllerAccess } : {}) };
       },
+      readSetupConnectedServiceFacts: async (choices, target, executionTarget, context, overrides) => {
+        const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
+        return readSessionStartConnectedServiceFactsInContext(accountContext, choices, target, executionTarget, context, overrides);
+      },
       resolveConnectedServices: async (intent, target, executionTarget, context) => {
         if (intent.kind === 'default') return undefined;
         const args = { agentId: resolveBundledAgentIdFromContributionIdentity(target.identity) ?? undefined,
@@ -6211,14 +6216,20 @@ function deferActionPort<T>(create: () => T): () => T {
         try {
           const authoring = SessionSpawnNewActionInputV2Schema.parse(actionInput);
           const prepare = deps.prepareSessionSpawnNewInput;
+          const opened = prepare && isPresentUserHostInvocation(context) && (authoring.profileId || authoring.roleId)
+            ? await openPersonSessionStartV1(authoring, deps, context) : undefined;
+          if (opened && !opened.ok) return opened;
+          if (opened) context = opened.context;
+          const documents = opened?.documents;
           if (authoring.spokenModelName !== undefined) {
             const named = await prepareVoiceNamedModelSpawn(authoring, authoring.spokenModelName,
-              context, prepare, (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
+              context, prepare && ((input, context) => prepare(input, context, documents)),
+              (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
             if (!named.ok) return named;
             preparedSpawnInput = named.input;
             context = named.context;
           } else if (prepare) {
-            const prepared = await prepare(authoring, context);
+            const prepared = await prepare(authoring, context, documents);
             preparedSpawnInput = prepared.input;
             context = { ...context, sessionCreationDefaults: prepared.defaults };
           }

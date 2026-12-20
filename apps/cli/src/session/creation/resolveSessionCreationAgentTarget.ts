@@ -1,6 +1,7 @@
 import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import type { ActionExecutorContext, AgentExecutionTargetV1, BackendTargetRefV2, SessionExecutionTargetV1 } from '@happier-dev/protocol';
-import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { readAgentConnectedAccountServiceKeysV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 
@@ -12,6 +13,11 @@ import {
   indexAgentRoutingIdsByContributionIdentity,
   readAgentRoutingIdForContributionIdentity,
 } from '@/plugins/projection/registry/agentRoutingIdentity';
+
+export function readDefaultSessionAgentTarget() {
+  const identity = readAgentCatalogSnapshot({ agentId: DEFAULT_AGENT_ID }).agentDefinitionsById.get(DEFAULT_AGENT_ID)?.identity;
+  return identity ? listAgentExecutionTargetsV1(identity)[0] : undefined;
+}
 
 /** Preserve an admitted selection in the existing host routing reference. */
 export function projectResolvedAgentBackendTarget(agentTarget: AgentExecutionTargetV1, agentId: string): BackendTargetRefV2 {

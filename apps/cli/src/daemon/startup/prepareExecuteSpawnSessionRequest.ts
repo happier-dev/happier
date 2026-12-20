@@ -33,7 +33,11 @@ import { AcpCatalogUnavailableError, resolveConfiguredAcpBackendFromAccountSetti
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolvePreparedSessionDirectory } from './resolvePreparedSessionDirectory';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
-import { resolveSessionRuntimeSnapshot } from '../sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
+import {
+    resolveColdSessionRuntimeSnapshot,
+    type ReadRetainedPreset,
+    type RetainedPresetLaunch,
+} from '../sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
@@ -70,7 +74,10 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     effectiveResume: string;
     candidatePersistedSessionFile?: string | null;
     effectiveBackendTargetV2: BackendIdentitySuccess['effectiveBackendTargetV2'];
+    effectiveAgentTarget: BackendIdentitySuccess['effectiveAgentTarget'];
     sessionAttachPayload: BackendIdentitySuccess['sessionAttachPayload'];
+    admittedPreset?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['admittedPresetSecretBindingsV1'];
+    retainedPresetLaunch?: RetainedPresetLaunch;
     retainedInPlaceWorkspace?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['inPlaceWorkspace'];
     readExistingSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
     catalogAgentId: CatalogAgentId | null;
@@ -87,6 +94,7 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     | 'directoryKind'
     | 'managedTargetPlacement'
     | 'sessionCreationTag'
+    | 'sessionCreationCorrespondence'
     | 'sessionId'
     | 'existingSessionId'
     | 'profileId'
@@ -109,9 +117,12 @@ export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
     accountSettings?: Readonly<Record<string, unknown>>;
     /** The credentials only carry this launch; their Account's connected defaults are not the starter's. */
     omitConnectedServiceDefaults?: boolean;
+    /** Profile body already opened from the requester's signed, Session-only start. */
+    admittedScopedProfile?: import('@happier-dev/protocol/profiles/read').AiLaunchProfile;
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;
     /** The captured Account caller owns async hydration and custody, not this admission projection. */
     readAcpCatalogSnapshot?(): Promise<AcpCatalogSnapshotV1>;
+    readRetainedPreset?: ReadRetainedPreset;
     credentials: NonNullable<Parameters<typeof resolveSpawnBackendIdentity>[0]['credentials']>;
     operationContext?: SavedSecretOperationContextV1;
 }>;
@@ -134,7 +145,24 @@ export async function prepareExecuteSpawnSessionRequest(
         >;
     }>,
 ): Promise<PreparedExecuteSpawnSessionRequest | SpawnSessionResult> {
-    const { options } = params.request;
+    const requested = params.request.options;
+    const hostPreset = requested.spawnActionContext?.admittedPresetSecretBindingsV1;
+    if (requested.profileId && !readNonBlankOpaqueIdentifier(requested.existingSessionId)
+        && !requested.nativeForkSource && !(requested.resume && requested.spawnActionContext) && !hostPreset
+        && params.request.admittedScopedProfile?.id !== requested.profileId) {
+        return projectSpawnValidationFailure('invalid_params', 'A fresh Preset start requires Session start admission.');
+    }
+    let options = requested;
+    if (requested.sessionCreationCorrespondence?.recipe.admittedPresetSecretBindingsV1) {
+        const { admittedPresetSecretBindingsV1: _untrustedReferences, ...recipe } = requested.sessionCreationCorrespondence.recipe;
+        options = {
+            ...requested,
+            sessionCreationCorrespondence: {
+                ...requested.sessionCreationCorrespondence,
+                recipe: { ...recipe, ...(hostPreset ? { admittedPresetSecretBindingsV1: hostPreset } : {}) },
+            },
+        };
+    }
     const environmentVariableCount = options.environmentVariables && typeof options.environmentVariables === 'object'
         ? Object.keys(options.environmentVariables as Record<string, unknown>).length
         : 0;
@@ -197,7 +225,9 @@ export async function prepareExecuteSpawnSessionRequest(
     const { directory, directoryKind, sessionCreationTag } = resolvePreparedSessionDirectory({
         options, normalizedExistingSessionId, ownerMetadata, existingSessionWorkspacePath,
     });
-    const retainedWorkspace = ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe.inPlaceWorkspace;
+    const retainedRecipe = ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
+    const admittedPreset = normalizedExistingSessionId ? retainedRecipe?.admittedPresetSecretBindingsV1 : hostPreset;
+    const retainedWorkspace = retainedRecipe?.inPlaceWorkspace;
     let persistedProviderResumeState: ReturnType<typeof readPersistedProviderResumeState>;
     const attachSnapshot = sessionAttachPayload?.snapshot;
     const persistedMetadata = ownerMetadata && attachSnapshot
@@ -338,15 +368,21 @@ export async function prepareExecuteSpawnSessionRequest(
 
     // Resume RPCs need not carry private launch identity. Read it from the
     // admitted Session owner, using the same selection rules as tracked resumes.
-    const runtimeOptions = normalizedExistingSessionId
-        ? resolveSessionRuntimeSnapshot({
+    const restored = normalizedExistingSessionId
+        ? await resolveColdSessionRuntimeSnapshot({
             incomingOptions: options,
             persistedMetadata,
             acceptedTeamCredentialBinding: attachSnapshot?.acceptedTeamCredentialBinding,
-        }).spawnOptions
-        : options;
+            effectiveBackendTarget: effectiveBackendTargetV2,
+            effectiveAgentTarget,
+            readRetainedPreset: params.request.readRetainedPreset,
+        })
+        : undefined;
+    if (restored?.ok === false) return restored.result;
+    const runtimeOptions = restored?.options ?? options;
     const authoredModelChoice = readSessionSpawnModelChoice(runtimeOptions, effectiveBackendTargetV2);
-    const accountDefaultModelSelection = !normalizedExistingSessionId && !effectiveResume
+    const admittedActionStart = runtimeOptions.spawnActionContext !== undefined;
+    const accountDefaultModelSelection = !admittedActionStart && !admittedPreset && !normalizedExistingSessionId && !effectiveResume
         && authoredModelChoice === undefined
         ? readAgentDefaultModelSelectionV1(
             params.request.accountSettings?.providerDefaultModelSelectionsByAgentTargetKeyV1,
@@ -358,7 +394,7 @@ export async function prepareExecuteSpawnSessionRequest(
     // resumed Sessions retain their admitted identity rather than today's default.
     let connectedServicesDefaultWarning: ConnectedServicesDefaultUnavailableDetailsV1 | undefined;
     let connectedServicesDefaults: Awaited<ReturnType<typeof resolveSessionSpawnConnectedServicesDefaultsPayload>> = null;
-    if (!normalizedExistingSessionId && !effectiveResume && catalogAgentId
+    if (!admittedActionStart && !admittedPreset && !normalizedExistingSessionId && !effectiveResume && catalogAgentId
         && !params.request.omitConnectedServiceDefaults && runtimeOptions.connectedServices === undefined) {
         try {
             connectedServicesDefaults = await resolveSessionSpawnConnectedServicesDefaultsPayload({
@@ -400,6 +436,9 @@ export async function prepareExecuteSpawnSessionRequest(
         sessionId,
         existingSessionId,
         profileId: runtimeOptions.profileId,
+        ...(restored?.retainedPresetLaunch ? { retainedPresetLaunch: restored.retainedPresetLaunch } : {}),
+        ...(admittedPreset ? { admittedPreset } : {}),
+        ...(runtimeOptions.sessionCreationCorrespondence ? { sessionCreationCorrespondence: runtimeOptions.sessionCreationCorrespondence } : {}),
         permissionMode: runtimeOptions.permissionMode,
         permissionModeUpdatedAt: runtimeOptions.permissionModeUpdatedAt,
         agentModeId: runtimeOptions.agentModeId,
@@ -408,6 +447,7 @@ export async function prepareExecuteSpawnSessionRequest(
         normalizedExistingSessionId,
         effectiveResume,
         effectiveBackendTargetV2,
+        effectiveAgentTarget,
         sessionAttachPayload: effectiveSessionAttachPayload,
         ...(normalizedExistingSessionId ? { readExistingSessionMetadata: () => persistedMetadata } : {}),
         candidatePersistedSessionFile: isAbsolute(effectiveResume)

@@ -30,6 +30,8 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   readAcpCatalog?: (signal?: AbortSignal) => Promise<AcpCatalogSnapshotV1>;
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
+  readSetupConnectedServiceFacts?: (...args: [...Parameters<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>,
+    target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>;
   readWorkflowDefinition: (ref: Parameters<NonNullable<Materialization['effects']['readWorkflowDefinition']>>[0], signal?: AbortSignal)
     => ReturnType<NonNullable<Materialization['effects']['readWorkflowDefinition']>>;
   /** The requester's Account catalog and the executing Machine's native Action catalog. */
@@ -188,6 +190,8 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         },
         readWorkflowDefinition: (ref) => deps.readWorkflowDefinition(ref, target.signal),
         readLaunchProfile: (profileId) => deps.readLaunchProfile(profileId, target.signal),
+        ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
+          deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,
         resolveSessionTarget: async (value) => {
           throwIfAborted(target.signal);

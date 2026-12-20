@@ -91,6 +91,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   intent: ExecutionRunIntent;
   roleId?: string;
   launchProfileId?: string;
+  /** Host-resolved prompt choices. An empty object means the Preset supplied no overrides. */
+  admittedRunPromptBehaviorOverrides?: import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorOverridesV1;
   /** Host-resolved admission snapshot, never a caller-authored RPC field. */
   resolvedRole?: import('@happier-dev/protocol').ResolvedRoleV1;
   roleSessionMetadata?: unknown;
@@ -291,6 +293,7 @@ export type ExecutionRunState = Readonly<{
     projectRef?: ProjectSessionDefaultsContextSelectionV1['projectRef'];
     projectSourceRef?: NonNullable<ExecutionRunManagerStartParams['projectContext']>['sourceRef'];
     reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
+    codingPromptBehaviorOverrides?: ExecutionRunManagerStartParams['admittedRunPromptBehaviorOverrides'];
     nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];

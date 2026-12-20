@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isProfileCompatibleWithBackendTarget } from './profileCompatibility.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
-import { LaunchProfileV2Schema } from './v2/schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from './v2/schema.js';
 import { normalizeBackendTargetKeyV2Input } from '../backends/targets/backendTargetRefV2.js';
 import { listArtifactHeadersV1 } from '../artifacts/artifactListSelectionV1.js';
 
@@ -214,11 +214,11 @@ describe('readAiLaunchProfileCollection', () => {
     expect(removeProfilePreferenceReferencesV1(raw, 'anthropic', builtin('anthropic'))).toEqual({ favoriteProfiles: ['gemini-api-key', 'custom'],
       profileEnabledById: { 'gemini-api-key': false, custom: true }, unknown: 'retain' });
     expect(removeProfilePreferenceReferencesV1(raw, 'custom', { kind: 'inline', profile: LaunchProfileV2Schema.parse({
-      v: 2, id: 'custom', name: 'Custom', createdAt: 1, updatedAt: 1,
+      v: SESSION_PRESET_BODY_VERSION, id: 'custom', name: 'Custom', createdAt: 1, updatedAt: 1,
     }) })).toEqual({ favoriteProfiles: ['gemini-api-key', 'anthropic'],
       profileEnabledById: { 'gemini-api-key': false, anthropic: false }, unknown: 'retain' });
     expect(removeProfilePreferenceReferencesV1(raw, 'gemini-api-key', { kind: 'inline', profile: LaunchProfileV2Schema.parse({
-      v: 2, id: 'gemini-api-key', name: 'Converted entity', createdAt: 1, updatedAt: 1,
+      v: SESSION_PRESET_BODY_VERSION, id: 'gemini-api-key', name: 'Converted entity', createdAt: 1, updatedAt: 1,
     }) })).toEqual({ favoriteProfiles: ['anthropic', 'custom'],
       profileEnabledById: { anthropic: false, custom: true }, unknown: 'retain' });
   });

@@ -6,6 +6,7 @@ import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 export { WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '../actions/approvedOperationV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
@@ -178,6 +179,8 @@ export const WorkflowAcceptedParticipantV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type WorkflowAcceptedParticipantV1 = z.infer<typeof WorkflowAcceptedParticipantV1Schema>;
 
+const MaterializedPresetBindings = () => z.optional(AdmittedPresetSecretBindingsV1Schema);
+
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
@@ -188,6 +191,8 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   executionTarget: WorkflowRunExecutionTargetV1Schema,
   participant: z.optional(WorkflowAcceptedParticipantV1Schema),
   role: zMini.optional(ResolvedRoleV1Schema),
+  /** Reference-only credentials for this particular admitted Session start. */
+  admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
   /** A conditional Agent leaf with a frozen no-effect admission result. */
   unavailableEngine: z.optional(z.strictObject({
     code: z.literal('target_unavailable'), reason: z.literal('engine_unavailable'),
@@ -212,6 +217,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
       selection: WorkflowStepExecutionSelectionSchema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
+      admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
     })),
   })),
   participantBindings: z.optional(z.strictObject({
@@ -222,6 +228,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
       selection: WorkflowStepExecutionSelectionSchema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
+      admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
     })),
   })),
   childRef: zMini.optional(WorkflowDefinitionRefV1StringSchema),
@@ -538,7 +545,10 @@ const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObjec
 })));
 
 /** Immutable admitted program; Artifact edits and caller-turn lifetime cannot alter it. */
-export const WorkflowAcceptedSnapshotV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowAcceptedSnapshotV1Schema: z.ZodMiniUnion<readonly [
+  typeof WorkflowAcceptedSnapshotAutomationV1Schema,
+  typeof WorkflowAcceptedSnapshotDirectV1Schema,
+]> = lazyZodSchema(() => z.union([
   WorkflowAcceptedSnapshotAutomationV1Schema,
   WorkflowAcceptedSnapshotDirectV1Schema,
 ]));

@@ -4,6 +4,7 @@ import { PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } f
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
 import { isBundledAgentId, resolveBundledAgentIdFromContributionIdentity, type AgentId } from '@/agents/catalog/catalog';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
@@ -55,13 +56,17 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     tempAgentType?: unknown;
     /** Resolver-owned Project choice; catalog availability never substitutes another Agent. */
     managedBackendTarget?: PersistedBackendTargetRefV2 | null;
-    fallbackBackendTarget?: PersistedBackendTargetRefV2 | null;
+    previewStart?: (choices: Readonly<{
+        accountTarget: PersistedBackendTargetRefV2;
+        authoredTarget: PersistedBackendTargetRefV2 | null;
+    }>) => ReturnType<typeof resolveSessionStartV1> | null;
     isSending?: boolean;
     projectionPhase?: 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
     machineTarget?: Readonly<{ machineId: string | null; serverId: string; load?: boolean; inventoryDemanded?: boolean }>;
 }>): Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     authoredBackendTarget: PersistedBackendTargetRefV2 | null;
+    previewStart: ReturnType<typeof resolveSessionStartV1> | null;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     selectedCatalogAgentId: AgentId | null;
     selectedRuntimeCarrierAgentId: string | null;
@@ -85,7 +90,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     const { lastUsedAgent, lastUsedBackendTarget } = rememberedDefaults;
     const followsAccountPurposeDefault = !hasExplicitUserSelection && !explicitRouteTarget
         && !params.tempBackendTarget && !params.persistedBackendTarget && !params.tempAgentType
-        && !params.managedBackendTarget && !params.fallbackBackendTarget;
+        && !params.managedBackendTarget;
     const { binding } = useServerCredentialAccountScopeBinding(params.machineTarget?.serverId ?? expectedSettingsScope?.serverId);
     const purposeCatalog = useConnectedAccountCatalog('purposes', binding?.scope ?? null, {
         sourceMachineId: params.machineTarget?.machineId,
@@ -119,7 +124,6 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         if (explicitDraftTarget) return explicitDraftTarget;
         if (isBundledAgentId(params.tempAgentType)) return { kind: 'backend' as const, backendId: params.tempAgentType };
         if (params.managedBackendTarget) return params.managedBackendTarget;
-        if (params.fallbackBackendTarget) return params.fallbackBackendTarget;
         const availableBackendTargets = params.entries.map((entry) => entry.backendTarget);
         const purposeBindings = purposeCatalog.value;
         // A credential-purpose default expresses Account intent. Native probes
@@ -153,17 +157,16 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         params.tempBackendTarget,
         params.tempAgentType,
         params.managedBackendTarget,
-        params.fallbackBackendTarget,
         preservedPluginTarget,
         followsAccountPurposeDefault,
         purposeCatalog.value,
     ]);
-    const [backendTarget, setBackendTargetState] = React.useState<PersistedBackendTargetRefV2>(() => initialBackendTarget);
+    const [baseTarget, setBackendTargetState] = React.useState<PersistedBackendTargetRefV2>(() => initialBackendTarget);
     // A saved selection can arrive after mount. Hydrate it before committing
     // authoring effects; a matching fallback catalog row is not authored intent.
     if (!hasExplicitUserSelection && !params.isSending
         && (explicitRouteTarget || params.tempBackendTarget || params.persistedBackendTarget || params.tempAgentType || params.managedBackendTarget)
-        && !backendTargetKeysMatch(backendTarget, initialBackendTarget)) {
+        && !backendTargetKeysMatch(baseTarget, initialBackendTarget)) {
         setBackendTargetState(initialBackendTarget);
     }
     const setBackendTarget = React.useCallback<React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>>((next) => {
@@ -173,6 +176,40 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         // a state transition when another Session changed the remembered default.
         setBackendTargetState(previous => ({ ...(typeof next === 'function' ? next(previous) : next) }));
     }, [params.isSending]);
+    const previousManagedTarget = React.useRef(params.managedBackendTarget ?? null);
+
+    React.useEffect(() => {
+        // Catalog/default hydration cannot replace authored intent. Missing
+        // availability is handled by launch admission, not by choosing an Agent.
+        if (params.isSending || hasExplicitUserSelection) return;
+        const currentManagedTarget = params.managedBackendTarget ?? null;
+        const managedChoiceChanged = !sameStrictJsonValue(previousManagedTarget.current, currentManagedTarget);
+        previousManagedTarget.current = currentManagedTarget;
+        const purposeDefaultChanged = purposeCatalog.value !== null
+            && !sameStrictJsonValue(previousPurposeBindings.current, purposeCatalog.value);
+        // A catalog refresh or an acknowledgement of the same defaults is not
+        // new selection intent. Keep a pending default change through Send.
+        if (purposeCatalog.value) previousPurposeBindings.current = purposeCatalog.value;
+        if (explicitRouteTarget && backendTargetKeysMatch(explicitRouteTarget, baseTarget)) return;
+        if (!managedChoiceChanged && (!followsAccountPurposeDefault || !purposeDefaultChanged)) {
+            if (isConfiguredTarget(baseTarget) || findEntryByTarget(params.entries, baseTarget)) return;
+            const shouldKeepExplicitRoutePluginTarget = explicitRoutePluginTarget
+                && backendTargetKeysMatch(explicitRoutePluginTarget, baseTarget);
+            if ((shouldPreserveUnresolvedPluginTarget(params.projectionPhase) || shouldKeepExplicitRoutePluginTarget) && isPluginLikeBackendTarget(baseTarget)) {
+                return;
+            }
+        }
+        if (backendTargetKeysMatch(baseTarget, initialBackendTarget)) return;
+        setBackendTargetState(initialBackendTarget);
+    }, [baseTarget, explicitRoutePluginTarget, explicitRouteTarget, followsAccountPurposeDefault, hasExplicitUserSelection, initialBackendTarget, params.entries, params.isSending, params.projectionPhase, params.managedBackendTarget, purposeCatalog.value]);
+
+    const authoredBackendTarget = hasExplicitUserSelection || explicitRouteTarget || explicitDraftTarget || isBundledAgentId(params.tempAgentType)
+        ? baseTarget : null;
+    const previewStart = React.useMemo(() => params.previewStart?.({ accountTarget: baseTarget, authoredTarget: authoredBackendTarget }) ?? null,
+        [authoredBackendTarget, baseTarget, params.previewStart]);
+    const previewTarget = previewStart?.ok ? previewStart.fields.agentTarget : null;
+    const backendTarget = previewTarget && !backendTargetKeysMatch(baseTarget, previewTarget)
+        ? findEntryByTarget(params.entries, previewTarget)?.backendTarget ?? previewTarget : baseTarget;
     const matched = React.useMemo(
         () => findEntryByTarget(params.entries, backendTarget),
         [backendTarget, params.entries],
@@ -188,33 +225,6 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     });
     const configuredTargetUnavailable = isConfiguredTarget(backendTarget)
         && (params.configuredCatalogReady === false || matched === null);
-    const previousDefaultTargets = React.useRef([params.managedBackendTarget ?? null, params.fallbackBackendTarget ?? null]);
-
-    React.useEffect(() => {
-        // Catalog/default hydration cannot replace authored intent. Missing
-        // availability is handled by launch admission, not by choosing an Agent.
-        if (params.isSending || hasExplicitUserSelection) return;
-        const currentDefaultTargets = [params.managedBackendTarget ?? null, params.fallbackBackendTarget ?? null];
-        const managedChoiceChanged = !sameStrictJsonValue(previousDefaultTargets.current, currentDefaultTargets);
-        previousDefaultTargets.current = currentDefaultTargets;
-        const purposeDefaultChanged = purposeCatalog.value !== null
-            && !sameStrictJsonValue(previousPurposeBindings.current, purposeCatalog.value);
-        // A catalog refresh or an acknowledgement of the same defaults is not
-        // new selection intent. Keep a pending default change through Send.
-        if (purposeCatalog.value) previousPurposeBindings.current = purposeCatalog.value;
-        if (explicitRouteTarget && backendTargetKeysMatch(explicitRouteTarget, backendTarget)) return;
-        if (!managedChoiceChanged && (!followsAccountPurposeDefault || !purposeDefaultChanged)) {
-            if (configuredTargetUnavailable || matched) return;
-            const shouldKeepExplicitRoutePluginTarget = explicitRoutePluginTarget
-                && backendTargetKeysMatch(explicitRoutePluginTarget, backendTarget);
-            if ((shouldPreserveUnresolvedPluginTarget(params.projectionPhase) || shouldKeepExplicitRoutePluginTarget) && isPluginLikeBackendTarget(backendTarget)) {
-                return;
-            }
-        }
-        if (backendTargetKeysMatch(backendTarget, initialBackendTarget)) return;
-        setBackendTargetState(initialBackendTarget);
-    }, [backendTarget, configuredTargetUnavailable, explicitRoutePluginTarget, explicitRouteTarget, followsAccountPurposeDefault, hasExplicitUserSelection, initialBackendTarget, matched, params.entries, params.isSending, params.projectionPhase, params.managedBackendTarget, params.fallbackBackendTarget, purposeCatalog.value]);
-
     const selectedCatalogAgentId = React.useMemo<AgentId | null>(() => {
         if (matched?.catalogAgentId && isBundledAgentId(matched.catalogAgentId)) {
             return matched.catalogAgentId;
@@ -261,22 +271,22 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     React.useEffect(() => {
         if (configuredTargetUnavailable || !hasExplicitUserSelection) return;
         // Catalog hydration and Account preference updates are not picker intent.
-        if (lastPersistedExplicitTarget.current === backendTarget) return;
-        lastPersistedExplicitTarget.current = backendTarget;
+        if (lastPersistedExplicitTarget.current === baseTarget) return;
+        lastPersistedExplicitTarget.current = baseTarget;
         const persistedSelection = buildLastUsedBackendTargetSettings({
-            backendTarget,
-            selectedBuiltInAgentId: selectedCatalogAgentId,
+            backendTarget: baseTarget,
+            selectedBuiltInAgentId: backendTarget === baseTarget ? selectedCatalogAgentId : resolveCatalogAgentIdForBackendTarget(baseTarget),
         });
 
         // The builder preserves the legacy Agent fallback for configured/plugin
         // targets; the keyed device owner suppresses unchanged observations.
         rememberLastUsedBackendSelection(expectedSettingsScope, persistedSelection);
-    }, [expectedSettingsScope, backendTarget, configuredTargetUnavailable, hasExplicitUserSelection, selectedCatalogAgentId]);
+    }, [expectedSettingsScope, backendTarget, baseTarget, configuredTargetUnavailable, hasExplicitUserSelection, selectedCatalogAgentId]);
 
     return {
         backendTarget,
-        authoredBackendTarget: hasExplicitUserSelection || explicitRouteTarget || explicitDraftTarget || isBundledAgentId(params.tempAgentType)
-            ? backendTarget : null,
+        authoredBackendTarget,
+        previewStart,
         setBackendTarget,
         selectedCatalogAgentId,
         selectedRuntimeCarrierAgentId,

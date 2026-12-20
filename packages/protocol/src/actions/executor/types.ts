@@ -1148,6 +1148,9 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local presentation of this invocation's prepared choice; never Action/RPC input or authority. */
   onSessionCreationPrepared?: (selection: Readonly<Pick<SessionSpawnNewInputV2, 'agentTarget' | 'executionTarget'>>) => void;
 
+  /** Requirements and Saved Secret references selected from the admitted Preset, without values. */
+  admittedPresetSecretBindingsV1?: import('../../profiles/secretReferenceOverlayV1.js').AdmittedPresetSecretBindingsV1;
+
   /** One creation-owner context load, retained within this invocation only. */
   sessionCreationDefaults?: Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
@@ -1312,8 +1315,10 @@ export type ActionExecutorContext = Readonly<{
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
 
-  /** Host-only: the Profile version this approved invocation showed, kept by the Session start it leads to. */
+  /** Host-only: the Profile version captured by the Session start or by the parent that prepares it. */
   approvedLaunchProfile?: import('../../profiles/launchProfileRevisionV1.js').ApprovedLaunchProfileV1;
+  /** Home's original model slot identity for the host's nested Session start. */
+  reservedDiscussionParticipantLaunch?: import('../../discussions/modelParticipantLaunch.js').DiscussionModelParticipantLaunchV1;
 
   /** Invocation-local executor port; never decoded from Action input or transport. */
   hostReviewedChild?: HostReviewedChildPortV1;
@@ -2443,9 +2448,11 @@ export type ActionExecutorDeps = Readonly<{
     context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<WorkspaceSyncConflictInspectActionOutputV1>;
+  /** Catalog facts for local Action hosts without a native preparation adapter. */
+  readSessionStartAgentRouting?: import('../../sessions/creation/projectSessionSpawnStartV1.js').ReadSessionStartRoutingV1;
   /** Resolves authoring omissions before concrete host and Agent admission. */
   prepareSessionSpawnNewInput?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2,
-    context: ActionExecutorContext) => Promise<Readonly<{
+    context: ActionExecutorContext, documents?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1) => Promise<Readonly<{
       input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2
         & Pick<SessionSpawnNewInputV2, 'executionTarget'>;
       defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;

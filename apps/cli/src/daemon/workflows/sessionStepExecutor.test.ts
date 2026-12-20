@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryReadResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -13,6 +15,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { buildPluginWorkflowMaterializationProjectionV2 } from '@/plugins/projection/registry/projection/v2';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import * as persistence from '@/persistence';
@@ -25,7 +28,7 @@ import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schem
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { logger } from '@/ui/logger';
@@ -131,6 +134,8 @@ function installWorkflowLaunchProfileAccount(
   readiness.get.mockImplementation(async (url: string) => {
     if (new URL(url).pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
     if (url.endsWith(PROFILE_ROWS_ROUTE_V1)) return { status: 200, data: page };
+    if (url.endsWith(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`)) return { status: 200,
+      data: AuthoringMemoryReadResponseV1Schema.parse({ status: 'absent' }) };
     if (url.endsWith(PROFILE_REFERENCE_GUARD_ROUTE_V1)) return { status: 200, data: { status: 'ready', revision: 1 } };
     if (url.endsWith(PROFILE_TRANSFER_ROUTE_V1)) return { status: 200, data: { status: 'absent' } };
     if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
@@ -212,6 +217,8 @@ function installSessionCreationTransport(events?: string[], agentMissing = false
     const agentIds = [...readCurrentContributionRegistry().agentDefinitionsById.keys()];
     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
       events?.push('inventory');
+      if (readRecord(request).selection === 'workflowMaterialization') return { protocolVersion: 1,
+        projection: buildPluginWorkflowMaterializationProjectionV2({ registry: readCurrentContributionRegistry(), generation: 1 }) };
       return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
         agentsById: Object.fromEntries(agentIds.map(id => [id, { id, title: id,
           capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }])) } };
@@ -1072,7 +1079,7 @@ describe('workflow Session step executor', () => {
       roles[roleId] = { ...roles.builder!, roleId, instructions: `External Role ${index}`, workspaceWrites: 'deny' };
     }
     const leadRoles = { ...snapshotSessionRolesAtSpawnV1({ leadSessionId: 'prior-lead', roles, notes: 'Lead notes' }),
-      overrides: { builder: { roleId: 'builder', instructionsOverride: 'Session-specific builder' } } };
+      overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Session-specific builder') } } };
     let roleCatalogReads = 0;
     const read = readiness.get.getMockImplementation()!;
     readiness.get.mockImplementation(async (url: string) => {
@@ -4215,7 +4222,7 @@ describe('workflow Session step executor', () => {
   it.each([false, true])('preserves the model recipe and applies the accepted read-only step restriction (%s)', async restricted => {
     const launches = installSessionCreationTransport();
     installWorkflowLaunchProfileAccount({ token: 'token', encryption: null }, LaunchProfileV2Schema.parse({
-      v: 2, id: 'chosen-profile', name: 'Chosen Profile', createdAt: 1, updatedAt: 1,
+      v: SESSION_PRESET_BODY_VERSION, id: 'chosen-profile', name: 'Chosen Profile', createdAt: 1, updatedAt: 1,
     }));
     const create = createProductionFreshWorkflowSessionConversation({
       credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: 'machine-1',
@@ -4251,8 +4258,11 @@ describe('workflow Session step executor', () => {
 
   it('launches an authored Workflow step with every New Session choice the step or its defaults set', async () => {
     const launches = installSessionCreationTransport();
+    const credentials = { token: 'token', encryption: null };
+    // The test host supplies a built-in approval profile. Supply its Account catalog like the real host.
+    installWorkflowRoleAccount(credentials);
     const create = createProductionFreshWorkflowSessionConversation({
-      credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: 'machine-1',
+      credentials, serverId: 'server-1', machineId: 'machine-1',
       workDepth: 0, originRunId: 'run-choices', machineAdmissionTransport: vi.fn(),
     });
     const choices = {
@@ -4272,11 +4282,11 @@ describe('workflow Session step executor', () => {
       sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ organization: organizationPlacement }) }) })]);
   });
 
-  it.fails('launches the Workflow step with its admitted Preset after that Preset is edited (Presets F7/F17, PC-SPINE U1/U2/U5)', async () => {
+  it('launches the Workflow step with its admitted Preset after that Preset is edited (Presets F7/F17, PC-SPINE U1/U2/U5)', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'release-review', name: 'Release review',
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-review', name: 'Release review',
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
       createdAt: 1, updatedAt: 1 });
     installWorkflowLaunchProfileAccount(credentials, profile);
@@ -4285,7 +4295,7 @@ describe('workflow Session step executor', () => {
       credentials, accountId: 'account-1', serverId: 'server-1',
       callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
     });
-    const defaults = { agentTarget, presetId: profile.id };
+    const defaults = { agentTarget, profileId: profile.id };
     const definition = { version: 1, defaults, blocks: [{
         kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
     }] } satisfies WorkflowDefinitionV1;
@@ -4297,7 +4307,8 @@ describe('workflow Session step executor', () => {
       admission: { kind: 'user' },
     } as const;
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...invocation, ...await materializationFor(workspace) });
-    if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${accepted.error.code}`);
+    if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${JSON.stringify(accepted.error)}`);
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
 
     installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2,
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'default' },
@@ -4312,6 +4323,8 @@ describe('workflow Session step executor', () => {
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
       machineId: workspace.machineId, workDepth: 0, originRunId: 'run-preset', machineAdmissionTransport: vi.fn() });
     await expect(create({ selection: selected.selection, workspace,
+      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1,
+      startupAuthorization: replay.snapshot.authorization,
       creationKey: 'workflow:run-preset:release-review' })).resolves.toMatchObject({ sessionId: 'new-session' });
     expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
     expect(readiness.get.mock.calls.filter(([url]) => url.endsWith(PROFILE_ROWS_ROUTE_V1))).toHaveLength(0);
@@ -4339,9 +4352,17 @@ describe('workflow Session step executor', () => {
     { denied: false, boundSessionId: 'new-session', policy: 'composed-missing-starter', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-substituted-starter', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-replay-profile', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'composed-profile-reservation', surface: 'agent' },
   ] as const)('creates a selected Discussion model only after reserving its retained ordinary participant slot (%j)', async ({ denied, boundSessionId, policy, surface }) => {
     const launches = installSessionCreationTransport();
     const spawnAdmissions = observeSessionSpawnAdmissions();
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
+    const profile = policy === 'composed-profile-reservation' ? LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'discussion-review-preset', name: 'Discussion review',
+      defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
+      createdAt: 1, updatedAt: 1,
+    }) : undefined;
+    if (profile) installWorkflowLaunchProfileAccount(credentials, profile);
     const frozenRole = policy === 'waive' && !denied && boundSessionId === 'new-session'
       ? { ...resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }).builder!,
         roleId: 'plugin:external.roles/frozen-reviewer', instructions: 'Frozen Discussion review instructions', workspaceWrites: 'deny' as const }
@@ -4374,11 +4395,13 @@ describe('workflow Session step executor', () => {
         ? { pluginId: 'external.review-agent', localId: 'reviewer' }
         : { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
-      ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: 'builtin:full-trust' } : {}) };
+      ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: 'builtin:full-trust' } : {}),
+      ...(profile ? { profileId: profile.id } : {}) };
     const mixed = policy === 'composed-mixed';
     let creationKey = 'workflow:discussion-run:invocation-1';
     const discussionId = 'discussion-1';
     const reservations: unknown[] = [];
+    let reservedLaunch: typeof launch | undefined;
     const births: unknown[] = [];
     const originalPost = readiness.post.getMockImplementation()!;
     readiness.post.mockImplementation(async (url: string, body: { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown }) => {
@@ -4413,21 +4436,22 @@ describe('workflow Session step executor', () => {
         capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
       } } };
       if (url.endsWith('/v1/discussions/discussion-1/participants/invite') && method === 'POST') {
-        reservations.push(JSON.parse(data!));
+        const request = JSON.parse(data!);
+        reservations.push(request);
+        if (profile) reservedLaunch = request.participant.launch;
         return denied ? { status: 403, data: { error: 'discussion_access_forbidden' } } : { status: 200, data: {
           discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [], changed: reservations.length === 1,
-          modelParticipant: { participant: { kind: 'model', participantSlotId: creationKey }, launch,
+          modelParticipant: { participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
             sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 },
         } };
       }
       if (url.endsWith('/v1/discussions/discussion-1/participants') && method === 'GET') return { status: 200, data: {
         discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
-        participants: [{ participant: { kind: 'model', participantSlotId: creationKey }, launch,
+        participants: [{ participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
           sessionId: boundSessionId, answerPolicy: 'when_addressed', createdAt: 1 }],
       } };
       return originalRequest({ url, method, data });
     });
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const resolveRoleContext = frozenRole ? createWorkflowActionContextResolver(createCredentialedWorkflowMaterializationHostV1({
       credentials, accountId: 'account-1', serverId: 'server-1', serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
@@ -4462,6 +4486,11 @@ describe('workflow Session step executor', () => {
         if (!stored) throw new Error('missing approval');
         const transition = decideApprovalRequestTransition(stored, request);
         if (!transition.ok) return transition;
+        if (profile && request.status === 'executed') {
+          expect(reservations).toHaveLength(1);
+          expect(launches).toEqual([]);
+          expect(births).toEqual([]);
+        }
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
       },
@@ -4510,6 +4539,7 @@ describe('workflow Session step executor', () => {
           actionPolicy: { surface: originSurface, authority: policy === 'composed-automation' ? 'account_automation' : 'present_user', actionsSettings: settings } },
         authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        ...(profile ? { readLaunchProfile: async () => profile } : {}),
         ...(mixed ? { resolveSessionTarget: async () => ({ address: existing, machineId: workspace.machineId }) } : {}) } });
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
       if (policy === 'composed-replay-profile') {
@@ -4594,6 +4624,10 @@ describe('workflow Session step executor', () => {
         } });
         expect(reservations).toEqual([]); expect(launches).toEqual([]); expect(births).toEqual([]);
         expect(invitationCards).toBe(1);
+        if (profile) {
+          expect(stored?.actionArgs).toMatchObject({ participant: { launch: { profileId: profile.id } } });
+          expect(stored).not.toHaveProperty('launchProfile');
+        }
         if (policy === 'composed-stop') {
           await vi.waitFor(() => expect(approvalReads).toBeGreaterThan(0));
           lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
@@ -4655,6 +4689,7 @@ describe('workflow Session step executor', () => {
         else expect(await running).toMatchObject({ result: { state: 'succeeded' } });
         expect(store.list().find(row => row.blockId === 'review')).toMatchObject({ recordId: held?.recordId, lifecycle: 'completed' });
         expect(reservations).toHaveLength(1); expect(launches).toHaveLength(1); expect(births).toHaveLength(1);
+        if (profile) expect(launches[0]).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
         if (policy === 'composed-replay-profile') expect(births[0]).toMatchObject({ ownerMetadata: {
           v: { runtime: { approvalProfileId: 'builtin:full-trust' } },
         } });
@@ -4752,7 +4787,7 @@ describe('workflow Session step executor', () => {
     const launches = installSessionCreationTransport();
     const agentTarget = { kind: 'agent' as const,
       identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'role-profile', name: 'Role Profile',
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'role-profile', name: 'Role Profile',
       extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {
         'agent:happier.agent.claude/claude': 'read-only',
       }, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {
@@ -4761,7 +4796,7 @@ describe('workflow Session step executor', () => {
     installWorkflowLaunchProfileAccount({ token: 'token', encryption: null }, profile);
     const offered = { kind: 'model' as const, launch: {
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-      directory: { kind: 'path' as const, path: '/review' }, agentTarget, roleId: 'builder',
+      directory: { kind: 'path' as const, path: '/review' }, agentTarget, roleId: 'builder', profileId: profile.id,
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
       teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'provider_model' as const },
         resourceId: 'credential-1', expectedResourceRevision: 7, deliveryMode: 'brokered' as const, teamId: 'team-1' }],
@@ -4776,8 +4811,7 @@ describe('workflow Session step executor', () => {
           directory: '/repo', checkoutRootPath: '/repo' } }, origin: { kind: 'direct' },
         authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
       roleSelection: { settingsOverrides: { builder: { roleId: 'builder',
-        engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'role-model', effort: 'high' },
-        profileId: 'role-profile' } } },
+        engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'role-model', effort: 'high' } } } },
       effects: { resolveTargetAvailability: async () => true, readLaunchProfile: async () => profile } });
     expect(accepted.ok).toBe(true);
     if (!accepted.ok) return;

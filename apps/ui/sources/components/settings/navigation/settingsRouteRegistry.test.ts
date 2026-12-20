@@ -110,11 +110,9 @@ describe('settingsRouteRegistry', () => {
         ]) {
             expect(resolveSettingsRouteParentPathname(pathname)).toBe('/settings/prompts');
         }
-        for (const pathname of ['/settings/prompts/stacks/voice', '/settings/prompts/stacks/profiles']) {
+        for (const pathname of ['/settings/prompts/stacks/voice']) {
             expect(resolveSettingsRouteParentPathname(pathname)).toBe('/settings/prompts/stacks/coding');
         }
-        expect(resolveSettingsRouteParentPathname('/settings/prompts/stacks/profiles/profile-1'))
-            .toBe('/settings/prompts/stacks/profiles');
     });
 
     it('resolves route parent paths from the current settings pathname', () => {

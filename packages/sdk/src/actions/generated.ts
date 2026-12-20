@@ -412,7 +412,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "launch_profiles.favorite.set",
   "launch_profiles.legacy.convert",
   "launch_profiles.legacy.resolve_conflict",
-  "launch_profiles.prompt_stack.update",
   "launch_profiles.publish",
   "launch_profiles.save",
   "launch_profiles.secrets.select",
@@ -2432,9 +2431,6 @@ export type GeneratedActions = Readonly<{
       readonly convert: (input: PublicActionInputById["launch_profiles.legacy.convert"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.legacy.convert">>;
       readonly preview: (input: PublicActionInputById["launch_profiles.legacy.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.legacy.preview">>;
       readonly resolveConflict: (input: PublicActionInputById["launch_profiles.legacy.resolve_conflict"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.legacy.resolve_conflict">>;
-    }> ;
-    readonly promptStack: Readonly<{
-      readonly update: (input: PublicActionInputById["launch_profiles.prompt_stack.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.prompt_stack.update">>;
     }> ;
     readonly publish: (input: PublicActionInputById["launch_profiles.publish"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.publish">>;
     readonly read: (input: PublicActionInputById["launch_profiles.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.read">>;
@@ -6076,9 +6072,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           convert: (input: PublicActionInputById["launch_profiles.legacy.convert"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.convert", input, options),
           preview: (input: PublicActionInputById["launch_profiles.legacy.preview"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.preview", input, options),
           resolveConflict: (input: PublicActionInputById["launch_profiles.legacy.resolve_conflict"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.resolve_conflict", input, options),
-        },
-        promptStack: {
-          update: (input: PublicActionInputById["launch_profiles.prompt_stack.update"], options?: ActionExecutionOptions) => execute("launch_profiles.prompt_stack.update", input, options),
         },
         publish: (input: PublicActionInputById["launch_profiles.publish"], options?: ActionExecutionOptions) => execute("launch_profiles.publish", input, options),
         read: (input: PublicActionInputById["launch_profiles.read"], options?: ActionExecutionOptions) => execute("launch_profiles.read", input, options),

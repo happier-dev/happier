@@ -15,6 +15,7 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
@@ -139,7 +140,7 @@ describe('exact-machine workflow materialization effects', () => {
     let readable = true;
     const artifactReads: string[] = [];
     const storedRole = () => {
-      const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions, runsAs: { kind: 'session' },
+      const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions: roleInstructionsFromTextV1(instructions), runsAs: { kind: 'session' },
         engine: { agentTargetKey: 'agent:test.agent/agent' }, workspaceWrites: 'deny', enabled: true, secondOpinion: 'off' });
       return { id: roleId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ kind: 'role.v1', name: role.name }),

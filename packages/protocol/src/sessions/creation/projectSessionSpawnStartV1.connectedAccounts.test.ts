@@ -1,0 +1,86 @@
+import { expect, it } from 'vitest';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '../../teams/credentials/resourceV1.js';
+import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import { readSessionSetupConnectedResourceIdsV1 } from './sessionStartConnectedServicesV1.js';
+import { projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
+
+it('preserves the Home refusal for a saved Team account whose routes are unavailable', () => {
+  const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+  const targetKey = buildBackendTargetKeyV2(target);
+  const purpose = { consumer: target.identity, purpose: 'auth' };
+  const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const resourceId = 'team-credential';
+  const selection = { source: 'team_resource', resourceId, deliveryMode: 'brokered' } as const;
+  const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: resourceId, teamId: 'team-a', displayName: null, sourceOwnerDisplayName: null, resourceRevision: 7,
+    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+    connectedServiceSelections: [selection], sourcePresentation: { kind: 'connected_service', service },
+  });
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-work', name: 'Work',
+    createdAt: 1, updatedAt: 1, connectedAccounts: [{ purpose, choice: { account: 'team', resourceId } }] });
+  const launch = (row: typeof resource) => projectSessionSpawnStartV1({
+    agentTarget: target, directory: { kind: 'managed' }, executionTarget: { serverId: 'home', machineId: 'machine' },
+  }, {
+    documents: { preset }, routingFor: candidate => candidate === targetKey ? { target, key: targetKey } : undefined,
+    managed: {}, setupConnectedServiceFacts: { purposes: [{ purpose, service, target: null, teamResource: null }], resources: [row] },
+  });
+  expect(launch(resource)).toMatchObject({ ok: true, input: { teamCredentialBindings: [
+    { resourceId, expectedResourceRevision: 7, deliveryMode: 'brokered' },
+  ] } });
+  expect(launch({ ...resource, readiness: { kind: 'update_required' }, connectedServiceSelections: [] }))
+    .toMatchObject({ ok: false, refusal: { code: 'update_required', purpose } });
+});
+
+it('overrides only the named service and skips readiness for its displaced Team purpose', () => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const auth = { consumer: agentTarget.identity, purpose: 'auth' };
+  const publish = { consumer: agentTarget.identity, purpose: 'publish' };
+  const authService = { pluginId: 'test.accounts', localId: 'auth' };
+  const publishService = { pluginId: 'test.accounts', localId: 'publish' };
+  const purposes = [
+    { purpose: auth, service: authService, target: null, teamResource: null },
+    { purpose: publish, service: publishService, target: null, teamResource: null },
+  ];
+  const publishBinding = { source: 'team_resource', resourceId: 'publisher', deliveryMode: 'brokered' } as const;
+  const publisher = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: 'publisher', teamId: 'team-a', displayName: null, sourceOwnerDisplayName: null, resourceRevision: 7,
+    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+    connectedServiceSelections: [publishBinding], sourcePresentation: { kind: 'connected_service', service: publishService },
+  });
+  const blockedAuth = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    ...publisher, id: 'auth', readiness: { kind: 'update_required' }, connectedServiceSelections: [],
+    sourcePresentation: { kind: 'connected_service', service: authService },
+  });
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'publish', name: 'Publish',
+    createdAt: 1, updatedAt: 1, connectedAccounts: [
+      { purpose: auth, choice: { account: 'team', resourceId: blockedAuth.id } },
+      { purpose: publish, choice: { account: 'team', resourceId: publisher.id } },
+    ],
+  });
+  const nativeAuth = { v: 2, bindingsByServiceId: {
+    [buildQualifiedPluginContributionKey(authService)]: { source: 'native' },
+  } } as const;
+  const decide = (connectedServices?: typeof nativeAuth | null) => projectSessionSpawnStartV1({
+    agentTarget, directory: { kind: 'managed' }, executionTarget: { serverId: 'home', machineId: 'machine' },
+    connectedServices,
+  }, {
+    documents: { preset }, routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+    managed: {}, setupConnectedServiceFacts: { purposes, resources: [blockedAuth, publisher] },
+  });
+
+  expect(readSessionSetupConnectedResourceIdsV1(preset.connectedAccounts!, purposes, { connectedServices: nativeAuth }))
+    .toEqual([publisher.id]);
+  expect(decide(nativeAuth)).toMatchObject({ ok: true, input: {
+    connectedServices: { v: 2, bindingsByServiceId: {
+      ...nativeAuth.bindingsByServiceId, [buildQualifiedPluginContributionKey(publishService)]: publishBinding,
+    } },
+    teamCredentialBindings: [{ resourceId: 'publisher', expectedResourceRevision: 7, deliveryMode: 'brokered' }],
+  } });
+  expect(decide(null)).toMatchObject({ ok: true, input: { connectedServices: null } });
+  expect(decide()).toMatchObject({ ok: false, refusal: { code: 'update_required', purpose: auth } });
+});

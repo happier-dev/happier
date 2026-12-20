@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -9,7 +10,7 @@ import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { buildSessionRoleInventory } from './sessionRoleInventory';
 
 const inherited = snapshotSessionRolesAtSpawnV1({ leadSessionId: 'lead', roles: resolveRolesSnapshotV1({
-    settingsOverrides: { builder: { roleId: 'builder', instructionsOverride: 'Inherited build instructions.' } },
+    settingsOverrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Inherited build instructions.') } },
 }) });
 
 // The Settings layer as the catalog projects it: every built-in role, no override of the reader's own.

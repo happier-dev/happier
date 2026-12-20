@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -36,7 +37,7 @@ describe('Role override catalog projection', () => {
         let revision = 4;
         let instructionsOverride = 'Row instructions';
         const roleRow = () => ({ revision, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {
-            [roleId]: { roleId, instructionsOverride, workspaceWrites: 'deny', secondOpinion: 'encouraged' },
+            [roleId]: { roleId, instructionsOverride: roleInstructionsFromTextV1(instructionsOverride), workspaceWrites: 'deny', secondOpinion: 'encouraged' },
         } } } } });
         const rolePath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`;
         const connection = await restoreServerAccountForTest({
@@ -68,7 +69,7 @@ describe('Role override catalog projection', () => {
         storage.setState({ settings: settingsDefaults, settingsScope: scope, settingsVersion: 7 });
         const hook = await renderHook(() => useRoleCatalog());
         const entry = () => hook.getCurrent().entries.find(item => item.roleId === roleId);
-        await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Row instructions'));
+        await vi.waitFor(() => expect(entry()?.role.instructions).toEqual(roleInstructionsFromTextV1('Row instructions')));
         expect(entry()?.role).toMatchObject({ workspaceWrites: 'deny', secondOpinion: 'encouraged' });
         expect(requests).toEqual([rolePath]);
 
@@ -80,7 +81,7 @@ describe('Role override catalog projection', () => {
             publishHomeAccountChange(scope.serverId, [unrelatedKey], { entityRevisions: { [unrelatedKey]: 12 } });
             publishHomeAccountChange(scope.serverId, [roleKey], { entityRevisions: { [roleKey]: revision } });
         });
-        await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Changed on another client'));
+        await vi.waitFor(() => expect(entry()?.role.instructions).toEqual(roleInstructionsFromTextV1('Changed on another client')));
         expect(requests).toEqual([rolePath, rolePath]);
         expect(storage.getState().settingsVersion).toBe(7);
         await act(async () => { applyPromptLibraryCatalogSnapshot(scope, {

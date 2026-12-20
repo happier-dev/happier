@@ -1,3 +1,4 @@
+import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
@@ -299,6 +300,8 @@ import {
   DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
   createSessionTranscriptFollowLeaseRegistry,
 } from '@/api/session/transcriptQueries';
+import { executeLegacyDaemonPresetStart } from './executeLegacyDaemonPresetStart';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import { createLocalServicesDaemonRestartPreparation, createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
@@ -5236,6 +5239,36 @@ export async function startDaemonSessionControlRuntime(
       freshExplicitResume: options.resumeActionContext?.actionCaller?.kind === 'session'
         || options.executionAuthorization?.provenance === 'user_request',
     });
+  const spawnSessionFromLocalControl: typeof spawnSession = async (options, signal) => {
+    if (!options.profileId || options.existingSessionId || options.resume || options.sessionCreationCorrespondence) {
+      return await spawnSession(options, signal);
+    }
+    // Local control authenticates the installing Account. Restricted Machines
+    // need the requester Action transport and never borrow the installed bearer.
+    if (readRestrictedMachineCredentialScope(params.credentials.token)) {
+      return projectSpawnValidationFailure('credential_scope_denied');
+    }
+    const transport = params.resolveSessionSpawnDirectTargetTransport?.();
+    if (!transport || options.machineId && options.machineId !== transport.machineId) {
+      return projectSpawnValidationFailure('target_unavailable');
+    }
+    const { spawnNonce } = options;
+    const spawnTransport: SessionSpawnDirectTargetTransport = spawnNonce ? {
+      ...transport,
+      spawnedSession: {
+        ...transport.spawnedSession,
+        spawn: (request, launchOptions) => transport.spawnedSession.spawn({ ...request, spawnNonce }, launchOptions),
+        resolveSpawnSessionByNonce: (_nonce, resolveOptions) =>
+          transport.spawnedSession.resolveSpawnSessionByNonce(spawnNonce, resolveOptions),
+      },
+    } : transport;
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: params.credentials, serverId: params.serverId, serverApiUrl: params.serverBaseUrl,
+      machineId: transport.machineId, sessionSpawnDirectTargetTransport: spawnTransport,
+    });
+    return executeLegacyDaemonPresetStart({ options, signal,
+      executionTarget: { serverId: params.serverId, machineId: transport.machineId }, execute: executor.execute });
+  };
   const spawnSessionForInternalResume = async (
     options: SpawnSessionOptions,
     pendingActivation?: PendingSessionResumeAdmission,
@@ -7559,7 +7592,14 @@ export async function startDaemonSessionControlRuntime(
           if (request.sessionBirth) {
             const { agentModeId, agentModeUpdatedAt, ...birthOptions } = request.sessionBirth;
             const directory = request.directory;
-            const selection = request.selection;
+            const modelSelection = prepared.prepared.modelSelection ?? null;
+            const startRecipe = prepared.prepared.startRecipe;
+            const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
+              sessionCreationTag: birthOptions.sessionCreationTag,
+              execution: { machineId: params.machineId, directory: { kind: 'path', path: directory } },
+              recipe: startRecipe,
+            }) : birthOptions.sessionCreationCorrespondence;
+            const admittedRecipe = sessionCreationCorrespondence?.recipe;
             const bindingOwner = params.prepareNativeTeamCredentialBinding;
             const birthSignal = AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]);
             const committed = await withSessionAccountHome(requester, () => commitDaemonLaunchSession({
@@ -7582,15 +7622,22 @@ export async function startDaemonSessionControlRuntime(
                 permissionMode: prepared.prepared.permissionMode ?? request.permissionMode,
                 permissionModeUpdatedAt: prepared.prepared.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
                 profileId: request.profileId,
-                modelSelection: selection,
-                connectedServices: request.connectedServices ?? undefined,
+                modelSelection,
+                approvalProfileId: admittedRecipe?.approvalProfileId,
+                initialSessionRolesV1: prepared.prepared.initialSessionRolesV1,
+                workspaceWrites: prepared.prepared.workspaceWrites,
+                connectedServices: admittedRecipe ? admittedRecipe.connectedServices : request.connectedServices,
+                transcriptStorage: admittedRecipe?.transcriptStorage ?? undefined,
+                capabilitySelection: admittedRecipe?.capabilitySelection ?? undefined,
+                ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence,
+                  sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag } : {}),
                 teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
                   explicit: birthOptions.teamCredentialBindings,
                   admitted: prepared.prepared.teamCredentialBindings,
                 }),
               },
-              ...(bindingOwner && selection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
-                ...binding, agentTargetKey: selection.ref.agentTargetKey, modelId: selection.ref.modelId, signal: birthSignal,
+              ...(bindingOwner && modelSelection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
+                ...binding, agentTargetKey: modelSelection.ref.agentTargetKey, modelId: modelSelection.ref.modelId, signal: birthSignal,
               }) } : {}),
             }));
             if (!committed.ok) {
@@ -13759,7 +13806,7 @@ export async function startDaemonSessionControlRuntime(
       ...(params.readPluginCatalogProjection ? { readPluginCatalogProjection: params.readPluginCatalogProjection } : {}),
       stopSession: (sessionId, intent, signal) => intent === 'explicit_stop'
         ? stopSessionExplicit(sessionId, signal) : stopSession(sessionId),
-      spawnSession,
+      spawnSession: spawnSessionFromLocalControl,
       requestShutdown: () => {
         logger.infoFile('[DAEMON RUN] CLI shutdown origin', {
           caller: 'daemon_control_stop',

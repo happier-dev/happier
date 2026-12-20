@@ -15,6 +15,12 @@ import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@hap
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { SessionSpawnNewInputV2Schema, deriveAccountMachineKeyFromRecoverySecret, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2,
@@ -25,6 +31,7 @@ import { configuration } from '@/configuration';
 import { writeDaemonState } from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { reconcileExternalActionTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
@@ -926,16 +933,30 @@ describe('paired terminal Action admission', () => {
         });
     });
 
-    it('carries inherited Team defaults to the receiving Machine without a connected-services intent', async () => {
+    it.each([
+        { start: 'explicit managed placement', preset: false },
+        { start: 'Work Preset', preset: true },
+        { start: 'requester Preset with a Saved Secret', preset: false, privatePreset: 'guest-preset' },
+        { start: 'custodian-only Preset', preset: false, privatePreset: 'custodian-preset' },
+    ])('carries inherited Team defaults and $start to the receiving Machine', async ({ preset, privatePreset }) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-inherited-team-defaults-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
                 provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
             const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+            const custodianAccountId = privatePreset ? 'machine-owner' : 'owner';
+            const createProfileRow = (id: string, savedSecretId: string) => ProfileRecordV1Schema.parse({
+                v: 1, id, enabled: true, definition: { kind: 'inline', profile: {
+                    v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,
+                    placement: { kind: 'managed' }, envVarRequirements: [{ name: 'TEST_ACCESS_TOKEN', kind: 'secret', required: true }],
+                } }, secretBindings: { TEST_ACCESS_TOKEN: savedSecretId },
+            });
+            const requesterRow = privatePreset ? createProfileRow('guest-preset', 'guest-secret') : undefined;
+            const custodianRow = privatePreset ? createProfileRow('custodian-preset', 'custodian-secret') : undefined;
             const keys = nacl.sign.keyPair();
             const machine = { id: 'remote-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
                 installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
-                access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
+                access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: custodianAccountId, displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
             const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
             const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -950,12 +971,46 @@ describe('paired terminal Action admission', () => {
                     defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
                     managedDefaults, homeDefaults: null }, managedDefaultsGroupIds: [], viewerRole: 'member',
                 capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true }, admission: resolveTeamAdmissionProjectionV1(), counts: null });
+            const work = preset ? readBuiltInSessionPreset('builtin:work') : undefined;
+            if (preset && !work) throw new Error('Expected the Work Preset');
             const input = { creationKey: 'inherited-team-model', executionTarget: { serverId: 'srv_home', machineId: machine.id },
-                directory: { kind: 'managed' as const }, agentTarget, primaryTeamId: team.id };
-            // Only Home HTTP is substituted. Requester preparation, Team projection,
-            // default precedence, root admission and sealed custody remain real.
-            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                ...(work || privatePreset ? { profileId: work?.id ?? privatePreset } : { directory: { kind: 'managed' as const } }),
+                agentTarget, primaryTeamId: team.id };
+            // Home reports a plaintext Account with no Role overrides.
+            if (work || privatePreset) {
+                const scopeKey = runWithServerHttpBaseUrl('https://home.test', () => resolveAccountSettingsScopeKey(credentials));
+                setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+                    scopeKey, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+                onTestFinished(resetActiveAccountSettingsSnapshotForTests);
+            }
+            const transferControl = { status: 'present' as const, revision: 1, content: { t: 'plain' as const, v: {
+                v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [],
+            } } };
+            const profileReads: string[] = [];
+            vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+                if (url.endsWith(PROFILE_TRANSFER_ROUTE_V1)) return { status: 200, data: transferControl };
+                if (url.endsWith(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`)) return { status: 200, data: { status: 'absent' } };
+                if (url.endsWith(`${PROFILE_ROWS_ROUTE_V1}/reference-guard`)) return { status: 200, data: { status: 'ready', revision: 1 } };
+                if (new URL(url, 'https://home.test').pathname === PROFILE_ROWS_ROUTE_V1 && requesterRow && custodianRow) {
+                    const requester = options?.headers?.Authorization === `Bearer ${token}`;
+                    profileReads.push(requester ? 'requester' : 'custodian');
+                    const row = requester ? requesterRow : custodianRow;
+                    return { status: 200, data: ProfileRowsListResponseV1Schema.parse({
+                        status: 'listed', rows: [{ id: row.id, revision: 1, content: { t: 'plain', v: row } }],
+                        nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl,
+                    }) };
+                }
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+                    mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+                if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
+                    status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
+                        content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
+                }) };
+                if (new URL(url, 'https://home.test').pathname === '/v1/artifacts') {
+                    return { status: 200, data: artifactListResponse(url, []) };
+                }
                 if (url.endsWith('/v1/machines')) return { status: 200, data: [machine] };
                 if (url.endsWith(`/v1/machines/${machine.id}`)) return { status: 200, data: { machine } };
                 throw new Error(`Unexpected Home GET ${url}`);
@@ -968,10 +1023,13 @@ describe('paired terminal Action admission', () => {
                 throw new Error(`Unexpected Home request ${path}`);
             });
             let receivedDefaults: unknown;
+            let receivedPresetBindings: unknown;
+            let receivingAccount: unknown;
+            const dispatched: unknown[] = [];
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'root-proof', binding: {
-                    accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 4 },
+                    accountId: 'owner', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 4 },
                     accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: machine.id, installationId: 'installed',
                     actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
                     projectSessionDefaultsAdmission: projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({
@@ -980,7 +1038,11 @@ describe('paired terminal Action admission', () => {
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'installed',
                     serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+                receivingAccount = request.executionAuthorization?.binding.accountId;
                 receivedDefaults = opened?.invocation?.sessionCreationDefaults?.context;
+                receivedPresetBindings = opened?.invocation?.admittedPresetSecretBindingsV1;
+                if (request.envelope.v !== 1) throw new Error('This signed Home fixture is plaintext');
+                dispatched.push(request.envelope.input);
                 return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
                     execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
             });
@@ -988,9 +1050,29 @@ describe('paired terminal Action admission', () => {
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
                 resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
-            expect(await executor.execute('session.spawn_new', input, { surface: 'cli', actionRequestId: 'inherited-team-model' }))
-                .toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
+            const result = await executor.execute('session.spawn_new', input, { surface: 'cli', actionRequestId: 'inherited-team-model' });
+            if (privatePreset) {
+                expect(profileReads.length).toBeGreaterThan(0);
+                expect(new Set(profileReads)).toEqual(new Set(['requester']));
+            }
+            if (privatePreset === 'custodian-preset') {
+                expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' } });
+                expect(dispatched).toEqual([]);
+                return;
+            }
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
+            expect(receivingAccount).toBe('owner');
             expect(receivedDefaults).toMatchObject({ primaryTeamId: team.id, teamDefaults: team.policy.managedDefaults });
+            expect(dispatched).toHaveLength(1);
+            expect(dispatched[0]).toMatchObject({ agentTarget, directory: { kind: 'managed' } });
+            expect(dispatched[0]).not.toHaveProperty('admittedPresetSecretBindingsV1');
+            expect(receivedPresetBindings).toEqual(privatePreset ? {
+                requirements: [{ name: 'TEST_ACCESS_TOKEN', required: true }],
+                bindings: { TEST_ACCESS_TOKEN: { ref: 'guest-secret' } },
+            } : work ? { requirements: [], bindings: {} } : undefined);
+            if (work) expect(dispatched[0]).toMatchObject({
+                profileId: work.id, roleId: work.startsAs?.roleId, initialToolCalls: 'hidden',
+            });
         });
     });
 

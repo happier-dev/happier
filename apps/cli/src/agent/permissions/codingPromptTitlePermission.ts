@@ -1,6 +1,7 @@
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import { isChangeTitleToolLikeName } from '@happier-dev/protocol/tools/v2/aliases';
 import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { ActionExecutorDeps, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 
 function readActionId(input: unknown): string {
@@ -67,6 +68,7 @@ export function createSessionAgentTitleWriteGuard(
     const { sessionTitleUpdates } = resolveEffectiveCodingPromptBehaviorV1({
       settings: readSettings(),
       profileId,
+      admittedOverrides: readSessionCreationCorrespondence(metadata)?.recipe.codingPromptBehaviorOverrides,
     });
     if (sessionTitleUpdates === 'disabled'
       || (sessionTitleUpdates === 'initial' && hasSessionTitleInMetadata(metadata))) {

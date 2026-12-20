@@ -245,6 +245,16 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
           };
           return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read();
         },
+        readSetupConnectedServiceFacts: async (choices, agentTarget, overrides, target) => {
+          const { resolveSessionCreationAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
+          const { readSessionStartConnectedServiceFacts } = await import('@/session/creation/readSessionStartConnectedServiceFacts');
+          const selected = resolveSessionCreationAgentTarget(agentTarget);
+          if (!selected) throw workflowMaterializationSourceUnavailable();
+          return readSessionStartConnectedServiceFacts({ choices, overrides, agentId: selected.agentId, credentials: params.credentials,
+            operationContext: operation, purposeCatalog: readSnapshot()?.connectedPurposeCatalog,
+            context: { surface: 'cli', signal: target.signal }, executionMachineId: target.machineId,
+            serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl });
+        },
         readLaunchProfile: (profileId) => params.serverHttpBaseUrl
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(profileId)) : readLaunchProfile(profileId),
       })(target);

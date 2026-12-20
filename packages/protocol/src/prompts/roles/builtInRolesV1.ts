@@ -1,6 +1,7 @@
 import type { RoleArtifactV1 } from './roleArtifactV1.js';
+import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 
-export const BUILT_IN_ROLE_IDS_V1 = ['orchestrator', 'planner', 'builder', 'reviewer', 'judge', 'second_opinion', 'scout', 'approval_reviewer'] as const;
+export const BUILT_IN_ROLE_IDS_V1 = ['orchestrator', 'planner', 'builder', 'reviewer', 'judge', 'second_opinion', 'scout', 'approval_reviewer', 'assistant'] as const;
 export type BuiltInRoleIdV1 = (typeof BUILT_IN_ROLE_IDS_V1)[number];
 
 /**
@@ -28,7 +29,7 @@ export const SECOND_OPINION_RESULT_SCHEMA_V1 = {
 } as const;
 
 function role(name: string, instructions: string, runsAs: RoleArtifactV1['runsAs'], workspaceWrites: RoleArtifactV1['workspaceWrites']): RoleArtifactV1 {
-  return { name, instructions, runsAs, workspaceWrites, secondOpinion: 'off', enabled: true };
+  return { name, instructions: roleInstructionsFromTextV1(instructions), runsAs, workspaceWrites, secondOpinion: 'off', enabled: true };
 }
 
 export const BUILT_IN_ROLES_V1: Readonly<Record<BuiltInRoleIdV1, RoleArtifactV1>> = Object.freeze({
@@ -57,5 +58,6 @@ For a goal check, return progress | no_progress | done. Return done only with ev
 For a convergence check, return continue | converged. Return converged only when no upheld finding at or above the threshold severity remains, read from ReviewComment dispositions.`, { kind: 'background_run', intent: 'task' }, 'deny'),
   second_opinion: role('Second opinion', 'Read only. Examine the question, goal, change fingerprint and diff, and transcript pointer. Return {verdict: agree|disagree|uncertain, confidence, risks[{title,severity,evidence}], missingEvidence[], nextStep}.', { kind: 'background_run', intent: 'task' }, 'deny'),
   scout: role('Scout', 'Read and search only. Answer with paths. Stop when the question is answered.', { kind: 'background_run', intent: 'task' }, 'deny'),
+  assistant: role('Assistant', 'Work with documents and answer questions. Use the supplied sources and make the result easy to read.', { kind: 'session' }, 'allow'),
   approval_reviewer: role('Approval reviewer', 'Judge one permission request from its redacted projection. Answer allow_once only for low-risk actions within the task; otherwise answer escalate with one line of reasoning. Never widen scope. Never approve credentials, network exfiltration, pushes, or destructive commands.', { kind: 'background_run', intent: 'task' }, 'deny'),
 });

@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -17,13 +18,18 @@ import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSet
 import { allowsApiTokenContentDelegation } from '../auth/accountApiTokenCredentialV1.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
-import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedRootV1,
   readHostReviewedChildRootV1 } from './executor/deploymentRoleChild.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
+import { createProfileOperations } from '../profiles/profileOperations.js';
+import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { projectSessionSpawnStartV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 
 const canonicalInput = {
   creationKey: 'plugin-operation-7',
@@ -243,7 +249,7 @@ describe('session.spawn_new canonical execution', () => {
         binding: { ...context.externalActionExecutionAuthorization.binding, grant } },
       agentStartContext: { ...agentStartContext, caller: { kind: 'originless', runId: 'role-grant', runDepth: 0 },
         baseline: { ...agentStartContext.baseline, machineId: 'machine-host' }, roles: {
-          builder: { roleId: 'builder', name: 'Builder', instructions: 'Build it', engine: { agentTargetKey: roleTargetKey },
+          builder: { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build it'), engine: { agentTargetKey: roleTargetKey },
             runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true },
         } },
     });
@@ -268,6 +274,31 @@ describe('session.spawn_new canonical execution', () => {
     });
   });
   const attestedContext = { externalPrincipalId: 'sales@batiplus.ch', sourceMessageId: '<lead@example.test>' };
+
+  it('uses the accepted Workflow Session selection when current launch defaults would change it', async () => {
+    const runId = 'workflow-run';
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createActionExecutor({
+      // Host preparation projects its current defaults across the executor's transport boundary.
+      prepareSessionSpawnNewInput: async input => ({
+        input: { ...input, executionTarget: canonicalInput.executionTarget, permissionMode: 'yolo' },
+        defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} },
+      }),
+      sessionSpawnNew: async launch => {
+        births.push(launch);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const result = await executor.execute('session.spawn_new', { ...canonicalInput, permissionMode: 'read-only' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'requester-account',
+      executionRunTargetMachineId: 'machine-1', executionRunWorkflowRunId: runId, agentStartWorkDepth: 1,
+      actionCaller: { kind: 'workflowRun', runId, authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' } },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(births[0]).toMatchObject({ permissionMode: 'read-only', context: { runtimeAccountId: 'requester-account' } });
+  });
 
   it.each(['exact', 'different operation', 'different caller', 'aborted'] as const)(
     'holds a Workflow Session birth in its original native operation until the real approval decision (%s)', async custody => {
@@ -737,7 +768,7 @@ describe('session.spawn_new canonical execution', () => {
       surface: 'agent', authority: 'account_automation',
       serverId: 'server-1', runtimeAccountId: 'account-1', defaultSessionId: 'parent-session',
       agentStartContext: { ...agentStartContext, roles: {
-        [roleId]: { roleId, name: roleId, instructions: 'Complete the brief.',
+        [roleId]: { roleId, name: roleId, instructions: roleInstructionsFromTextV1('Complete the brief.'),
           engine: { agentTargetKey: buildBackendTargetKeyV2(canonicalInput.agentTarget) },
           runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
       } }, callerPermissionMode: 'yolo',
@@ -772,10 +803,10 @@ describe('session.spawn_new canonical execution', () => {
 
   it('snapshots the host-resolved complete roles and notes without inheriting the lead role selection', async () => {
     const roles: ResolvedRolesSnapshotV1 = {
-      builder: { roleId: 'builder', name: 'Builder', instructions: 'Resolved project and Account instructions',
+      builder: { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Resolved project and Account instructions'),
         engine: { agentTargetKey: 'agent:codex', modelId: 'worker-model', effort: 'high' },
         runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'encouraged', enabled: true },
-      orchestrator: { roleId: 'orchestrator', name: 'Orchestrator', instructions: 'Lead only',
+      orchestrator: { roleId: 'orchestrator', name: 'Orchestrator', instructions: roleInstructionsFromTextV1('Lead only'),
         engine: { agentTargetKey: 'agent:codex' }, runsAs: { kind: 'session' },
         workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
     };
@@ -2090,6 +2121,61 @@ describe('session.spawn_new canonical execution', () => {
       sessionCreationDirectoryApproval: directoryApproval,
       approvalProfileId,
     }));
+  });
+
+  it('starts with the original Preset prompt choices after the saved directory approval is replayed', async () => {
+    const profileId = 'project-preset';
+    const record = (updates: 'disabled' | 'initial') => ProfileRecordV1Schema.parse({
+      v: 1, id: profileId, enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
+        name: 'Project', createdAt: 1, updatedAt: 1,
+        codingPromptBehaviorOverrides: { sessionTitleUpdates: updates } } },
+    });
+    let row = { record: record('disabled'), revision: 1 };
+    const opens = vi.fn(() => ({
+      status: 'ready' as const, source: 'destination' as const, authority: 'active' as const,
+      control: null, controlRevision: 'absent' as const, referenceGuardRevision: row.revision, diagnostics: [], records: [row],
+    }));
+    const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+      readCatalog: opens,
+      writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+      deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+    }) });
+    const target = canonicalInput.agentTarget;
+    const key = buildBackendTargetKeyV2(target);
+    const directoryApproval = { v: 1 as const, executionTarget: canonicalInput.executionTarget, directory: canonicalInput.directory.path };
+    let stored: ApprovalRequest | null = null;
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createActionExecutor({
+      profileActionExecute,
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const projected = projectSessionSpawnStartV1(input, { documents, managed: {},
+          routingFor: candidate => candidate === key ? { target, key } : undefined });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        return { input: { ...projected.input, executionTarget: canonicalInput.executionTarget },
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } };
+      },
+      sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'approval_required', approval: directoryApproval }),
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approved-project' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const context = { surface: 'cli' as const, authority: 'present_user' as const };
+    await expect(executor.execute('session.spawn_new', { ...canonicalInput, profileId }, context)).resolves
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(stored).toMatchObject({ actionArgs: { profileId, codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } } });
+    expect(births).toEqual([]);
+
+    row = { record: record('initial'), revision: 2 };
+    await expect(executor.execute('approval.request.decide', { artifactId: 'approved-project', decision: 'approve' }, context))
+      .resolves.toMatchObject({ ok: true });
+    expect(opens).toHaveBeenCalledTimes(1);
+    expect(births).toEqual([expect.objectContaining({ profileId, codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } })]);
   });
 
   it('does not forward a legacy V1 directory approval to the target Action owner', async () => {

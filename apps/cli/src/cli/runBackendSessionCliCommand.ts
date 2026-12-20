@@ -409,13 +409,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           selectedProfile, modelSelectionBackendTargetInput,
         );
       }
+      const needsForegroundAdmission = startedBy !== 'daemon' && runtimeAuthorityAgentId;
       const preferredProfileModelSelection =
-        selectedProfile && (await import('@happier-dev/protocol/profiles/read')).isLaunchProfileV2(selectedProfile)
+        !needsForegroundAdmission && selectedProfile && (await import('@happier-dev/protocol/profiles/read')).isLaunchProfileV2(selectedProfile)
           && selectedProfile.preferredModelSelection?.ref.agentTargetKey === readBackendTargetKeyV2(modelSelectionBackendTargetInput)
           ? selectedProfile.preferredModelSelection
           : undefined;
       const profileEnvOverlay = selectedProfile ? await import('@/settings/profiles/buildProfileEnvOverlay') : null;
-      const modelSelection = resolveSessionStartModelSelection({
+      let modelSelection = resolveSessionStartModelSelection({
         backendTarget: modelSelectionBackendTargetInput,
         canonicalSelection: resolved.modelSelection,
         legacyModelId: resolved.modelId,
@@ -423,6 +424,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         legacyModelUpdatedAt: resolved.modelUpdatedAt,
         fallbackSelection: preferredProfileModelSelection,
       });
+      const authoredSelection = modelSelection ?? (typeof resolved.modelId === 'string' ? null : undefined);
+      const automaticModelInput = authoredSelection === null && typeof resolved.modelId === 'string'
+        ? { modelId: resolved.modelId, updatedAt: resolved.modelUpdatedAt ?? Date.now() }
+        : undefined;
       let directConnectedServices =
         params.context.directSessionLaunch?.connectedServices ?? null;
       const shouldResolveCliConnectedServices =
@@ -465,16 +470,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             reservedEnvironmentVariableNames: readonly string[];
             profileSecretRequirementNamesMissingBinding: readonly string[];
             admittedPermission?: typeof admittedPermission;
+            modelSelection?: typeof authoredSelection;
             nativeHomeSourceEnvironmentKey?: string;
           }>>)
         | null = null;
       if (parsed.secretReferenceOverlay && !selectedProfile) {
         throw new Error('--secret-ref requires a selected launch Profile');
       }
-      if (
-        startedBy !== 'daemon'
-        && runtimeAuthorityAgentId
-      ) {
+      if (needsForegroundAdmission) {
         if (
           selectedProfile
           && (
@@ -495,7 +498,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
 
         const spawnAndAttach = async (executionTarget: SessionExecutionTargetV1, attemptId: string): Promise<never> => {
           const [{ requestDaemonSignedRootActionExecution }, { readAgentCatalogSnapshot },
-            { SessionSpawnNewInputV2Schema }, { SessionSpawnNewActionResultV1Schema }, { handleAttachCommand }] = await Promise.all([
+            { SessionSpawnNewActionInputV2Schema }, { SessionSpawnNewActionResultV1Schema }, { handleAttachCommand }] = await Promise.all([
             import('@/daemon/controlClient'), import('@/agent/catalog/snapshot'),
             import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2'),
             import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'), import('@/cli/commands/attach'),
@@ -504,14 +507,15 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           const selectedAgentTarget = agentTarget ?? (contribution?.identity
             ? { kind: 'agent' as const, identity: contribution.identity } : undefined);
           if (!selectedAgentTarget) throw new Error('agent_contribution_unavailable');
-          const input = SessionSpawnNewInputV2Schema.parse({
+          const input = SessionSpawnNewActionInputV2Schema.parse({
             creationKey: attemptId,
             executionTarget,
             directory: { kind: 'path', path: directoryIntent }, agentTarget: selectedAgentTarget,
             agentArgs: parsed.providerArgs,
             ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
             ...(parsed.secretReferenceOverlay ? { secretReferenceOverlay: parsed.secretReferenceOverlay } : {}),
-            ...(modelSelection ? { modelSelection } : {}),
+            ...(authoredSelection ? { modelSelection: authoredSelection } : {}),
+            ...(automaticModelInput ? { modelSelectionInput: automaticModelInput } : {}),
             ...(resolved.permissionMode ? { permissionMode: resolved.permissionMode } : {}),
             ...(resolved.sessionModeId ? { agentModeId: resolved.sessionModeId } : {}),
             ...(directConnectedServices ? { connectedServices: directConnectedServices } : {}),
@@ -586,9 +590,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                     accountSettingsContext.settingsVersion,
                 }
               : {}),
-            ...(modelSelection
-              ? { selection: modelSelection }
-              : {}),
+            ...(authoredSelection === undefined ? {} : { selection: authoredSelection }),
             // Captured in this closure, so an admission retry re-sends the SAME
             // admitted references and revisions instead of losing the caller's
             // one-shot selection or falling back to the Profile binding.
@@ -634,6 +636,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,
+            modelSelection: admission.launchPolicy.modelSelection,
             ...(admission.launchPolicy.permissionMode === undefined ? {} : { admittedPermission: {
               mode: admission.launchPolicy.permissionMode,
               ...(admission.launchPolicy.permissionModeUpdatedAt === undefined
@@ -652,6 +655,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         };
         const initialAdmission = await admitForegroundRuntime();
         admittedPermission = initialAdmission.admittedPermission;
+        if (initialAdmission.modelSelection !== undefined) modelSelection = initialAdmission.modelSelection ?? undefined;
         recordStartupPhase('foreground_admission');
         foregroundAdmissionClaim = initialAdmission.claim;
         foregroundReservedEnvironmentVariableNames =
@@ -974,6 +978,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             }
             const retryAdmission = await admitForegroundRuntime();
             admittedPermission = retryAdmission.admittedPermission;
+            if (retryAdmission.modelSelection !== undefined) modelSelection = retryAdmission.modelSelection ?? undefined;
             const retryReservedNames = new Set(
               retryAdmission.reservedEnvironmentVariableNames.map((name) =>
                 name.toLowerCase()

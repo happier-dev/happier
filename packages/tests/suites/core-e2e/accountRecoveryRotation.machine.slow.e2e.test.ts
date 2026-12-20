@@ -30,7 +30,7 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PluginAccountSettingsReadResponseV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { AuthStatusEnvelopeSchema, SessionListEnvelopeSchema, SessionStatusEnvelopeSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -378,7 +378,7 @@ describe('real Machine re-pair after Account recovery rotation', () => {
       .toMatchObject({ status: 'applied', todo: { id: taskId, title } });
 
     const now = Date.now();
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: randomUUID(), name: 'Profile after Account rotation', createdAt: now, updatedAt: now });
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Profile after Account rotation', createdAt: now, updatedAt: now });
     const write = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await fixture.invoke('launch_profiles.create', {
       profile, expectedRevision: 'absent',
     }));

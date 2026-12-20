@@ -15,6 +15,8 @@ import { MachinePoolSelectionOriginV1Schema } from '../../machines/pools/v1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
+import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
+import { TranscriptToolCallsSchema } from '../metadata/transcriptToolCalls.js';
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/projectSessionDefaultsSelectionV1.js';
 
@@ -46,6 +48,8 @@ export const SessionSpawnNewSelectionV2BaseSchema = lazyZodSchema(() => z.strict
   /** Omission follows admission defaults; null explicitly opts this Session out. */
   multiProviderPoolId: z.optional(z.nullable(MultiProviderPoolIdV1Schema)),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
+  initialToolCalls: z.optional(TranscriptToolCallsSchema),
+  codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
   transcriptStorage: z.optional(z.enum(['persisted', 'direct'])),
   terminal: z.optional(SessionAuthoringTerminalV1Schema),
   checkoutCreationDraft: z.optional(z.nullable(SessionAuthoringCheckoutCreationDraftV1Schema)),

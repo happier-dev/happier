@@ -1,4 +1,5 @@
 import { SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { resolveProfileSecretRequirementSourceV1 } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { AIBackendProfile } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
@@ -44,9 +45,13 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
         if ((requirement.kind ?? 'secret') !== 'secret') continue;
         const selectedRef = normalizeNonEmpty(input.selectedSecretIds?.[requirement.name]);
         const defaultRef = normalizeNonEmpty(input.defaultBindings?.[requirement.name]);
-        const effectiveRef = selectedRef ?? defaultRef;
-        if (effectiveRef) {
-            const resolution = input.resolveSavedSecretReference(effectiveRef);
+        const source = resolveProfileSecretRequirementSourceV1({
+            savedReference: selectedRef ?? defaultRef ?? undefined,
+            machineEnvironmentReady: input.machineEnvReadyByName?.[requirement.name] === true,
+            required: requirement.required === true,
+        });
+        if (source.kind === 'saved_reference') {
+            const resolution = input.resolveSavedSecretReference(source.reference);
             if (resolution.status !== 'ready') {
                 return { ok: false, reason: 'saved_secret_selection_unavailable' };
             }
@@ -65,8 +70,7 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
             }
             continue;
         }
-        if (input.machineEnvReadyByName?.[requirement.name] === true) continue;
-        if (requirement.required === true) {
+        if (source.kind === 'missing') {
             return { ok: false, reason: 'secret_requirement_unsatisfied' };
         }
     }

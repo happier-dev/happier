@@ -640,7 +640,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"launch_profiles.enabled.set","path":["launch_profiles","enabled","set"],"visibility":"canonical","pattern":["launch_profiles","enabled","set"]},
   {"actionId":"launch_profiles.favorite.set","path":["launch_profiles","favorite","set"],"visibility":"canonical","pattern":["launch_profiles","favorite","set"]},
   {"actionId":"launch_profiles.delete","path":["launch_profiles","delete"],"visibility":"canonical","pattern":["launch_profiles","delete"]},
-  {"actionId":"launch_profiles.prompt_stack.update","path":["launch_profiles","prompt_stack","update"],"visibility":"canonical","pattern":["launch_profiles","prompt_stack","update"]},
   {"actionId":"launch_profiles.secrets.select","path":["launch_profiles","secrets","select"],"visibility":"canonical","pattern":["launch_profiles","secrets","select"]},
   {"actionId":"launch_profiles.legacy.preview","path":["launch_profiles","legacy","preview"],"visibility":"canonical","pattern":["launch_profiles","legacy","preview"]},
   {"actionId":"launch_profiles.legacy.convert","path":["launch_profiles","legacy","convert"],"visibility":"canonical","pattern":["launch_profiles","legacy","convert"]},

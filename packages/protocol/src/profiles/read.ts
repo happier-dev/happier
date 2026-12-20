@@ -8,7 +8,7 @@ import {
   type HistoricalAiBackendProfileV1,
 } from './historicalCompatibilityV1.js';
 export { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilityV1.js';
-import { StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
+import { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
 import type { ProviderSettingsMigrationStateV1 } from '../providers/settings/v1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { LaunchProfileArtifactReferenceV1Schema, readLaunchProfileArtifactV1, readLaunchProfileArtifactForReferenceCensusV1 } from '../launchProfiles/launchProfileArtifactV1.js';
@@ -21,12 +21,15 @@ import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/save
 import type { ProfileTransferControlV1 } from './profileTransferV1.js';
 import type { ProviderContributionV1 } from '../providers/contributions/v1.js';
 import { listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1, requiresLegacyAiLaunchProfileProviderSourcePreparationV1 } from '../providers/migrations/legacyProfilesV1.js';
+import { SessionPresetStartsAsV1Schema, SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { LaunchProfileIdV2Schema } from './v2/profileId.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 export type AiLaunchProfileSourceV1 = Readonly<{
+  startsAs?: NonNullable<ProfileRecordV1['convertedSetup']>['startsAs'];
+  capabilitySelection?: NonNullable<ProfileRecordV1['convertedSetup']>['capabilitySelection'];
   artifactId?: string;
   secretBindings?: Readonly<Record<string, string>>;
   shared?: boolean;
@@ -37,37 +40,53 @@ export type AiLaunchProfileSourceV1 = Readonly<{
   skillSeeds?: readonly string[];
   profileRecordRevision?: number;
 }>;
-export type AiLaunchProfile = (HistoricalAiBackendProfileV1 | LaunchProfileV2) & AiLaunchProfileSourceV1;
+type OpenedPresetV1 = LaunchProfileV2 & AiLaunchProfileSourceV1 & Readonly<{ isBuiltIn?: true }>;
+export type AiLaunchProfile = (HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1) | OpenedPresetV1;
 
-/** Opened public results are closed; stored compatibility remains body-owner defined. */
-export const AiLaunchProfileV1Schema = lazyZodSchema(() => {
+function buildAiLaunchProfileProjectionV1() {
   const source = {
     artifactId: z.optional(LaunchProfileArtifactReferenceV1Schema.shape.artifactId),
     secretBindings: z.optional(z.readonly(ProfileSecretBindingsV1Schema)),
     shared: z.optional(z.boolean()), viewOnly: z.optional(z.boolean()),
     revision: z.optional(z.readonly(ArtifactRevisionV1Schema)),
     enabled: z.optional(z.boolean()),
-    promptStack: z.optional(z.readonly(z.array(PromptStackEntryV1Schema))),
-    skillSeeds: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   };
-  return z.union([
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(AIBackendProfileSchema, { ...source,
+  return {
+    legacy: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(AIBackendProfileSchema, { ...source,
+      startsAs: z.optional(SessionPresetStartsAsV1Schema),
+      capabilitySelection: SessionSetupBodyV1Schema.shape.capabilitySelection,
       codingPromptBehaviorV1: z.optional((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(HistoricalCodingPromptBehaviorProfileOverrideV1Schema._zod.def.innerType)),
       codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     })),
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(StoredLaunchProfileV2Schema, source)),
-  ]);
+    preset: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(StoredLaunchProfileV2Schema, { ...source, isBuiltIn: z.optional(z.literal(true)) })),
+  };
+}
+
+/** Opened public results are closed; retained attachments remain readable during conversion. */
+export const AiLaunchProfileV1Schema = lazyZodSchema(() => {
+  const { legacy, preset } = buildAiLaunchProfileProjectionV1();
+  const retained = {
+    promptStack: z.optional(z.readonly(z.array(PromptStackEntryV1Schema))),
+    skillSeeds: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+  };
+  return z.union([z.safeExtend(legacy, retained), z.safeExtend(preset, retained)]);
+});
+
+/** Existing editors can save projected bodies with their original identity and revision. */
+export const AiLaunchProfileSaveV1Schema = lazyZodSchema(() => {
+  const { legacy, preset } = buildAiLaunchProfileProjectionV1();
+  return z.union([legacy, preset]);
 });
 
 export function isLaunchProfileV2(profile: AiLaunchProfile): profile is LaunchProfileV2 {
-  return 'v' in profile && profile.v === 2;
+  return 'v' in profile && profile.v === SESSION_PRESET_BODY_VERSION;
 }
 
 type ArtifactProfileSource = AiLaunchProfileSourceV1;
 export type AiLaunchProfileCollectionEntry =
   | (Readonly<{ kind: 'legacy'; profile: HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1; raw: unknown }> & ArtifactProfileSource)
-  | (Readonly<{ kind: 'slim'; profile: LaunchProfileV2 & AiLaunchProfileSourceV1; raw: unknown }> & ArtifactProfileSource)
+  | (Readonly<{ kind: 'slim'; profile: OpenedPresetV1; raw: unknown }> & ArtifactProfileSource)
   | Readonly<{ kind: 'opaque'; raw: unknown }>;
 
 export type AiLaunchProfileReadDiagnostic = Readonly<{
@@ -208,7 +227,7 @@ export function readAiLaunchProfileCollection(raw: unknown, options?: Readonly<{
       });
       return;
     }
-    diagnostics.push({ index, reason: typeof version === 'number' && version > 2 ? 'future_version' : 'malformed' });
+    diagnostics.push({ index, reason: typeof version === 'number' && version > SESSION_PRESET_BODY_VERSION ? 'future_version' : 'malformed' });
     entries.push({ kind: 'opaque', raw: entry });
   });
   if (options?.includeShared) {
@@ -310,7 +329,8 @@ export function readAiLaunchProfileRecords(raw: readonly unknown[], options?: Re
       return;
     }
     const profileRecordRevision = options?.recordRevisionsById?.get(record.id);
-    const source = { enabled: record.enabled, promptStack: record.promptStack,
+    const source = { ...record.convertedSetup, enabled: record.enabled,
+      ...(record.promptStack.length > 0 ? { promptStack: record.promptStack } : {}),
       ...(record.skillSeeds.length > 0 ? { skillSeeds: record.skillSeeds } : {}),
       secretBindings: resolveEffectiveProfileSecretBindingsV1(entry.profile.secretBindings ?? {}, record.secretBindings),
       ...(profileRecordRevision === undefined ? {} : { profileRecordRevision }) };

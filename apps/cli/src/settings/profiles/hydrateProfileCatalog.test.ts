@@ -1,3 +1,4 @@
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +11,7 @@ import { ProfileTransferMutationV1Schema, type ProfileTransferRowReadResponseV1 
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
+import { refreshActiveProfileCatalog, reobserveActiveProfileCatalog } from './hydrateProfileCatalog';
 import { readAccountLaunchProfiles } from './readProfilesFromAccountSettings';
 import { resolveCanonicalSpawnProfile } from './validateSpawnProfile';
 import { resolveSpawnLaunchProfileDefaults } from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
@@ -29,7 +30,7 @@ it.each([
 ] as const)('reads current launch Profiles without maintenance while retaining activation ($state, $custody)', async ({ state, custody }) => {
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: `profile-current-${state}-${custody}` })).toString('base64url')}.signature`, encryption: null };
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Fresh', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Fresh', createdAt: 1, updatedAt: 1 } } });
   const controlRecord = { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 7, migratedLogicalRevision: 7,
     inventory: [{ kind: 'account_row' as const, id: record.id, revision: 1 }] };
   const activeCatalog: ProfileCatalogSnapshotV1 = { status: 'ready', source: 'destination', authority: 'active',
@@ -162,7 +163,7 @@ describe('CLI Profile catalog hydration', () => {
       if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed',
         rows: [{ id: 'changed', revision, content: { t: 'plain', v: ProfileRecordV1Schema.parse({ v: 1,
           id: 'changed', enabled: revision === 1, promptStack: [], secretBindings: {},
-          definition: { kind: 'inline', profile: { v: 2, id: 'changed', name: 'Current', createdAt: 1, updatedAt: 1 } },
+          definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'changed', name: 'Current', createdAt: 1, updatedAt: 1 } },
         }) } }], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: revision,
         transferControl: { status: 'absent' } } };
       throw new Error(`Unexpected Profile wake boundary: ${path}`);
@@ -210,7 +211,7 @@ describe('CLI Profile catalog hydration', () => {
       if (url.pathname === '/v1/account/entity-rows/profiles') return { status: 200, data: {
         status: 'listed', rows: [{ id: 'bob-row', revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
           v: 1, id: 'bob-row', enabled: true, promptStack: [], secretBindings: {},
-          definition: { kind: 'inline', profile: { v: 2, id: 'bob-row', name: 'Bob', createdAt: 1, updatedAt: 1 } },
+          definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'bob-row', name: 'Bob', createdAt: 1, updatedAt: 1 } },
         }) } }], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: transfer,
       } };
       throw new Error(`Unexpected requester Profile read: ${url.pathname}`);
@@ -243,7 +244,7 @@ describe('CLI Profile catalog hydration', () => {
     let revision = 1;
     const row = (index: number) => ({ id: `row-${index}`, revision,
       content: { t: 'plain', v: ProfileRecordV1Schema.parse({ v: 1, id: `row-${index}`, enabled: revision === 1,
-        definition: { kind: 'inline', profile: { v: 2, id: `row-${index}`, name: `Row ${index}`, createdAt: 1, updatedAt: 1 } },
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: `row-${index}`, name: `Row ${index}`, createdAt: 1, updatedAt: 1 } },
         promptStack: [], secretBindings: index === 256 ? { TOKEN: 'happier:shared-secret:v1:last' } : {},
       }) } });
     // Only the Home HTTP boundary is replaced; admission, paging, opening and publication stay real.
@@ -292,7 +293,7 @@ it('demand reads use refreshed active rows without any Settings definition or re
     if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: {
       status: 'listed', rows: [{ id: 'focused', revision, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
         v: 1, id: 'focused', enabled: revision === 1, promptStack: [], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Destination', createdAt: 1, updatedAt: 1 } },
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Destination', createdAt: 1, updatedAt: 1 } },
       }) } }], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: revision, transferControl: control } };
     if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
@@ -338,9 +339,9 @@ it('selects the exact inherited identity returned by the admitted Account reader
     expectedProfileRecordRevision: selected?.profileRecordRevision, profilesSnapshot,
     profileCatalog: getActiveAccountSettingsSnapshot()?.profileCatalog };
   expect(resolveCanonicalSpawnProfile(input)).toMatchObject({ ok: true, kind: 'legacy' });
-  const options = { directory: '/repo', profileId: selected?.id,
+  const options = { directory: '/repo', existingSessionId: 'retained', profileId: selected?.id,
     backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' } } satisfies SpawnSessionOptions;
-  expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).toMatchObject({ ok: true });
+  await expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).resolves.toMatchObject({ ok: true });
   expect(resolveCanonicalSpawnProfile({ ...input, profileId: id.trim() })).toMatchObject({ ok: false });
 });
 
@@ -376,9 +377,9 @@ it.each(['enabled', 'remembered'] as const)('admits a visible native builtin pre
   expect(input.profilesSnapshot.visibleProfiles.some(profile => profile.id === profileId)).toBe(true);
   expect(input.profileCatalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'inactive', records: [] });
   expect(resolveCanonicalSpawnProfile(input)).toMatchObject({ ok: true, kind: 'legacy' });
-  const options = { directory: '/repo', profileId,
+  const options = { directory: '/repo', existingSessionId: 'retained', profileId,
     backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' } } satisfies SpawnSessionOptions;
-  expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).toMatchObject({ ok: true });
+  await expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).resolves.toMatchObject({ ok: true });
   // Supplied raw preferences are not a second decision-maker after capture.
   expect(resolveCanonicalSpawnProfile({ ...input, rawSettings: {} })).toMatchObject({ ok: true, kind: 'legacy' });
   expect(resolveCanonicalSpawnProfile({ ...input, expectedProfileRecordRevision: 1 })).toMatchObject({ ok: false });
@@ -455,10 +456,10 @@ it.each(['applied', 'conflict'] as const)('cleans transferred source and retaine
     control = { status: 'present', revision: mutation.operation === 'prepare' ? 1 : 2, content: mutation.content };
     return { status: 200, data: { status: 'updated', revision: control.revision, cursor: control.revision } };
   });
-  const catalog = await refreshActiveProfileCatalog({ credentials });
+  const catalog = await reobserveActiveProfileCatalog({ credentials });
   expect(catalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'active', records: [{ revision: 0, record: { id: 'retained' } }] });
+  expect(operations, `cold Profile transfer: ${JSON.stringify(operations)}`).toEqual(['prepare', 'activate', 'source-cleanup', 'history-normalize']);
   expect(raw).toEqual({ futurePreference: { preserve: true } });
-  expect(operations).toEqual(['prepare', 'activate', 'source-cleanup', 'history-normalize']);
   expect(historyContent.v).toEqual(historyResult === 'applied' ? raw
     : { profiles: [{ v: 2, id: 'retained', name: 'Retained', createdAt: 1, updatedAt: 1 }], futurePreference: { preserve: true } });
 });
@@ -492,7 +493,7 @@ it('refuses to disclose a captured Profile after Account retirement during Artif
   const catalog = { status: 'ready' as const, source: 'destination' as const, authority: 'inactive' as const,
     control: null, controlRevision: 'absent' as const, diagnostics: [], referenceGuardRevision: 1,
     records: [{ revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: 'private', enabled: true, promptStack: [],
-      secretBindings: {}, definition: { kind: 'inline', profile: { v: 2, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1 } } }) }] };
+      secretBindings: {}, definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1 } } }) }] };
   setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 7, loadedAtMs: 1,
     settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials), profileCatalog: catalog });
   vi.spyOn(axios, 'get').mockImplementation(async (input) => {

@@ -182,7 +182,7 @@ export async function readMachineReferenceCensusV1(input: Readonly<{
       for (const entry of profiles.entries) {
         if (entry.kind === 'opaque') continue;
         const placement = 'v' in entry.profile ? entry.profile.placement : undefined;
-        if (placement && typeof placement === 'object' && matches(placement.fixed.serverId, placement.fixed.machineId)) {
+        if (placement && typeof placement === 'object' && 'fixed' in placement && matches(placement.fixed.serverId, placement.fixed.machineId)) {
           references.push({ kind: 'profile', id: entry.profile.id, name: entry.profile.name });
         }
       }

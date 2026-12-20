@@ -432,6 +432,10 @@ export function useCreateNewSession(params: Readonly<{
     selectedPath: string;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
     directoryKind?: 'path' | 'managed';
+    inheritsPresetDirectory?: boolean;
+    permissionModeExplicit?: boolean;
+    modelSelectionForPersistence?: SessionAuthoringDraft['modelSelection'];
+    transcriptStorageExplicit?: boolean;
     getRequestedPath?: () => string;
     selectedMachine: any;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
@@ -1687,6 +1691,8 @@ export function useCreateNewSession(params: Readonly<{
             }
 
             const profilesActive = current.useProfiles;
+            const inheritsStartDefaults = Boolean(profilesActive && current.selectedProfileId
+                || current.authoringDraft?.authoredAgentChoice?.kind === 'role');
             // This history stores local Machine IDs, so its Account Settings
             // scope must be the Home where those IDs were selected.
             // A private folder is never a recent folder: only a chosen one is remembered.
@@ -1921,9 +1927,11 @@ export function useCreateNewSession(params: Readonly<{
                 initialTriggers: current.authoringDraft?.initialTriggers,
                 prompt: normalizedSessionPrompt,
                 displayText: normalizedSessionPrompt,
-                agentTarget: poolSuppliesLaunchRoute ? current.authoringDraft?.agentTarget ?? null : agentTarget,
+                agentTarget: poolSuppliesLaunchRoute || inheritsStartDefaults
+                    ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
                 profileId: profilesActive ? (current.selectedProfileId ?? '') : null,
+                authoredAgentChoice: current.authoringDraft?.authoredAgentChoice,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,
                 multiProviderPoolId: current.authoringDraft?.multiProviderPoolId,
                 environmentVariables: environmentVariables ?? null,
@@ -2071,7 +2079,7 @@ export function useCreateNewSession(params: Readonly<{
                 : displayedInitialInput;
 
             if (shouldSpawnForNewSessionLaunchAttempt(launchAttempt)) {
-                if (!agentTarget && !poolSuppliesLaunchRoute) {
+                if (!agentTarget && !poolSuppliesLaunchRoute && !inheritsStartDefaults) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
                         error: Object.assign(new Error(t('newSession.agentUnavailable')), { code: 'agent_unavailable' }),
@@ -2086,6 +2094,12 @@ export function useCreateNewSession(params: Readonly<{
                 if (!poolSuppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
                 const authoredSpawnInput = buildSessionSpawnNewInputV2FromAuthoringDraft({
                         draft: authoringDraft,
+                        ...(inheritsStartDefaults ? { authoredFields: {
+                            directory: current.inheritsPresetDirectory !== true,
+                            permission: current.permissionModeExplicit === true,
+                            transcriptStorage: current.transcriptStorageExplicit === true,
+                            modelSelection: current.modelSelectionForPersistence,
+                        } } : {}),
                         selectedDirectoryPath: effectiveSelectedPath,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
                         ...(embeddedHost?.resolveRecordAssociationKey ? {

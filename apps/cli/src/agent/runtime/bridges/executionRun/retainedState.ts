@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
+import { CodingPromptBehaviorOverridesV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -52,6 +53,7 @@ const RetainedRunStateSchema = z.strictObject({
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
     runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
     reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),
+    codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     nativeSandbox: SessionOwnerCompatibilityViewV1Schema.shape.nativeSandbox,
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),

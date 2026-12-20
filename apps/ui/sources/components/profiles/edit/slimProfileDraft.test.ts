@@ -2,19 +2,19 @@ import { describe, expect, it } from 'vitest';
 
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildSlimProfileSave } from './slimProfileDraft';
 import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/registry/registryCore';
 
 const base = {
-    v: 2 as const,
+    v: SESSION_PRESET_BODY_VERSION,
     id: 'profile-a', name: 'Profile A', extraEnvironmentVariables: [],
     defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
     createdAt: 1, updatedAt: 1,
 };
 
 describe('buildSlimProfileSave', () => {
-    it('edits an admitted V2 body without losing private attachments or row and Artifact revision evidence', () => {
+    it('edits an admitted Preset body without losing private attachments or row and Artifact revision evidence', () => {
         const profile = { ...base, artifactId: 'shared-profile-document',
             revision: { headerVersion: 3, bodyVersion: 4 }, profileRecordRevision: 7,
             enabled: false, secretBindings: { TOKEN: 'happier:shared-secret:v1:token-resource' },
@@ -30,15 +30,40 @@ describe('buildSlimProfileSave', () => {
         } });
     });
 
-    it('saves the Skills this Profile adds, and an emptied list removes them instead of keeping the old seeds', () => {
-        const profile = { ...base, skillSeeds: ['lint-id', 'review-id'] } satisfies AiLaunchProfile;
+    it('selects and clears the Role a Preset starts as while preserving it on unrelated edits', () => {
         const draft = { name: 'Profile A', description: '', extraEnvironmentVariables: [] };
-        expect(buildSlimProfileSave(profile, { ...draft, skillSeeds: ['review-id', 'docs-id'] }, () => 10))
-            .toMatchObject({ status: 'success', profile: { skillSeeds: ['review-id', 'docs-id'] } });
-        expect(buildSlimProfileSave(profile, { ...draft, skillSeeds: [] }, () => 10))
-            .toMatchObject({ status: 'success', profile: { skillSeeds: [] } });
+        const startsAs = { kind: 'role', roleId: 'assistant' } as const;
+        const selected = buildSlimProfileSave(base, { ...draft, startsAs });
+        expect(selected).toMatchObject({ status: 'success', profile: { startsAs } });
+        if (selected.status !== 'success') throw new Error(selected.message);
+        expect(buildSlimProfileSave(selected.profile, { ...draft, name: 'Renamed' })).toMatchObject({
+            status: 'success', profile: { name: 'Renamed', startsAs },
+        });
+        const cleared = buildSlimProfileSave(selected.profile, { ...draft, startsAs: null });
+        if (cleared.status !== 'success') throw new Error(cleared.message);
+        expect(cleared.profile.startsAs).toBeUndefined();
+    });
+
+    it('edits Preset Skill choices in capability selection while preserving other exclusions', () => {
+        const profile = { ...base, capabilitySelection: { skills: {
+            v: 1,
+            forceIncludeSkillIds: ['lint-id', 'review-id'],
+            forceExcludeSkillIds: ['docs-id', 'local-id'],
+            excludeNativeSkillNames: [],
+        } } } satisfies AiLaunchProfile;
+        const draft = { name: 'Profile A', description: '', extraEnvironmentVariables: [] };
+        expect(buildSlimProfileSave(profile, { ...draft, selectedSkillIds: ['review-id', 'docs-id'] }, () => 10))
+            .toMatchObject({ status: 'success', profile: { capabilitySelection: { skills: {
+                forceIncludeSkillIds: ['review-id', 'docs-id'],
+                forceExcludeSkillIds: ['local-id'],
+            } } } });
+        expect(buildSlimProfileSave(profile, { ...draft, selectedSkillIds: [] }, () => 10))
+            .toMatchObject({ status: 'success', profile: { capabilitySelection: { skills: {
+                forceIncludeSkillIds: [],
+                forceExcludeSkillIds: ['docs-id', 'local-id'],
+            } } } });
         expect(buildSlimProfileSave(profile, draft, () => 10))
-            .toMatchObject({ status: 'success', profile: { skillSeeds: ['lint-id', 'review-id'] } });
+            .toMatchObject({ status: 'success', profile: { capabilitySelection: profile.capabilitySelection } });
     });
 
     it('retains admitted stored environment rows beyond the new-profile authoring bound', () => {

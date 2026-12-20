@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
   type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,7 +32,6 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import {
   PageHeader,
   type PageHeaderMetaFact,
@@ -57,7 +57,6 @@ import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
@@ -84,7 +83,6 @@ type RolePatch = Partial<
     | 'instructions'
     | 'engine'
     | 'runsAs'
-    | 'profileId'
     | 'workspaceWrites'
     | 'secondOpinion'
     | 'canDelegateToOtherRoles'
@@ -142,7 +140,7 @@ async function reportFailure(
 }
 
 /**
- * One role in Settings › Roles: its identity, its instructions, how it runs and its Launch profile.
+ * One role in Settings › Roles: its identity, instructions and runtime settings.
  * Built-in, plugin and view-only shared roles save the reader's changes in the prompt-library
  * role-overrides row (Reset removes the override); editable user/shared roles save to their Artifact
  * under its revision.
@@ -393,9 +391,9 @@ const RoleDetail = React.memo(function RoleDetail(
         }
       >
         <RoleInstructionsField
-          value={role.instructions}
-          onCommit={(instructions) => {
-            void commit({ instructions });
+          value={readRoleInlineInstructionsV1(role.instructions)}
+          onCommit={(text) => {
+            void commit({ instructions: replaceRoleInlineInstructionsV1(role.instructions, text) });
           }}
         />
       </ItemGroup>
@@ -521,13 +519,6 @@ const RoleDetail = React.memo(function RoleDetail(
         ) : null}
       </ItemGroup>
       <ItemGroup title={t('roles.settings.advancedTitle')}>
-        <RoleLaunchProfileRow
-          profileId={role.profileId ?? null}
-          unavailable={role.profileUnavailable === true}
-          onChange={(profileId) => {
-            void commit({ profileId: profileId ?? undefined });
-          }}
-        />
         <RolePreviewDisclosure entry={entry} />
       </ItemGroup>
     </ItemList>
@@ -574,52 +565,6 @@ function RolePreviewBlock(props: Readonly<{ block: string }>) {
   );
 }
 
-
-const NO_PROFILE_ID = '__none__';
-
-/** Advanced › Launch profile: a field select over the reader's profiles; a missing one says so. */
-function RoleLaunchProfileRow(
-  props: Readonly<{
-    profileId: string | null;
-    unavailable: boolean;
-    onChange: (profileId: string | null) => void;
-  }>,
-) {
-  const profiles = useAiLaunchProfilesForLegacyUi();
-  const [open, setOpen] = React.useState(false);
-  const items = React.useMemo(
-    () => [
-      { id: NO_PROFILE_ID, title: t('roles.settings.launchProfileNone') },
-      ...profiles.map((profile) => ({ id: profile.id, title: profile.name })),
-    ],
-    [profiles],
-  );
-  const known =
-    props.profileId !== null &&
-    profiles.some((profile) => profile.id === props.profileId);
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      selectedId={
-        props.profileId === null
-          ? NO_PROFILE_ID
-          : known
-            ? props.profileId
-            : null
-      }
-      onSelect={(id) => props.onChange(id === NO_PROFILE_ID ? null : id)}
-      itemTrigger={{
-        title: t('roles.settings.launchProfileTitle'),
-        subtitle:
-          props.profileId !== null && (props.unavailable || !known)
-            ? t('roles.settings.profileUnavailable')
-            : t('roles.settings.launchProfileDescription'),
-      }}
-    />
-  );
-}
 
 /** A page text field whose draft commits when focus leaves it. */
 function CommitOnBlurField(
@@ -734,7 +679,7 @@ const RoleDraft = React.memo(function RoleDraft() {
     setSaving(true);
     const result = await roleActions.create({
       name: name.trim() || t('roles.settings.newRoleName'),
-      instructions,
+      instructions: roleInstructionsFromTextV1(instructions),
       runsAs: { kind: 'session' },
       workspaceWrites: 'allow',
       secondOpinion: 'off',

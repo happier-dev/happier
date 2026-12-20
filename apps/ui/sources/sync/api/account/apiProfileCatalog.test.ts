@@ -1,5 +1,6 @@
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import {
+    ArtifactHttpReadV1Schema,
     ArtifactReadBatchHttpInputV1Schema,
     ArtifactReadBatchResponseV1Schema,
     ArtifactReadHeadersBatchResponseV1Schema,
@@ -17,7 +18,9 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readProfileCatalog, readProfileCatalogInContext, readProfileCatalogProjection, readProfileCatalogProjectionInContext, withProfileAccount, prepareProfileRecordMutationsInContext, writeProfileRecord } from './apiProfileCatalog';
 import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readStoredRoleBodyV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import * as savedSecretCatalogApi from './apiSavedSecretCatalog';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema, type ProfileTransferRowReadResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -70,6 +73,7 @@ let profileRequests: string[];
 let artifactRequests: string[];
 let transferControl: ProfileTransferRowReadResponseV1;
 let profileArtifact: Artifact | null;
+let convertedRoles: Map<string, Artifact> | undefined;
 let currentnessGets = 0;
 const settingsReadCounter = { count: 0 };
 let settingsHeadVersion: number | undefined;
@@ -129,6 +133,7 @@ beforeEach(async () => {
     artifactRequests = [];
     transferControl = { status: 'absent' };
     profileArtifact = null;
+    convertedRoles = undefined;
     currentnessGets = 0;
     settingsHeadVersion = undefined;
     http.mockResolvedValue(Response.json(page));
@@ -146,11 +151,24 @@ beforeEach(async () => {
         }
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v2/account/settings') { if ((init?.method ?? 'GET') === 'GET') settingsReadCounter.count++; return Response.json({ version: 4, content: { t: 'plain', v: sourceRaw } }); }
+        if (path === '/v1/artifacts' && init?.method === 'POST' && convertedRoles) {
+            const request = JSON.parse(String(init.body));
+            const role = ArtifactHttpReadV1Schema.parse({ id: request.id, header: request.header, body: request.body,
+                dataEncryptionKey: request.dataEncryptionKey, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain',
+                publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+            expect(convertedRoles.has(role.id)).toBe(false);
+            convertedRoles.set(role.id, role);
+            return Response.json({ ...role, created: true });
+        }
         if (path === '/v1/artifacts') return emptyArtifactListFixture(String(url));
+        if (path.startsWith('/v1/artifacts/') && (init?.method ?? 'GET') === 'GET') {
+            const role = convertedRoles?.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
+            if (role) return Response.json(role);
+        }
         if (path === '/v1/artifacts/a' && profileArtifact) return Response.json(profileArtifact);
         if (path === '/v1/artifacts/read' && init?.method === 'POST') {
             const request = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init.body)));
-            const artifact = profileArtifact;
+            const readArtifact = (id: string) => profileArtifact?.id === id ? profileArtifact : convertedRoles?.get(id);
             const missing = (artifactId: string) => ({
                 artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
             } as const);
@@ -158,16 +176,18 @@ beforeEach(async () => {
                 return Response.json(ArtifactReadHeadersBatchResponseV1Schema.parse({
                     projection: 'headers',
                     items: request.artifactIds.map(artifactId => {
-                        if (!artifact || artifactId !== artifact.id) return missing(artifactId);
+                        const artifact = readArtifact(artifactId);
+                        if (!artifact) return missing(artifactId);
                         const { body: _body, ...header } = artifact;
                         return { artifactId, ok: true, artifact: header };
                     }),
                 }));
             }
             return Response.json(ArtifactReadBatchResponseV1Schema.parse({
-                items: request.artifactIds.map(artifactId => artifact && artifactId === artifact.id
-                    ? { artifactId, ok: true, artifact, recipientCensus: null }
-                    : missing(artifactId)),
+                items: request.artifactIds.map(artifactId => {
+                    const artifact = readArtifact(artifactId);
+                    return artifact ? { artifactId, ok: true, artifact, recipientCensus: null } : missing(artifactId);
+                }),
             }));
         }
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: guardRevision });
@@ -195,7 +215,7 @@ afterEach(async () => {
 describe('Profile catalog captured Account transport', () => {
     it('reads the addressed active Profile through selection without opening the whole catalog', async () => {
         const { readSelectedProfileCatalogProfileInContext } = await import('./apiProfileCatalog');
-        const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'p', name: 'Selected Profile', createdAt: 1, updatedAt: 1 });
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Selected Profile', createdAt: 1, updatedAt: 1 });
         const saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
         const content = { t: 'plain', v: saved };
         transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -216,7 +236,7 @@ describe('Profile catalog captured Account transport', () => {
 
     it('saves an active Profile once and publishes its acknowledgement without refetching the inventory', async () => {
         const { createUiProfileActionExecuteV1 } = await import('@/sync/ops/actions/profileActionDeps');
-        const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'p', name: 'Maintained Profile', createdAt: 1, updatedAt: 1 });
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Maintained Profile', createdAt: 1, updatedAt: 1 });
         let saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
         let revision = 2;
         transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -342,9 +362,11 @@ describe('Profile catalog captured Account transport', () => {
             release();
         }
     });
-    it('adds Profile seeds through the real captured projection while keeping raw censuses read-only and legacy ids intact', async () => {
+    it('moves Profile Skill selections and exclusion identities through the captured projection without rewriting raw censuses', async () => {
+        const roles = new Map<string, Artifact>();
+        convertedRoles = roles;
         let record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile', enabled: true, secretBindings: {}, skillSeeds: ['existing'],
-            definition: { kind: 'inline', profile: { v: 2, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1 } },
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1 } },
             promptStack: [{ id: 'legacy-skill', enabled: true, placement: 'skill_instructions', ref: { kind: 'bundle', artifactId: 'a' } }] });
         const retainedStack = record.promptStack;
         profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
@@ -377,18 +399,30 @@ describe('Profile catalog captured Account transport', () => {
         expect(mutations).toHaveLength(0);
         const first = await withProfileAccount(scope, undefined, context => readProfileCatalogProjectionInContext(context, undefined, { deferCleanup: true }));
         expect(first.catalog).toMatchObject({ status: 'ready', referenceGuardRevision: 4,
-            records: [{ revision: 3, record: { skillSeeds: ['existing', 'a'],
-                promptStack: retainedStack.map(entry => ({ ...entry, skillMigrationV1: true })) } }] });
+            records: [{ revision: 3, record: { skillSeeds: [], promptStack: [], definition: { kind: 'inline', profile: {
+                startsAs: { kind: 'role', roleId: [...roles.keys()][0] },
+                capabilitySelection: { skills: { forceIncludeSkillIds: ['existing', 'a'] } },
+            } } } }] });
+        expect(roles.size).toBe(1);
+        const storedBody = [...roles.values()][0]?.body;
+        const opened = storedBody && ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(storedBody));
+        expect(opened && readStoredRoleBodyV1(opened.body)?.instructions)
+            .toMatchObject([{ id: 'legacy-skill', skillMigrationV1: true }]);
         const second = await withProfileAccount(scope, undefined, context => readProfileCatalogProjectionInContext(context, undefined, { deferCleanup: true }));
         expect(second.catalog).toMatchObject({ status: 'ready', referenceGuardRevision: 4 });
         expect(mutations).toHaveLength(1);
-        record = ProfileRecordV1Schema.parse({ ...record, skillSeeds: ['existing'] });
+        if (record.definition.kind !== 'inline') throw new Error('Expected the converted inline Preset');
+        record = ProfileRecordV1Schema.parse({ ...record, definition: { kind: 'inline', profile: { ...record.definition.profile,
+            capabilitySelection: { skills: { forceIncludeSkillIds: ['existing'] } },
+        } } });
         revision++;
         guardRevision++;
         for (let pass = 0; pass < 2; pass++) {
             const reloaded = await withProfileAccount(scope, undefined,
                 context => readProfileCatalogProjectionInContext(context, undefined, { deferCleanup: true }));
-            expect(reloaded.catalog).toMatchObject({ status: 'ready', records: [{ record: { skillSeeds: ['existing'] } }] });
+            expect(reloaded.catalog).toMatchObject({ status: 'ready', records: [{ record: { definition: { profile: {
+                capabilitySelection: { skills: { forceIncludeSkillIds: ['existing'] } },
+            } } } }] });
             expect(mutations).toHaveLength(1);
         }
     });
@@ -720,7 +754,7 @@ describe('Profile catalog captured Account transport', () => {
         // Admit a genuine inline record through the same Profile HTTP boundary.
         const wakePage = { ...page, rows: [{ ...page.rows[0], content: { t: 'plain', v: ProfileRecordV1Schema.parse({
             ...page.rows[0].content.v,
-            definition: { kind: 'inline', profile: { v: 2, id: 'p', name: 'Wake Profile', createdAt: 1, updatedAt: 2 } },
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Wake Profile', createdAt: 1, updatedAt: 2 } },
         }) } }] };
         http.mockResolvedValue(Response.json(wakePage));
         const release = observeProfileCatalog(scope);
@@ -1042,7 +1076,7 @@ describe('Profile catalog captured Account transport', () => {
     });
     it('merges a composite newly created Resource proof with fresh current revisions of other bindings', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
-            profile: { v: 2, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
+            profile: { v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
         profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(content)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
@@ -1070,7 +1104,7 @@ describe('Profile catalog captured Account transport', () => {
     });
     it('does not rebase a private Profile Save onto an Artifact revision changed after editor admission', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
-            profile: { v: 2, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
+            profile: { v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
         profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(content)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
@@ -1111,7 +1145,7 @@ describe('Profile catalog captured Account transport', () => {
     });
     it('refuses shared-secret deletion when the real opened Profile inventory contains the reference', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
-            profile: { v: 2, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
+            profile: { v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
         profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(content)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),

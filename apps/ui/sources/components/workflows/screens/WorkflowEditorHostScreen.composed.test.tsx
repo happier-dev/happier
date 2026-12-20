@@ -11,6 +11,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { WorkflowTriggerBlock } from '../triggers/WorkflowTriggerBlock';
 import { editWorkflowTriggerDraft } from '../triggers/workflowTriggerDraft';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { WORKFLOW_DEVICE_DRAFT_PREFIX } from './useWorkflowDeviceDraft';
 import { flattenTestStyle, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -3642,7 +3643,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(initial.status).toBe('available');
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address, draftId: 'another-draft',
             expectedDraftRevision: initial.drafts[0]!.draftRevision,
-            ops: [{ kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Wrong draft', instructions: '', runsAs: { kind: 'session' } } }] }, context))
+            ops: [{ kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Wrong draft', instructions: [], runsAs: { kind: 'session' } } }] }, context))
             .toEqual({ ok: true, result: { status: 'unavailable' } });
         expect(readBodyProps()!.draftStore.get()).toEqual(original);
         expect(await executor.execute('workflow.authoring.draft.get', { scope: address.scope }, context))
@@ -3655,13 +3656,13 @@ describe('WorkflowEditorHostScreen composition', () => {
                 .toEqual({ ok: true, result: { status: 'unavailable' } });
             expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
                 expectedDraftRevision: initial.drafts[0]!.draftRevision,
-                ops: [{ kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Must not reach either owner', instructions: '', runsAs: { kind: 'session' } } }] }, context))
+                ops: [{ kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Must not reach either owner', instructions: [], runsAs: { kind: 'session' } } }] }, context))
                 .toEqual({ ok: true, result: { status: 'unavailable' } });
         } finally { retireDuplicate(); }
         await act(async () => {
             expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
                 expectedDraftRevision: initial.drafts[0]!.draftRevision, ops: [
-                    { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Must not be partially applied', instructions: '', runsAs: { kind: 'session' } } },
+                    { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Must not be partially applied', instructions: [], runsAs: { kind: 'session' } } },
                     { kind: 'remove_role', roleId: 'missing-role' },
                 ] }, context)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'invalid_target' } });
         });
@@ -3669,8 +3670,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect((await get()).drafts[0]!.draftRevision).toBe(initial.drafts[0]!.draftRevision);
         const edit = { ...address, expectedDraftRevision: initial.drafts[0]!.draftRevision,
             ops: [{ kind: 'set_step_prompt', blockId: original.blocks[0]!.id, text: 'Agent changed this prompt' },
-                { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Reviewer', instructions: 'Review changes', runsAs: { kind: 'session' } } },
-                { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Security reviewer', instructions: 'Review changes', runsAs: { kind: 'session' } } },
+                { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review changes'), runsAs: { kind: 'session' } } },
+                { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Security reviewer', instructions: roleInstructionsFromTextV1('Review changes'), runsAs: { kind: 'session' } } },
                 { kind: 'rename', name: 'Agent changed the title' }] };
         let applied: unknown;
         await act(async () => { applied = await executor.execute('workflow.authoring.draft.edit', edit, context); });
@@ -3945,12 +3946,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(redone.dirty).toBe(false);
         await saveFromNativeControl();
         expect((await read()).settings.triggers.rows).toHaveLength(1);
-        const createdAutomation = boundary.automationCreates[0]!;
-        const automationMutations = boundary.requests
-            .filter(({ method, path }) => method !== 'GET'
-                && (path === '/v3/automations' || path === `/v3/automations/${createdAutomation.automationId}`))
-            .map(({ method, path }) => ({ method, path }));
-        expect(automationMutations).toEqual([{ method: 'POST', path: '/v3/automations' }]);
+        expect(boundary.requests.filter(request => request.path.startsWith('/v3/automations') && request.path !== '/v3/automations/query' && request.method !== 'GET'))
+            .toHaveLength(1);
     });
 
     it('native trigger Save honors Settings Ask before persistence and retains the staged edit', async () => {

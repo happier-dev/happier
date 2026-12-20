@@ -1,4 +1,5 @@
 import type { RoleArtifactV1, RoleEngineV1 } from './roleArtifactV1.js';
+import type { RoleInstructionsV1 } from './roleInstructionsV1.js';
 import type { PluginRoleContributionV1, RoleInstructionsOverrideV1, RoleOverrideV1, WorkflowRoleV1, ResolvedRoleV1, ResolvedRolesSnapshotV1 } from './rolesV1.js';
 import { readSessionRolesV1, type SessionRolesV1 } from './sessionRolesSnapshot.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
@@ -18,7 +19,6 @@ export type ResolveRoleSelectionV1Input = Readonly<{
   runOverrides?: readonly RoleOverrideV1[];
   defaultEngine?: RoleEngineV1;
   availableAgentTargetKeys?: readonly string[];
-  availableProfileIds?: readonly string[];
 }>;
 export type RoleSelectionRefusalV1 = Readonly<{ code: 'role_target_unavailable' | 'role_source_incomplete' | 'target_unavailable'; roleId: string; agentTargetKey?: string; reason?: 'engine_unavailable' }>;
 export type ResolveRoleSelectionV1Result = Readonly<{ ok: true; selection: ResolvedRoleV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
@@ -30,8 +30,8 @@ export function resolveRolesSnapshotV1(input: Pick<ResolveRoleSelectionV1Input,
     ...(input.roleSourceInventory?.entries.map(entry => entry.roleId) ?? []),
     ...Object.keys(input.sessionRoles?.sessionRoles ?? {}), ...Object.keys(input.settingsOverrides ?? {})]);
   return Object.fromEntries([...roleIds].flatMap(roleId => {
-    const resolved = resolveRoleSelectionV1({ ...input, roleId });
-    return resolved.ok ? [[roleId, resolved.selection]] : [];
+    const resolved = resolveRoleDefinitionV1({ ...input, roleId });
+    return resolved.ok && resolved.selection.enabled ? [[roleId, resolved.selection]] : [];
   }));
 }
 
@@ -54,7 +54,7 @@ export function readSessionWorkspaceWritesV1(
 }
 
 /** Resolve the strict declaration, including disabled Roles that remain editable. */
-export function resolveRoleDefinitionV1(input: Omit<ResolveRoleSelectionV1Input, 'availableProfileIds'>): ResolveRoleSelectionV1Result {
+export function resolveRoleDefinitionV1(input: ResolveRoleSelectionV1Input): ResolveRoleSelectionV1Result {
   const builtIn = Object.hasOwn(BUILT_IN_ROLES_V1, input.roleId)
     ? BUILT_IN_ROLES_V1[input.roleId as keyof typeof BUILT_IN_ROLES_V1]
     : undefined;
@@ -70,10 +70,10 @@ export function resolveRoleDefinitionV1(input: Omit<ResolveRoleSelectionV1Input,
   }
   let selection: Partial<ResolvedRoleV1> = source ? { ...source } : {};
   let changedAt: RoleResolutionLayerV1 | undefined;
-  const apply = (value: Partial<RoleArtifactV1> & { instructionsOverride?: string }, layer: RoleResolutionLayerV1) => {
+  const apply = (value: Partial<RoleArtifactV1> & { instructionsOverride?: RoleInstructionsV1 }, layer: RoleResolutionLayerV1) => {
     // Undefined means fall through, not erase. An engine is one role field: its
     // model and effort must never be silently borrowed from a different target.
-    for (const field of ['name', 'instructions', 'engine', 'runsAs', 'profileId', 'workspaceWrites', 'secondOpinion', 'canDelegateToOtherRoles', 'enabled'] as const) {
+    for (const field of ['name', 'instructions', 'engine', 'runsAs', 'workspaceWrites', 'secondOpinion', 'canDelegateToOtherRoles', 'enabled'] as const) {
       if (value[field] !== undefined) {
         selection = { ...selection, [field]: value[field] };
         changedAt = layer;
@@ -128,6 +128,5 @@ export function resolveRoleSelectionV1(input: ResolveRoleSelectionV1Input): Reso
   if (input.availableAgentTargetKeys && (!role.engine || !input.availableAgentTargetKeys.includes(role.engine.agentTargetKey))) {
     return { ok: false, refusal: { code: 'target_unavailable', reason: 'engine_unavailable', roleId: input.roleId, ...(role.engine ? { agentTargetKey: role.engine.agentTargetKey } : {}) } };
   }
-  if (role.profileId && input.availableProfileIds && !input.availableProfileIds.includes(role.profileId)) role.profileUnavailable = true;
   return { ok: true, selection: role };
 }

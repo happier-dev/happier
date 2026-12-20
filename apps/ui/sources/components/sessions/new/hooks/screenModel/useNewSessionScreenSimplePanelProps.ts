@@ -148,7 +148,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
             }>[];
         }>;
     }>;
-    profile: Pick<NewSessionSimplePanelProps, 'useProfiles' | 'selectedProfileId' | 'selectedMachineId' | 'profilePopover'>;
+    profile: Pick<NewSessionSimplePanelProps, 'useProfiles' | 'selectedProfileId' | 'selectedMachineId' | 'profilePopover' | 'startAsLabel'>;
     targetServerId: NewSessionSimplePanelProps['targetServerId'];
     attachmentFlowId: NewSessionSimplePanelProps['attachmentFlowId'];
 }>): NewSessionSimplePanelProps {

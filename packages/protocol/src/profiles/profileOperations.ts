@@ -1,4 +1,5 @@
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
+import { hasRetainedProfileAttachmentsV1 } from './convertRetainedProfileAttachmentsV1.js';
 import { ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
 import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile } from './read.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -12,9 +13,9 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { accountSettingsParse } from '../account/settings/accountSettings.js';
 import { mapAiLaunchProfileToListItemV1 } from './listProjection.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
+import { BUILT_IN_SESSION_PRESETS, readBuiltInSessionPreset } from './visibilityV1.js';
 import { AccountSettingsPersistedObjectSchema } from '../account/settings/accountSettingsPersistedObject.js';
 import type { ArtifactRevisionV1 } from '../artifacts/artifactActionsV1.js';
-import { applyPromptStackIntentV1, PromptStackEntryAuthoringV1Schema, type PromptStackIntentV1 } from '../prompts/library/promptStacksV1.js';
 import { LaunchProfileArtifactV1Schema, readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 
 /** Preserve the incumbent favorite order and the empty machine-environment identity. */
@@ -92,6 +93,7 @@ export function createProfileDuplicateDraftV1(input: Readonly<{
   const sourceRow = input.sourceRow;
   if (!isLaunchProfileV2(input.profile)) {
     if (!sourceRow || sourceRow.record.id !== input.profile.id
+      || hasRetainedProfileAttachmentsV1(sourceRow.record)
       || (input.profile.profileRecordRevision !== undefined && input.profile.profileRecordRevision !== sourceRow.revision))
       return { status: 'invalid', reason: 'legacy-creation-unsupported', id: input.profile.id };
     const record = createLegacyProfileCloneRecordV1({ source: sourceRow.record, artifactsById: input.artifactsById,
@@ -103,7 +105,7 @@ export function createProfileDuplicateDraftV1(input: Readonly<{
     if (artifactId && !resource?.revision) return { status: 'invalid', reason: 'invalid-definition', id: input.profile.id };
     const effectiveBindings = readEffectiveProfileSecretBindingsV1(record, { artifactsById: new Map() });
     if (!effectiveBindings) return { status: 'invalid', reason: 'invalid-definition', id: input.profile.id };
-    return { status: 'draft', profile: { ...record.definition.profile, enabled: record.enabled, promptStack: record.promptStack, skillSeeds: record.skillSeeds,
+    return { status: 'draft', profile: { ...record.definition.profile, enabled: record.enabled, ...record.convertedSetup,
       secretBindings: effectiveBindings },
       secretBindings: record.secretBindings, legacyCloneSource: { id: sourceRow.record.id, revision: sourceRow.revision,
         ...(artifactId && resource?.revision ? { artifactRevision: { artifactId, ...resource.revision } } : {}) } };
@@ -127,7 +129,7 @@ export function createProfileDuplicateDraftV1(input: Readonly<{
     if (binding === null) secretBindings[envName] = null;
   }
   return { status: 'draft', profile: { ...body.data, name: input.name,
-    ...(sourceRow ? { enabled: sourceRow.record.enabled, promptStack: [...sourceRow.record.promptStack], skillSeeds: [...sourceRow.record.skillSeeds] } : {}),
+    ...(sourceRow ? { enabled: sourceRow.record.enabled } : {}),
     ...(input.profile.secretBindings !== undefined ? { secretBindings: { ...input.profile.secretBindings } } : {}),
   }, secretBindings };
 }
@@ -185,7 +187,7 @@ export function readAdmittedProfileRecordV1(row: ProfileCatalogRecordV1, artifac
     : { status: 'invalid' as const, reason: 'profile-not-found' as const, id };
 }
 
-type ProfileSaveInputV1 = Readonly<{ profile: AiLaunchProfile; skillSeeds?: readonly string[]; secretBindings?: ProfileRecordV1['secretBindings']; expectedRevision?: number | 'absent'; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>;
+type ProfileSaveInputV1 = Readonly<{ profile: AiLaunchProfile; secretBindings?: ProfileRecordV1['secretBindings']; expectedRevision?: number | 'absent'; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>;
 
 function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpdate: boolean) {
   const artifactBody = input.profile.artifactId !== undefined;
@@ -204,8 +206,9 @@ function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpd
 function buildSavedProfileRecord(input: ProfileSaveInputV1, definition: ProfileRecordV1['definition'], existing?: ProfileRecordV1) {
   return ProfileRecordV1Schema.parse({ v: 1, id: input.profile.id, definition,
     enabled: existing?.enabled ?? input.profile.enabled ?? true,
-    promptStack: existing?.promptStack ?? input.profile.promptStack ?? [],
-    skillSeeds: [...new Set(input.skillSeeds ?? existing?.skillSeeds ?? input.profile.skillSeeds ?? [])],
+    promptStack: existing?.promptStack ?? [],
+    skillSeeds: existing?.skillSeeds ?? [],
+    ...(existing?.convertedSetup ? { convertedSetup: existing.convertedSetup } : {}),
     secretBindings: input.secretBindings ?? existing?.secretBindings ?? (definition.kind === 'artifact' ? {} : input.profile.secretBindings ?? {}) });
 }
 
@@ -233,6 +236,11 @@ export async function saveExistingUnrenamedProfileV1(input: ProfileSaveInputV1, 
 }
 
 /** UI and automation mutate the same opened entity inventory; persistence stays transport-owned. */
+export function readBuiltInSessionPresetOperationV1(id: string) {
+  const profile = readBuiltInSessionPreset(id);
+  return profile ? { status: 'present' as const, profile, location: { kind: 'builtin' as const } } : undefined;
+}
+
 export function createProfileOperations(ports: ProfileOperationsPorts) {
   type InvalidResult = Extract<ProfileOperationResult, { status: 'invalid' }>;
   const invalid = (reason: InvalidResult['reason'], id?: string): InvalidResult =>
@@ -299,6 +307,8 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       ...(input.savedSecretRevisions ? { savedSecretRevisions: input.savedSecretRevisions } : {}) });
   };
   const read = (input: Readonly<{ id: string }>, capturedInventory?: Extract<ReturnType<typeof inventory>, { status: 'ready' }>) => {
+    const builtin = readBuiltInSessionPresetOperationV1(input.id);
+    if (builtin) return builtin;
     const admitted = capturedInventory ?? rowInventory();
     if (admitted.status !== 'ready') return admitted;
     const row = admitted.rows.find(row => row.record.id === input.id);
@@ -325,7 +335,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
   };
   return {
     validateSelection: (input: Readonly<{ id: string | null }>) => {
-      if (input.id === null) return { status: 'selected' as const, id: null };
+      if (input.id === null || readBuiltInSessionPreset(input.id)) return { status: 'selected' as const, id: input.id };
       const opened = inventory();
       if (opened.status !== 'ready') return opened;
       const visible = ports.readVisibleProfiles?.() ?? opened.profiles;
@@ -343,7 +353,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const query = (input.query ?? '').trim().toLocaleLowerCase();
       const visible = ports.readVisibleProfiles?.() ?? opened.profiles;
       if ('status' in visible) return visible;
-      const matches = visible.filter(profile => `${profile.name}\n${profile.description ?? ''}`.toLocaleLowerCase().includes(query));
+      const matches = [...Object.values(BUILT_IN_SESSION_PRESETS), ...visible].filter(profile => `${profile.name}\n${profile.description ?? ''}`.toLocaleLowerCase().includes(query));
       const ids = new Set(matches.map(profile => profile.id));
       const profiles = [];
       for (const profile of matches) {
@@ -360,7 +370,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       if (opened.status !== 'ready') return opened;
       const id = input.profile.id;
       const existing = opened.rows.find(entry => entry.record.id === id);
-      if (!existing && (getBuiltInBackendProfile(id) || isHistoricalBuiltInAiLaunchProfileIdV1(id))) return invalid('duplicate-id', id);
+      if (readBuiltInSessionPreset(id) || !existing && (getBuiltInBackendProfile(id) || isHistoricalBuiltInAiLaunchProfileIdV1(id))) return invalid('duplicate-id', id);
       if (!existing && opened.profiles.some(profile => profile.id === id
         && (!input.profile.artifactId || profile.artifactId !== input.profile.artifactId))) return invalid('duplicate-id', id);
       const expected = input.expectedRevision ?? input.profile.profileRecordRevision;
@@ -405,10 +415,6 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
           return invalid('invalid-definition', id);
         if (bodyChanged && !ports.writeArtifactProfile) return { status: 'unavailable', reason: 'profile_artifact_edit_unavailable' };
         let record = existing.record;
-        if (input.skillSeeds !== undefined) {
-          const skillSeeds = [...new Set(input.skillSeeds)];
-          if (!sameStrictJsonValue(skillSeeds, record.skillSeeds)) record = ProfileRecordV1Schema.parse({ ...record, skillSeeds });
-        }
         if (input.secretBindings !== undefined) {
           const proposedBindings = input.secretBindings;
           const unchanged = (bindings: Readonly<Record<string, string | null>>) =>
@@ -442,24 +448,23 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       }
       const artifactId = !existing ? input.profile.artifactId : undefined;
       if (artifactId && !opened.profiles.some(profile => profile.id === id && profile.artifactId === artifactId)) return invalid('invalid-definition', id);
-      // A new private stack is authored here; captured legacy clone custody and existing rows retain their stored placements.
-      if (!existing && !input.legacyCloneSource && input.profile.promptStack?.some(entry => !PromptStackEntryAuthoringV1Schema.safeParse(entry).success))
-        return invalid('invalid-definition', id);
       const definition = artifactId ? { kind: 'artifact' as const, artifactId } : parsed.definition;
       const record = buildSavedProfileRecord(input, definition, existing?.record);
       if (input.legacyCloneSource) {
         if (existing) return invalid('invalid-definition', id);
         const source = current(input.legacyCloneSource.id, input.legacyCloneSource.revision);
         if (source.status !== 'ready') return source;
+        if (hasRetainedProfileAttachmentsV1(source.row.record)) return invalid('legacy-creation-unsupported', source.row.record.id);
         const resource = source.row.record.definition.kind === 'artifact'
           ? ports.artifactsById?.().get(source.row.record.definition.artifactId) : undefined;
         const capture = input.legacyCloneSource.artifactRevision;
         if (source.row.record.definition.kind === 'artifact' && (!resource?.revision || !capture
           || capture.artifactId !== resource.artifactId || capture.headerVersion !== resource.revision.headerVersion
           || capture.bodyVersion !== resource.revision.bodyVersion)) return { status: 'conflict', id, revision: source.row.revision };
-        if (!isLegacyProfileSourcePreservingCloneV1({ source: source.row.record, record, artifactsById: ports.artifactsById?.() }))
+        const clone = { ...record, ...(source.row.record.convertedSetup ? { convertedSetup: source.row.record.convertedSetup } : {}) };
+        if (!isLegacyProfileSourcePreservingCloneV1({ source: source.row.record, record: clone, artifactsById: ports.artifactsById?.() }))
           return invalid('legacy-creation-unsupported', id);
-        return ports.writeRecord({ record, expectedRevision: 'absent', operation: 'clone-legacy', legacyCloneSource: input.legacyCloneSource,
+        return ports.writeRecord({ record: clone, expectedRevision: 'absent', operation: 'clone-legacy', legacyCloneSource: input.legacyCloneSource,
           ...(input.savedSecretRevisions ? { savedSecretRevisions: input.savedSecretRevisions } : {}) });
       }
       return writeSavedProfileRecord(input, record, ports.writeRecord, existing);
@@ -473,7 +478,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const sourceRow = 'record' in source ? { record: source.record, revision: source.revision } : undefined;
       if (input.expectedRevision !== (sourceRow?.revision ?? 'absent'))
         return { status: 'conflict', id: input.id, revision: sourceRow?.revision ?? -1 };
-      if (getBuiltInBackendProfile(input.newProfileId) || isHistoricalBuiltInAiLaunchProfileIdV1(input.newProfileId)
+      if (readBuiltInSessionPreset(input.newProfileId) || getBuiltInBackendProfile(input.newProfileId) || isHistoricalBuiltInAiLaunchProfileIdV1(input.newProfileId)
         || opened.profiles.some(profile => profile.id === input.newProfileId)) return invalid('duplicate-id', input.newProfileId);
       const name = input.name.trim();
       if (ports.builtinNames?.includes(name) || opened.profiles.some(profile => profile.name.trim() === name)) return invalid('duplicate-name', input.newProfileId);
@@ -490,8 +495,8 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         return ports.writeRecord({ record, expectedRevision: 'absent', operation: 'clone-legacy', legacyCloneSource: draft.legacyCloneSource });
       }
       const profile = createStoredReadSchema(LaunchProfileV2Schema).parse(draft.profile);
-      const record = ProfileRecordV1Schema.parse({ ...(sourceRow?.record ?? { v: 1, enabled: true, promptStack: [], skillSeeds: [] }),
-        id: input.newProfileId, definition: { kind: 'inline', profile }, secretBindings: draft.secretBindings });
+      const record = ProfileRecordV1Schema.parse({ v: 1, id: input.newProfileId, enabled: sourceRow?.record.enabled ?? true,
+        definition: { kind: 'inline', profile }, promptStack: [], skillSeeds: [], secretBindings: draft.secretBindings });
       return ports.writeRecord({ record, expectedRevision: 'absent', operation: 'create' });
     },
     setEnabled: async (input: Readonly<{ id: string; enabled: boolean; expectedRevision?: number }> | ProfileBuiltinEnabledInputV1): Promise<ProfileOperationResult | ProfileBuiltinEnabledResultV1> => {
@@ -518,19 +523,6 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         | Readonly<{ privateOverrides: ProfileRecordV1['secretBindings']; secretBindings?: never }>)) =>
       update(input, record => ({ ...record, secretBindings: 'privateOverrides' in input
         ? { ...record.secretBindings, ...input.privateOverrides } : { ...input.secretBindings } })),
-    updatePromptStack: async (input: Readonly<{ id: string; expectedRevision: number | 'absent'; intent: PromptStackIntentV1 }>): Promise<ProfileOperationResult> => {
-      try {
-        return await update(input, record => {
-          const applied = applyPromptStackIntentV1(record, input.intent);
-          if (!applied.ok) throw Object.assign(new Error(applied.errorCode), { code: applied.errorCode });
-          return applied.row;
-        });
-      } catch (error) {
-        const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-        if (code === 'entry_conflict' || code === 'entry_not_found' || code === 'invalid_parameters') return invalid(code, input.id);
-        throw error;
-      }
-    },
     selectSecret: async (input: Readonly<{ id: string; expectedRevision: number | 'absent' }> & (
       Readonly<{ envName: string; selection: ProfileSecretSelectionV1 }>
       | Readonly<{ selections: readonly Readonly<{ envName: string; selection: ProfileSecretSelectionV1 }>[] }>)) => {

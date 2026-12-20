@@ -1,4 +1,5 @@
 import type { ResolvedRoleV1 } from './rolesV1.js';
+import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
 
 export type SessionRolePromptContextV1 = Readonly<{
   modality?: 'coding' | 'voice';
@@ -22,18 +23,17 @@ function data(value: unknown): string {
  * this same renderer for its initial step input rather than dispatch injection. */
 export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): string {
   if (context.originKind === 'run_step' && context.source !== 'workflow_step') return '';
-  if (!context.role && !context.worker && !context.notes) return '';
   const role = context.role;
+  if (!role && !context.worker && !context.notes) return '';
   const voice = context.modality === 'voice';
   const lines = ['<happier_role v="1">'];
   if (role) {
     if (!voice) lines.push(`role_id=${data(role.roleId)}`);
-    lines.push(`name=${data(role.name)}`, escape(role.instructions));
+    lines.push(`name=${data(role.name)}`, escape(readRoleInlineInstructionsV1(role.instructions)));
     if (role.secondOpinion === 'encouraged') lines.push(voice
       ? 'Consider a second opinion when useful.'
       : 'Consider a second opinion (Second opinion role) before a PR or before declaring done.');
     if (role.workspaceWrites === 'deny') lines.push('Hands-off: do not change the workspace. Coordination and reads remain available.');
-    if (!voice && role.profileUnavailable) lines.push(`Profile ${data(role.profileId)} is unavailable here; choose an available profile rather than assuming it was applied.`);
     if (!voice && role.canDelegateToOtherRoles === true) {
       lines.push('Available roles (discover the Action schema before supplying its other required input fields):');
       for (const candidate of context.availableRoles ?? []) {

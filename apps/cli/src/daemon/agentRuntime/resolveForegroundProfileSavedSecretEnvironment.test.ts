@@ -17,6 +17,16 @@ const profile = AIBackendProfileSchema.parse({
 });
 
 describe('resolveForegroundProfileSavedSecretEnvironment', () => {
+  it('launches from admitted secret requirements without reopening a Preset', async () => {
+    const admitted = { requirements: [{ name: 'ANTHROPIC_API_KEY', required: true }], bindings: {} };
+    await expect(resolveLaunchProfileSavedSecretEnvironment({
+      admitted,
+      foregroundSatisfiedSecretRequirementNames: [], expectedScopeKey: 'requester:admitted',
+      secretSources: undefined,
+    })).rejects.toMatchObject({ name: 'LaunchSecretReferenceOverlayError',
+      reason: 'reference_missing', requirementName: 'ANTHROPIC_API_KEY' });
+  });
+
   it('leaves a reference-free launch empty without acquiring an Account catalog', async () => {
     await expect(resolveLaunchProfileSavedSecretEnvironment({
       profile: { ...profile, envVarRequirements: [] }, accountSettings: {}, settingsSecretsReadKeys: [],

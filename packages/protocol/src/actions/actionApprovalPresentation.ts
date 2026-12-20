@@ -1,3 +1,4 @@
+import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { readTeamMemberApprovalPresentation } from './specs/teamMemberApproval.js';
@@ -159,13 +160,17 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   // Released V1 storage preserves unknown fields for forward readability. That
   // custody contract does not publish unknown authority or credential fields.
   const disclosed: Record<string, unknown> = Object.fromEntries(Object.keys(builtIn.v === 2 ? ApprovalRequestV2Schema.shape : ApprovalRequestV1Schema.shape)
-    .filter(key => key !== 'environmentApprovalScope' && key !== 'settledReceiptV1' && Object.hasOwn(builtIn, key))
+    .filter(key => key !== 'environmentApprovalScope' && key !== 'settledReceiptV1' && key !== 'launchProfile'
+      && key !== 'admittedPresetSecretBindingsV1' && Object.hasOwn(builtIn, key))
     .map(key => [key, Reflect.get(builtIn, key)]));
   const actionId = ActionIdSchema.safeParse(builtIn.actionId);
   const spec = actionId.success ? getActionSpec(actionId.data) : null;
   const projectInput = (input: unknown) => spec?.projectObservationInput ? spec.projectObservationInput(input) : input;
   disclosed.actionArgs = projectInput(builtIn.actionArgs);
-  if (builtIn.v === 2) disclosed.executionOriginV1 = projectPublicApprovalExecutionOrigin(builtIn.executionOriginV1);
+  if (builtIn.v === 2) {
+    disclosed.executionOriginV1 = projectPublicApprovalExecutionOrigin(builtIn.executionOriginV1);
+    if (builtIn.launchProfile) disclosed.launchProfile = projectApprovedLaunchProfileReceiptV1(builtIn.launchProfile);
+  }
   if (builtIn.origin) {
     // Native tool wrappers can repeat pre-projection operands in several shapes;
     // the public actionArgs already carries their canonical observation.

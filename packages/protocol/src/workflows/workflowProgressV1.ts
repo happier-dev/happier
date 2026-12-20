@@ -48,9 +48,9 @@ import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1
 import {
   WorkflowSessionAuthoringSelectionSchema,
   WorkflowStepExecutionSelectionSchema,
+  WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS,
   WorkflowValidationIssueV1Schema,
   WorkflowWaitMetadataV1Schema,
-  type WorkflowSessionAuthoringSelection,
   type WorkflowStepExecutionSelection,
 } from './workflowV1.js';
 import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema } from './workflowWorkspaceV1.js';
@@ -371,21 +371,16 @@ const WorkflowExecutionCorrespondenceBaseV1Schema = lazyZodSchema(() => z.object
 }));
 
 /**
- * Secret-free immutable runtime selection retained with a Workflow conversation.
- *
- * This deliberately reuses the portable Session-authoring selection owner. Its
- * schema excludes workspace/conversation identity and raw environment or
- * credential material, while preserving exact Agent/model/profile/permission,
- * config, MCP and Connected Service intent. The workflow execution adapter
- * supplies the effective selection that it actually admitted.
+ * The admitted detached selection, minus workspace and conversation identities
+ * that have their own fields in the saved Progress row.
  */
-/** The retained Project address and saved-secret bindings are launch selections. */
-export const WorkflowRetainedRuntimeSelectionV1Schema = lazyZodSchema(() => z.extend(
-  WorkflowSessionAuthoringSelectionSchema,
-  z.pick(WorkflowStepExecutionSelectionSchema, { projectContext: true, secretReferenceOverlay: true }).shape,
-));
-export type WorkflowRetainedRuntimeSelectionV1 = WorkflowSessionAuthoringSelection
-  & Pick<WorkflowStepExecutionSelection, 'projectContext' | 'secretReferenceOverlay'>;
+export const WorkflowRetainedRuntimeSelectionV1Schema = lazyZodSchema(() => {
+  const unsupported = Object.fromEntries(
+    WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.map(field => [field, true]),
+  ) as Record<(typeof WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS)[number], true>;
+  return z.omit(WorkflowStepExecutionSelectionSchema, { ...unsupported, conversation: true, workspace: true });
+});
+export type WorkflowRetainedRuntimeSelectionV1 = z.infer<typeof WorkflowRetainedRuntimeSelectionV1Schema>;
 
 export function projectWorkflowRetainedRuntimeSelectionV1(
   selection: WorkflowStepExecutionSelection,

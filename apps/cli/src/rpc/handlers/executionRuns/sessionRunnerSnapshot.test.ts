@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -213,7 +214,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   const promptLibraryRows = PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
     rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
       content: { t: 'plain', v: key === 'role-overrides' ? { key, value: { v: 1, overrides: {
-        second_opinion: { roleId: 'second_opinion', instructionsOverride: 'OWNER_SECOND_OPINION_INSTRUCTIONS',
+        second_opinion: { roleId: 'second_opinion', instructionsOverride: roleInstructionsFromTextV1('OWNER_SECOND_OPINION_INSTRUCTIONS'),
           engine: { agentTargetKey: 'agent:acme.snapshot/parent', modelId: 'snapshot-native-review' } },
         approval_reviewer: { roleId: 'approval_reviewer',
           engine: { agentTargetKey: 'agent:acme.snapshot/child', modelId: 'snapshot-native-review' } },

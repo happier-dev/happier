@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { resolveProfileMigrationStatus } from './status';
@@ -28,7 +28,7 @@ describe('profile migration presentation status', () => {
 
     it('does not present slim profiles as migration candidates even if stale pending state exists', () => {
         const profile = LaunchProfileV2Schema.parse({
-            v: 2, id: 'custom-a', name: 'Custom A', createdAt: 1, updatedAt: 1,
+            v: SESSION_PRESET_BODY_VERSION, id: 'custom-a', name: 'Custom A', createdAt: 1, updatedAt: 1,
         });
         expect(resolveProfileMigrationStatus({
             profile,

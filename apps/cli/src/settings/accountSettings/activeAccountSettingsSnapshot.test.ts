@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as activeAccountSettingsSnapshot from './activeAccountSettingsSnapshot';
@@ -538,11 +539,11 @@ describe('active account settings snapshot publication', () => {
     const base = { ...snapshot({ scopeKey: 'scope-a', version: 1, timing: 'after_runtime_idle' }),
       promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] } };
     setActiveAccountSettingsSnapshot({ ...base, rawSettings: { rolesV1: { overrides: {
-      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'CURRENT', futureField: true },
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('CURRENT'), futureField: true },
     }, futureField: true } } });
     const bound = { scopeKey: 'scope-a', lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     expect(activeAccountSettingsSnapshot.readActiveAccountRoleOverrides(bound)).toEqual({ status: 'ready', overrides: {
-      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'CURRENT' },
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('CURRENT') },
     } });
     setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 2, rawSettings: { rolesV1: { overrides: { builder: { roleId: 'builder', workspaceWrites: 'unexpected' } } } } });
     expect(activeAccountSettingsSnapshot.readActiveAccountRoleOverrides(bound)).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
@@ -560,13 +561,13 @@ describe('active account settings snapshot publication', () => {
       source: 'none', promptLibraryCatalog: { status: 'ready', tombstones: [], diagnostics: [], rows: [
         { revision: 3, record: { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries: [entry] } } },
         { revision: 4, record: { key: 'role-overrides', value: { v: 1, overrides: {
-          builder: { roleId: 'builder', instructionsOverride: 'DESTINATION', workspaceWrites: 'deny' },
+          builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('DESTINATION'), workspaceWrites: 'deny' },
         } } } },
       ] },
     });
     const bound = { scopeKey: 'scope-a', lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     expect(activeAccountSettingsSnapshot.readActiveAccountRoleOverrides(bound))
-      .toEqual({ status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: 'DESTINATION', workspaceWrites: 'deny' } } });
+      .toEqual({ status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('DESTINATION'), workspaceWrites: 'deny' } } });
     expect(activeAccountSettingsSnapshot.readActiveAccountPromptStackSources({ ...bound, surface: 'coding' }))
       .toEqual({ status: 'ready', accountEntries: [entry], profileEntries: [] });
     expect(activeAccountSettingsSnapshot.readActiveAccountPromptStackSources({ ...bound, surface: 'voice' }).status).toBe('unavailable');

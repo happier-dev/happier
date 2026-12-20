@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ConnectedAccountCatalogRowReadResponseV1Schema, CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
@@ -22,6 +23,8 @@ import { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 import { findCatalogEntry } from '@/agent/catalog/registry';
@@ -366,11 +369,46 @@ describe('fresh daemon spawn Account purpose defaults', () => {
     expect(beforeSessionRunnerLaunch).not.toHaveBeenCalled();
   });
 
+  it.each(['host admission', 'raw ingress'] as const)('keeps the built-in Work launch off the private Profile catalog (%s)', async source => {
+    const { get } = installHome('empty');
+    const work = readBuiltInSessionPreset('builtin:work');
+    if (!work) throw new Error('Expected the built-in Work Preset');
+    const profileId = source === 'host admission' ? work.id : 'caller-asserted-private';
+    const directory = configuration.happyHomeDir;
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {} };
+    const sessionCreationCorrespondence = SessionCreationCorrespondenceV1Schema.parse({
+      v: 1,
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'admitted-preset' }),
+      recipe: {
+        execution: { machineId: 'machine', directory: { kind: 'path', path: directory } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget, profileId, requestedPermissionMode: 'read-only', connectedServices,
+        modelSelection: null, agentModeId: null, configuration: null, capabilitySelection: null, transcriptStorage: null,
+        terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+        admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
+      },
+    });
+    const request = SpawnDaemonSessionRequestSchema.parse({ directory, agentTarget, profileId, connectedServices,
+      sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag, sessionCreationCorrespondence });
+    const result = await execute({ ...request, ...(source === 'host admission' ? { spawnActionContext: {
+      admittedPresetSecretBindingsV1: sessionCreationCorrespondence.recipe.admittedPresetSecretBindingsV1,
+    } } : {}), beforeSessionRunnerLaunch: async () => false });
+    const profileReads = get.mock.calls.filter(([url]) => new URL(String(url)).pathname.startsWith(PROFILE_ROWS_ROUTE_V1));
+    if (source === 'raw ingress') {
+      expect(profileReads).toEqual([]);
+      expect(result).toMatchObject({ errorDetail: { code: 'invalid_params' } });
+    } else {
+      expect(profileReads).toEqual([]);
+      expect(result).not.toMatchObject({ errorDetail: { code: 'profile_launch_unavailable' } });
+    }
+  });
+
   it('retains and logs the selected Profile when catalog admission refuses the real daemon spawn', async () => {
     installHome('empty');
     const profileId = 'foreign-default-profile';
     const info = vi.spyOn(logger, 'infoFile');
     const result = await execute({ directory: configuration.happyHomeDir, agentTarget, profileId,
+      spawnActionContext: { admittedPresetSecretBindingsV1: { requirements: [], bindings: {} } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });
     expect(result).toMatchObject({ type: 'error', errorCode: 'INVALID_REQUEST' });
     if (result.type !== 'error') throw new Error('Expected Profile refusal');

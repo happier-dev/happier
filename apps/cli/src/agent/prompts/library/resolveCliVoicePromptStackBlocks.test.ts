@@ -3,6 +3,7 @@ import axios from 'axios';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
+import { convertProfilePromptStackToRoleInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveCliVoicePromptStackBlocks, resolveCliVoicePromptPreparation } from './resolveCliVoicePromptStackBlocks';
 import { configuration } from '@/configuration';
 import { classifyHomeReadPreparationError } from './homeReadPreparationError';
@@ -19,6 +20,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
   ProfileRecordV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
@@ -325,7 +327,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       reloadConfiguration();
     }
   });
-  it.each(['ids', 'path', 'unregistered', 'unavailable'] as const)('uses real target Account Profile Project Session and conversational Role owners in canonical order (%s)', async association => {
+  it.each(['ids', 'path', 'unregistered', 'unavailable'] as const)('uses the bound Account, Role, Project and Session without Profile inventory (%s)', async association => {
     const serverId = configuration.activeServerId;
     const credentials = { token: 'four-layer-target-reader', encryption: null };
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
@@ -334,9 +336,6 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     const bound = { scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     commitActivePromptLibraryCatalog({ ...bound, catalog: { status: 'ready', rows: [{ revision: 1,
       record: { key: 'voice', value: { v: 1, scope: { kind: 'voice' }, entries: [entry('account')] } } }], tombstones: [], diagnostics: [] } });
-    commitActiveProfileCatalog({ ...bound, catalog: { status: 'ready', authority: 'active', control: null, controlRevision: 'absent',
-      referenceGuardRevision: 'absent', diagnostics: [], records: ['target-profile', 'voice-profile'].map(id => ({ revision: 1,
-        record: { v: 1, id, enabled: true, secretBindings: {}, skillSeeds: [], definition: { kind: 'artifact', artifactId: `${id}-definition` }, promptStack: [entry(id)] } })) } });
     const workspaceKey = { kind: 'workspace-ref', serverId, id: 'checkout' } satisfies ProjectAccountRowV1['key'];
     const projectKey = { kind: 'project-organization', serverId, projectKey: 'project' } satisfies ProjectAccountRowV1['key'];
     const projectRows = [
@@ -363,7 +362,9 @@ describe('resolveCliVoicePromptStackBlocks', () => {
           profileId: 'target-profile', ...(association === 'ids' ? { workspaceId: 'checkout', projectId: 'project' } : {}),
           machineId: 'machine', path: association === 'unregistered' ? '/unregistered' : '/repo',
           work: { promptStack: [entry('session')], sessionRolesV1: { roleId: 'builder', inheritedFrom: 'lead', overrides: {}, notes: 'ROLE_NOTES',
-            sessionRoles: { builder: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', instructions: 'ROLE_PERSONA', workspaceWrites: 'allow' } } } },
+            sessionRoles: { builder: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', workspaceWrites: 'allow',
+              instructions: [...convertProfilePromptStackToRoleInstructionsV1([entry('target-profile')]),
+                ...roleInstructionsFromTextV1('ROLE_PERSONA')] } } } },
         }) } } };
     });
     const preparation = resolveCliVoicePromptStackBlocks({ credentials, serverId, sessionId: 'ordinary-target', profileId: 'voice-profile',
@@ -446,7 +447,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     available = true;
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['recovered-voice', 'current-profile']);
   });
-  it('opens only the selected Profile row for a cold Voice target', async () => {
+  it('opens only the explicitly selected Profile row for a cold Voice target', async () => {
     const credentials = { token: 'voice-cold-profile', encryption: null };
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
@@ -458,7 +459,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     const rows = ['target-profile', ...Array.from({ length: 10 }, (_, index) => `unselected-${index}`)].map(id => ({
       id, revision: 1, content: { t: 'plain' as const, v: ProfileRecordV1Schema.parse({
         v: 1, id, enabled: true, promptStack: [{ ...entry(id), skillMigrationV1: true }], skillSeeds: [], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 } },
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1 } },
       }) },
     }));
     const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -485,7 +486,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       const { id: _id, ...wanted } = rows[0]!;
       return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({ row: { status: 'present', ...wanted }, transferControl }) };
     });
-    expect(await resolveCliVoicePromptStackBlocks({ credentials, sessionMetadata: { profileId: 'target-profile' },
+    expect(await resolveCliVoicePromptStackBlocks({ credentials, profileId: 'target-profile',
       projectEntries: [],
       readArtifactHeader: async ref => ({ header: doc(ref.artifactId, '').header }),
       readArtifact: async ref => doc(ref.artifactId, ref.artifactId),

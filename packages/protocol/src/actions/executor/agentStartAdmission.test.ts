@@ -11,6 +11,7 @@ import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV1.js';
 import { V2SessionRecordSchema } from '../../sessions/control/contract.js';
 import type { ActionExecutorDeps } from './types.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { createActionExecutor } from '../actionExecutor.js';
@@ -535,18 +536,25 @@ describe('canonical Action agent-start adapter', () => {
       .toMatchObject({ ok: false, refusal: { code: 'target_unavailable' } });
   });
 
-  it('binds a task role engine and Launch Profile through real execution-run admission', () => {
+  it.each([
+    { target: nativeTarget, effectiveTarget: nativeTarget, expectedDefaults: {} },
+    { target: undefined, effectiveTarget: roleTarget, expectedDefaults: {
+      modelId: 'review-model', sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high' } } },
+    } },
+  ])('uses the authored Run Agent and falls back to the Role Agent when omitted ($target)', ({ target, effectiveTarget, expectedDefaults }) => {
     const context: AgentStartContextV1 = {
       caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
       baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: nativeTarget } },
-      roles: { approval_reviewer: { roleId: 'approval_reviewer', name: 'Approval reviewer', instructions: 'Role review instructions',
+      roles: { approval_reviewer: { roleId: 'approval_reviewer', name: 'Approval reviewer',
+        instructions: roleInstructionsFromTextV1('Role review instructions'),
         engine: { agentTargetKey: 'agent:role.agent/agent', modelId: 'review-model', effort: 'high' },
-        profileId: 'review-launch-profile', runsAs: { kind: 'background_run', intent: 'task' },
+        runsAs: { kind: 'background_run', intent: 'task' },
         workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } },
       ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
     };
-    const requested = { roleId: 'approval_reviewer', backendTarget: nativeTarget, intent: 'task',
-      instructions: 'Assess this pending tool request.', permissionMode: 'no_tools',
+    // U1 gives the authored Agent precedence; U2 removes the Role-to-Profile link.
+    const requested = { roleId: 'approval_reviewer', ...(target && { backendTarget: target }), intent: 'task',
+      launchProfileId: 'review-launch-profile', instructions: 'Assess this pending tool request.', permissionMode: 'no_tools',
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
     const resolved = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start',
       input: requested, context: {}, baseline: context.baseline });
@@ -557,10 +565,13 @@ describe('canonical Action agent-start adapter', () => {
     if (!admitted.ok) throw new Error(admitted.refusal.code);
     const bound = stampAgentStartSelectionV1(resolved.effectiveInput, admitted.stamped, 'execution_run', context);
     expect(ExecutionRunStartRequestSchema.safeParse(bound).success).toBe(true);
-    expect(bound).toMatchObject({ roleId: 'approval_reviewer', backendTarget: roleTarget,
-      modelId: 'review-model', launchProfileId: 'review-launch-profile', permissionMode: 'no_tools',
-      sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high' } } },
-      instructions: requested.instructions });
+    expect(bound).toMatchObject({ roleId: 'approval_reviewer', backendTarget: effectiveTarget,
+      launchProfileId: requested.launchProfileId, permissionMode: 'no_tools',
+      ...expectedDefaults, instructions: requested.instructions });
+    if (target) {
+      expect(bound).not.toHaveProperty('modelId');
+      expect(bound).not.toHaveProperty('sessionConfigOptionOverrides');
+    }
     expect(bound).not.toHaveProperty('profileId');
     expect(admitted.stamped).toMatchObject({ workDepth: 1, workspaceWrites: 'deny' });
   });

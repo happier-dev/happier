@@ -11,6 +11,7 @@ import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/m
 
 import { configuration } from '@/configuration';
 import { DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlHttp';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { tryReadSessionMetadataRecord } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
@@ -20,6 +21,16 @@ import { createRequesterSessionCredentialCustody, createRequesterSessionRuntimeC
 import { mintSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
 import type { TrackedSession } from '@/daemon/types';
+import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
+import { ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readStoredCredentials } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -87,6 +98,84 @@ describe('foreground resume under organization policy', () => {
     });
   });
 
+  it('retains the Preset read-only seed on foreground native resume under a wider Machine ceiling', async () => {
+    await withForegroundProviderFixture({
+      settings: { version: 1, defaultPermissionMode: 'acceptEdits' },
+    }, async fixture => {
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({
+        v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'legacy', profile: {
+          id: 'profile-1', name: 'Read-only', createdAt: 1, updatedAt: 1,
+          defaultPermissionModeByTargetKey: { [fixture.agentTargetKey]: 'read-only' },
+        } },
+        secretBindings: {},
+      }), 1);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const admission = await fixture.prepare({ profileRecordRevision: 1, selection: undefined,
+        vendorResumeId: 'native-conversation', permissionMode: undefined }, {
+        organizationPolicy: { status: 'loaded',
+          policy: { schemaVersion: 3, organization: 'Managed Machine', limits: { permissionCeiling: 'acceptEdits' } } },
+      });
+      try {
+        expect(admission).toMatchObject({ ok: true, prepared: { permissionMode: 'read-only' } });
+      } finally {
+        if (admission.ok) await admission.prepared.cleanup();
+      }
+    });
+  });
+
+  it('keeps the admitted fork permission after the Preset is edited under a wider Machine ceiling', async () => {
+    await withForegroundProviderFixture({
+      settings: { version: 1, defaultPermissionMode: 'acceptEdits' },
+    }, async fixture => {
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({
+        v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'legacy', profile: {
+          id: 'profile-1', name: 'Read-only', createdAt: 1, updatedAt: 1,
+          defaultPermissionModeByTargetKey: { [fixture.agentTargetKey]: 'read-only' },
+        } },
+        secretBindings: {},
+      }), 1);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const first = await fixture.prepare({ profileRecordRevision: 1, selection: undefined, permissionMode: undefined });
+      if (!first.ok) throw new Error('The original conversation could not open');
+      await first.prepared.cleanup();
+      const startRecipe = first.prepared.startRecipe;
+      if (!startRecipe) throw new Error('The foreground admission did not produce the original recipe');
+      const parent = bindRawSpawnStartCorrespondence({
+        execution: { machineId: 'machine-1', directory: { kind: 'path', path: fixture.directory } },
+        recipe: startRecipe,
+      });
+      expect(parent.recipe).toMatchObject({
+        configuration: null, capabilitySelection: null, transcriptStorage: null,
+      });
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({
+        v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'legacy', profile: {
+          id: 'profile-1', name: 'Wider permission', createdAt: 1, updatedAt: 2,
+          defaultPermissionModeByTargetKey: { [fixture.agentTargetKey]: 'acceptEdits' },
+        } },
+        secretBindings: {},
+      }), 2);
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const fork = resolveForkInheritedOverridesFromMetadata({ sessionCreationCorrespondenceV1: parent }, readBackendTargetRefV2(parent.recipe.agentTarget));
+      const admission = await fixture.prepare({ profileRecordRevision: 2, selection: undefined,
+        nativeFork: true, permissionMode: fork.spawn.permissionMode, permissionModeUpdatedAt: fork.spawn.permissionModeUpdatedAt }, {
+        organizationPolicy: { status: 'loaded',
+          policy: { schemaVersion: 3, organization: 'Managed Machine', limits: { permissionCeiling: 'acceptEdits' } } },
+      });
+      try {
+        expect(admission).toMatchObject({ ok: true, prepared: { permissionMode: 'read-only' } });
+      } finally {
+        if (admission.ok) await admission.prepared.cleanup();
+      }
+    });
+  });
+
   it('refuses guest cold resume when the admitted requester context has no exact Session metadata', async () => {
     await withForegroundProviderFixture({ requesterCustody: true }, async fixture => {
       const blocked = await fixture.prepare({
@@ -99,10 +188,12 @@ describe('foreground resume under organization policy', () => {
     });
   });
 
-  it('uses the exact guest owner row once per foreground launch on cold and warm Resume', async () => {
+  it.each(['resume', 'start-as'])('uses the exact guest Home for foreground %s', async operation => {
     await withRealForegroundAdmissionFixture({}, async fixture => {
       const app = fastify();
-      const origin = new URL(configuration.apiServerUrl).origin;
+      const installedOrigin = new URL(configuration.apiServerUrl).origin;
+      const origin = operation === 'start-as' ? 'https://requester-start-as.test' : installedOrigin;
+      if (operation === 'start-as') expect(origin).not.toBe(installedOrigin);
       const serverId = configuration.activeServerId;
       const machineId = 'machine-1';
       const sessionId = 'session-1';
@@ -120,6 +211,41 @@ describe('foreground resume under organization policy', () => {
       app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, updatedAt: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null }));
       app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+      const roleInstructions = roleInstructionsFromTextV1('Guest Home guidance');
+      const requesterProfile = ProfileRecordV1Schema.parse({
+        v: 1, id: 'guest-preset', enabled: true, definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: 'guest-preset', name: 'Guest Preset', createdAt: 1, updatedAt: 1,
+          startsAs: { kind: 'role', roleId: 'assistant' },
+          defaultPermissionModeByTargetKey: { [buildBackendTargetKeyV2(fixture.request().backendTarget)]: 'read-only' },
+        } }, secretBindings: {},
+      });
+      const transferControl = { status: 'present' as const, revision: 1, content: { t: 'plain' as const, v: {
+        v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [],
+      } } };
+      const privateReads: string[] = [];
+      if (operation === 'start-as') {
+        app.get(PROFILE_TRANSFER_ROUTE_V1, async () => transferControl);
+        app.get(`${PROFILE_ROWS_ROUTE_V1}/reference-guard`, async () => ({ status: 'ready', revision: 1 }));
+        app.get(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`, async () => ({ status: 'absent' }));
+        app.get(PROFILE_ROWS_ROUTE_V1, async (request, reply) => {
+          if (request.headers.authorization !== `Bearer ${guest.token}`) return reply.code(403).send({ error: 'access_denied' });
+          privateReads.push('preset');
+          return ProfileRowsListResponseV1Schema.parse({ status: 'listed',
+            rows: [{ id: requesterProfile.id, revision: 1, content: { t: 'plain', v: requesterProfile } }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl });
+        });
+        app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async (request, reply) => {
+          if (request.headers.authorization !== `Bearer ${guest.token}`) return reply.code(403).send({ error: 'access_denied' });
+          privateReads.push('role');
+          return PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
+            rows: [{ key: 'role-overrides', revision: 1, content: { t: 'plain', v: {
+              key: 'role-overrides', value: { v: 1, overrides: {
+                assistant: { roleId: 'assistant', instructionsOverride: roleInstructions },
+              } },
+            } } }] });
+        });
+        app.get('/v1/artifacts', async request => artifactListResponse(request.url, []));
+      }
       app.get('/v1/machines/machine-1', async () => ({ machine: { id: machineId, installationId: attribution.installationId,
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
         access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
@@ -177,6 +303,36 @@ describe('foreground resume under organization policy', () => {
             [...trackedSessions.values()].map(item => item.requesterSessionRuntimeContext)),
           startup: { resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeServerIdentityId }) },
           resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
+        if (operation === 'start-as') {
+          const scoped = await resolveRequester(sessionId, attribution);
+          if (!scoped) throw new Error('Requester custody did not reopen');
+          const snapshot = scoped.readAccountSettingsSnapshot();
+          if (!snapshot) throw new Error('Requester Account settings did not reopen');
+          const sharedRequest = { accountSettingsScopeKey: snapshot.scopeKey, accountSettingsVersion: snapshot.settingsVersion,
+            profileRecordRevision: 1, sessionId };
+          const dependencies = { daemonAccountId: 'custodian',
+            requesterSessionBootstrap: scoped.bootstrap, requesterSessionRuntimeContext: scoped,
+            connectedServicesMaterializationBaseDir: materializationDir };
+          const allowed = await fixture.prepare({ ...sharedRequest, profileId: requesterProfile.id }, dependencies);
+          try {
+            expect(allowed, !allowed.ok ? allowed.error.code : undefined).toMatchObject({ ok: true, prepared: {
+              startRecipe: { profileId: requesterProfile.id, requestedPermissionMode: 'read-only' },
+              initialSessionRolesV1: { roleId: 'assistant', sessionRoles: {
+                assistant: { instructions: roleInstructions },
+              } },
+            } });
+          } finally {
+            if (allowed.ok) await allowed.prepared.cleanup();
+          }
+          expect(privateReads).toEqual(['preset', 'role']);
+          const refused = await fixture.prepare({ ...sharedRequest, profileId: 'custodian-only' }, dependencies);
+          if (refused.ok) await refused.prepared.cleanup();
+          expect(refused).toMatchObject({ ok: false, error: {
+            code: 'provider_agent_runtime_unsupported', failureCause: { phase: 'foreground.profile_selection' },
+          } });
+          expect(privateReads).toEqual(['preset', 'role']);
+          return;
+        }
         const post = (path: string, value: unknown) => fetch(`http://127.0.0.1:${host!.runtime.controlPort}${path}`, {
           method: 'POST', headers: { 'content-type': 'application/json', [DAEMON_CONTROL_TOKEN_HEADER]: host!.runtime.controlToken },
           body: JSON.stringify(value),

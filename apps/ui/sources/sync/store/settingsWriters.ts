@@ -214,18 +214,18 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
   expectedRevision?: number | 'absent';
   legacyCloneSource?: ProfileLegacyCloneSourceV1;
   builtinNames?: readonly string[];
-  /** Library skills added to sessions with this Profile; sent only when the caller changed them. */
-  skillSeeds?: readonly string[];
 }>) => Promise<ProfileOperationResult> {
   const execute = useProfileActionExecute(options);
-  return React.useCallback(async input => PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(
-    await execute({ actionId: 'launch_profiles.save', input: { id: input.profile.id, profile: input.profile,
-      expectedRevision: input.expectedRevision ?? input.profile.profileRecordRevision ?? 'absent',
-      ...(input.secretBindings ? { secretBindings: { ...input.secretBindings } } : {}),
-      ...(input.skillSeeds ? { skillSeeds: [...input.skillSeeds] } : {}),
-      ...(input.legacyCloneSource ? { legacyCloneSource: input.legacyCloneSource } : {}),
-      ...(input.profile.revision ? { expectedArtifactRevision: input.profile.revision } : {}),
-    } })), [execute]);
+  return React.useCallback(async input => {
+    const { promptStack: _retainedStack, skillSeeds: _retainedSkills, ...profile } = input.profile;
+    return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(
+      await execute({ actionId: 'launch_profiles.save', input: { id: profile.id, profile,
+        expectedRevision: input.expectedRevision ?? input.profile.profileRecordRevision ?? 'absent',
+        ...(input.secretBindings ? { secretBindings: { ...input.secretBindings } } : {}),
+        ...(input.legacyCloneSource ? { legacyCloneSource: input.legacyCloneSource } : {}),
+        ...(profile.revision ? { expectedArtifactRevision: profile.revision } : {}),
+      } }));
+  }, [execute]);
 }
 
 /** One thin mounted ingress; Profile decisions remain in the admitted domain owner. */

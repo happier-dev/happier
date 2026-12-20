@@ -182,7 +182,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) });
   const finite = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(accountActionCredentials ?? f.bootstrap.credentials),
     credentials: accountActionCredentials ?? { token: 'custodian-token', encryption: null },
-    externalActionAccountId: options.accountActionCredentials ? 'requester' : 'custodian',
+    externalActionAccountId: accountActionCredentials ? readAccountIdFromToken(accountActionCredentials.token) ?? 'requester' : 'custodian',
     finiteServerId: serverId, finiteServerHttpBaseUrl: serverUrl, registeredMachineId: 'machine',
     admission,
     nativeIo: { commandIo: { resolveTool }, environmentIo },

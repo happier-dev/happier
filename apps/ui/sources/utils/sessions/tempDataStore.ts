@@ -31,6 +31,7 @@ import type { NewSessionAutomationDraft } from '@/sync/domains/automations/autom
 import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import type { AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 
@@ -74,6 +75,7 @@ export interface NewSessionData {
     agentTarget?: AgentExecutionTargetV1 | null;
     backendTarget?: BackendTargetRefV2;
     selectedProfileId?: string | null;
+    authoredAgentChoice?: AuthoredAgentChoiceV1;
     approvalProfileId?: string | null;
     multiProviderPoolId?: import('@happier-dev/protocol/sessions/authoring/index').SessionAuthoringValueV1['multiProviderPoolId'];
     transcriptStorage?: 'persisted' | 'direct';

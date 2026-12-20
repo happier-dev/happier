@@ -1,3 +1,4 @@
+import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 
@@ -140,7 +141,7 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   if (isSettled(request.status) || isHistoricalPublishApprovalRequestV2(request)) return request;
   const actionArgs = settleApprovalRequestActionArgs(request);
   const decision = settleApprovalRequestDecision(request);
-  const { preview: _preview, origin: originalToolOrigin, ...subject } = request;
+  const { preview: _preview, admittedPresetSecretBindingsV1: _bindings, origin: originalToolOrigin, ...subject } = request;
   const origin = originalToolOrigin && settleTranscriptOrigin(originalToolOrigin);
   const preview = request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
     && 'sessionSecretRequestInstance' in request.preview && typeof request.preview.sessionSecretRequestInstance === 'string'
@@ -161,6 +162,7 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   const automaticChecks = request.automaticChecks;
   const humanDecision = automaticChecks?.humanDecision;
   return { ...settled, requestInputDigest, executionOriginV1,
+    ...(request.launchProfile ? { launchProfile: projectApprovedLaunchProfileReceiptV1(request.launchProfile) } : {}),
     ...(Object.keys(settledReceiptV1).length ? { settledReceiptV1 } : {}),
     ...(automaticChecks ? { automaticChecks: { ...automaticChecks,
       ...(humanDecision ? { humanDecision: settleApprovalRequestDecision({ ...request, decision: humanDecision }) } : {}) } } : {}) };

@@ -130,6 +130,10 @@ export interface NewSessionWizardProfilesProps {
     favoriteProfileIds: string[];
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
     selectedProfileId: string | null;
+    startAsLabel?: string;
+    roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+    openStartAs?: () => void;
+    closeStartAs?: () => void;
     onPressDefaultEnvironment: () => void;
     onPressProfile: (profile: AIBackendProfile) => void;
     selectedMachineId: string | null;
@@ -894,8 +898,9 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         attachmentsUploadsEnabled={attachmentsUploadsEnabled}
                                         filePickerRef={filePickerRef}
                                         onAttachmentsPicked={addPickedAttachments}
-                                        {...(useProfiles ? {
+                                        {...(profilePopover ? {
                                             profileId: selectedProfileId,
+                                            profileSelectionLabel: props.profiles.startAsLabel,
                                             profilePopover,
                                             envVarsCount: undefined,
                                             envVarsPopover: undefined,

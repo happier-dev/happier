@@ -1,3 +1,4 @@
+import { SessionSkillSelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import {
     validateLaunchProfileV2ReservedEnvironment,
     type LaunchProfileV2,
@@ -15,6 +16,7 @@ export type SlimProfileEditableDraft = Readonly<{
     preferredModelSelection?: LaunchProfileV2['preferredModelSelection'];
     codingPromptBehaviorOverrides?: LaunchProfileV2['codingPromptBehaviorOverrides'];
     toolCalls?: LaunchProfileV2['toolCalls'];
+    startsAs?: LaunchProfileV2['startsAs'] | null;
     /**
      * Where a Session authored from this profile should run, and how it should
      * obtain its checkout. Both are PREFERENCES the profile owner already
@@ -28,11 +30,7 @@ export type SlimProfileEditableDraft = Readonly<{
      */
     placement?: LaunchProfileV2['placement'];
     checkout?: LaunchProfileV2['checkout'];
-    /**
-     * The library skills added to every session started with this Profile (D21). An empty list is an
-     * answer: it is written explicitly so removing the last seed removes it.
-     */
-    skillSeeds?: readonly string[];
+    selectedSkillIds?: readonly string[];
 }>;
 
 export type SlimProfileSaveResult =
@@ -48,6 +46,19 @@ export function buildSlimProfileSave(
     // The canonical opened-profile schema retains admitted StoredV2 body and
     // source evidence without allowing unknown carriers into the edit result.
     // Creating a new logical row still uses its strict persistence owner.
+    const currentSkills = profile.capabilitySelection?.skills;
+    const updatedSkills = draft.selectedSkillIds;
+    const skillChoicesChanged = updatedSkills !== undefined
+        && (updatedSkills.length !== (currentSkills?.forceIncludeSkillIds.length ?? 0)
+            || updatedSkills.some((id, index) => id !== currentSkills?.forceIncludeSkillIds[index]));
+    const capabilitySelection = skillChoicesChanged ? {
+        ...profile.capabilitySelection,
+        skills: SessionSkillSelectionAuthoringV1Schema.parse({
+            ...currentSkills,
+            forceIncludeSkillIds: updatedSkills,
+            forceExcludeSkillIds: currentSkills?.forceExcludeSkillIds.filter((id) => !updatedSkills.includes(id)),
+        }),
+    } : profile.capabilitySelection;
     const parsed = AiLaunchProfileV1Schema.safeParse({
         ...profile,
         name: draft.name.trim(),
@@ -64,9 +75,10 @@ export function buildSlimProfileSave(
             : { preferredModelSelection: undefined }),
         codingPromptBehaviorOverrides: draft.codingPromptBehaviorOverrides,
         toolCalls: draft.toolCalls,
+        startsAs: draft.startsAs === undefined ? profile.startsAs : draft.startsAs ?? undefined,
         placement: draft.placement,
         checkout: draft.checkout,
-        ...(draft.skillSeeds === undefined ? {} : { skillSeeds: draft.skillSeeds }),
+        capabilitySelection,
         updatedAt: now(),
     });
     if (parsed.success) {

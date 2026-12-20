@@ -1,5 +1,6 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { resolveProfileSkillSeedsAtAdmissionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
@@ -57,7 +58,8 @@ it('opens one addressed Profile after a real source cutover without reading sibl
     expect(await write(PROFILE_TRANSFER_ROUTE_V1, activate)).toMatchObject({ status: 'updated' });
     for (const id of ['wanted', 'other']) {
       const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, secretBindings: {}, promptStack: [],
-        skillSeeds: [id], definition: { kind: 'inline', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 } } });
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,
+          capabilitySelection: { skills: { forceIncludeSkillIds: [id] } } } } });
       expect(await write(PROFILE_RECORDS_ROUTE_V1, { id, operation: 'create', expectedRevision: 'absent',
         content: { t: 'plain', v: record }, referencedSavedSecretIds: [] })).toMatchObject({ status: 'updated' });
     }
@@ -66,20 +68,33 @@ it('opens one addressed Profile after a real source cutover without reading sibl
         settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
       const deps = { profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
         callMachineAction: async () => { throw new Error('Profile lookup must stay at Home'); } }) };
-      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
+      const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+      const targetKey = buildBackendTargetKeyV2(target);
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+        readSessionStartAgentRouting: key => key === targetKey ? { key, target } : undefined,
+        sessionSpawnNew: async input => {
+          expect(input.admittedInput).toMatchObject({ profileId: 'other',
+            capabilitySelection: { skills: { forceIncludeSkillIds: ['other'] } } });
+          return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+        },
+      });
       const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'profile-home' };
       const count = [];
       for (const id of ['wanted', 'other']) {
         requests.length = 0;
         expect(await executor.execute('launch_profiles.read', { id }, context)).toMatchObject({ ok: true, result: {
-          status: 'present', profile: { id, skillSeeds: [id] }, location: { kind: 'account_row', revision: 0 },
+          status: 'present', profile: { id, capabilitySelection: { skills: { forceIncludeSkillIds: [id] } } },
+          location: { kind: 'account_row', revision: 0 },
         } });
         count.push([...requests]);
       }
       requests.length = 0;
-      expect(await resolveProfileSkillSeedsAtAdmissionV1({ profileId: 'other' }, deps, context)).toMatchObject({ ok: true,
-        input: { profileId: 'other', capabilitySelection: { skills: { forceIncludeSkillIds: ['other'] } } },
-      });
+      expect(await executor.execute('session.spawn_new', {
+        creationKey: 'addressed-preset-start', profileId: 'other', agentTarget: target,
+        executionTarget: { serverId: 'profile-home', machineId: 'machine-1' },
+        directory: { kind: 'path', path: '/workspace/project' },
+        organizationPlacement: { sectionId: null, tagIds: [] },
+      }, context)).toMatchObject({ ok: true, result: { type: 'pending' } });
       count.push([...requests]);
       expect(count).toEqual(Array.from({ length: 3 }, () => [`POST ${PROFILE_RECORD_READ_ROUTE_V1}`]));
     });

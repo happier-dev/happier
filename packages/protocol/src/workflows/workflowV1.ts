@@ -211,6 +211,8 @@ export const WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS = Object.freeze(
 );
 
 export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowSessionAuthoringSelectionSchema, {
+  initialToolCalls: SessionSpawnNewSelectionV2BaseSchema.shape.initialToolCalls,
+  codingPromptBehaviorOverrides: SessionSpawnNewSelectionV2BaseSchema.shape.codingPromptBehaviorOverrides,
   /** Incoming runtime intent; arbitration remains at the Session runtime snapshot owner. */
   permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
   /** Execution-only launch environment in the Session spawn vocabulary, composed by the Session spawn owner. */

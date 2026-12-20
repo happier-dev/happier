@@ -40,12 +40,17 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
   sessionCreation?: Extract<ForegroundAgentRuntimeAdmissionResponseV1, { ok: true }>['sessionCreation'];
+  startRecipe?: Omit<import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationRecipeInputV1,
+    'execution' | 'organization'>;
+  initialSessionRolesV1?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').SessionRolesV1;
+  workspaceWrites?: 'deny';
   /** Team slot bindings admitted for the daemon’s Session birth. */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
   permissionMode?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionMode'];
   permissionModeUpdatedAt?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionModeUpdatedAt'];
+  modelSelection?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['selection'];
   nativeHomeSourceEnvironmentKey?: string;
   retirementSignal: AbortSignal;
   isCurrent(): boolean;
@@ -382,6 +387,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           },
           ...(prepared.sessionCreation ? { sessionCreation: prepared.sessionCreation } : {}),
           launchPolicy: {
+            ...(prepared.modelSelection === undefined ? {} : { modelSelection: prepared.modelSelection }),
             ...(prepared.permissionMode === undefined ? {} : { permissionMode: prepared.permissionMode }),
             ...(prepared.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: prepared.permissionModeUpdatedAt }),
             reservedEnvironmentVariableNames:

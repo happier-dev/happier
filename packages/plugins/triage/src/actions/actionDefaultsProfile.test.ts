@@ -3,28 +3,31 @@ import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
 import { createProfileActionExecuteV1, parseProfileActionRequestV1, type ProfileActionIdV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { saveTriageActionDefaultProfileV1 } from './actionDefaultsProfile.js';
 
 function fixture(legacy = false) {
+    const startsAs = { kind: 'role' as const, roleId: 'fixture-role' };
+    const capabilitySelection = { skills: { forceIncludeSkillIds: ['skill-1'] } };
     const original = ProfileRecordV1Schema.parse({ v: 1, id: 'shared', enabled: true,
-        definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({ v: 2, id: 'shared', name: 'Shared',
+        definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'shared', name: 'Shared',
             createdAt: 1, updatedAt: 1, extraEnvironmentVariables: [{ name: 'FLAVOR', value: 'retained' }],
             preferredAgentTargetKey: 'agent:codex', defaultPermissionModeByTargetKey: { 'agent:codex': 'safe-yolo' },
-            defaultPersistenceModeByTargetKey: { 'agent:codex': 'direct' }, compatibilityByTargetKey: { 'agent:codex': true } }) },
-        secretBindings: { TOKEN: 'secret-token', OMITTED: null }, skillSeeds: ['skill-1'],
-        promptStack: [{ id: 'prompt', ref: { kind: 'doc', artifactId: 'doc-1' }, enabled: true, placement: 'system_append' }] });
+            defaultPersistenceModeByTargetKey: { 'agent:codex': 'direct' }, compatibilityByTargetKey: { 'agent:codex': true },
+            startsAs, capabilitySelection }) },
+        secretBindings: { TOKEN: 'secret-token', OMITTED: null } });
     if (original.definition.kind !== 'inline') throw new Error('Expected inline fixture');
     const sourceProfile = original.definition.profile;
-    if (legacy) original.definition = ProfileRecordV1Schema.parse({ ...original, definition: { kind: 'legacy', profile: {
+    const row = legacy ? ProfileRecordV1Schema.parse({ ...original, convertedSetup: { startsAs, capabilitySelection },
+        definition: { kind: 'legacy', profile: {
         id: original.id, name: 'Shared', environmentVariables: [{ name: 'FLAVOR', value: 'retained' }],
         envVarRequirements: [], authMode: 'machineLogin', requiresMachineLogin: 'codex', requiresMachineLoginTargetKey: 'agent:codex',
         defaultPermissionModeByTargetKey: {}, defaultPermissionModeByAgent: {}, defaultPersistenceModeByTargetKey: {},
         defaultPersistenceModeByAgent: {}, compatibilityByTargetKey: { 'agent:custom-acp': true }, compatibility: { customAcp: true },
         createdAt: 1, updatedAt: 1,
-    } } }).definition;
-    const rows = new Map([[original.id, { record: original, revision: 2 }]]);
+    } } }) : original;
+    const rows = new Map([[row.id, { record: row, revision: 2 }]]);
     const artifacts = new Map<string, ArtifactSharingResourceV1>();
     const operations = createProfileOperations({
         artifactsById: () => artifacts,
@@ -48,7 +51,7 @@ function fixture(legacy = false) {
         if (!result.ok) throw new Error(result.errorCode);
         return result.result;
     } } as unknown as Pick<ActionsService, 'execute'>;
-    return { rows, original, sourceProfile, artifacts, operations, deps: { actions, mintId: () => `owned-${++serial}` } };
+    return { rows, original: row, sourceProfile, artifacts, operations, deps: { actions, mintId: () => `owned-${++serial}` } };
 }
 
 describe('action-owned Profile defaults', () => {
@@ -60,14 +63,14 @@ describe('action-owned Profile defaults', () => {
         expect(f.rows.get('shared')?.record.definition).toEqual(f.original.definition);
     });
 
-    it('retains selected Profile settings and attachments without mutating the reusable source', async () => {
+    it('retains selected Profile settings, Role and capabilities without mutating the reusable source', async () => {
         const f = fixture();
         const original = structuredClone(f.original);
         const result = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement: 'ask', checkout: 'create_worktree' }, f.deps);
         expect(result).toEqual({ profileId: 'owned-1' });
         expect(f.rows.get('shared')?.record).toEqual(original);
         expect(f.rows.get(result.profileId)?.record).toMatchObject({ secretBindings: f.original.secretBindings,
-            skillSeeds: f.original.skillSeeds, promptStack: f.original.promptStack, definition: { kind: 'inline', profile: {
+            definition: { kind: 'inline', profile: {
                 ...f.sourceProfile, id: result.profileId, name: expect.any(String),
                 createdAt: expect.any(Number), updatedAt: expect.any(Number), placement: 'ask', checkout: 'create_worktree',
             } } });
@@ -81,8 +84,9 @@ describe('action-owned Profile defaults', () => {
             ownedProfileId: first.profileId, checkout: 'reuse_workspace' }, f.deps);
         expect(next).toEqual(first);
         expect(f.rows.size).toBe(2);
-        expect(f.rows.get(first.profileId)?.record).toMatchObject({ definition: { profile: { checkout: 'reuse_workspace' } },
-            secretBindings: f.original.secretBindings, promptStack: f.original.promptStack, skillSeeds: f.original.skillSeeds });
+        expect(f.rows.get(first.profileId)?.record).toMatchObject({ definition: { profile: { checkout: 'reuse_workspace',
+            startsAs: f.sourceProfile.startsAs, capabilitySelection: f.sourceProfile.capabilitySelection } },
+            secretBindings: f.original.secretBindings });
     });
 
     it('snapshots an explicitly reselected shared Profile after its defaults changed', async () => {
@@ -110,7 +114,7 @@ describe('action-owned Profile defaults', () => {
         const f = fixture();
         const first = await saveTriageActionDefaultProfileV1({ profileId: null, placement: 'automatic', checkout: 'ask' }, f.deps);
         expect(first).toEqual({ profileId: 'owned-1' });
-        expect(f.rows.get(first.profileId)?.record).toMatchObject({ definition: { kind: 'inline', profile: { v: 2, placement: 'automatic', checkout: 'ask' } } });
+        expect(f.rows.get(first.profileId)?.record).toMatchObject({ definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, placement: 'automatic', checkout: 'ask' } } });
         expect(await saveTriageActionDefaultProfileV1({ profileId: first.profileId, placement: 'automatic', checkout: 'ask',
             ownedProfileId: first.profileId }, f.deps)).toEqual(first);
         expect(f.rows.size).toBe(2);
@@ -126,7 +130,7 @@ describe('action-owned Profile defaults', () => {
         const result = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement: 'ask', checkout: 'create_worktree' }, f.deps);
         expect(f.rows.get('shared')?.record).toEqual(original);
         expect(f.rows.get(result.profileId)?.record).toMatchObject({ secretBindings: f.original.secretBindings,
-            promptStack: f.original.promptStack, skillSeeds: f.original.skillSeeds, definition: { kind: 'legacy', profile: {
+            convertedSetup: f.original.convertedSetup, definition: { kind: 'legacy', profile: {
                 authMode: 'machineLogin', requiresMachineLogin: 'codex',
                 requiresMachineLoginTargetKey: original.definition.profile.requiresMachineLoginTargetKey,
                 compatibilityByTargetKey: { 'agent:custom-acp': true }, compatibility: { customAcp: true },

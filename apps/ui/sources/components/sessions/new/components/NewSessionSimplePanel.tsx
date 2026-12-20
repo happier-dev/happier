@@ -171,6 +171,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     isTemporaryComputer?: boolean;
     selectedMachineHomeDir?: string | null;
+    startAsLabel?: string;
     profilePopover?: React.ComponentProps<typeof AgentInput>['profilePopover'];
     targetServerId?: string | null;
     attachmentFlowId?: string | null;

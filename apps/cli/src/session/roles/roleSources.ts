@@ -1,6 +1,13 @@
 import { createRoleSourceReaderV1, type RoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { resolveRoleSelectionV1, type ResolveRoleSelectionV1Result } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { PluginRoleContributionV1 } from '@happier-dev/protocol';
-import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createCredentialedAccountArtifactStore, type createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { StoredCredentials } from '@/persistence';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { logger } from '@/ui/logger';
 
 export type RoleSourceReaderParams = Readonly<{
@@ -12,6 +19,41 @@ export type RoleSourceReaderParams = Readonly<{
   readRawAccountSettings?: () => Promise<Readonly<Record<string, unknown>>>;
 }>;
 export type RoleSourceReader = RoleSourceReaderV1;
+
+/** Open the selected Role and its override under one start request's Account scope. */
+export async function readAccountStartRoleSources(input: Readonly<{
+  roleId: string;
+  credentials: StoredCredentials;
+  scopeKey: string;
+  rawSettings?: Readonly<Record<string, unknown>>;
+  operationContext?: SavedSecretOperationContextV1;
+  serverUrl: string;
+  signal?: AbortSignal;
+}>) {
+  return await runWithServerHttpBaseUrl(input.serverUrl, async () => {
+    const overrides = await prepareActiveAccountRoleOverrides({ credentials: input.credentials,
+      scopeKey: input.scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+      operationContext: input.operationContext, signal: input.signal });
+    if (overrides.status !== 'ready') return { ok: false as const, reason: 'role_overrides_unavailable' as const };
+    const source = await createRoleSourceReader({ artifactStore: createCredentialedAccountArtifactStore(input.credentials),
+      accountId: readAccountIdFromToken(input.credentials.token) ?? undefined,
+      readRawAccountSettings: async () => input.rawSettings ?? {},
+    })(input.signal, { roleIds: [input.roleId] });
+    if (source.status !== 'ready') return { ok: false as const, reason: 'role_source_incomplete' as const };
+    return { ok: true as const, roleSourceInventory: source, settingsOverrides: overrides.overrides };
+  });
+}
+
+export async function readAccountStartRoleSelection(
+  input: Omit<Parameters<typeof readAccountStartRoleSources>[0], 'scopeKey'> & Readonly<{ scopeKey?: string }>,
+): Promise<ResolveRoleSelectionV1Result> {
+  const { scopeKey, roleId } = input;
+  if (scopeKey) {
+    const sources = await readAccountStartRoleSources({ ...input, scopeKey });
+    if (sources.ok) return resolveRoleSelectionV1({ roleId, ...sources });
+  }
+  return { ok: false, refusal: { code: 'role_source_incomplete', roleId } };
+}
 
 /** One source reader for Action, prompt and permission role resolution. */
 export function createRoleSourceReader(params: RoleSourceReaderParams): RoleSourceReader {

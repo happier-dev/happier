@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
@@ -2021,10 +2022,10 @@ describe('runHostSessionRuntime', () => {
           return { status: 200, data: { status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: key === 'role-overrides' && settledTurns === 1 ? 2 : 1,
               content: { t: 'plain', v: key === 'role-overrides' && settledTurns === 1
-                ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: 'ROLE_SECOND_CONTEXT' } } } }
+                ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('ROLE_SECOND_CONTEXT') } } } }
                 : key === 'role-overrides' && (loadingRole || destinationRoleRead)
                   ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder',
-                    instructionsOverride: destinationRoleRead ? 'ROLE_DESTINATION_CONTEXT' : 'ROLE_ACCOUNT_CONTEXT' } } } }
+                    instructionsOverride: roleInstructionsFromTextV1(destinationRoleRead ? 'ROLE_DESTINATION_CONTEXT' : 'ROLE_ACCOUNT_CONTEXT') } } } }
                 : key === 'skill-rules' ? skillRules : emptyPromptLibraryRecordV1(key) } })),
           } };
         }
@@ -2036,7 +2037,7 @@ describe('runHostSessionRuntime', () => {
             id: selectedRoleId, ownerAccountId: 'optional-account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({
-              ...BUILT_IN_ROLES_V1.builder, instructions: 'CM_B3_ARTIFACT_ROLE',
+              ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('CM_B3_ARTIFACT_ROLE'),
             }) }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
           } };
@@ -2107,7 +2108,7 @@ describe('runHostSessionRuntime', () => {
           // receiver, rather than leaving that receiver to construct another.
           const bound = applyRunnerMcpSessionContext(params.session, {}).getSessionRoleContext?.();
           expect(await bound?.readAccountOverrides()).toMatchObject({ status: 'ready', overrides: {
-            builder: { instructionsOverride: 'ROLE_ACCOUNT_CONTEXT' },
+            builder: { instructionsOverride: roleInstructionsFromTextV1('ROLE_ACCOUNT_CONTEXT') },
           } });
           expect(bound?.readOperationContext?.()).toBeDefined();
         }
@@ -13932,11 +13933,11 @@ describe('runHostSessionRuntime', () => {
     harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
     resetActiveAccountSettingsSnapshotForTests();
     const roleId = 'requester-role';
-    const requesterRole = { roleId, role: { ...BUILT_IN_ROLES_V1.builder, instructions: 'REQUESTER_ROLE' },
+    const requesterRole = { roleId, role: { ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('REQUESTER_ROLE') },
       revision: { headerVersion: 1, bodyVersion: 1 }, shared: false, viewOnly: false, migratedFromV0_2: false };
     const readAdmittedFacts: NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']> = async demand => {
       const facts = demand.kind === 'role_overrides' ? { kind: demand.kind, accountId: projection.accountId,
-        overrides: { status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: 'REQUESTER_OVERRIDE' } } } }
+        overrides: { status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('REQUESTER_OVERRIDE') } } } }
         : demand.kind === 'role_sources' ? { kind: demand.kind, inventory: { status: 'ready', diagnostics: [],
           entries: !demand.roleIds || demand.roleIds.includes(roleId) ? [requesterRole] : [] } } : null;
       if (!facts || demand.kind === 'role_sources' && decision === 'withheld') {
@@ -13968,7 +13969,7 @@ describe('runHostSessionRuntime', () => {
     if (!installed) throw new Error('Expected the installed Account sign-in');
     const installedRole = { id: roleId, ownerAccountId: 'installation', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
-      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, instructions: 'MACHINE_OWNER_ROLE' }) }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('MACHINE_OWNER_ROLE') }) }),
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const artifactReads: Array<'installed' | 'other'> = [];
     const openArtifacts = (request: Parameters<typeof axios.get>[1]) => {
@@ -14011,7 +14012,7 @@ describe('runHostSessionRuntime', () => {
       const { signal } = new AbortController();
       // Control: this launch already receives its requester's Role overrides.
       expect(await toolSession?.getSessionRoleContext?.()?.readAccountOverrides(signal)).toMatchObject({
-        status: 'ready', overrides: { builder: { instructionsOverride: 'REQUESTER_OVERRIDE' } },
+        status: 'ready', overrides: { builder: { instructionsOverride: roleInstructionsFromTextV1('REQUESTER_OVERRIDE') } },
       });
       const inventory = toolSession!.readRoleSources!(signal);
       if (decision === 'withheld') {
@@ -14036,7 +14037,7 @@ describe('runHostSessionRuntime', () => {
     const installedInventory = await createRoleSourceReader({ accountId: 'installation', readPluginRoles: () => [],
       artifactStore: createCredentialedAccountArtifactStore(installed) })(undefined, { roleIds: [roleId] });
     expect(installedInventory.entries).toEqual([expect.objectContaining({ roleId,
-      role: expect.objectContaining({ instructions: 'MACHINE_OWNER_ROLE' }) })]);
+      role: expect.objectContaining({ instructions: roleInstructionsFromTextV1('MACHINE_OWNER_ROLE') }) })]);
     expect(artifactReads).toContain('installed');
   });
 

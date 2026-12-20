@@ -13,7 +13,9 @@ import { readOptionalString } from '../inputReading.js';
 import { AgentInventoryProbeInputSchema, type AdmittedActionInputById } from '../../actionSpecs.js';
 import { projectAgentModelInventoryLimit } from '../../specs/agentCatalog.js';
 import { buildAgentInventorySelectionArgs, readSpawnPreviewDirectory } from '../../../inputs/inputOptions.js';
-import { resolveProfileSkillSeedsAtAdmissionV1 } from '../agentStartAdmission.js';
+import { readSessionStartPresetV1 } from '../agentStartAdmission.js';
+import { isLaunchProfileV2 } from '../../../profiles/read.js';
+import { mergeSessionCapabilitySelectionsV1 } from '../../../reach/sessionCapabilitySelectionV1.js';
 import { SessionCapabilitiesGetOutputV1Schema, SessionCapabilitiesSetOutputV1Schema, SpawnCapabilitiesPreviewInputV1Schema, SpawnCapabilitiesPreviewOutputV1Schema, type SessionCapabilitiesSetInputV1 } from '../../specs/sessionCapabilities.js';
 import { setSessionCapabilityV1 } from '../sessionCapabilities.js';
 import { resolveServerIdForSession } from '../sessionScope.js';
@@ -212,10 +214,15 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
         }
 
         if (actionId === 'sessions.spawn.capabilities.preview') {
-          const admitted = await resolveProfileSkillSeedsAtAdmissionV1(data, deps, ctx);
-          if (!admitted.ok) return completeActionResult({ ok: false, reason: 'invalid_input' });
+          const authoredInput = SpawnCapabilitiesPreviewInputV1Schema.parse(parsed.data);
+          const preset = authoredInput.profileId ? await readSessionStartPresetV1(authoredInput.profileId, deps, ctx) : undefined;
+          if (preset && (!preset.ok || preset.profile.enabled === false)) {
+            return completeActionResult({ ok: false, reason: 'invalid_input' });
+          }
+          const setup = preset && isLaunchProfileV2(preset.profile) ? preset.profile : undefined;
+          const capabilitySelection = mergeSessionCapabilitySelectionsV1(authoredInput.capabilitySelection, setup?.capabilitySelection);
+          const input = capabilitySelection ? { ...authoredInput, capabilitySelection } : authoredInput;
           ctx.signal?.throwIfAborted();
-          const input = SpawnCapabilitiesPreviewInputV1Schema.parse(admitted.input);
           if (resolveSpawnCapabilitiesPreviewPlacementV1(input) === 'account') {
             const account = await deps.readPortableSpawnCapabilities?.({ agentId: input.agentId }, ctx);
             ctx.signal?.throwIfAborted();

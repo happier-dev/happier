@@ -10,9 +10,10 @@ import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
 import { projectSessionModelSelectionV2ToV1 } from '../../providers/selection/projection.js';
 import type { SessionModelSelection } from '../../providers/selection/schemas.js';
 import type { TeamResourceSessionModelSelectionV2Schema } from '../../providers/selection/schemas.js';
-import { readRoleEngineModelRefV1, readRoleEngineSessionModelSelectionV1, type RoleEngineV1, type RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
+import { readRoleEngineModelRefV1, readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, roleEngineModelFieldsV1, type RoleEngineV1, type RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
 import type { ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
+import { readSessionStartTargetChoiceV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { MachineReachV1Schema, readMachineReachDenialDetailsV1, type MachineReachV1, type SessionAgentSpawnPolicyV1, type SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
@@ -291,44 +292,41 @@ export function admitAgentStartV1(
     if (reachRefusal) return refuse(reachRefusal);
     const role = roleId === undefined ? undefined : context.roles[roleId];
     if (roleId !== undefined && (!role || !role.enabled)) return refuse({ code: 'role_target_unavailable', roleId });
-    if (role && directKind && role.runsAs.kind !== (directKind === 'spawn_new' ? 'session' : 'background_run')) {
-      return refuse({ code: 'role_runs_as_mismatch', roleId });
-    }
-    if (role?.profileUnavailable) return refuse({ code: 'target_unavailable', reason: 'profile_unavailable', roleId });
-    const engine = materialized?.engine ?? role?.engine;
-    if (role && directKind && !engine) return refuse({ code: 'target_unavailable', reason: 'engine_unavailable', roleId });
+    const kindRefusal = role && directKind
+      ? readRoleStartKindRefusalV1(role, directKind === 'spawn_new' ? 'session' : 'background_run') : undefined;
+    if (kindRefusal) return refuse(kindRefusal);
+    let engine = materialized?.engine;
     let effectiveFacts = facts;
     let effectiveTargets = targets;
-    if (engine) {
-      const parsedTarget = (() => {
-        try { return parseBackendTargetKeyV2(engine.agentTargetKey); } catch { return null; }
-      })();
-      if (!parsedTarget) return refuse({ code: 'target_unavailable', reason: 'engine_unavailable', ...(roleId ? { roleId } : {}) });
-      if (directKind) {
-        effectiveFacts = {
-          ...facts,
-          agentTarget: parsedTarget,
-          modelSelection: readRoleEngineSessionModelSelectionV1(engine, baseline.configuration?.modelSelection),
-          profileId: role?.profileId,
-          ...(engine.effort ? { configOptions: {
-            ...(!isUnresolved(facts.configOptions) ? facts.configOptions : {}),
+    if (directKind) {
+      const target = readSessionStartTargetChoiceV1<PersistedBackendTargetRefV2 | string | Unresolved>({
+        composer: facts.agentTarget ?? targets[0], role: role?.engine?.agentTargetKey, parent: baseline.configuration?.agentTarget,
+      });
+      if (target) {
+        const selected = typeof target.value === 'string'
+          ? (() => { try { return parseBackendTargetKeyV2(target.value); } catch { return null; } })()
+          : target.value;
+        if (!selected) return refuse({ code: 'target_unavailable', reason: 'engine_unavailable', roleId });
+        const roleEngine = role?.engine;
+        engine = roleEngine && !isUnresolved(selected) && buildBackendTargetKeyV2(selected) === roleEngine.agentTargetKey
+          ? roleEngine : undefined;
+        effectiveFacts = { ...facts, agentTarget: selected,
+          ...(engine && facts.modelSelection === undefined
+            ? { modelSelection: readRoleEngineSessionModelSelectionV1(engine, baseline.configuration?.modelSelection) } : {}),
+          ...(engine?.effort && facts.configOptions === undefined ? { configOptions: {
             reasoning_effort: { value: engine.effort, updatedAtMs: baseline.configuration?.configOptions?.reasoning_effort?.updatedAtMs ?? 0 },
           } } : {}),
         };
-        effectiveTargets = [parsedTarget];
-      } else {
-        // FIN has already materialized precedence. Never rebind its accepted facts from Settings.
-        effectiveFacts = {
-          ...facts,
-          agentTarget: facts.agentTarget ?? parsedTarget,
-          ...(facts.modelSelection === undefined && engine.modelId
-            ? { modelSelection: readRoleEngineModelRefV1(engine) }
-            : {}),
-        };
-        effectiveTargets = [parsedTarget];
       }
-    } else if (targets.length > 0 && facts.agentTarget === undefined) {
-      effectiveFacts = { ...facts, agentTarget: targets[0] };
+    } else if (engine) {
+      let materializedTarget: PersistedBackendTargetRefV2;
+      try { materializedTarget = parseBackendTargetKeyV2(engine.agentTargetKey); }
+      catch { return refuse({ code: 'target_unavailable', reason: 'engine_unavailable', roleId }); }
+      // FIN supplies accepted facts for the Workflow leaf.
+      effectiveFacts = { ...facts, agentTarget: facts.agentTarget ?? materializedTarget,
+        ...(facts.modelSelection === undefined && engine.modelId ? { modelSelection: readRoleEngineModelRefV1(engine) } : {}),
+      };
+      effectiveTargets = [materializedTarget];
     }
 
     const permissionMode = effectiveFacts.permissionMode ?? baseline.configuration?.permissionMode ?? context.callerPermissionCeiling;
@@ -368,16 +366,21 @@ export function admitAgentStartV1(
     }
     if (deferredSelection || !requiresAgentSelection) return { ok: true, stamped: { workDepth, ...stampedReach } };
     if (!effectiveTarget || isUnresolved(effectiveTarget)) return refuse({ code: 'target_unavailable', reason: 'selection_unavailable' });
-    const selection = modelRef(effectiveFacts.modelSelection ?? baseline.configuration?.modelSelection);
-    const stampedEngine: RoleEngineV1 = engine ?? {
-      agentTargetKey: buildBackendTargetKeyV2(effectiveTarget),
-      ...(selection && !isUnresolved(selection) ? { modelId: selection.modelId } : {}),
+    const agentTargetKey = buildBackendTargetKeyV2(effectiveTarget);
+    const parentModel = modelRef(baseline.configuration?.modelSelection);
+    const selection = effectiveFacts.modelSelection === undefined
+      ? parentModel && !isUnresolved(parentModel) && parentModel.agentTargetKey === agentTargetKey ? parentModel : undefined
+      : modelRef(effectiveFacts.modelSelection);
+    const stampedEngine: RoleEngineV1 = materialized?.engine ?? {
+      agentTargetKey,
+      ...roleEngineModelFieldsV1(isUnresolved(selection) ? undefined : selection),
+      ...(engine?.effort ? { effort: engine.effort } : {}),
     };
     const runsAs = materialized?.runsAs ?? role?.runsAs;
     const intent = runsAs?.kind === 'background_run' ? runsAs.intent : requestedIntent;
-    const profileId = roleId !== undefined
-      ? directKind ? role?.profileId : effectiveFacts.profileId
-      : effectiveFacts.profileId ?? baseline.configuration?.profileId;
+    const profileId = directKind && roleId === undefined && effectiveFacts.profileId === undefined
+      ? baseline.configuration?.profileId
+      : effectiveFacts.profileId;
     return { ok: true, stamped: {
       workDepth, ...stampedReach, engine: stampedEngine,
       ...((materialized?.workspaceWrites ?? role?.workspaceWrites) !== undefined

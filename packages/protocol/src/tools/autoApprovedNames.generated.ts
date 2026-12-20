@@ -214,7 +214,6 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "launch_profiles_enabled_set",
   "launch_profiles_favorite_set",
   "launch_profiles_legacy_preview",
-  "launch_profiles_prompt_stack_update",
   "launch_profiles_read",
   "launch_profiles_save",
   "launch_profiles_search",

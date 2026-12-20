@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { applyWorkflowDefinitionEditsV1, type WorkflowDefinitionEditOpV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { applyWorkflowDefinitionEditsV1, WorkflowDefinitionEditOpV1Schema, type WorkflowDefinitionEditOpV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { WorkflowRolesEditor } from './WorkflowRolesEditor';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -22,7 +23,7 @@ it('dispatches canonical role edits for the controlled editor and preserves the 
         const [draft, setDraft] = React.useState(original);
         return <WorkflowRolesEditor draft={draft} prefix="roles" onEdit={(ops) => {
             batches.push(ops);
-            const result = applyWorkflowDefinitionEditsV1(draft, ops);
+            const result = applyWorkflowDefinitionEditsV1(draft, ops.map(op => WorkflowDefinitionEditOpV1Schema.parse(op)));
             if (!result.ok) throw new Error('Expected role edit');
             current = result.draft;
             setDraft(result.draft);
@@ -30,10 +31,13 @@ it('dispatches canonical role edits for the controlled editor and preserves the 
     }
     const screen = await renderScreen(<Editor />);
     await act(async () => { screen.tree.root.findByType(DropdownMenu).props.onSelect('new-inline-role'); });
-    expect(batches[0]).toMatchObject([{ kind: 'upsert_role', role: { roleId: 'workflow_role_1', instructions: '', runsAs: { kind: 'session' } } }]);
+    expect(batches[0]).toMatchObject([{ kind: 'upsert_role', role: { roleId: 'workflow_role_1', instructions: [], runsAs: { kind: 'session' } } }]);
     await act(async () => { screen.changeTextByTestId('roles-role-workflow_role_1-name', 'Security reviewer'); });
     expect(batches[1]).toMatchObject([{ kind: 'upsert_role', role: { roleId: 'workflow_role_1', name: 'Security reviewer' } }]);
-    expect(current.roles).toMatchObject([{ roleId: 'workflow_role_1', name: 'Security reviewer' }]);
+    await act(async () => { screen.changeTextByTestId('roles-role-workflow_role_1-instructions', 'Check the work'); });
+    expect(current.roles).toMatchObject([{ roleId: 'workflow_role_1', name: 'Security reviewer',
+        instructions: roleInstructionsFromTextV1('Check the work') }]);
+    expect(screen.findByTestId('roles-role-workflow_role_1-instructions')?.props.value).toBe('Check the work');
     expect(current.blocks).toBe(original.blocks);
     expect(current.defaults).toBe(original.defaults);
     await act(async () => { await screen.pressByTestIdAsync('roles-role-workflow_role_1-reset'); });
@@ -43,7 +47,7 @@ it('dispatches canonical role edits for the controlled editor and preserves the 
 
 it('names a second_opinion role through the shared role display name', async () => {
     const draft = { ...createWorkflowEditorDraft({ draftId: 'roles-review', name: 'Review' }), roles: [{
-        roleId: 'second_opinion', name: 'Second opinion', instructions: 'Check the work', runsAs: { kind: 'session' as const },
+        roleId: 'second_opinion', name: 'Second opinion', instructions: roleInstructionsFromTextV1('Check the work'), runsAs: { kind: 'session' as const },
     }] };
     const screen = await renderScreen(<WorkflowRolesEditor draft={draft} prefix="roles" onEdit={() => {}} />);
     expect(screen.getTextContent()).toContain('Independent check');

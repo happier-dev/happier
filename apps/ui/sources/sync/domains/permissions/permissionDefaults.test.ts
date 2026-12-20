@@ -63,13 +63,14 @@ describe('resolveNewSessionDefaultPermissionMode', () => {
         expect(emptyDefaults.byTargetKey).toEqual({});
     });
 
-    it('keeps explicit personal defaults above managed defaults and policy locks above both', () => {
+    it('keeps managed defaults above Account fallbacks and policy locks above explicit choices', () => {
         const targetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
         const managedDefaults = {
             teamDefaults: { team: { permissionModeByAgentTargetKey: { [targetKey]: 'read-only' as const } }, groups: {} },
             policyDefaults: { organization: 'Example', locked: false, values: { permissionModeByAgentTargetKey: { [targetKey]: 'yolo' as const } } },
         };
-        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'codex', accountDefaults, managedDefaults })).toBe('safe-yolo');
+        // Team defaults precede the Account fallback in the Session start decision.
+        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'codex', accountDefaults, managedDefaults })).toBe('read-only');
         expect(resolveNewSessionDefaultPermissionMode({ agentType: 'codex', accountDefaults, managedDefaults, explicitPermissionMode: 'default' })).toBe('default');
         expect(resolveNewSessionDefaultPermissionMode({
             agentType: 'codex', accountDefaults, explicitPermissionMode: 'safe-yolo',
@@ -100,6 +101,25 @@ describe('resolveNewSessionDefaultPermissionMode', () => {
         expect(resolveNewSessionDefaultPermissionMode({ agentType: 'codex', accountDefaults, profileDefaultsByTargetKey })).toBe('yolo');
         // Other providers fall back to account defaults when no override exists.
         expect(resolveNewSessionDefaultPermissionMode({ agentType: 'claude', accountDefaults, profileDefaultsByTargetKey })).toBe('plan');
+    });
+
+    it('shows Preset permission before the Project default while preserving policy locks and explicit choice', () => {
+        const targetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
+        const input = {
+            agentType: 'claude', accountDefaults,
+            profileDefaultsByTargetKey: { [targetKey]: 'read-only' as const },
+            managedDefaults: { projectDefaults: { permissionModeByAgentTargetKey: { [targetKey]: 'safe-yolo' as const } } },
+        };
+        expect(resolveNewSessionDefaultPermissionMode(input)).toBe('read-only');
+        expect(resolveNewSessionDefaultPermissionMode({ ...input, explicitPermissionMode: 'default' })).toBe('default');
+        expect(resolveNewSessionDefaultPermissionMode({
+            ...input, explicitPermissionMode: 'default',
+            managedDefaults: {
+                ...input.managedDefaults,
+                policyDefaults: { organization: 'Example', locked: true,
+                    values: { permissionModeByAgentTargetKey: { [targetKey]: 'yolo' } } },
+            },
+        })).toBe('yolo');
     });
 
     it('prefers configured ACP backend target defaults over the agent-type fallback default', () => {

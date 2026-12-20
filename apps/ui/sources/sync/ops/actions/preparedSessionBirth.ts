@@ -150,11 +150,14 @@ export async function createUiPreparedSessionBirthV1(
         recordAssociationKey: input.recordAssociationKey,
         approvalProfileId: input.approvalProfileId, identity: input.identity, memoryEnabled: input.memoryEnabled,
         promptStack: input.promptStack, secretReferenceOverlay: input.secretReferenceOverlay,
+        ...(args.context?.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: args.context.admittedPresetSecretBindingsV1 } : {}),
         requestedPermissionMode: input.permissionMode ?? null, agentModeId: input.agentModeId ?? null,
         configuration: input.configuration ?? null, connectedServices: input.connectedServices ?? null,
         capabilitySelection: input.capabilitySelection ?? null, transcriptStorage: input.transcriptStorage ?? null,
         terminal: input.terminal ?? null, allowedTools: input.allowedTools, unlistedTools: input.unlistedTools,
         ...(input.initialToolCalls ? { initialToolCalls: input.initialToolCalls } : {}),
+        ...(input.codingPromptBehaviorOverrides ? { codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides } : {}),
+        ...(input.projectContext ? { projectContext: input.projectContext } : {}),
         ...(input.initialVoiceConversation ? {
             initialVoiceConversation: input.initialVoiceConversation,
             ...(input.agentSessionStartupInstructionsV1 ? { agentSessionStartupInstructionsMarkerV1: {

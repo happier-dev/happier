@@ -26,6 +26,8 @@ import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifac
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { RetainedProfileAttachmentConversionV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 
 export class ProfileAccountTransportError extends Error {
@@ -115,24 +117,43 @@ function createCapturedCliProfileStore(input: Readonly<{
   const readTransfer = async () => ProfileTransferRowReadResponseV1Schema.parse(await request(PROFILE_TRANSFER_ROUTE_V1));
   const mutateRecord = async (mutation: ProfileRowMutationV1) => ProfileRowMutationResponseV1Schema.parse(await request(
     PROFILE_RECORDS_ROUTE_V1, ProfileRowMutationV1Schema.parse(mutation)));
-  const prepareProfileCatalogCapture = async (migrateSkills = false) => {
+  const prepareAttachmentConversion = async (): Promise<RetainedProfileAttachmentConversionV1 | undefined> => {
+    const accountId = readAccountIdFromToken(input.credentials.token);
+    if (!accountId) return undefined;
+    const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+    const transport = createCredentialedAccountArtifactStore(input.credentials);
+    const read = (artifactId: string, options?: { signal?: AbortSignal }) => runWithServerHttpBaseUrl(base, async () => {
+      await verifyCurrent();
+      const artifact = await transport.read(artifactId, options);
+      await verifyCurrent();
+      return artifact;
+    });
+    return { accountId, signal: input.signal, artifactStore: {
+      read,
+      create: options => runWithServerHttpBaseUrl(base, async () => {
+        const created = await transport.create({ ...options, beforeWrite: verifyCurrent, includeAcknowledgedContent: true });
+        if (!created.acknowledged) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+        return created;
+      }),
+    }, readArtifactHeaders: refs => runWithServerHttpBaseUrl(base, () => readHomeStackSkillHeadersV1(refs, async serverId => {
+      if (serverId === base || serverId === input.credentials.requesterSessionCredentialScope?.serverId) return true;
+      const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: serverId });
+      return target.applicationUrl.replace(/\/+$/, '') === base;
+    }, async ids => {
+      await verifyCurrent();
+      const headers = await transport.readHeaders(ids, { signal: input.signal, prepareRecipients: false });
+      await verifyCurrent();
+      return headers;
+    })) };
+  };
+  const prepareProfileCatalogCapture = async (migrateAttachments = false) => {
     const context = await readStorageContext('identity');
     const settingsVersion = input.readSettingsVersion?.();
     const captured: { source: Awaited<ReturnType<typeof readSourceSnapshot>> | null } = { source: null };
+    const attachmentConversion = migrateAttachments ? await prepareAttachmentConversion() : undefined;
     const catalog = await loadProfileCatalogV1({ ...context, signal: input.signal, readPage, readReferenceGuard, readTransfer,
-      ...(migrateSkills ? { skillMigration: {
-        readArtifactHeaders: refs => runWithServerHttpBaseUrl(base, () => readHomeStackSkillHeadersV1(refs, async serverId => {
-          if (serverId === base || serverId === input.credentials.requesterSessionCredentialScope?.serverId) return true;
-          const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: serverId });
-          return target.applicationUrl.replace(/\/+$/, '') === base;
-        }, async ids => {
-          await verifyCurrent();
-          const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-          const headers = await createCredentialedAccountArtifactStore(input.credentials).readHeaders(ids,
-            { signal: input.signal, prepareRecipients: false });
-          await verifyCurrent();
-          return headers;
-        })),
+      ...(attachmentConversion ? { attachmentMigration: {
+        ...attachmentConversion,
         writeRecord: async (record, expectedRevision) => (async () => {
           const written = await store.writeRecord({ record, expectedRevision, operation: 'update' });
           return written.status === 'updated' ? { status: 'updated' as const, revision: written.revision }
@@ -224,6 +245,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     readProfile,
     readProfileRecord,
     assertCurrent,
+    prepareAttachmentConversion,
     readStorageContext,
     readProfileCatalog,
     readProfileCatalogCapture,

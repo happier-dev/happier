@@ -98,7 +98,9 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const spawnInput = SessionSpawnNewActionInputV2Schema.parse({ ...creationSelection,
       ...(initialTriggers.length ? { initialTriggers } : {}),
       ...(content.toolCalls === undefined ? {} : { initialToolCalls: content.toolCalls }),
-      ...(setup.connectedServices ? { connectedServices: setup.connectedServices } : {}),
+      ...(setup.connectedServices ? { connectedServices: { ...setup.connectedServices, bindingsByServiceId: {
+        ...creationSelection.connectedServices?.bindingsByServiceId, ...setup.connectedServices.bindingsByServiceId,
+      } } } : {}),
       title: input.name ?? content.identity.name,
       identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });
     const children: HostReviewedChildrenPreparationV1['children'] = [

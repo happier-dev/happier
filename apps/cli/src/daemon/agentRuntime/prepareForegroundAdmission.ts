@@ -15,8 +15,17 @@ import {
   CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { prepareSessionStartV1, projectSessionStartPresetV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+import { readRoleStartKindRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { readSessionStartConnectedServiceFacts } from '@/session/creation/readSessionStartConnectedServiceFacts';
+import { readAccountStartRoleSources } from '@/session/roles/roleSources';
+import { projectSessionBirthRole } from '@/session/shared/sessionCreationCorrespondence';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -45,12 +54,15 @@ import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrat
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { loadAccountLaunchProfileArtifacts, ProfileCatalogUnavailableError, readProfilesFromAccountSettings, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { resolveCanonicalSpawnProfile } from '@/settings/profiles/validateSpawnProfile';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { resolveProfilePermissionModeSeed } from '@/settings/profiles/buildProfileEnvOverlay';
 import {
   ForegroundProfileSecretRecoveryRequiredError,
   LaunchSecretReferenceOverlayError,
   readForegroundProfileRequiredSecretNamesMissingBinding,
   createLaunchSecretReferenceOverlayProviderErrorV1,
-  resolveEffectiveLaunchProfileSecretBindings,
+  captureLaunchProfileSecretBindings,
   resolveForegroundProfileSavedSecretEnvironment,
 } from './resolveForegroundProfileSavedSecretEnvironment';
 
@@ -133,7 +145,6 @@ import type {
   ForegroundAgentRuntimeAdmissionResponseV1,
 } from './foregroundAdmissionContract';
 import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
-import { resolveProfilePermissionModeSeed } from '@/settings/profiles/buildProfileEnvOverlay';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
 
@@ -212,8 +223,9 @@ function readExactForegroundProfileSnapshot(
       profileId: request.profileId, artifactsById, profileCatalog: settingsSnapshot.profileCatalog,
       expectedProfileRecordRevision: request.profileRecordRevision });
     if (!resolved.ok) return null;
-    profile = readProfilesFromAccountSettings(source, artifactsById, undefined, settingsSnapshot.profileCatalog)
-      .visibleProfiles.find((candidate) => candidate.id === request.profileId);
+    profile = resolved.kind === 'none' ? undefined : resolved.profile
+      ?? readProfilesFromAccountSettings(source, artifactsById, undefined, settingsSnapshot.profileCatalog)
+        .visibleProfiles.find((candidate) => candidate.id === request.profileId);
   } catch (error) {
     if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
     return null;
@@ -471,7 +483,7 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
   ).decision.state === 'enabled';
   return await prepareDirectProviderLaunch<Readonly<{ ok: false; error: ProviderErrorV1 | SessionSpawnLaunchErrorV1 }>>({
     signal: dependencies.signal,
-    selection: request.selection,
+    selection: request.selection ?? undefined,
     backendTarget: request.backendTarget,
     machineId: request.machineId,
     agentId: request.agentId,
@@ -560,12 +572,13 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
 }
 
 export async function prepareForegroundAgentRuntimeAdmission(
-  request: ForegroundAgentRuntimeAdmissionOwnerRequestV1,
+  input: ForegroundAgentRuntimeAdmissionOwnerRequestV1,
   dependencies: PrepareForegroundAgentRuntimeAdmissionDependencies = {},
 ): Promise<
   | Readonly<{ ok: true; prepared: PreparedForegroundAgentRuntimeAdmission }>
   | Extract<ForegroundAgentRuntimeAdmissionResponseV1, { ok: false }>
 > {
+  let request = input;
   const requester = dependencies.requesterSessionBootstrap;
   if (dependencies.requesterSessionRuntimeContext && dependencies.requesterSessionRuntimeContext.bootstrap !== requester) {
     return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
@@ -613,20 +626,19 @@ export async function prepareForegroundAgentRuntimeAdmission(
   const assertSessionAccountCurrent = async (canonicalSessionId?: string) => {
     if (!await isSessionAccountCurrent(canonicalSessionId)) throw new ForegroundSessionAccountAdmissionError('requester_session_not_current');
   };
-  if (!await isSessionAccountCurrent()
-    || requester && (request.selection || request.previousBinding)
-      && (!dependencies.subscribeAccountSettingsSnapshot || !dependencies.connectedServicesMaterializationBaseDir)) {
+  if (!await isSessionAccountCurrent()) {
     return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
   }
   let launchProfileArtifacts: ReadonlyMap<string, ArtifactSharingResourceV1> | undefined;
+  const profileCredentials = request.profileId ? (requester ? requester.credentials : await readStoredCredentials()) : null;
   if (request.profileId) {
-    const credentials = requester ? requester.credentials : await readStoredCredentials();
-    if (credentials && resolveAccountSettingsScopeKey(credentials) === request.accountSettingsScopeKey) {
+    const credentials = profileCredentials;
+    if (credentials && await withAccountHome(async () => resolveAccountSettingsScopeKey(credentials)) === request.accountSettingsScopeKey) {
       // A cold requester bootstrap has Settings, not a demanded Profile catalog.
       // Hydrate through its existing private Account owner before exact selection.
       if (requester && !readAccountSettingsSnapshot()?.profileCatalog) {
-        const { refreshActiveProfileCatalog } = await import('@/settings/profiles/hydrateProfileCatalog');
-        await refreshActiveProfileCatalog({ credentials, operationContext: requester.savedSecretOperationContext });
+        const { reobserveActiveProfileCatalog } = await import('@/settings/profiles/hydrateProfileCatalog');
+        await reobserveActiveProfileCatalog({ credentials, operationContext: requester.savedSecretOperationContext });
       }
       const accountSnapshot = readAccountSettingsSnapshot();
       if (!accountSnapshot?.profileCatalog || accountSnapshot.profileCatalog.status === 'ready') {
@@ -644,19 +656,19 @@ export async function prepareForegroundAgentRuntimeAdmission(
       },
     ));
   }
+  const retainedRecipe = (request.existingSessionId
+    ? readSessionCreationCorrespondence(dependencies.readExistingSessionMetadata?.())
+    : request.sessionBirth?.sessionCreationCorrespondence)?.recipe;
+  let admittedPreset: AdmittedPresetSecretBindingsV1 | undefined;
   if (initialExactProfileSnapshot) {
     const expectedScopeKey = initialExactProfileSnapshot.scopeKey;
-    let references: readonly Readonly<{ ref: string; revision?: number }>[];
     try {
-      references = Object.freeze(Object.values(
-        resolveEffectiveLaunchProfileSecretBindings({
-          profile: initialExactProfileSnapshot.profile,
-          accountSettings: initialExactProfileSnapshot.settingsSnapshot.settings,
-          ...(request.secretReferenceOverlay
-            ? { secretReferenceOverlay: request.secretReferenceOverlay }
-            : {}),
-        }),
-      ));
+      admittedPreset = (retainedRecipe?.profileId === request.profileId
+        ? retainedRecipe?.admittedPresetSecretBindingsV1 : undefined) ?? captureLaunchProfileSecretBindings({
+        profile: initialExactProfileSnapshot.profile,
+        accountSettings: initialExactProfileSnapshot.settingsSnapshot.settings,
+        secretReferenceOverlay: request.secretReferenceOverlay,
+      });
     } catch (error) {
       if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
       return refusal(createLaunchSecretReferenceOverlayProviderErrorV1(
@@ -670,7 +682,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ?? refreshSavedSecretCatalogForOperation
       )({
         expectedScopeKey,
-        references,
+        references: Object.values(admittedPreset.bindings),
         ...(requester ? { operationContext: requester.savedSecretOperationContext } : {}),
       });
     } catch (error) {
@@ -808,6 +820,68 @@ export async function prepareForegroundAgentRuntimeAdmission(
         || !agentRoutingIdAddressesContributionIdentityV1(request.runtimeDescriptorV1.agentId, selectedAgent.identity))) {
       return refusal(unsupportedForegroundRuntime('foreground.agent_identity', { machineId: request.machineId }));
     }
+    const profile = initialExactProfileSnapshot?.profile;
+    const fresh = !request.sessionBirth?.sessionCreationCorrespondence
+      && !request.existingSessionId && !request.vendorResumeId && !request.nativeFork;
+    const preset = fresh && profile ? projectSessionStartPresetV1(profile) : undefined;
+    const roleId = preset?.startsAs?.roleId;
+    let role;
+    if (roleId && initialExactProfileSnapshot) {
+      const { scopeKey, settingsSnapshot } = initialExactProfileSnapshot;
+      if (!profileCredentials) {
+        return refusal({ kind: 'launch_error', code: 'role_source_incomplete', message: 'Preset Role is unavailable' });
+      }
+      const sources = await readAccountStartRoleSources({ roleId, credentials: profileCredentials, scopeKey,
+        rawSettings: settingsSnapshot.rawSettings, operationContext: requester?.savedSecretOperationContext,
+        serverUrl: requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal: dependencies.signal });
+      if (!sources.ok) return refusal({ kind: 'launch_error', code: sources.reason, message: 'Preset Role is unavailable' });
+      const opened = resolveRoleSelectionV1({ roleId, ...sources });
+      if (!opened.ok) return refusal({ kind: 'launch_error', code: opened.refusal.code, message: 'Preset Role is unavailable' });
+      const kindRefusal = readRoleStartKindRefusalV1(opened.selection, 'session');
+      if (kindRefusal) return refusal({ kind: 'launch_error', code: kindRefusal.code, message: 'Preset Role cannot start a Session' });
+      role = opened;
+    }
+    const target = request.agentTarget ?? (selectedAgent?.identity ? { kind: 'agent' as const, identity: selectedAgent.identity } : undefined);
+    const routing = target ? { target, key: resolveBackendTargetKeyV2(target) } : undefined;
+    const choices = preset?.connectedAccounts;
+    const overrides = { connectedServices: request.connectedServices, teamCredentialBindings: request.sessionBirth?.teamCredentialBindings };
+    const preparedStart = preset && routing ? prepareSessionStartV1({
+      // The foreground command already selected the native executable.
+      composer: { target: routing, modelSelection: request.selection,
+        permissionMode: parseAgentPermissionIntentV1Alias(request.permissionMode ?? '') ?? undefined },
+      preset, role, managed: {}, account: {}, connectedServiceOverrides: overrides,
+      useSetupConnectedServices: choices !== undefined,
+      routingFor: key => readBackendTargetKeyV2(key) === routing.key ? routing : undefined,
+    }) : undefined;
+    if (preparedStart?.ok === false) {
+      return refusal({ kind: 'launch_error', code: preparedStart.refusal.code, message: 'Preset cannot start a Session' });
+    }
+    let facts;
+    if (choices !== undefined && preparedStart?.ok) {
+      if (!projectCredentials) return refusal({ kind: 'launch_error', code: 'connected_services_default_unavailable', message: 'Account unavailable' });
+      try {
+        facts = await readSessionStartConnectedServiceFacts({ choices, overrides, agentId: request.agentId,
+          credentials: projectCredentials, operationContext: requester?.savedSecretOperationContext,
+          purposeCatalog: initialExactProfileSnapshot?.settingsSnapshot.connectedPurposeCatalog,
+          context: { surface: 'cli', signal: dependencies.signal }, executionMachineId: request.machineId,
+          serverId: requester?.attribution.serverId ?? configuration.activeServerId,
+          serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() });
+      } catch (error) {
+        const failed = parseActionExecuteFailure(error);
+        if (!failed) throw error;
+        return refusal({ kind: 'launch_error', code: failed.errorCode, message: failed.error, failureCause: failed.failureCause });
+      }
+    }
+    const start = preparedStart?.complete({ setupConnectedServiceFacts: facts });
+    if (start?.ok === false) return refusal({ kind: 'launch_error', code: start.refusal.code, message: 'Preset cannot start a Session' });
+    if (start?.ok) request = { ...request,
+      selection: start.fields.modelSelection,
+      connectedServices: start.connected.bindings ?? request.connectedServices,
+    };
+    if (requester && (request.selection || request.previousBinding)
+      && (!dependencies.subscribeAccountSettingsSnapshot || !dependencies.connectedServicesMaterializationBaseDir)) {
+      return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
+    }
     // Bind the selected Account row through the same launch owner as daemon
     // and direct Session execution before creating foreground bootstrap files.
     // Its one admission (after Machine policy) serves the bootstrap, the claim and the runner's Open.
@@ -831,8 +905,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
       }
       return refusal(error);
     }
-    const requestedPermissionMode = request.permissionMode ?? (initialExactProfileSnapshot
-      ? resolveProfilePermissionModeSeed(initialExactProfileSnapshot.profile, request.backendTarget) : undefined);
+    const requestedPermissionMode = start?.ok ? start.fields.permissionMode
+      : request.permissionMode ?? (profile && request.vendorResumeId && !request.nativeFork && !request.sessionBirth?.sessionCreationCorrespondence
+        ? resolveProfilePermissionModeSeed(profile, request.backendTarget) : undefined);
     const organizationAdmission = admitOrganizationPolicyLaunch({
       policy: dependencies.organizationPolicy ?? configuration.organizationPolicy,
       agentId: selectedAgent?.id ?? null,
@@ -844,7 +919,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
       accountSettings: readAccountSettingsSnapshot()?.settings,
     });
     if (!organizationAdmission.ok) return refusal(organizationAdmission.error);
-    const { permissionMode, permissionModeUpdatedAt } = organizationAdmission;
+    const permissionMode = organizationAdmission.permissionMode ?? requestedPermissionMode;
+    const permissionModeUpdatedAt = organizationAdmission.permissionModeUpdatedAt
+      ?? (requestedPermissionMode === undefined ? undefined : request.permissionModeUpdatedAt);
     // Admitting can install a managed ACP and read Saved Secrets, so it waits until Machine policy has said yes.
     const admittedConfiguredAcp = configuredAcp ? await configuredAcp.admitLaunch({ cwd: request.directory }) : undefined;
     // A protected requester's runner can't open its Account ACP definition: it composes this one.
@@ -878,7 +955,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
       target: request.backendTarget,
       lease,
       requesterCatalogs: createRequesterLaunchCatalogDemand(requester, request.machineId,
-        request.existingSessionId ? dependencies.readExistingSessionMetadata?.() : undefined),
+        request.existingSessionId ? dependencies.readExistingSessionMetadata?.() : undefined,
+        start?.ok ? start.fields.capabilitySelection ?? undefined : undefined),
       ...(launchRuntimeDescriptorV1 ? { launch: { runtimeDescriptorV1: launchRuntimeDescriptorV1,
         ...projectAgentIsolationSessionBootstrap(dependencies.agentIsolation, agentLaunchMaterials),
         ...(requesterConfiguredAcp ? { configuredAcp: requesterConfiguredAcp.facts } : {}),
@@ -1279,8 +1357,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
     let ownsConnectedServiceLaunchScope = Boolean(
       effectiveConnectedServices || requestAuthMaterializedRoot || agentLaunchTarget,
     );
-    const readExactProfileSnapshot = () =>
-      readExactForegroundProfileSnapshot(request, launchProfileArtifacts, readAccountSettingsSnapshot);
     const stateSharingDescriptor = await connectedServiceCatalogEntry
       ?.getConnectedServiceStateSharingDescriptor?.();
 
@@ -1288,27 +1364,26 @@ export async function prepareForegroundAgentRuntimeAdmission(
     return {
       ok: true,
       prepared: {
+        ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, profileId: request.profileId ?? null,
+          modelSelection: request.selection ?? null, connectedServices: request.connectedServices ?? null,
+          requestedPermissionMode: permissionMode ?? null, approvalProfileId: start.fields.approvalProfileId,
+          transcriptStorage: start.fields.transcriptStorage ?? null, capabilitySelection: start.fields.capabilitySelection ?? null,
+          configuration: start.fields.configuration ?? null, initialToolCalls: start.fields.initialToolCalls,
+          codingPromptBehaviorOverrides: start.fields.codingPromptBehaviorOverrides ?? {},
+          ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
+        }, ...(start.role ? projectSessionBirthRole(start.role) : {}) } : {}),
         ...(dependencies.requesterSessionRuntimeContext
           ? { requesterSessionRuntimeContext: dependencies.requesterSessionRuntimeContext } : {}),
         authorization: bridge.authorization,
+        ...(request.selection === undefined ? {} : { modelSelection: request.selection }),
         ...(permissionMode === undefined ? {} : { permissionMode }),
         ...(permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt }),
-        ...(sessionTeamCredentialBindings && sessionTeamCredentialBindings.length > 0
-          ? { teamCredentialBindings: sessionTeamCredentialBindings }
-          : {}),
+        teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({ explicit: start?.ok && start.connected.intents.length ? start.connected.intents : undefined,
+          admitted: sessionTeamCredentialBindings ?? undefined }),
         reservedEnvironmentVariableNames:
           requirements?.authIsolation.ownedEnvKeys ?? [],
-        profileSecretRequirementNamesMissingBinding:
-          initialExactProfileSnapshot
-            ? readForegroundProfileRequiredSecretNamesMissingBinding({
-                profile: initialExactProfileSnapshot.profile,
-                accountSettings:
-                  initialExactProfileSnapshot.settingsSnapshot.settings,
-                ...(request.secretReferenceOverlay
-                  ? { secretReferenceOverlay: request.secretReferenceOverlay }
-                  : {}),
-              })
-            : Object.freeze([]),
+        profileSecretRequirementNamesMissingBinding: admittedPreset
+          ? readForegroundProfileRequiredSecretNamesMissingBinding(admittedPreset) : Object.freeze([]),
         ...(!requester && stateSharingDescriptor?.providerSupportStatus === 'supported'
           && stateSharingDescriptor.nativeHome
           ? {
@@ -1362,9 +1437,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
               Object.freeze([]);
             // Carry the materializers' admitted secrets through the private foreground claim.
             let transcriptSecretValues: readonly string[] = activeProviderLaunch?.additionalRedactionValues ?? [];
-            if (request.profileId) {
-              const exactProfileSnapshot = readExactProfileSnapshot();
-              if (!exactProfileSnapshot) {
+            if (admittedPreset) {
+              const snapshot = readAccountSettingsSnapshot();
+              if (!snapshot || snapshot.scopeKey !== initialExactProfileSnapshot?.scopeKey) {
                 return {
                   ok: false as const,
                   error: createProviderErrorV1(
@@ -1380,33 +1455,18 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 };
               }
               try {
-                const bindings = resolveEffectiveLaunchProfileSecretBindings({
-                  profile: exactProfileSnapshot.profile, accountSettings: exactProfileSnapshot.settingsSnapshot.settings,
-                  secretReferenceOverlay: request.secretReferenceOverlay,
-                });
                 const savedSecretMaterializer = await acquireSavedSecretMaterializerForOperation({
-                  snapshot: exactProfileSnapshot.settingsSnapshot,
+                  snapshot,
                   secretSources: lease.registry.secretSources,
-                  references: Object.entries(bindings)
+                  references: Object.entries(admittedPreset.bindings)
                     .filter(([name]) => !foregroundSatisfiedProfileSecretRequirementNames.includes(name)).map(([, binding]) => binding),
                   ...(requester ? { operationContext: requester.savedSecretOperationContext } : {}),
                 });
                 savedProfileEnvironment =
                   resolveForegroundProfileSavedSecretEnvironment({
-                    profile: exactProfileSnapshot.profile,
-                    accountSettings:
-                      exactProfileSnapshot.settingsSnapshot.settings,
-                    settingsSecretsReadKeys:
-                      exactProfileSnapshot.settingsSnapshot
-                        .settingsSecretsReadKeys,
-                    savedSecretResources:
-                      exactProfileSnapshot.settingsSnapshot.savedSecretResources,
+                    admitted: admittedPreset,
                     savedSecretMaterializer,
-                    foregroundSatisfiedSecretRequirementNames:
-                      foregroundSatisfiedProfileSecretRequirementNames,
-                    ...(request.secretReferenceOverlay
-                      ? { secretReferenceOverlay: request.secretReferenceOverlay }
-                      : {}),
+                    foregroundSatisfiedSecretRequirementNames: foregroundSatisfiedProfileSecretRequirementNames,
                   });
               } catch (error) {
                 if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;

@@ -180,7 +180,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     return titleBasis.titled;
   };
   let preparedBehavior: Readonly<{ accountSnapshot: ReturnType<typeof getActiveAccountSettingsSnapshot>; settings: Record<string, unknown> | null;
-    profileId: string | null; behavior: CodingPromptBehaviorV1; operationContext?: SavedSecretOperationContextV1;
+    profileId: string | null; followsProfileSelection: boolean; behavior: CodingPromptBehaviorV1; operationContext?: SavedSecretOperationContextV1;
     activeAccountSnapshot: ReturnType<typeof getActiveAccountSettingsSnapshot> }> | null = null;
   const accountScopeKey = params.opts.accountSettingsContext?.scopeKey;
   const accountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -460,6 +460,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     optionalProjectUnavailable = projectUnavailable;
     const text = plan.text.trim().normalize('NFC');
     preparedBehavior = { accountSnapshot: currentAccount, settings, profileId, behavior: plan.codingPromptBehavior, operationContext,
+      followsProfileSelection: stackInputs.admittedPromptBehaviorOverrides === undefined,
       activeAccountSnapshot: operationContext ? activeAccountSnapshot : getActiveAccountSettingsSnapshot() };
     assertPreparedPlanCurrent();
     if (projectDesignPrompt === undefined) projectDesignPrompt = stackInputs.projectDesignPrompt;
@@ -492,7 +493,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const currentSettings = preparedBehavior.operationContext ? capturedAccount?.settings
       : accountScopeKey ? activeAccount?.settings : params.opts.accountSettingsContext?.settings ?? null;
     if (!isPromptPreparationSettingsBasisCurrent(preparedBehavior.settings, currentSettings, preparedBehavior.profileId, preparedBehavior.behavior)) return 'prepared-settings-changed';
-    if (preparedBehavior.profileId !== (params.session.getMetadataSnapshot()?.profileId ?? null)) return 'profile-selection-changed';
+    if (preparedBehavior.followsProfileSelection
+      && preparedBehavior.profileId !== (params.session.getMetadataSnapshot()?.profileId ?? null)) return 'profile-selection-changed';
     return null;
   };
   const isPreparedPlanCurrent = () => readPreparedPlanWithdrawalReason() === null;

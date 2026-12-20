@@ -3,6 +3,8 @@ import * as React from 'react';
 import { buildNewSessionProfilesListProps } from '@/components/sessions/new/components/buildNewSessionProfilesListProps';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { NewSessionProfilePopoverBrowserContent } from '@/components/sessions/new/components/NewSessionProfilePopoverBrowserContent';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+import { t } from '@/text';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 
 import type { NewSessionWizardProfilesProps } from './NewSessionWizard';
@@ -50,8 +52,12 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
         popoverBoundaryRef: params.popoverBoundaryRef,
     });
 
-    const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = params.useProfiles
+    const roleSelection = params.profilesProps.roleSelection;
+    const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = params.useProfiles || roleSelection
         ? {
+            ...(roleSelection ? { header: { title: t('newSession.wizardSection.startAs'), placement: 'label' as const } } : {}),
+            onRequestOpen: params.profilesProps.openStartAs,
+            onRequestClose: params.profilesProps.closeStartAs,
             maxHeightCap: 560,
             maxWidthCap: 600,
             renderContent: ({ maxHeight, requestClose }) => (
@@ -59,6 +65,10 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                     maxHeight={maxHeight}
                     profilesListProps={{
                         ...sharedProfilesListProps,
+                        ...(roleSelection ? {
+                            includeDefaultEnvironmentRow: false,
+                            selectedProfileId: roleSelection.value ? null : params.profilesProps.selectedProfileId ?? DEFAULT_SESSION_PRESET_ID,
+                        } : {}),
                         popoverBoundaryRef: params.popoverBoundaryRef,
                         onPressDefaultEnvironment: () => {
                             requestClose();
@@ -89,6 +99,10 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                             handleProfileSecretBadgePress(profile);
                         },
                     }}
+                    roleSelection={roleSelection ? { value: roleSelection.value, onChange: roleId => {
+                        roleSelection.onChange(roleId);
+                        requestClose();
+                    } } : undefined}
                     machineId={params.profilesProps.selectedMachineId}
                     serverId={params.serverId}
                     machineName={params.machineName}

@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getActionSpec } from '@happier-dev/protocol';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { encodeTerminalStreamBytes, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -95,14 +96,14 @@ function harness() {
   return { executions, deps };
 }
 
-it('carries repeatable Profile skill flags through the generated save Action command', async () => {
+it('carries Preset capability choices through the generated save Action command', async () => {
+  // Preset capability intent lives in the body and no longer uses separate Skill flags.
+  const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1,
+    capabilitySelection: { skills: { forceIncludeSkillIds: ['lint', 'review'], forceExcludeSkillIds: ['archived-skill'] } } };
   const executions = await run(['launch_profiles', 'save'], ['--id', 'profile', '--expected-revision-json', '4',
-    '--profile-json', JSON.stringify({ v: 2, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1 }),
-    '--skill', 'lint', '--skill', 'review']);
-  expect(executions).toEqual([{ actionId: 'launch_profiles.save', input: {
-    id: 'profile', expectedRevision: 4, profile: { v: 2, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1,
-      extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} },
-    skillSeeds: ['lint', 'review'],
+    '--profile-json', JSON.stringify(profile)]);
+  expect(executions).toMatchObject([{ actionId: 'launch_profiles.save', input: {
+    id: 'profile', expectedRevision: 4, profile,
   } }]);
 });
 

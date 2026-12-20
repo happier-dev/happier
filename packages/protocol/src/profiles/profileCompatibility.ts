@@ -6,8 +6,10 @@ import {
   type PersistedBackendTargetRefV2,
 } from '../backends/targets/backendTargetRefV2.js';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
+import { readBuiltInSessionPreset } from './visibilityV1.js';
 
 export type ProfileCompatibilitySummary = Readonly<{
+  id?: string;
   compatibilityByTargetKey?: Readonly<Record<string, boolean>>;
   compatibility?: Readonly<Record<string, boolean>>;
   isBuiltIn?: boolean;
@@ -48,7 +50,7 @@ export function isProfileCompatibleWithBackendTarget(
       if (readBackendTargetKeyV2({ kind: 'builtInAgent', agentId }) === targetKey) return compatible;
     }
   }
-  return profile.isBuiltIn ? false : true;
+  return !profile.isBuiltIn || (profile.id !== undefined && readBuiltInSessionPreset(profile.id) !== undefined);
 }
 
 export function isProfileCompatibleWithAgent(profile: ProfileCompatibilitySummary, agentId: string): boolean {
@@ -58,7 +60,7 @@ export function isProfileCompatibleWithAgent(profile: ProfileCompatibilitySummar
 /** Profile preference only; callers retain explicit choice and admission authority. */
 export function getProfileDefaultBackendTarget(profile: Readonly<{
   preferredAgentTargetKey?: string;
-  preferredModelSelection?: Readonly<{ ref: Readonly<{ agentTargetKey: string }> }>;
+  preferredModelSelection?: Readonly<{ ref: Readonly<{ agentTargetKey: string }> }> | null;
   defaultBackendTargetKey?: string;
 }>): PersistedBackendTargetRefV2 | null {
   const key = profile.preferredModelSelection?.ref.agentTargetKey

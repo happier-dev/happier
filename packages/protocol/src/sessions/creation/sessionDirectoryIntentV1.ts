@@ -19,11 +19,11 @@ export type SessionDirectoryIntentV1 = z.infer<typeof SessionDirectoryIntentV1Sc
 
 /** Shared by every creation projection, so none can admit managed checkouts. */
 export function refineSessionDirectoryIntentCheckoutV1(
-  value: Readonly<{ directory: SessionDirectoryIntentV1; checkoutCreationDraft?: unknown }>,
+  value: Readonly<{ directory?: SessionDirectoryIntentV1; checkoutCreationDraft?: unknown }>,
   context: z.core.$RefinementCtx,
   checkoutPath: PropertyKey[] = ['checkoutCreationDraft'],
 ): void {
-  if (value.directory.kind === 'managed' && value.checkoutCreationDraft != null) {
+  if (value.directory?.kind === 'managed' && value.checkoutCreationDraft != null) {
     context.addIssue({ code: 'custom', path: checkoutPath, message: 'Managed sessions cannot create a checkout.' });
   }
 }

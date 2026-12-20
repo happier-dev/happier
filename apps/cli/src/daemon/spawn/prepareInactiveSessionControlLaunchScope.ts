@@ -6,6 +6,10 @@ import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { hasStoredSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountStartRoleSelection } from '@/session/roles/roleSources';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildInactiveSessionResumeSpawnOptions } from '../sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
@@ -25,9 +29,14 @@ import { isLegacyServiceKeyedCompatibilityCatalogAgent } from '@/agent/catalog/r
 import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
-import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
-import { InactiveSessionControlLaunchInputError, InactiveSessionControlProviderError, type ResolveInactiveSessionControlLaunchScope,
-  type InactiveSessionControlLaunchScope } from './inactiveSessionControlLaunchScope';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch } from './scopedSessionLaunch';
+import { projectAdmittedSpawnProfileValues, resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
+import {
+  InactiveSessionControlLaunchInputError,
+  InactiveSessionControlProviderError,
+  type InactiveSessionControlLaunchScope,
+  type ResolveInactiveSessionControlLaunchScope,
+} from './inactiveSessionControlLaunchScope';
 import { createAgentIsolationOperationContext, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { projectMemberNativeOperationSnapshot } from '../agentIsolation/agentIsolationLaunchPolicy';
 import type { PreparedRequesterNativeIdentity } from '../agentIsolation/prepareNativeOperation';
@@ -85,25 +94,44 @@ export async function prepareInactiveSessionControlLaunchScope(
     let options = buildInactiveSessionResumeSpawnOptions(adapterParams);
     if (!options) unavailable();
     if (admission.requesterSessionBootstrap) options = { ...options, requesterSessionBootstrap: admission.requesterSessionBootstrap };
-    const profiles = options.profileId
+    const admittedRecipe = options.sessionCreationCorrespondence?.recipe;
+    const profiles = options.profileId && !readBuiltInSessionPreset(options.profileId)
       ? await (admission.readAccountLaunchProfiles?.() ?? readAccountLaunchProfiles(admission.readAccountSettingsSnapshot()?.settings, admission.credentials))
       : undefined;
     await assertCurrent();
     let snapshot = admission.readAccountSettingsSnapshot();
-    const profile = resolveSpawnLaunchProfileDefaults({ options, effectiveBackendTarget: backendTarget,
-      rawSettings: readProfileSettingsFromAccountSnapshot(snapshot), profileCatalog: snapshot?.profileCatalog,
-      artifactsById: profiles?.artifactsById, profilesSnapshot: profiles });
-    if (!profile.ok) unavailable();
+    const profile = admittedRecipe
+      ? projectAdmittedSpawnProfileValues(options, admittedRecipe.admittedPresetSecretBindingsV1, profiles)
+      : await resolveSpawnLaunchProfileDefaults({ options, effectiveBackendTarget: backendTarget,
+          rawSettings: readProfileSettingsFromAccountSnapshot(snapshot), profileCatalog: snapshot?.profileCatalog,
+          artifactsById: profiles?.artifactsById, profilesSnapshot: profiles,
+          hasStoredSessionRole: hasStoredSessionRolesV1(adapterParams.metadata),
+          readRole: roleId => readAccountStartRoleSelection({
+            roleId, credentials: admission.credentials, scopeKey: snapshot?.scopeKey, rawSettings: snapshot?.rawSettings,
+            operationContext: admission.savedSecretOperationContext,
+            serverUrl: admission.savedSecretOperationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal,
+          }),
+        });
+    if (!profile.ok) {
+      const refusal = profile.result.type === 'error' ? profile.result.errorDetail : undefined;
+      if (refusal?.profileRefusal) {
+        throw new InactiveSessionControlLaunchInputError(
+          { code: refusal.code, message: refusal.message, profileRefusal: refusal.profileRefusal }, { cause: profile.result });
+      }
+      if (refusal) throw new PluginError({ code: refusal.code, message: refusal.message }, { cause: profile.result });
+      unavailable(profile.result);
+    }
     options = profile.options;
-    let profileEnvironment = options.environmentVariables ?? {};
-    if (options.profileId) {
-      const selected = profiles?.visibleProfiles.filter(candidate => candidate.id === options!.profileId);
-      if (selected?.length !== 1 || !snapshot) unavailable();
-      const secrets = await resolveLaunchProfileSavedSecretEnvironment({ profile: selected[0]!, accountSettings: snapshot.settings,
-        expectedScopeKey: snapshot.scopeKey ?? '', operationContext: admission.savedSecretOperationContext, signal,
-        secretSources: registry.secretSources,
-        settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys, savedSecretResources: snapshot.savedSecretResources,
-        foregroundSatisfiedSecretRequirementNames: [], secretReferenceOverlay: options.secretReferenceOverlay });
+    if (profile.admittedEnvironment) redaction.add(profile.admittedEnvironment.literalSecretValues);
+    let profileEnvironment = profile.environment ?? options.environmentVariables ?? {};
+    if (profile.admittedPreset) {
+      const allowsMachineEnvironment = allowsNativeAccountCredentials(options)
+        && !isScopedSessionLaunch({ token: admission.credentials.token, options });
+      const secrets = await resolveLaunchProfileSavedSecretEnvironment({ admitted: profile.admittedPreset,
+        expectedScopeKey: snapshot?.scopeKey ?? '', operationContext: admission.savedSecretOperationContext, signal,
+        secretSources: registry.secretSources, foregroundSatisfiedSecretRequirementNames: [],
+        ...(allowsMachineEnvironment ? { machineEnvironment: admission.processEnv } : {}),
+      });
       snapshot = admission.readAccountSettingsSnapshot();
       redaction.add(Object.values(secrets));
       profileEnvironment = { ...profileEnvironment, ...secrets };
@@ -117,6 +145,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       options, effectiveBackendTarget: backendTarget, catalogAgentId: agentId,
       modelSelection: persisted.selection ?? options.modelSelection,
       profileEnvironmentVariables: profileEnvironment, launchProfileArtifacts: profiles?.artifactsById,
+      admittedPresetEnvironment: profile.admittedEnvironment,
       daemonSpawnHooks, persistedProviderBinding: persisted.binding, normalizedExistingSessionId: adapterParams.sessionId,
       // The inactive adapter already retains this exact registry through cleanup.
       pluginRuntimeLease: { currentRegistry: registry, acquire: async () => runtimeRegistryLease, async release() {} },
@@ -243,11 +272,11 @@ export async function prepareInactiveSessionControlLaunchScope(
   } catch (error) {
     await resources.retire();
     signal.throwIfAborted();
-    if (error instanceof InactiveSessionControlLaunchInputError || error instanceof InactiveSessionControlProviderError
-      || (isPluginError(error) && error.code === 'agent_cli_not_runnable')) throw error;
+    if (error instanceof InactiveSessionControlLaunchInputError || error instanceof InactiveSessionControlProviderError) throw error;
     if (error instanceof PersistedProviderResumeBindingError) {
       throw new InactiveSessionControlProviderError(error.providerError, 'The Session Provider binding could not be admitted', error);
     }
+    if (isPluginError(error)) throw error;
     if (error instanceof LaunchSecretReferenceOverlayError) {
       const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error.reason);
       throw new InactiveSessionControlProviderError(providerError, 'The Session Profile Saved Secret could not be admitted', error);

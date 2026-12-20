@@ -17,13 +17,13 @@ import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild, REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createExecutionRunLiveWorkProducer } from '@/daemon/executionRunRegistry';
-import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkProducerV1 } from '@/daemon/lifecycle/managedActivity';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { projectMachineWorkSummary } from '@/daemon/machines/machineWorkSummary';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { CURRENT_PENDING_INPUT_PROTOCOL_VERSION, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, FeaturesResponseSchema, SessionTurnMutationV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema, WorkflowAcceptedSnapshotV1Schema,
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, FeaturesResponseSchema, SessionTurnMutationV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema, materializeWorkflowAcceptedSnapshotV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, type HookEventEnvelopeV1 } from '@happier-dev/protocol';
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
@@ -57,10 +57,6 @@ import type { ExecutionRunManagerStartParams } from '../executionRunTypes';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
-import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '@/daemon/workflows/workflowRunStorage.testkit';
-import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
-import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -268,7 +264,35 @@ export async function withAdmittedSessionRun(options: AdmittedSessionRunOptions)
   await runRequesterAttributionCase('ordinary accepted marker', false, options);
 }
 
-export async function runRequesterAttributionCase(source: 'protected child' | 'ordinary accepted marker' | 'legacy metadata only' | 'admitted Workflow', skillsScenario = false, options?: AdmittedSessionRunOptions) {
+export async function expectAcceptedWorkflowStorageCompatibility(): Promise<void> {
+  const binding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId: 'bob', runId: '7be4d65c-d3b7-4868-a416-b18d9ee29c1c' };
+  const machineId = 'admitted-machine';
+  const admitted = await materializeWorkflowAcceptedSnapshotV1({
+    definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'inspect',
+      document: { text: 'Inspect.', references: [], attachments: [] }, input: [],
+      execution: { agentTarget: { kind: 'agent', identity: testAgentIdentity }, permissionMode: 'read-only' },
+      result: { kind: 'text' } }] },
+    context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'detached_run' },
+      metadata: { title: 'Detached inspection' },
+      workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+    admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+  });
+  if (!admitted.ok) throw new Error(admitted.error.code);
+  const accepted = admitted.snapshot;
+  const sealed = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding, acceptedSnapshot: accepted });
+  if (sealed.t !== 'plain' || !sealed.v || typeof sealed.v !== 'object' || Array.isArray(sealed.v)) {
+    throw new Error('Missing canonical plain Workflow payload');
+  }
+  // Only the stored reader tolerates future display metadata from another writer.
+  const persisted = { ...sealed, v: { ...sealed.v, content: { ...accepted, metadata: { ...accepted.metadata,
+    requesterWorkAttributionV1: { serverId: 'server', accountId: 'alice', machineId: 'authored-decoy-machine', installationId: 'installation' },
+  } } } };
+  expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding, envelope: persisted }))
+    .toEqual({ kind: 'available', content: accepted });
+}
+
+export async function runRequesterAttributionCase(source: 'protected child' | 'ordinary accepted marker' | 'legacy metadata only', skillsScenario = false, options?: AdmittedSessionRunOptions) {
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   for (const [key, value] of Object.entries(options?.nativeToolEnvironment ?? {})) vi.stubEnv(key, value);
   home = fastify();
@@ -302,37 +326,6 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(`---\nname: ${name}\ndescription: ${name} only\n---\nPrivate body`).toString('base64') },
       { path: 'references/note.md', contentKind: 'utf8', contentBase64: Buffer.from(`${name} supporting file`).toString('base64') },
     ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }));
-  const workflowRunId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
-  const workflowDefinition = { version: 1 as const, inputs: [],
-    defaults: { agentTarget: { kind: 'agent' as const, identity: testAgentIdentity },
-      permissionMode: 'read-only', conversation: { kind: 'fresh' as const } },
-    blocks: [{ kind: 'step' as const, id: 'inspect', document: { text: 'Inspect.', references: [], attachments: [] },
-      input: [], result: { kind: 'text' as const } }] };
-  const accepted = source === 'admitted Workflow' ? WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', definition: workflowDefinition,
-    authoredDefinition: workflowDefinition, workDepth: 0, metadata: { title: 'Inspect workspace' }, frozenChildren: {}, inputs: {},
-    machineId: attribution.machineId, materializedLeaves: [{ sourceKey: '$root', blockId: 'inspect', kind: 'step',
-      selection: workflowDefinition.defaults, executionTarget: { kind: 'detached_run' }, authoredWorkspace: { kind: 'inherit' } }],
-    source: { kind: 'inline' }, executionTarget: { kind: 'detached_run' },
-    workspaceTarget: { project: { machineId: attribution.machineId, directory, checkoutRootPath: directory } },
-    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } }) : undefined;
-  let acceptedEnvelope: string | undefined;
-  if (accepted) {
-    const binding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId, runId: workflowRunId };
-    const sealed = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding, acceptedSnapshot: accepted });
-    if (sealed.t !== 'plain' || !sealed.v || typeof sealed.v !== 'object' || Array.isArray(sealed.v)) {
-      throw new Error('Missing canonical plain Workflow payload');
-    }
-    // The server storage boundary retains opaque bytes from another writer.
-    // Only its tolerant stored reader sees this future display-metadata field;
-    // the accepted-intent writer above remains strict and cannot author it.
-    const persisted = { ...sealed, v: { ...sealed.v, content: { ...accepted, metadata: { ...accepted.metadata,
-      requesterWorkAttributionV1: { ...attribution, accountId: 'alice', machineId: 'authored-decoy-machine' } } } } };
-    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding, envelope: persisted }))
-      .toEqual({ kind: 'available', content: accepted });
-    acceptedEnvelope = JSON.stringify(persisted);
-  }
-  const workflowStorage = acceptedEnvelope ? createWorkflowRunStorageTestkit({ accountId, runId: workflowRunId, machineId: attribution.machineId,
-    origin: { kind: 'direct' }, acceptedEnvelope }) : undefined;
   // The actual Session registrar resolves Account settings before Run admission.
   // Native invocation settings read their separate Account plugin record and
   // explicit Account mode through this same authenticated Home boundary.
@@ -573,8 +566,6 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         ] } } : emptyPromptLibraryRecordV1(key) } })) : [{ key: 'role-overrides', revision: 1,
         content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
     }));
-    if (workflowStorage) home.post<{ Body: WorkflowRunStorageTestkitOperation }>('/v3/automations/runs/workflow-storage', async request =>
-      await workflowStorage.execute(request.body));
   }
   options?.registerHomeRoutes?.(home, { token });
   await home.ready();
@@ -845,29 +836,27 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const admittedFixture = await admitAgent(agentPlugin);
   admittedRuntimeFixture = admittedFixture;
-  if (source !== 'admitted Workflow') {
-    const backendId = readAgentRoutingIdForContributionIdentity(
-      indexAgentRoutingIdsByContributionIdentity(admittedFixture.registry.contributes.agents), agentIdentity);
-    if (!backendId) throw new Error('Missing admitted Agent routing identity');
-    const descriptor = await resolveRunnerAgentSessionDescriptorForLease({
-      target: readBackendTargetRefV2({ kind: 'backend', backendId }), lease: admittedFixture.lease });
-    const binding = descriptor && admittedFixture.registry.agentRuntimesByAgentId.get(descriptor.agentId)?.sessionRunnerFactoryBinding;
-    if (!binding) throw new Error('Missing admitted Session runner factory');
-    const runner = { pid: process.pid, processStartTimeMs: actualIdentity.processStartTimeMs,
-      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:requester-attribution' };
-    const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
-    const published = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
-      sessionId: 'admitted-session', runner, retainedAgent: binding, httpPort: daemonAddress.port });
-    tracked.push({ trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', happySessionId: 'admitted-session', ...runner,
-      agentRuntimeDaemonServiceAuthorityFilePath: path, agentRuntimeDaemonServiceCapabilityHash: published.capabilityDigest,
-      runnerAgentSourceCustodyV1: binding.sourceCustody,
-      runnerAgentInvocationContext: { cwd: directory, environment: {}, providerBindingActive: false } });
-    vi.stubEnv(HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY, path);
-    if (source === 'ordinary accepted marker') {
-      expect(await updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
-        sessionId: 'admitted-session', processCommandHash: hashProcessCommand(command),
-        processStartTimeMs: actualIdentity.processStartTimeMs, authorityFilePath: path })).toBe(true);
-    }
+  const backendId = readAgentRoutingIdForContributionIdentity(
+    indexAgentRoutingIdsByContributionIdentity(admittedFixture.registry.contributes.agents), agentIdentity);
+  if (!backendId) throw new Error('Missing admitted Agent routing identity');
+  const descriptor = await resolveRunnerAgentSessionDescriptorForLease({
+    target: readBackendTargetRefV2({ kind: 'backend', backendId }), lease: admittedFixture.lease });
+  const binding = descriptor && admittedFixture.registry.agentRuntimesByAgentId.get(descriptor.agentId)?.sessionRunnerFactoryBinding;
+  if (!binding) throw new Error('Missing admitted Session runner factory');
+  const runner = { pid: process.pid, processStartTimeMs: actualIdentity.processStartTimeMs,
+    processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:requester-attribution' };
+  const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
+  const published = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
+    sessionId: 'admitted-session', runner, retainedAgent: binding, httpPort: daemonAddress.port });
+  tracked.push({ trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', happySessionId: 'admitted-session', ...runner,
+    agentRuntimeDaemonServiceAuthorityFilePath: path, agentRuntimeDaemonServiceCapabilityHash: published.capabilityDigest,
+    runnerAgentSourceCustodyV1: binding.sourceCustody,
+    runnerAgentInvocationContext: { cwd: directory, environment: {}, providerBindingActive: false } });
+  vi.stubEnv(HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY, path);
+  if (source === 'ordinary accepted marker') {
+    expect(await updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
+      sessionId: 'admitted-session', processCommandHash: hashProcessCommand(command),
+      processStartTimeMs: actualIdentity.processStartTimeMs, authorityFilePath: path })).toBe(true);
   }
   let resolveNativeOpened!: () => void;
   let rejectNativeStartup!: (error: Error) => void;
@@ -946,7 +935,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
     encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}), ...parentTurn });
-  const session = source === 'admitted Workflow' ? undefined : createTestApiSessionClient(ApiSessionClient, token,
+  const session = createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
     { localMachineId: attribution.machineId,
@@ -963,43 +952,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     parentPermissionHandler = permissionHandler;
     session.setSessionRuntimeControls({ readPermissionHandler: () => permissionHandler });
   }
-  const rpc = session?.rpcHandlerManager ?? new RpcHandlerManager({ scopePrefix: attribution.machineId, encryptionMode: 'plain' });
-  if (!session) {
-    registerCapabilitiesHandlers(rpc);
-    registerExecutionRunRpcHandlers(rpc, { sessionId: null, cwd: directory, machineId: attribution.machineId,
-      runtimeAccountId: accountId, serverId: attribution.serverId, serverUrl: origin, parentProvider: 'claude',
-      readPromptCredentials: async () => credentials,
-      resolveAccountSettings: () => accountSettings.rawSettings ?? null,
-      resolveAccountSettingsSnapshot: async () => accountSettings,
-      // Detached Runs have no Session transcript transport. The SDK and every
-      // host owner remain real; this unused publication port is external I/O.
-      sendAcp: async () => undefined,
-      onExecutionRunPublicStateUpdated: state => {
-        if (state.status !== 'running') rejectNativeStartup(new Error(`Actual Workflow native Run startup: ${JSON.stringify(state)}`));
-      },
-    });
-  }
-  let workflowProducer: LiveWorkProducerV1 | undefined;
-  const workflowOwners = createLiveWorkProducerGroup(() => workflowProducer ? [workflowProducer] : []);
-  const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer(),
-    ...(source === 'admitted Workflow' ? [workflowOwners] : [])] });
+  const rpc = session.rpcHandlerManager;
+  const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
   let runId: string | undefined;
   let stopObservingRun: (() => void) | undefined;
   let stopParentRuntime: (() => Promise<void>) | undefined;
-  let workflowExecution: Promise<unknown> | undefined;
-  let lastMachineFailure: string | undefined;
   let phase = 'admission';
   let completed = false;
-  const machineObservations: Array<Readonly<{ method: string; response: unknown }>> = [];
-  const summarizeResponse = (method: string, response: unknown): unknown => {
-    if (method !== RPC_METHODS.CAPABILITIES_DETECT || !response || typeof response !== 'object'
-      || !('results' in response) || !response.results || typeof response.results !== 'object'
-      || !('tool.executionRuns' in response.results)) return response;
-    const tool = response.results['tool.executionRuns'];
-    if (!tool || typeof tool !== 'object' || !('data' in tool) || !tool.data || typeof tool.data !== 'object') return tool;
-    return { ...tool, data: Object.fromEntries(Object.entries(tool.data).filter(([key]) => key !== 'backends')) };
-  };
-  const workflowAbort = new AbortController();
   let bridge: ExecutionRunHostBridge | undefined;
   let sessionOpenAccountOperation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
   const createDirectBridge = () => options?.directOwner && session && parentPermissionHandler ? new ExecutionRunHostBridge({
@@ -1069,8 +1028,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     }
     console.error('Actual requester Run fixture failure phase', JSON.stringify({ source, phase, nativeRun,
       ...(options?.parentRuntime ? { homeBoundary: [...homeBoundary], unansweredHomeEvents: [...unansweredHomeEvents], parentStartup } : {}),
-      nativeOpenCount: nativeOpen.mock.calls.length,
-      machineObservations, workflowState: workflowStorage?.run().state, lastMachineFailure }));
+      nativeOpenCount: nativeOpen.mock.calls.length }));
   });
   try {
     if (options?.parentRuntime) {
@@ -1130,83 +1088,30 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       });
       return;
     }
-    if (source === 'admitted Workflow') {
-      // Detached dispatch must observe the selected daemon's actual V2 owner.
-      // Surface that genuine prerequisite before the Action adapter deliberately
-      // classifies unavailable transport as execution_run_target_unavailable.
-      const capabilities = await rpc.invokeLocal(RPC_METHODS.CAPABILITIES_DETECT,
-        { requests: [{ id: 'tool.executionRuns' }] });
-      expect(capabilities, `Actual Workflow daemon capabilities: ${JSON.stringify(capabilities)}`)
-        .toMatchObject({ results: { 'tool.executionRuns': { ok: true, data: {
-          protocolVersion: 2, features: { detachedScope: true, exactInputResults: true, runScopedAgentBindings: true },
-        } } } });
-      const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId, serverId: attribution.serverId });
-      const coordinate = runtime.createCoordinatorForMachine({ machineId: attribution.machineId,
-        requesterWorkAttributionV1: attribution,
-        machineAdmissionTransport: async () => { throw new Error('Detached Run must not spawn a Session'); },
-        machineActionDirectTargetTransport: { machineId: attribution.machineId, invoke: async (method, request, options) => {
-          try {
-            const result = await rpc.invokeLocal(method, request, options);
-            machineObservations.push({ method, response: summarizeResponse(method, result) });
-            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
-              expect(result, `Actual Workflow Run admission: ${JSON.stringify(result)}`).toMatchObject({ runId: expect.any(String) });
-              runId = ExecutionRunStartResponseSchema.parse(result).runId;
-            }
-            return result;
-          } catch (error) {
-            lastMachineFailure = `${method}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`;
-            throw error;
-          }
-        } },
-      });
-      workflowExecution = coordinate({ runId: workflowRunId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
-        accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, signal: workflowAbort.signal,
-        registerLiveWorkProducer(producer) {
-          workflowProducer = producer; workflowOwners.notifyChanged();
-          return () => { workflowProducer = undefined; workflowOwners.notifyChanged(); };
-        },
-      });
-      void workflowExecution.then(async outcome => {
-        // START admission precedes asynchronous SDK provisioning. On a failed
-        // observation, read the real public Run rather than infer no native Run
-        // from the Workflow's terminal outcome or the callback's timing.
-        const nativeResponse = runId ? await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-          { runId }, { verifiedPeerAuthority: 'present_user' }) : null;
-        const parsedNative = ExecutionRunGetResponseSchema.safeParse(nativeResponse);
-        const nativeRun = parsedNative.success ? { runId: parsedNative.data.run.runId,
-          status: parsedNative.data.run.status, error: parsedNative.data.run.error,
-          inputTurns: parsedNative.data.run.inputTurns } : nativeResponse;
-        rejectNativeStartup(new Error(`Actual Workflow completed before native startup: ${JSON.stringify({ outcome,
-          nativeRun, machineObservations, workflow: { state: workflowStorage!.run().state,
-            rows: workflowStorage!.rows().map(row => ({ lifecycle: row.index.lifecycle, contentEnvelope: row.contentEnvelope })) },
-        })}${lastMachineFailure ? `; ${lastMachineFailure}` : ''}`));
-      }, rejectNativeStartup).catch(rejectNativeStartup);
-    } else {
-      const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-        sessionId: 'admitted-session', intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity },
-        ...(skillsScenario ? { cwd: runDirectory } : {}),
-        instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-        modelSelection: null, connectedServices: null,
-        requesterWorkAttributionV1: { ...attribution, accountId: 'alice', machineId: 'authored-decoy-machine' },
-      }, { verifiedPeerAuthority: 'present_user' });
-      expect(raw, `Actual Session Run admission: ${JSON.stringify(raw)}`).toMatchObject({
-        runId: expect.any(String), callId: expect.any(String), sidechainId: expect.any(String),
-      });
-      const started = ExecutionRunStartResponseSchema.parse(raw);
-      runId = started.runId;
-      // The local Session observer sees real host updates even while Socket.IO
-      // is disconnected. Read the public Run owner on those edges, including its
-      // immediate snapshot, so failed provisioning cannot hide behind a wire gate.
-      stopObservingRun = session!.subscribeExecutionRunActivitySnapshots(() => {
-        void rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-          { runId: started.runId }, { verifiedPeerAuthority: 'present_user' }).then(rawRun => {
-          const observed = ExecutionRunGetResponseSchema.parse(rawRun);
-          if (observed.run.status !== 'running') {
-            rejectNativeStartup(new Error(`Actual native Run startup: ${JSON.stringify(observed)}`));
-          }
-        }).catch(rejectNativeStartup);
-      });
-    }
+    const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId: 'admitted-session', intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity },
+      ...(skillsScenario ? { cwd: runDirectory } : {}),
+      instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      modelSelection: null, connectedServices: null,
+      requesterWorkAttributionV1: { ...attribution, accountId: 'alice', machineId: 'authored-decoy-machine' },
+    }, { verifiedPeerAuthority: 'present_user' });
+    expect(raw, `Actual Session Run admission: ${JSON.stringify(raw)}`).toMatchObject({
+      runId: expect.any(String), callId: expect.any(String), sidechainId: expect.any(String),
+    });
+    const started = ExecutionRunStartResponseSchema.parse(raw);
+    runId = started.runId;
+    // The local Session observer sees real host updates even while Socket.IO
+    // is disconnected. Read the public Run owner on those edges, including its
+    // immediate snapshot, so failed provisioning cannot hide behind a wire gate.
+    stopObservingRun = session!.subscribeExecutionRunActivitySnapshots(() => {
+      void rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+        { runId: started.runId }, { verifiedPeerAuthority: 'present_user' }).then(rawRun => {
+        const observed = ExecutionRunGetResponseSchema.parse(rawRun);
+        if (observed.run.status !== 'running') {
+          rejectNativeStartup(new Error(`Actual native Run startup: ${JSON.stringify(observed)}`));
+        }
+      }).catch(rejectNativeStartup);
+    });
     phase = 'native_startup';
     await nativeStartup;
     if (skillsScenario) {
@@ -1225,23 +1130,18 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       expect(publicState.run.status).toBe('running');
       const snapshot = await inventory.read();
       expect(snapshot.coverage).toBe('complete');
-      if (source === 'admitted Workflow') {
-        expect(snapshot.items.filter(item => item.category === 'execution_run')).toHaveLength(1);
-        expect(snapshot.items.filter(item => item.category === 'workflow_run')).toHaveLength(1);
-      }
       return snapshot;
     });
     phase = 'attribution_assertion';
     expect(observed).toEqual({ coverage: 'complete', items: [
       { category: 'execution_run', ownerRef: runId,
         attribution: source === 'legacy metadata only' ? { kind: 'unknown' } : attribution, state: 'active' },
-      ...(source === 'admitted Workflow' ? [{ category: 'workflow_run', ownerRef: workflowRunId, attribution, state: 'active' }] : []),
     ] });
     expect(projectMachineWorkSummary({ inventory: observed, target: attribution, custodianAccountId: 'alice',
       requesterIdentities: new Map([['bob', { accountId: 'bob', displayName: 'Bob' }]]) }))
       .toEqual(source === 'legacy metadata only' ? { kind: 'unavailable' }
         : { kind: 'current', requesters: source === 'ordinary accepted marker' ? []
-          : [{ accountId: 'bob', displayName: 'Bob', sessions: 0, tasks: source === 'admitted Workflow' ? 2 : 1, terminals: 0 }] });
+          : [{ accountId: 'bob', displayName: 'Bob', sessions: 0, tasks: 1, terminals: 0 }] });
   } finally {
     stopObservingRun?.();
     try {
@@ -1256,12 +1156,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           { runId }, { verifiedPeerAuthority: 'present_user' });
       }
     } finally {
-      workflowAbort.abort();
       await bridge?.dispose();
-      phase = 'cleanup_workflow';
-      await workflowExecution?.catch(() => undefined);
       inventory.dispose();
-      workflowOwners.dispose();
       phase = 'cleanup_session';
       try { await stopParentRuntime?.(); }
       finally { await session?.close(); }

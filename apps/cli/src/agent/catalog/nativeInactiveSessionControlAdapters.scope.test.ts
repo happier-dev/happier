@@ -1,3 +1,11 @@
+import axios from 'axios';
+import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -6,10 +14,11 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { bindInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import { prepareInactiveSessionControlLaunchScope } from '@/daemon/spawn/prepareInactiveSessionControlLaunchScope';
 import { createCodexForegroundConnectedAccountFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.codexConnectedServices.testkit';
+import { openReleasedPresetForSessionFixture, releasedPresetSessionMetadata } from '@/daemon/testkit/releasedPresetSessionFixture';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol';
+import { AIBackendProfileSchema, deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
 import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
@@ -25,14 +34,16 @@ type ScopedInactiveFixture = Readonly<{
   usage: ReturnType<typeof createNativeInactiveUsageAdapter>;
   inputFor(profile: string): import('@/session/goalControls/sessionGoalControlTypes').SessionGoalControlAdapterParams & Readonly<{ rawSession: RawSessionRecord }>;
   quotaProbeCount(): Promise<number>;
-  set(profile: string): Promise<unknown>;
+  set(profile: string, reportScopeError?: boolean): Promise<unknown>;
   resumeGoal(profile: string): Promise<unknown>;
   homeFor(profile: string): string | undefined;
+  editReleasedRole(role: RoleArtifactV1['runsAs']): void;
+  removeReleasedPreset(): void;
   retireAccountAfterNextAdmission(): void;
   retireAccountDuringNativePreparation(): void;
 }>;
 
-async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Readonly<{ dispose(): Promise<void> }>> {
+async function createScopedInactiveFixture(useReleasedSession = false, compareProfileFormats = false): Promise<ScopedInactiveFixture & Readonly<{ dispose(): Promise<void> }>> {
     const root = await createTempDir('inactive-daemon-goal-scope-');
     const hostHome = join(root, 'host-default');
     await mkdir(hostHome);
@@ -82,10 +93,21 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
       extraEnvironmentVariables: [{ name: 'SCOPE_PROFILE', value: id }, { name: 'CODEX_SQLITE_HOME', value: join(root, `sqlite-${id}`) }],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       createdAt: 1, updatedAt: 1 }));
-    const snapshot = { source: 'network' as const, settings: { ...accountSettingsParse({
+    const reservedName = 'CODEX_API_KEY';
+    const storedProfiles = compareProfileFormats ? [
+      AIBackendProfileSchema.parse({ id: profiles[0]!.id, name: profiles[0]!.name, createdAt: 1, updatedAt: 1,
+        environmentVariables: [...profiles[0]!.extraEnvironmentVariables, { name: reservedName, value: 'fixture-only' }],
+      }),
+      { ...profiles[1]!, envVarRequirements: [{ name: reservedName, kind: 'config' as const, required: false }] },
+    ] : profiles;
+    const rawSettings = {
       connectedServicesProviderStateSharingSettingsV1: { v: 1,
         defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {} },
-    }), profiles }, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [] };
+    };
+    // An observed empty role-overrides row list reads through to the opened Settings source.
+    const snapshot = { source: 'network' as const, rawSettings, settings: { ...accountSettingsParse(rawSettings), profiles: storedProfiles },
+      settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKey(account.credentials) };
     const correspondenceFor = (id: string) => SessionCreationCorrespondenceV1Schema.parse({
       v: 1, sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: `scope-${id}` }),
       recipe: { execution: { machineId: 'machine-local', directory: { kind: 'path', path: root } },
@@ -95,10 +117,17 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
         agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
     });
+    const releasedPreset = useReleasedSession
+      ? await openReleasedPresetForSessionFixture(true, join(root, 'sqlite-b'))
+      : undefined;
+    let retainedCatalog = releasedPreset?.profileCatalog;
+    let retainedProfiles = releasedPreset?.profilesSnapshot;
     const inputFor = (profile: string) => ({ ...commonRouteParams(profile), cwd: root, sessionMachineId: 'machine-local',
       token: account.credentials.token, credentials: account.credentials,
       rawSession: { ...rawSession(profile), path: root },
-      metadata: { ...metadata(), path: root, sessionCreationCorrespondenceV1: correspondenceFor(profile),
+      metadata: { ...metadata(), path: root, ...(releasedPreset && profile === 'b'
+        ? { ...releasedPresetSessionMetadata, path: root }
+        : { sessionCreationCorrespondenceV1: correspondenceFor(profile) }),
         connectedServiceMaterializationIdentityV1: generateConnectedServiceMaterializationIdentityV1(),
         connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
           source: 'connected', selection: 'profile', profileId: profile,
@@ -106,15 +135,53 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
       } });
     let admissionError: unknown;
     let accountCurrent = true;
+    const retainedRole = releasedPreset?.roleArtifact;
+    const operation = retainedRole ? createInvocationSavedSecretOperationContextV1({
+      credentials: account.credentials, snapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      isCurrent: async () => accountCurrent,
+    }) : undefined;
+    let role = retainedRole?.role;
+    let roleRevision = 1;
+    if (retainedRole) {
+      // The opened row and Role are produced by the released conversion. Serve
+      // the Role through the same Home HTTP contract used by goal, usage and plugin controls.
+      const currentGet = vi.mocked(axios.get).getMockImplementation();
+      if (!currentGet) throw new Error('The Home fixture did not install its HTTP boundary');
+      vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') {
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1 }) };
+        }
+        if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+          return { status: 200, data: { status: 'listed', rows: [] } };
+        }
+        if (path === '/v2/account/settings') {
+          return { status: 200, data: { content: { t: 'plain', v: rawSettings }, version: snapshot.settingsVersion } };
+        }
+        if (path !== `/v1/artifacts/${encodeURIComponent(retainedRole.artifactId)}`) return currentGet(url, config);
+        if (!role) throw new Error('The released Role was not retained');
+        return { status: 200, data: { id: retainedRole.artifactId, ownerAccountId: 'retained-owner',
+          access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+          header: encodePlainArtifactStoredContent(buildRoleArtifactHeaderV1(role)),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }),
+          headerVersion: 1, bodyVersion: roleRevision, seq: roleRevision, createdAt: 1, updatedAt: roleRevision,
+        } };
+      });
+    }
     let retireAfterAdmission = false;
     let retireDuringNativePreparation = false;
     const resolveScope: ResolveInactiveSessionControlLaunchScope = async input => {
       try {
         const scope = await prepareInactiveSessionControlLaunchScope(input, {
           credentials: account.credentials, api: account.api, activeServerDir: join(root, 'server'),
+          ...(operation ? { savedSecretOperationContext: operation } : {}),
           connectedServicesMaterializationBaseDir: join(root, 'materialized'),
-          readAccountSettingsSnapshot: () => snapshot,
-          readAccountLaunchProfiles: async () => ({ ...readProfilesFromAccountSettings(snapshot.settings), artifactsById: new Map() }),
+          readAccountSettingsSnapshot: () => retainedCatalog && input.adapterParams.sessionId === 'b'
+            ? { ...snapshot, profileCatalog: retainedCatalog }
+            : snapshot,
+          readAccountLaunchProfiles: async () => ({ ...(retainedProfiles && input.adapterParams.sessionId === 'b'
+            ? retainedProfiles : readProfilesFromAccountSettings(snapshot.settings)), artifactsById: new Map() }),
           connectedServiceRefreshCoordinator: null, connectedAccountsOwner: account.owner,
           activatePurposeBindings: account.owner.activatePurposeBindings,
           qualifiedConnectedAccountApi: { listAccounts: request => listQualifiedConnectedAccountsV4({ token: account.credentials.token, ...request }),
@@ -140,17 +207,27 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
     const goal = createNativeInactiveGoalAdapter({ agentId: 'codex', native: { get: true, set: true, clear: true }, dependencies });
     return {
         goal, inputFor, homeFor: profile => homes.get(profile),
+        editReleasedRole(runsAs) {
+          if (!role) throw new Error('The fixture has no released Role');
+          role = { ...role, runsAs };
+          roleRevision += 1;
+        },
+        removeReleasedPreset() {
+          if (!retainedCatalog) throw new Error('The fixture has no released catalog');
+          retainedCatalog = { ...retainedCatalog, records: [] };
+          retainedProfiles = readProfilesFromAccountSettings(snapshot.settings, undefined, undefined, retainedCatalog);
+        },
         retireAccountAfterNextAdmission() { retireAfterAdmission = true; },
         retireAccountDuringNativePreparation() { retireDuringNativePreparation = true; },
         catalog: createNativeInactiveCatalogAdapter({ agentId: 'codex', native: { vendorPlugins: true, skills: false }, dependencies }),
         usage: createNativeInactiveUsageAdapter({ agentId: 'codex', native: { checkNow: true, consumeResetCredit: false }, dependencies }),
         async quotaProbeCount() { return existsSync(quotaProbes) ? (await readFile(quotaProbes)).length : 0; },
-        async set(profile) {
+        async set(profile, reportScopeError = true) {
           admissionError = undefined;
           const result = await routeSessionGoalControl({ ...inputFor(profile), operation: 'set',
             request: { objective: `paused-${profile}`, status: 'paused' }, resumeInactiveWithInitialGoal: false,
             resolveAdapter: async () => goal });
-          if (admissionError) throw admissionError;
+          if (reportScopeError && admissionError) throw admissionError;
           return result;
         },
         async resumeGoal(profile) {
@@ -256,4 +333,43 @@ describe('admitted inactive daemon launch scope', () => {
     await expect(fixture.goal.getGoal!({ ...corrupt, metadata: { ...corrupt.metadata, connectedServices: { v: 99 } } }))
       .resolves.toMatchObject({ ok: false, errorCode: 'inactive_agent_launch_scope_invalid_connected_services' });
   });
+});
+
+
+it('uses the selected Profile format before enabling inactive Session effects', async () => {
+  const fixture = await createScopedInactiveFixture(false, true);
+  try {
+    // Same native binding, one legacy declaration and one V2 config declaration of the same key.
+    await expect(fixture.set('a')).resolves.toMatchObject({ status: 'applied' });
+    await expect(fixture.resumeGoal('a')).resolves.toMatchObject({ goal: { objective: 'paused-a', scopeProfile: 'a' } });
+    await expect(fixture.set('b')).rejects.toMatchObject({ code: 'inactive_agent_launch_scope_unavailable',
+      cause: { errorCode: 'INVALID_ENVIRONMENT_VARIABLES', errorMessage: expect.stringContaining('CODEX_API_KEY') },
+    });
+    expect(fixture.homeFor('b')).toBeUndefined();
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it('keeps stopped-Session goal, usage and plugin controls after converting a released Preset', async () => {
+  const fixture = await createScopedInactiveFixture(true);
+  try {
+    await expect(fixture.set('b')).resolves.toMatchObject({ status: 'applied' });
+    await expect(fixture.resumeGoal('b')).resolves.toMatchObject({
+      goal: { objective: 'paused-b', scopeProfile: '  release-b  ' },
+    });
+    await expect(fixture.catalog.listVendorPlugins!(fixture.inputFor('b'))).resolves.toMatchObject({
+      vendorPlugins: [{ name: fixture.homeFor('b') }],
+    });
+    await expect(fixture.usage.checkNow!(fixture.inputFor('b'))).resolves.toMatchObject({ status: 'ready' });
+    fixture.editReleasedRole({ kind: 'background_run', intent: 'agent' });
+    await expect(fixture.set('b')).rejects.toMatchObject({ code: 'role_runs_as_mismatch' });
+    fixture.removeReleasedPreset();
+    const refused = await fixture.set('b', false);
+    expect(refused, `stopped Preset deletion: ${JSON.stringify(refused)}`).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable',
+      details: { profileRefusal: { profileId: releasedPresetSessionMetadata.profileId, reason: 'profile_resume_unavailable' } },
+    });
+  } finally {
+    await fixture.dispose();
+  }
 });

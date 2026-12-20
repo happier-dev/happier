@@ -28,6 +28,10 @@ function readRawSessionRolesV1(metadata: unknown): unknown {
   return work && typeof work === 'object' && 'sessionRolesV1' in work ? work.sessionRolesV1 : undefined;
 }
 
+export function hasStoredSessionRolesV1(metadata: unknown): boolean {
+  return readRawSessionRolesV1(metadata) !== undefined;
+}
+
 export function readSessionRolesV1(metadata: unknown): SessionRolesV1 | null {
   const stored = readRawSessionRolesV1(metadata);
   if (stored === undefined) return null;
@@ -83,12 +87,14 @@ export function writeSessionRoleConfigurationV1ToMetadata<TMetadata extends Reco
 }
 
 export function snapshotSessionRolesAtSpawnV1(input: Readonly<{
-  leadSessionId: string;
+  leadSessionId?: string;
+  roleId?: string;
   roles: ResolvedRolesSnapshotV1;
   notes?: string;
 }>): SessionRolesV1 {
   return SessionRolesV1Schema.parse({
-    inheritedFrom: input.leadSessionId,
+    ...(input.leadSessionId ? { inheritedFrom: input.leadSessionId } : {}),
+    ...(input.roleId ? { roleId: input.roleId } : {}),
     overrides: {},
     sessionRoles: input.roles,
     notes: input.notes ?? '',

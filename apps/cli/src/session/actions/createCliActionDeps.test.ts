@@ -1,3 +1,10 @@
+import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
+import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { projectAdmittedSpawnProfileValues } from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
+import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1139,7 +1146,7 @@ describe('createCliActionDeps hook dispatch', () => {
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
       settings: accountSettings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'role-overrides', value: { v: 1, overrides: {
-        [roleId]: { roleId, instructionsOverride: 'Account-specific instructions.' },
+        [roleId]: { roleId, instructionsOverride: roleInstructionsFromTextV1('Account-specific instructions.') },
       } } } }], tombstones: [], diagnostics: [] } });
     const realApprovals = await vi.importActual<typeof import('@/session/actions/approvals/artifactStore')>('@/session/actions/approvals/artifactStore');
     createCliApprovalsArtifactStore.mockImplementation(realApprovals.createCliApprovalsArtifactStore);
@@ -1293,6 +1300,67 @@ describe('createCliActionDeps hook dispatch', () => {
       admittedInput: { ...start, profileRevision: { record: 4 } }, actionCaller: { kind: 'host' } });
     expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId: 'work', profileRevision: { record: 4 } }]);
     expect(result).toEqual({ type: 'error', code: 'spawn_failed', retryable: false, launchError });
+  });
+
+  it('refuses a prepared direct start when the selected Profile revision changed before native launch', async () => {
+    const credentials = { token: 'token', encryption: null, credentialProvenance: 'stored_session' } as const;
+    const accountSettings = AccountSettingsSchema.parse({});
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
+      settings: accountSettings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 });
+    const realCatalog = await vi.importActual<typeof import('@/agent/catalog/snapshot')>('@/agent/catalog/snapshot');
+    readAgentCatalogSnapshot.mockImplementation(realCatalog.readAgentCatalogSnapshot);
+    const realCreation = await vi.importActual<typeof import('@/session/services/createSpawnedSession')>('@/session/services/createSpawnedSession');
+    createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
+    lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
+    validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const profileId = 'revision-witness';
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
+        name: 'Revision witness', createdAt: 1, updatedAt: 1 } } });
+    let revision = 1;
+    const catalog = () => ({ status: 'ready' as const, source: 'destination' as const, authority: 'active' as const,
+      controlRevision: 1, control: { revision: 1, record: { v: 1 as const, phase: 'active' as const,
+        sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } },
+      records: [{ record, revision }], diagnostics: [], referenceGuardRevision: 1 });
+    const spawn = vi.fn<DirectSpawnedSessionTransport['spawn']>(async request => {
+      // Supply the receiving Machine boundary and its current catalog. The daemon's
+      // launch value projection makes the revision decision from the real wire request.
+      const nativeRequest = SpawnDaemonSessionRequestSchema.parse(request);
+      const current = readProfilesFromAccountSettings({}, undefined, { lastUsedProfile: null }, catalog());
+      const launch = projectAdmittedSpawnProfileValues(nativeRequest, undefined, current);
+      return launch.ok ? { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'The Machine accepted an edited Profile' } : launch.result;
+    });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
+      sessionSpawnDirectTargetTransport: { machineId: 'machine-2',
+        prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } } });
+    const executor = createActionExecutor({
+      ...deps,
+      actionAutomations: createEmptyActionAutomationPort('account'),
+      readSessionStartAgentRouting: key => key === buildBackendTargetKeyV2(target) ? { target, key } : undefined,
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: catalog,
+        writeRecord: async () => { throw new Error('Start must not edit the Profile'); },
+        deleteRecord: async () => { throw new Error('Start must not delete the Profile'); },
+      }) }),
+    });
+    const prepared = await executor.prepare('session.spawn_new', { creationKey: 'prepared-profile-revision',
+      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-2' },
+      directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] },
+      agentTarget: target, profileId,
+      connectedServices: { v: 2, bindingsByServiceId: {} } },
+    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: configuration.activeServerId });
+    if (prepared.kind !== 'ready') throw new Error(JSON.stringify(prepared.result));
+    revision = 2;
+    const result = await prepared.invocation.run();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId, profileRevision: { record: 1 } }]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', retryable: false, launchError: {
+      code: 'profile_launch_unavailable', profileRefusal: { profileId, reason: 'profile_changed' },
+    } } });
   });
 
   it.each(['agent_cli_missing', 'agent_signed_out', 'SPAWN_VALIDATION_FAILED', 'SPAWN_FAILED', 'INVALID_REQUEST'] as const)(

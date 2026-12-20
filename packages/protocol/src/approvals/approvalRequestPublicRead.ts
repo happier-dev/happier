@@ -1,3 +1,4 @@
+import { ApprovedLaunchProfileReceiptV1Schema } from '../profiles/launchProfileRevisionV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
@@ -68,13 +69,15 @@ const ApprovalPublicAutomaticChecksV1Schema = lazyZodSchema(() => {
 });
 
 const ApprovalPublicRequestV2Schema = lazyZodSchema(() => {
-  const { environmentApprovalScope: _scope, settledReceiptV1: _receipt, ...shape } = ApprovalRequestV2Schema.shape;
+  const { environmentApprovalScope: _scope, settledReceiptV1: _receipt, admittedPresetSecretBindingsV1: _bindings,
+    ...shape } = ApprovalRequestV2Schema.shape;
   return z.strictObject({
     ...shape,
     actionArgs: StrictJsonValueSchema,
     preview: z.optional(StrictJsonValueSchema),
     origin: z.optional(ApprovalPublicOriginV1Schema),
     executionOriginV1: ApprovalPublicExecutionOriginV1Schema,
+    launchProfile: z.optional(ApprovedLaunchProfileReceiptV1Schema),
     decision: z.optional(ApprovalPublicDecisionV2Schema),
     automaticChecks: z.optional(ApprovalPublicAutomaticChecksV1Schema),
     execution: z.optional(ApprovalPublicExecutionV2Schema),
@@ -82,7 +85,7 @@ const ApprovalPublicRequestV2Schema = lazyZodSchema(() => {
 });
 
 type ApprovalPublicRequestV1Shape = Omit<typeof ApprovalRequestV1Schema.shape,
-  'actionArgs' | 'preview' | 'origin' | 'decision' | 'execution'> & {
+  'actionArgs' | 'preview' | 'origin' | 'decision' | 'execution' | 'admittedPresetSecretBindingsV1'> & {
   actionArgs: typeof StrictJsonValueSchema;
   preview: z.ZodMiniOptional<typeof StrictJsonValueSchema>;
   origin: z.ZodMiniOptional<typeof ApprovalPublicOriginV1Schema>;
@@ -111,15 +114,19 @@ export type ApprovalRequestPublicReadSchemaType = z.ZodMiniUnion<[
 ]>;
 
 /** Read projection only: the private request schemas retain all replay/lifecycle validation. */
-export const ApprovalRequestPublicReadSchema: ApprovalRequestPublicReadSchemaType = lazyZodSchema(() => z.union([
-  z.strictObject({
-    ...ApprovalRequestV1Schema.shape,
+const ApprovalPublicRequestV1Schema = lazyZodSchema(() => {
+  const { admittedPresetSecretBindingsV1: _bindings, ...shape } = ApprovalRequestV1Schema.shape;
+  return z.strictObject({
+    ...shape,
     actionArgs: StrictJsonValueSchema,
     preview: z.optional(StrictJsonValueSchema),
     origin: z.optional(ApprovalPublicOriginV1Schema),
     decision: z.optional(ApprovalPublicDecisionV2Schema),
     execution: z.optional(ApprovalPublicExecutionV1Schema),
-  }),
+  });
+});
+export const ApprovalRequestPublicReadSchema: ApprovalRequestPublicReadSchemaType = lazyZodSchema(() => z.union([
+  ApprovalPublicRequestV1Schema,
   ApprovalPublicRequestV2Schema,
   z.strictObject({
     ...ApprovalPublicRequestV2Schema.shape,

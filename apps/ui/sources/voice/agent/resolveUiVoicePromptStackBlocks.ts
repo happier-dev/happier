@@ -4,7 +4,6 @@ import { resolvePromptStackSystemAppendBlocksV1 } from '@/sync/ops/promptLibrary
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
-import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
@@ -15,6 +14,8 @@ import { migrateRetainedSessionWorkContextV1, SessionPromptStackV1Schema, Sessio
   readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
@@ -99,49 +100,44 @@ export async function resolveUiVoicePromptStackPreparation(args?: UiVoicePromptS
     const projection = await readPromptLibraryCatalogProjectionInContext(context, args?.signal);
     const source = readPromptLibraryCatalogRecordV1({ catalog: projection.catalog, key: 'voice', rawSettings: projection.rawSettings });
     if (source.status !== 'ready' || source.record.key !== 'voice') throw new PromptStackPreparationError('unavailable');
-    let profileEntries: NonNullable<PromptStackSystemAppendInputV1['profileEntries']> = [];
-    const profileId = target ? metadata?.profileId : args?.profileId;
-    if (profileId) {
-      const selected = await readSelectedProfileCatalogProfileInContext(context, profileId, { signal: args?.signal, assertCurrent });
-      if (!selected) throw new PromptStackPreparationError('unavailable');
-      profileEntries = selected.promptStack ?? [];
+    const roles = readSessionRolesV1(metadata);
+    let role: ResolvedRoleV1 | undefined;
+    if (roles?.roleId) {
+      const inherited = roles.sessionRoles[roles.roleId];
+      const overrides = inherited ? undefined : readPromptLibraryCatalogRecordV1({ catalog: projection.catalog,
+        key: 'role-overrides', rawSettings: projection.rawSettings });
+      if (overrides && (overrides.status !== 'ready' || overrides.record.key !== 'role-overrides')) throw new PromptStackPreparationError('unavailable');
+      const inventory = inherited ? undefined : await createRoleSourceReaderV1({
+        accountId: context.accountId, artifactStore: context.workflowArtifacts, readRawAccountSettings: context.readRawSettings,
+        readPluginRoles: signal => readUiPluginRoleSources(context, signal),
+      })(args?.signal);
+      assertCurrent();
+      const selected = resolveRoleSelectionV1({ roleId: roles.roleId, sessionRoles: roles,
+        roleSourceInventory: inventory,
+        ...(overrides?.status === 'ready' && overrides.record.key === 'role-overrides' ? { settingsOverrides: overrides.record.value.overrides } : {}),
+      });
+      if (!selected.ok) throw new PromptStackPreparationError('unavailable');
+      role = selected.selection;
     }
     const work = target ? migrateRetainedSessionWorkContextV1(metadata?.work) : null;
     const projectEntries = metadata ? await readUiSessionProjectPromptStack(context, { metadata, revision: 0 },
       { surface: 'voice', signal: args?.signal }) : args?.projectEntries;
     assertCurrent();
-    const result = await resolve({ ...args, serverId: context.serverId, profileId,
+    const result = await resolve({ ...args, serverId: context.serverId, profileId: null,
       scope: { serverId: context.serverId, accountId: context.accountId,
         ...(target ? { sessionId: target.sessionId } : {}),
         ...(typeof metadata?.projectId === 'string' ? { projectKey: metadata.projectId } : {}),
-        ...(profileId ? { profileId } : {}),
       },
-      accountEntries: args?.accountEntries ?? source.record.value.entries, profileEntries: args?.profileEntries ?? profileEntries,
+      accountEntries: args?.accountEntries ?? source.record.value.entries,
+      profileEntries: role ? projectRoleInstructionStackV1(role.instructions) : args?.profileEntries ?? [],
       ...(work ? { projectEntries,
         sessionEntries: createStoredReadSchema(SessionPromptStackV1Schema).parse(work.promptStack ?? []),
         disabledInheritedEntryIds: createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema).parse(work.disabledInheritedEntryIds ?? []),
         memoryEnabled: readSessionMemoryEnabledV1(metadata) } : {}),
     }, context, assertCurrent);
     assertCurrent();
-    const roles = readSessionRolesV1(metadata);
-    if (roles) {
-      const inherited = roles.roleId ? roles.sessionRoles[roles.roleId] : undefined;
-      const overrides = inherited || !roles.roleId ? undefined : readPromptLibraryCatalogRecordV1({ catalog: projection.catalog,
-        key: 'role-overrides', rawSettings: projection.rawSettings });
-      if (overrides && (overrides.status !== 'ready' || overrides.record.key !== 'role-overrides')) throw new PromptStackPreparationError('unavailable');
-      const inventory = inherited || !roles.roleId ? undefined : await createRoleSourceReaderV1({
-        accountId: context.accountId, artifactStore: context.workflowArtifacts, readRawAccountSettings: context.readRawSettings,
-        readPluginRoles: signal => readUiPluginRoleSources(context, signal),
-      })(args?.signal);
-      assertCurrent();
-      const selected = roles.roleId ? resolveRoleSelectionV1({ roleId: roles.roleId, sessionRoles: roles,
-        roleSourceInventory: inventory,
-        ...(overrides?.status === 'ready' && overrides.record.key === 'role-overrides' ? { settingsOverrides: overrides.record.value.overrides } : {}),
-      }) : null;
-      if (selected && !selected.ok) throw new PromptStackPreparationError('unavailable');
-      const block = renderSessionRoleBlockV1({ modality: 'voice', ...(selected?.ok ? { role: selected.selection } : {}), notes: roles.notes });
-      if (block) result.blocks.push(block);
-    }
+    const roleBlock = renderSessionRoleBlockV1({ modality: 'voice', role, notes: roles?.notes });
+    if (roleBlock) result.blocks.push(roleBlock);
     assertCurrent();
     return { blocks: result.blocks, ...(target && result.admittedEntries.some(entry => entry.layer === 'session'
       && entry.entryId === 'session.instructions' && (entry.outcome === 'ready' || entry.outcome === 'valid-empty'))

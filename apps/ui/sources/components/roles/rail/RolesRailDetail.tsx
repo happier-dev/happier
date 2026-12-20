@@ -24,6 +24,8 @@ export type RolesRailDetailProps = Readonly<{
     /** Session detail is read only while this rail is open. */
     sessionId?: string;
     onChange: (roleId: string) => void;
+    /** A launch author can choose a different Agent from the Role default. */
+    allowEngineOverride?: boolean;
     /**
      * The one consequence a caller knows and the rail does not — in a live session, a role on
      * another agent "Starts a new session". Null when choosing it changes nothing else.
@@ -46,19 +48,20 @@ export function RolesRailDetail(props: RolesRailDetailProps) {
 }
 
 export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ roles: ReadonlyArray<RoleRailItem>; status?: 'loading' | 'ready' | 'failed' }>) {
-    const { describeConsequence, onChange, onManageRoles, roles, value } = props;
+    const { allowEngineOverride, describeConsequence, onChange, onManageRoles, roles, value } = props;
     const { theme } = useUnistyles();
     const options = React.useMemo<ReadonlyArray<OptionPickerOption>>(() => roles.map((item) => {
         // A role that cannot be chosen as it stands keeps its place and says why, with its way out:
         // an engine this Account has not enabled is chosen in Manage roles; a role no layer resolves
         // any more has none here.
+        const engineUnavailable = item.unavailable === 'engine' && !allowEngineOverride;
         const reason = item.unavailable === 'role' ? t('roles.rail.unavailableRole')
-            : item.unavailable === 'engine' ? t('roles.rail.chooseEngine') : null;
+            : engineUnavailable ? t('roles.rail.chooseEngine') : null;
         const consequence = reason ?? describeConsequence?.(item) ?? null;
         // A role that names no engine runs on the agent it is started with: saying "Default agent" on
         // every such card says nothing. The engine is named only when the role pins one.
         const engineLine = joinHappierFacts(item.engineLabel, consequence);
-        const recover = item.unavailable === 'engine' ? onManageRoles : undefined;
+        const recover = engineUnavailable ? onManageRoles : undefined;
         return {
             value: item.roleId,
             label: item.name,
@@ -66,9 +69,9 @@ export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ rol
             descriptionContent: (
                 <RoleRailCardDescription purpose={item.purpose} engineLine={engineLine} engineIcon={item.engineIcon} />
             ),
-            ...(recover ? { onActivate: recover } : item.unavailable ? { disabled: true } : {}),
+            ...(recover ? { onActivate: recover } : reason ? { disabled: true } : {}),
         };
-    }), [describeConsequence, onManageRoles, roles]);
+    }), [allowEngineOverride, describeConsequence, onManageRoles, roles]);
     const selected = value === null ? null : roles.find((item) => item.roleId === value) ?? null;
     // The role in use and its model, once (07 §2.3 item 18: "Uses {role} · {model}").
     const summary = selected

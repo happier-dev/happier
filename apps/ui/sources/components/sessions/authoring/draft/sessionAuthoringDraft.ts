@@ -15,6 +15,7 @@ import type { NewSessionAutomationDraft } from '@/sync/domains/automations/autom
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import type { AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 
 type SessionAuthoringDraftBase = Readonly<Omit<
@@ -33,6 +34,7 @@ type SessionAuthoringDraftBase = Readonly<Omit<
 }>;
 
 export type SessionAuthoringDraft = Readonly<SessionAuthoringDraftBase & {
+    authoredAgentChoice?: AuthoredAgentChoiceV1;
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
     memoryEnabled?: boolean;

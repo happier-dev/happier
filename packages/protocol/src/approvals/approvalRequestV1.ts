@@ -1,4 +1,5 @@
-import { ApprovedLaunchProfileV1Schema, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
+import { ApprovedLaunchProfileV1Schema, readNestedSessionStartKindV1, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
+import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -766,6 +767,10 @@ function validateApprovalRequestLifecycle(
     ctx.addIssue({ code: "custom", path: ['execution', 'details'], message: 'successful approval execution cannot include failure details' });
   }
 
+  if (value.admittedPresetSecretBindingsV1 !== undefined && value.actionId !== 'session.spawn_new'
+    && !(value.v === 2 && value.launchProfile)) {
+    ctx.addIssue({ code: "custom", path: ['admittedPresetSecretBindingsV1'], message: 'Admitted Preset bindings require a Session start.' });
+  }
   if (value.sessionCreationDirectoryApproval !== undefined && value.actionId !== 'session.spawn_new') {
     ctx.addIssue({ code: "custom", path: ['sessionCreationDirectoryApproval'], message: 'Directory creation approval evidence belongs only to session.spawn_new.' });
   }
@@ -832,6 +837,7 @@ export const ApprovalRequestV1Schema = lazyZodSchema(() => z.looseObject({
    * Action family.
    */
   sessionCreationDirectoryApproval: zMini.optional(SessionCreationDirectoryApprovalV1Schema),
+  admittedPresetSecretBindingsV1: zMini.optional(AdmittedPresetSecretBindingsV1Schema),
   /** Host-stamped workspace destination evidence; never Action input. */
   handoffTargetReplacementApproval: zMini.optional(HandoffTargetReplacementApprovalV1Schema),
   decision: z.optional(ApprovalDecisionV1Schema),
@@ -860,6 +866,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   approval: z.ZodMiniOptional<typeof ActionApprovalSchema>;
   sessionCreationDirectoryApproval: z.ZodMiniOptional<typeof SessionCreationDirectoryApprovalV1Schema>;
   launchProfile: z.ZodMiniOptional<typeof ApprovedLaunchProfileV1Schema>;
+  admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
@@ -909,6 +916,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   summary: z.string().check(z.minLength(1)),
   preview: z.optional(z.unknown()),
   sessionCreationDirectoryApproval: zMini.optional(SessionCreationDirectoryApprovalV1Schema),
+  admittedPresetSecretBindingsV1: zMini.optional(AdmittedPresetSecretBindingsV1Schema),
   handoffTargetReplacementApproval: zMini.optional(HandoffTargetReplacementApprovalV1Schema),
   decision: z.optional(ApprovalDecisionV2Schema),
   automaticChecks: z.optional(ApprovalAutomaticChecksV1Schema),
@@ -924,8 +932,14 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   if (!terminal && value.settledReceiptV1) {
     ctx.addIssue({ code: 'custom', path: ['settledReceiptV1'], message: 'Receipt facts require a terminal approval' });
   }
-  if (value.launchProfile && value.launchProfile.profileId !== readStartLaunchProfileIdV1(value.actionId, value.actionArgs)) {
+  // The settled receipt retains the admitted version even when the Action withholds its operands.
+  if (value.launchProfile && !(terminal && value.actionArgs === null)
+    && value.launchProfile.profileId !== readStartLaunchProfileIdV1(value.actionId, value.actionArgs)) {
     ctx.addIssue({ code: 'custom', path: ['launchProfile'], message: 'The recorded launch Profile must be the one this start names' });
+  }
+  const nestedStart = value.launchProfile?.nested;
+  if (nestedStart && nestedStart.kind !== readNestedSessionStartKindV1(value.actionId)) {
+    ctx.addIssue({ code: 'custom', path: ['launchProfile', 'nested'], message: 'The admitted selection must belong to this launch Profile and Action' });
   }
   if (value.discussionDraftReview && value.actionId !== 'discussion.post' && value.actionId !== 'discussion.reply') {
     ctx.addIssue({ code: 'custom', path: ['discussionDraftReview'], message: 'Draft review describes a Discussion publication' });

@@ -2341,13 +2341,10 @@ In 0.3 development source, `sessions.spawn.capabilities.preview` reads both
 skills and MCP servers through the selected Machine's existing preview producer.
 Temporary-computer drafts use the same Action with the captured Account catalogs;
 their Machine platform and native skill delivery remain unknown until materialization.
-Preview admits Profile skill seeds through the same Profile reader as fresh
-Session creation; explicit Session exclusions still win.
-Fresh `session.spawn_new` validates the final launch Profile after Role and
-target preparation. A missing Profile is refused before Session birth or an
-approval request. Dispatch reads current Profile skill seeds; an early probe
-does not retain seeds across preparation or approval. A missing Profile
-returns `target_unavailable` with
+Fresh `session.spawn_new` resolves the selected Profile's capability intent at
+admission. It merges explicitly authored Session skill exclusions before
+passing the result to launch. A missing Profile is refused before Session birth
+or an approval request. It returns `target_unavailable` with
 `details: { code: 'target_unavailable', reason: 'profile_unavailable' }`, including
 through MCP. Authored Profile lookup uses the current catalog and granted
 Artifacts without reading remembered built-in visibility; built-in lookup retains

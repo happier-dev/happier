@@ -27,6 +27,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMuta
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { openAutomationStoredWorkflowDefinitionV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -307,7 +308,7 @@ describe('AE.P02.F8-shared-consent', () => {
     expect(await actor.readSessionMetadata(session.sessionId)).toMatchObject({ permissionMode: 'default' });
     const decidingSession = await fixture.assertKnownGoodSessionControl(actor, machine);
     const reviewTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const roleInstructions = `AE_F8_ACTOR_ROLE_${randomUUID()}`;
+    const roleInstructions = roleInstructionsFromTextV1(`AE_F8_ACTOR_ROLE_${randomUUID()}`);
     const reviewDocument = 'Check the command and finish successfully.';
     const reviewRole = { name: 'Actor command review',
       instructions: roleInstructions, engine: { agentTargetKey: buildBackendTargetKeyV2(reviewTarget) },

@@ -464,9 +464,6 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'settings/roles/[roleId]':
             // The Demo Account's role catalog is the built-in roles; the page draws the one the sweep addresses.
             return content.includes(BUILT_IN_ROLES_V1[BUILT_IN_ROLE_IDS_V1[0]].name);
-        case 'settings/prompts/stacks/profiles':
-            // The Demo Account saves no launch profiles, so the list is its own empty state.
-            return has('promptStacks.profiles.empty');
         case 'share/artifact/[lookupId]':
             // The story's signed-in link opens to its own prompt; joining it is the recipient's press.
             return has('artifact-signed-in-link-open');
@@ -554,8 +551,6 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
             return params.profileId === missingRecordId
                 && content.includes(t('workflows.triggers.guided.profile.notFoundTitle'))
                 && content.includes(t('workflows.triggers.guided.profile.notFoundDescription'));
-        case 'settings/prompts/stacks/profiles/[id]':
-            return params.id === missingRecordId && body.querySelector('[data-testid="promptStack.readState"]') !== null;
         case 'settings/profiles/[profileId]':
             return params.profileId === missingRecordId
                 && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null

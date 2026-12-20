@@ -197,8 +197,6 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'skills/[id]/files/new', navigator: 'prompts', titleKey: 'promptLibrary.newSupportingFile' },
     { name: 'stacks', navigator: 'prompts', titleKey: 'contextPages.account.title' },
     { name: 'stacks/coding', navigator: 'prompts', titleKey: 'contextPages.account.title' },
-    { name: 'stacks/profiles/index', navigator: 'prompts', titleKey: 'promptLibrary.profileStacks' },
-    { name: 'stacks/profiles/[id]', navigator: 'prompts', titleKey: 'promptLibrary.profileStacks' },
     { name: 'stacks/voice', navigator: 'prompts', titleKey: 'promptLibrary.voiceStack' },
     { name: 'memory/[id]', navigator: 'prompts', titleKey: 'memoryContext.memory.title' },
     { name: 'index', navigator: 'prompts/templates', titleKey: 'promptLibrary.templates' },

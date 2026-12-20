@@ -1,0 +1,148 @@
+import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../../account/settings/connectedServicesSettings.js';
+import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import type { ManagedConnectedServiceDefaultV1 } from '../../teams/managedSessionDefaultsV1.js';
+import type { ManagedDefaultDecision } from '../../teams/managedDefaults.js';
+import { readTeamCredentialLaunchReadinessRefusal } from '../../teams/credentials/readTeamCredentialLaunchReadinessV1.js';
+import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialResourceCatalogEntryV1 } from '../../teams/credentials/resourceV1.js';
+import type { SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
+import type { SessionSetupBodyV1 } from './sessionSetupBodyV1.js';
+
+export type SessionSetupConnectedAccountsV1 = NonNullable<SessionSetupBodyV1['connectedAccounts']> | null;
+type Choices = SessionSetupConnectedAccountsV1 | undefined;
+type Choice = NonNullable<Choices>[number]['choice'];
+export type TeamRefusal = NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>> | 'resource_unavailable';
+export type SessionStartConnectedServiceOverridesV1 = Pick<SessionSpawnNewSelectionV2, 'teamCredentialBindings'>
+  & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null }>;
+export type SessionStartConnectedServiceFactsV1 = Readonly<{
+  purposes: readonly ManagedConnectedServiceDefaultV1[];
+  resources?: readonly TeamCredentialResourceCatalogEntryV1[];
+}>;
+
+export function readSessionSetupConnectedResourceIdsV1(
+  choices: SessionSetupConnectedAccountsV1, purposes: readonly ManagedConnectedServiceDefaultV1[],
+  overrides?: SessionStartConnectedServiceOverridesV1,
+): readonly string[] {
+  const eligible = unoverriddenPurposes(purposes, overrides);
+  const selected = choicesByPurpose(choices, eligible);
+  const resources = new Set<string>();
+  for (const purpose of eligible) {
+    const choice = selected.get(qualifiedPurposeKey(purpose.purpose));
+    const id = choice?.account === 'team' ? choice.resourceId
+      : choice?.account === 'own' ? purpose.teamResource?.selection.resourceId : undefined;
+    if (id) resources.add(id);
+  }
+  return [...resources];
+}
+
+function unoverriddenPurposes(purposes: readonly ManagedConnectedServiceDefaultV1[], overrides?: SessionStartConnectedServiceOverridesV1) {
+  if (overrides?.connectedServices === null) return [];
+  const services = overrides?.connectedServices?.bindingsByServiceId;
+  const teamSlots = new Set(overrides?.teamCredentialBindings?.flatMap(binding =>
+    binding.slot.kind === 'connected_service_purpose' ? [qualifiedPurposeKey(binding.slot.purpose)] : []));
+  return purposes.filter(({ purpose, service }) => !(services && Object.hasOwn(services, buildQualifiedPluginContributionKey(service)))
+    && !teamSlots.has(qualifiedPurposeKey(purpose)));
+}
+
+export function usesRequesterSessionSetupConnectedAccountsV1(
+  choices: SessionSetupConnectedAccountsV1, purposes: readonly ManagedConnectedServiceDefaultV1[],
+  overrides?: SessionStartConnectedServiceOverridesV1,
+): boolean {
+  const eligible = unoverriddenPurposes(purposes, overrides);
+  const selected = choicesByPurpose(choices, eligible);
+  return eligible.some(({ purpose }) => selected.get(qualifiedPurposeKey(purpose))?.account === 'own');
+}
+
+function choicesByPurpose(choices: Choices, purposes: readonly ManagedConnectedServiceDefaultV1[]): Map<string, Choice | null> {
+  if (choices === undefined) return new Map();
+  return new Map<string, Choice | null>(choices === null ? purposes.map(entry => [qualifiedPurposeKey(entry.purpose), null] as const)
+    : choices.map(({ purpose, choice }) => [qualifiedPurposeKey(purpose), choice] as const));
+}
+
+export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
+  preset?: Choices;
+  row?: Choices;
+  facts?: SessionStartConnectedServiceFactsV1;
+  overrides?: SessionStartConnectedServiceOverridesV1;
+}>) {
+  const resolved: ManagedConnectedServiceDefaultV1[] = [];
+  const refusals = new Map<string, TeamRefusal>();
+  const revisions = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+  const { facts } = input;
+  const purposes = unoverriddenPurposes(facts?.purposes ?? [], input.overrides);
+  const choices = new Map([...choicesByPurpose(input.row, purposes), ...choicesByPurpose(input.preset, purposes)]);
+  for (const purpose of purposes) {
+    const key = qualifiedPurposeKey(purpose.purpose);
+    const choice = choices.get(key);
+    if (choice === undefined) continue;
+    const native = { ...purpose, target: null, teamResource: null };
+    if (choice === null) {
+      resolved.push(native);
+      continue;
+    }
+    if (choice.account === 'personal') {
+      const service = choice.target.kind === 'account' ? choice.target.account.service : choice.target.service;
+      if (buildQualifiedPluginContributionKey(service) !== buildQualifiedPluginContributionKey(purpose.service)) {
+        refusals.set(key, 'resource_unavailable');
+        resolved.push(native);
+      } else {
+        resolved.push({ ...native, target: choice.target });
+      }
+      continue;
+    }
+    const resourceId = choice.account === 'team' ? choice.resourceId : purpose.teamResource?.selection.resourceId;
+    if (choice.account === 'own' && !resourceId) {
+      resolved.push(purpose);
+      continue;
+    }
+    const resource = facts?.resources?.find(item => item.id === resourceId);
+    const offered = purpose.teamResource && choice.account === 'own'
+      ? [purpose.teamResource.selection] : resource?.connectedServiceSelections ?? [];
+    const selection = resource && offered.map(candidate => resolveTeamResourceConnectedServiceSelectionV1({
+      resource, teamId: resource.teamId, selection: candidate, services: [purpose.service],
+    })).find(candidate => candidate !== null);
+    const refusal = resource && (selection || resource.connectedServiceSelections.length === 0)
+      ? readTeamCredentialLaunchReadinessRefusal(resource, selection?.deliveryMode)
+      : 'resource_unavailable';
+    if (resource && selection && !refusal) {
+      revisions.set(key, resource);
+      resolved.push({ ...native, teamResource: { teamId: resource.teamId, selection } });
+    } else {
+      refusals.set(key, refusal ?? 'resource_unavailable');
+      resolved.push(native);
+    }
+  }
+  return { bindings: resolved, complete(decisions: readonly ManagedDefaultDecision<ManagedConnectedServiceDefaultV1>[],
+    composerPurposes: ReadonlySet<string>) {
+    const intents: SessionTeamCredentialBindingIntentV1[] = [];
+    const chosen: ManagedConnectedServiceDefaultV1[] = [];
+    for (const { value, source } of decisions) {
+      if (!value) continue;
+      const key = qualifiedPurposeKey(value.purpose);
+      if (!choices.has(key) || composerPurposes.has(key)) continue;
+      if (source === 'explicit') {
+        const refusal = refusals.get(key);
+        if (refusal) return { ok: false as const, refusal: { code: refusal, purpose: value.purpose } };
+        const resource = revisions.get(key);
+        if (resource && value.teamResource) intents.push({
+          v: 1, slot: { kind: 'connected_service_purpose', purpose: value.purpose },
+          teamId: resource.teamId, resourceId: resource.id, expectedResourceRevision: resource.resourceRevision,
+          deliveryMode: value.teamResource.selection.deliveryMode,
+        });
+      }
+      // A locked Team choice is materialized by the existing policy credential owner.
+      if (source === 'explicit' || !value.teamResource) chosen.push(value);
+    }
+    const projected = projectAgentConnectedAccountPurposeDefaultsToSessionBindings(chosen);
+    const native: ConnectedServiceBindingsV2['bindingsByServiceId'] = {};
+    for (const value of chosen) {
+      const key = buildQualifiedPluginContributionKey(value.service);
+      if (!value.target && !value.teamResource && !projected?.bindingsByServiceId[key]) native[key] = { source: 'native' };
+    }
+    const bindings = chosen.length ? { v: 2 as const, bindingsByServiceId: { ...native, ...projected?.bindingsByServiceId,
+      ...input.overrides?.connectedServices?.bindingsByServiceId } } : undefined;
+    return { ok: true as const, bindings, intents };
+  } };
+}

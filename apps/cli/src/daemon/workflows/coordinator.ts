@@ -254,6 +254,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   step: WorkflowStep;
   /** Role projected by the same source-qualified materialized leaf as execution selection. */
   role?: WorkflowMaterializedLeafV1['role'];
+  admittedPresetSecretBindingsV1?: WorkflowMaterializedLeafV1['admittedPresetSecretBindingsV1'];
   /** The step's visible ordinal (`workflowBlockOrdinalV1`), exactly as its heading and map node show it. */
   stepOrdinal?: string;
   invocation: WorkflowProgressEnvelopeV1;
@@ -307,6 +308,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
   source?: WorkflowAcceptedSnapshotV1['source'];
   step: WorkflowStep;
   role?: WorkflowMaterializedLeafV1['role'];
+  admittedPresetSecretBindingsV1?: WorkflowMaterializedLeafV1['admittedPresetSecretBindingsV1'];
   /** The step's visible ordinal (`workflowBlockOrdinalV1`), exactly as its heading and map node show it. */
   stepOrdinal?: string;
   invocation: WorkflowProgressEnvelopeV1;
@@ -557,6 +559,7 @@ function effectiveLeaf(input: Readonly<{
     participant: selected.participant,
     role: selected.role,
     approvalProfileSource: leaf.approvalProfileSource,
+    admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1,
     unavailableEngine: selected.unavailableEngine,
     executionTarget: selected.executionTarget, authoredDefinition,
     authoredStep: { ...authoredStep, execution: { ...authoredStep.execution, workspace } } };
@@ -3216,6 +3219,7 @@ async function executeActionBlock(
       ...(selected.role ? { role: selected.role } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
       ...(reviewVerification ? { reviewVerification } : {}),
+      ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,
@@ -3946,6 +3950,7 @@ async function executeStepBlock(
         source: context.source,
         step: effectiveStep,
         ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
+        ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
         ...(stepOrdinal === null ? {} : { stepOrdinal }),
         invocation,
         invocationRecordId: admitted.recordId,
@@ -4050,6 +4055,7 @@ async function executeStepBlock(
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),
       step: effectiveStep,
       ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
+      ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),
       invocation,
       invocationRecordId: admitted.recordId,

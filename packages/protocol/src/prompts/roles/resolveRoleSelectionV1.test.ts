@@ -1,5 +1,6 @@
+import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
-import { RoleArtifactV1Schema, type RoleArtifactV1 } from './roleArtifactV1.js';
+import { readStoredRoleBodyV1, RoleArtifactV1Schema, type RoleArtifactV1 } from './roleArtifactV1.js';
 import { WorkflowRoleV1Schema } from './rolesV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { resolveRoleDefinitionV1, resolveRoleSelectionV1, readSessionWorkspaceWritesV1 } from './resolveRoleSelectionV1.js';
@@ -7,18 +8,24 @@ import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1,
   projectSessionSharedMetadataV1 } from '../../sessions/metadata/sessionMetadataEnvelopesV1.js';
 
-const role: RoleArtifactV1 = { name: 'UI work', instructions: 'Settings instructions', engine: { agentTargetKey: 'agent:claude', modelId: 'settings-model' }, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+const role: RoleArtifactV1 = { name: 'UI work', instructions: roleInstructionsFromTextV1('Settings instructions'), engine: { agentTargetKey: 'agent:claude', modelId: 'settings-model' }, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
 
 describe('resolveRoleSelectionV1', () => {
+  it('keeps the instructions from a retained Role whose Profile link was retired', () => {
+    const retained = { ...role, instructions: 'Settings instructions', profileId: 'earlier-profile' };
+    expect(readStoredRoleBodyV1(JSON.stringify(retained))).toEqual(role);
+    expect(RoleArtifactV1Schema.safeParse({ ...role, profileId: retained.profileId }).success).toBe(false);
+  });
+
   it('resolves disabled declarations through the same layers while execution admission still refuses them', () => {
     const roleId = 'plugin:acme/disabled';
     const engine = { agentTargetKey: 'agent:example.agents/external', modelId: 'session-model' };
     const input = { roleId, pluginRoles: [{ pluginId: 'acme', localId: 'disabled', role: { ...role, enabled: false } }],
-      settingsOverrides: { [roleId]: { roleId, instructionsOverride: 'Reader instructions' } },
+      settingsOverrides: { [roleId]: { roleId, instructionsOverride: roleInstructionsFromTextV1('Reader instructions') } },
       sessionRoles: { overrides: { [roleId]: { roleId, engine } }, sessionRoles: {}, notes: '' },
     };
     expect(resolveRoleDefinitionV1(input)).toEqual({ ok: true, selection: {
-      ...role, roleId, enabled: false, instructions: 'Reader instructions', engine, changedAt: 'session',
+      ...role, roleId, enabled: false, instructions: roleInstructionsFromTextV1('Reader instructions'), engine, changedAt: 'session',
     } });
     expect(resolveRoleSelectionV1(input)).toEqual({ ok: false, refusal: { code: 'role_target_unavailable', roleId } });
     expect(resolveRoleDefinitionV1({ roleId: 'missing' })).toEqual({ ok: false,
@@ -82,24 +89,25 @@ describe('resolveRoleSelectionV1', () => {
   it('resolves each role field independently across all four layers', () => {
     const result = resolveRoleSelectionV1({
       roleId: 'ui', settingsRoles: { ui: role },
-      settingsOverrides: { ui: { roleId: 'ui', workspaceWrites: 'deny', instructionsOverride: 'Settings override' } },
+      settingsOverrides: { ui: { roleId: 'ui', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Settings override') } },
       sessionRoles: { overrides: { ui: { roleId: 'ui', engine: { agentTargetKey: 'agent:codex', modelId: 'session-model' }, secondOpinion: 'encouraged' } }, sessionRoles: {}, notes: '' },
-      workflowRoles: [{ roleId: 'ui', name: 'Pinned UI', instructions: 'Pinned instructions', runsAs: { kind: 'session' }, profileId: 'pinned-profile' }],
+      workflowRoles: [{ roleId: 'ui', name: 'Pinned UI', instructions: roleInstructionsFromTextV1('Pinned instructions'), runsAs: { kind: 'session' } }],
       runOverrides: [{ roleId: 'ui', workspaceWrites: 'allow' }, { roleId: 'unrelated', engine: { agentTargetKey: 'agent:wrong' } }],
     });
-    expect(result).toEqual({ ok: true, selection: { ...role, name: 'Pinned UI', instructions: 'Pinned instructions', engine: { agentTargetKey: 'agent:codex', modelId: 'session-model' }, profileId: 'pinned-profile', workspaceWrites: 'allow', secondOpinion: 'encouraged', roleId: 'ui', changedAt: 'run' } });
+    expect(result).toEqual({ ok: true, selection: { ...role, name: 'Pinned UI', instructions: roleInstructionsFromTextV1('Pinned instructions'), engine: { agentTargetKey: 'agent:codex', modelId: 'session-model' }, workspaceWrites: 'allow', secondOpinion: 'encouraged', roleId: 'ui', changedAt: 'run' } });
     expect(resolveRoleSelectionV1({ roleId: 'ui', settingsRoles: { ui: role }, workflowRoles: [{ roleId: 'ui', engine: { agentTargetKey: 'agent:pin' } }], runOverrides: [{ roleId: 'ui', engine: { agentTargetKey: 'agent:run' } }] })).toMatchObject({ ok: true, selection: { engine: { agentTargetKey: 'agent:run' }, instructions: role.instructions } });
   });
 
-  it('runs a portable full workflow role and preserves its unavailable profile reference', () => {
-    const pinned = WorkflowRoleV1Schema.parse({ roleId: 'portable', name: 'Portable', instructions: 'Portable instructions', runsAs: { kind: 'background_run', intent: 'plan' }, profileId: 'lead-only-profile', engine: { agentTargetKey: 'agent:codex' }, workspaceWrites: 'deny' });
-    expect(resolveRoleSelectionV1({ roleId: 'portable', workflowRoles: [pinned], availableProfileIds: [] })).toEqual({ ok: true, selection: { roleId: 'portable', name: 'Portable', instructions: 'Portable instructions', runsAs: { kind: 'background_run', intent: 'plan' }, engine: { agentTargetKey: 'agent:codex' }, profileId: 'lead-only-profile', profileUnavailable: true, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true, changedAt: 'workflow' } });
+  // U2 retires the Role to Profile link. Workflow pins carry their instructions directly.
+  it('runs a portable full Workflow Role with its own instructions', () => {
+    const pinned = WorkflowRoleV1Schema.parse({ roleId: 'portable', name: 'Portable', instructions: roleInstructionsFromTextV1('Portable instructions'), runsAs: { kind: 'background_run', intent: 'plan' }, engine: { agentTargetKey: 'agent:codex' }, workspaceWrites: 'deny' });
+    expect(resolveRoleSelectionV1({ roleId: 'portable', workflowRoles: [pinned] })).toEqual({ ok: true, selection: { roleId: 'portable', name: 'Portable', instructions: roleInstructionsFromTextV1('Portable instructions'), runsAs: { kind: 'background_run', intent: 'plan' }, engine: { agentTargetKey: 'agent:codex' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true, changedAt: 'workflow' } });
   });
 
   it('applies local overrides to shared Artifact and read-only plugin sources', () => {
-    expect(resolveRoleSelectionV1({ roleId: 'shared', settingsRoles: { shared: role }, settingsOverrides: { shared: { roleId: 'shared', instructionsOverride: 'Local' } } })).toMatchObject({ ok: true, selection: { instructions: 'Local', changedAt: 'settings' } });
-    expect(resolveRoleSelectionV1({ roleId: 'plugin:acme/reviewer', pluginRoles: [{ pluginId: 'acme', localId: 'reviewer', role }], settingsOverrides: { 'plugin:acme/reviewer': { roleId: 'plugin:acme/reviewer', instructionsOverride: 'Reader guidance', engine: { agentTargetKey: 'agent:codex' } } } })).toMatchObject({ ok: true, selection: { name: role.name, instructions: 'Reader guidance', engine: { agentTargetKey: 'agent:codex' }, changedAt: 'settings' } });
-    expect(role.instructions).toBe('Settings instructions');
+    expect(resolveRoleSelectionV1({ roleId: 'shared', settingsRoles: { shared: role }, settingsOverrides: { shared: { roleId: 'shared', instructionsOverride: roleInstructionsFromTextV1('Local') } } })).toMatchObject({ ok: true, selection: { instructions: roleInstructionsFromTextV1('Local'), changedAt: 'settings' } });
+    expect(resolveRoleSelectionV1({ roleId: 'plugin:acme/reviewer', pluginRoles: [{ pluginId: 'acme', localId: 'reviewer', role }], settingsOverrides: { 'plugin:acme/reviewer': { roleId: 'plugin:acme/reviewer', instructionsOverride: roleInstructionsFromTextV1('Reader guidance'), engine: { agentTargetKey: 'agent:codex' } } } })).toMatchObject({ ok: true, selection: { name: role.name, instructions: roleInstructionsFromTextV1('Reader guidance'), engine: { agentTargetKey: 'agent:codex' }, changedAt: 'settings' } });
+    expect(role.instructions).toEqual(roleInstructionsFromTextV1('Settings instructions'));
   });
 
   it('distinguishes unknown/disabled roles from unavailable engines', () => {
@@ -117,20 +125,19 @@ describe('resolveRoleSelectionV1', () => {
   it('falls through unset fields without letting another role id override the selection', () => {
     expect(resolveRoleSelectionV1({
       roleId: 'ui', settingsRoles: { ui: role },
-      settingsOverrides: { ui: { roleId: 'another-role', instructionsOverride: 'Wrong role' } },
-      sessionRoles: { overrides: { ui: { roleId: 'ui', profileId: 'session-profile' } }, sessionRoles: {}, notes: '' },
+      settingsOverrides: { ui: { roleId: 'another-role', instructionsOverride: roleInstructionsFromTextV1('Wrong role') } },
+      sessionRoles: { overrides: { ui: { roleId: 'ui', workspaceWrites: 'deny' } }, sessionRoles: {}, notes: '' },
       workflowRoles: [{ roleId: 'unrelated', engine: { agentTargetKey: 'agent:wrong' } }],
       runOverrides: [{ roleId: 'ui', engine: undefined }],
-      availableProfileIds: ['session-profile'],
-    })).toEqual({ ok: true, selection: { ...role, roleId: 'ui', profileId: 'session-profile', changedAt: 'session' } });
+    })).toEqual({ ok: true, selection: { ...role, roleId: 'ui', workspaceWrites: 'deny', changedAt: 'session' } });
   });
 
   it('treats an inherited full snapshot as the session source and applies its local override', () => {
     expect(resolveRoleSelectionV1({
       roleId: 'ui', settingsRoles: { ui: role },
-      sessionRoles: { overrides: { ui: { roleId: 'ui', instructionsOverride: '' } }, sessionRoles: { ui: { ...role, roleId: 'ui', name: 'Inherited UI', workspaceWrites: 'deny' } }, notes: '' },
+      sessionRoles: { overrides: { ui: { roleId: 'ui', instructionsOverride: roleInstructionsFromTextV1('') } }, sessionRoles: { ui: { ...role, roleId: 'ui', name: 'Inherited UI', workspaceWrites: 'deny' } }, notes: '' },
       workflowRoles: [{ roleId: 'ui', secondOpinion: 'encouraged' }],
-    })).toEqual({ ok: true, selection: { ...role, roleId: 'ui', name: 'Inherited UI', instructions: '', workspaceWrites: 'deny', secondOpinion: 'encouraged', changedAt: 'workflow' } });
+    })).toEqual({ ok: true, selection: { ...role, roleId: 'ui', name: 'Inherited UI', instructions: roleInstructionsFromTextV1(''), workspaceWrites: 'deny', secondOpinion: 'encouraged', changedAt: 'workflow' } });
   });
 
   it('rejects unknown executable fields recursively', () => {

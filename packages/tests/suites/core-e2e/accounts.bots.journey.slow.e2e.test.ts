@@ -8,7 +8,7 @@ import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/con
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SetSessionPinResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionOrganizationMoveOutputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
@@ -102,7 +102,7 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
     try {
       await waitFor(() => ui.isAccountReady(), { context: 'portable Account sign-in' });
       expect(await invoke('machines.list', { refresh: true })).toMatchObject({ items: [] });
-      const profile = LaunchProfileV2Schema.parse({ v: 2, id: `journey-${randomUUID()}`, name: 'Offline Account profile',
+      const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: `journey-${randomUUID()}`, name: 'Offline Account profile',
         createdAt: Date.now(), updatedAt: Date.now() });
       const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await invoke('launch_profiles.create', {
         profile, expectedRevision: 'absent',

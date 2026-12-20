@@ -745,7 +745,6 @@ const ACTION_TITLE_KEYS = {
     'launch_profiles.enabled.set': 'actionPresentation.titles.launch_profiles_enabled_set',
     'launch_profiles.favorite.set': 'actionPresentation.titles.launch_profiles_favorite_set',
     'launch_profiles.delete': 'actionPresentation.titles.launch_profiles_delete',
-    'launch_profiles.prompt_stack.update': 'actionPresentation.titles.launch_profiles_prompt_stack_update',
     'launch_profiles.secrets.select': 'actionPresentation.titles.launch_profiles_secrets_select',
     'launch_profiles.legacy.preview': 'actionPresentation.titles.launch_profiles_legacy_preview',
     'launch_profiles.legacy.convert': 'actionPresentation.titles.launch_profiles_legacy_convert',

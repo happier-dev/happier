@@ -7,7 +7,6 @@ import type {
     ArtifactSharingResourceV1,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
-import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
@@ -29,7 +28,7 @@ import {
     getActiveAccountSettingsSnapshot,
     type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { validateSpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
+import { validateSpawnProfileEnvironment, type SpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
 import { readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { logger } from '@/ui/logger';
 import type {
@@ -80,9 +79,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
+    admittedPresetEnvironment?: SpawnProfileEnvironment;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
-    /** The launch profile another person's start brought; no Account on this Machine holds it. */
-    suppliedLaunchProfile?: AiLaunchProfile;
     externalDeploymentOnly?: true;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
@@ -134,22 +132,27 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                     ?.authIsolation.ownedEnvKeys ?? []
                 : [],
         );
-        const accountSnapshot = input.accountSettingsSnapshot ?? readAccountSettingsSnapshot();
-        const profileValidation = validateSpawnProfileEnvironment({
-            rawSettings: input.suppliedLaunchProfile ? { profiles: [input.suppliedLaunchProfile] }
-                : readProfileSettingsFromAccountSnapshot(accountSnapshot),
-            profileCatalog: accountSnapshot?.profileCatalog,
-            profileId: input.options.profileId,
-            artifactsById: input.launchProfileArtifacts,
-            reservedEnvironmentVariableNames,
-        });
-        if (!profileValidation.ok) {
+        try {
+            const admittedEnvironment = input.admittedPresetEnvironment;
+            const accountSnapshot = admittedEnvironment ? undefined
+                : input.accountSettingsSnapshot === undefined ? readAccountSettingsSnapshot() : input.accountSettingsSnapshot;
+            const validation = validateSpawnProfileEnvironment(admittedEnvironment
+                ? { admittedEnvironment, reservedEnvironmentVariableNames }
+                : {
+                    rawSettings: readProfileSettingsFromAccountSnapshot(accountSnapshot),
+                    profileCatalog: accountSnapshot?.profileCatalog,
+                    profileId: input.options.profileId,
+                    artifactsById: input.launchProfileArtifacts,
+                    reservedEnvironmentVariableNames,
+                });
+            if (!validation.ok) throw new Error(validation.message);
+        } catch (error) {
             return {
                 ok: false,
                 result: {
                     type: 'error',
                     errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_ENVIRONMENT_VARIABLES,
-                    errorMessage: profileValidation.message,
+                    errorMessage: error instanceof Error ? error.message : 'Invalid Profile launch environment',
                 },
             };
         }

@@ -91,6 +91,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
           const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
           try {
             const result = await transferLegacyProfilesV1({ source, catalog, artifactsById, homeServerId,
+              attachmentConversion: await store.prepareAttachmentConversion(),
               providerContributions: lease?.registry.contributes.providersByContributionKey
                 ? [...lease.registry.contributes.providersByContributionKey.values()].map((entry) => entry.definition) : null,
               mode: source.mode, material: source.material, writePolicy: source.writePolicy, assertCurrent: store.assertCurrent, signal: input.signal,

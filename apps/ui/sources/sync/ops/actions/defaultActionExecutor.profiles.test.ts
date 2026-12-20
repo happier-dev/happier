@@ -25,8 +25,9 @@ import { beginProfileCatalogLoad, getProfileCatalogSnapshot, resetProfileCatalog
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadRequestV1Schema,
     ProfileRecordV1Schema, ProfileRowMutationV1Schema, type ProfileRecordV1, type ProfileRowMutationV1,
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { SessionSkillSelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
-import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -44,7 +45,6 @@ import { useApplyProfileSave, useDeleteAiLaunchProfile, useProfileFavoriteIdsMut
 import { useProfilesCollection } from '@/components/settings/profiles/useProfilesCollection';
 import { useSaveLaunchProfile } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { useLegacyProfileSecretRequirements } from '@/components/profiles/edit/legacy/useLegacyProfileSecretRequirements';
-import { useProfilePromptStack } from '@/sync/store/useProfilePromptStack';
 import { Modal } from '@/modal';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -145,7 +145,7 @@ async function fixture() {
     }] });
     const editableRecord = (id: string, attachments?: Pick<ProfileRecordV1, 'enabled' | 'promptStack' | 'secretBindings'>) =>
         ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [], secretBindings: {}, ...attachments,
-            definition: { kind: 'inline', profile: { v: 2, id, name: 'Editable', createdAt: 1, updatedAt: 1,
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: 'Editable', createdAt: 1, updatedAt: 1,
                 extraEnvironmentVariables: [], envVarRequirements: [{ name: 'API_KEY', kind: 'secret', required: true }],
                 defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} } } });
     const http: Parameters<typeof setRuntimeFetch>[0] = async (url, init) => {
@@ -541,33 +541,6 @@ describe('UI Profile Action front door', () => {
             await running;
         }
     });
-    it('settles mounted Profile prompt-stack approval before acknowledging the captured row edit', async () => {
-        const f = await fixture();
-        const originalEntry = { id: 'reviewed-entry', ref: { kind: 'doc' as const, artifactId: 'reviewed-prompt' },
-            enabled: true, placement: 'system_append' as const };
-        f.setProfile({ enabled: true, promptStack: [originalEntry], secretBindings: { KEEP: null } });
-        f.requireUiApproval('launch_profiles.prompt_stack.update');
-        await f.mountHome();
-        const hook = await renderHook(() => useProfilePromptStack('editable'));
-        let settled = false;
-        let failure: unknown;
-        let editing: Promise<void> | undefined;
-        const confirmation = holdConfirmation();
-        act(() => { editing = hook.getCurrent().update({ kind: 'set_enabled', entryId: originalEntry.id, enabled: false })
-            .then(() => { settled = true; }, error => { settled = true; failure = error; }); });
-        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
-        expect(f.approvalArtifacts.list()).toEqual([]);
-        expect(settled).toBe(false);
-        expect(f.profileMutations).toEqual([]);
-        confirmation.settle(true);
-        await act(async () => { await editing; });
-        expect(failure).toBeUndefined();
-        expect(settled).toBe(true);
-        expect(f.profileRows()[0]).toMatchObject({ revision: 5, content: { t: 'plain', v: {
-            enabled: true, secretBindings: { KEEP: null }, promptStack: [{ ...originalEntry, enabled: false }],
-        } } });
-        await hook.unmount();
-    });
 
     it.each([false, true])('settles mounted save approval with its original revision (concurrent edit: %s)', async concurrentEdit => {
         const f = await fixture();
@@ -632,32 +605,33 @@ describe('UI Profile Action front door', () => {
         await hook.unmount();
     });
 
-    it('saves the Skills a Profile adds through the mounted editor save, keeps them when the library later lacks one, and removes them', async () => {
+    // U2 persists Skill selections in the Preset body and resolves resources only at launch.
+    it('keeps saved Preset Skill choices across a rename and removes them when cleared', async () => {
         const f = await fixture();
         f.setProfile();
         await f.mountHome();
-        const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: 'lint', bundleSchemaId: 'skills.skill_md_v1' });
-        const body = PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8',
-            contentBase64: encodeBase64(new TextEncoder().encode('---\nname: lint\n---\nRun the linter.')) }] });
-        f.artifacts().set('lint-skill', { id: 'lint-skill', header: encodePlainArtifactStoredContent(header),
-            body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', kind: 'skill', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } as Artifact);
         const hook = await renderHook(() => ({ save: useSaveLaunchProfile(), collection: useProfilesCollection() }));
-        const profile = hook.getCurrent().collection.resolveProfile('editable');
-        if (!profile) throw new Error('Fixture Profile unavailable');
-        let saved: Awaited<ReturnType<ReturnType<typeof useSaveLaunchProfile>>> = null;
-        await act(async () => { saved = await hook.getCurrent().save({ ...profile, skillSeeds: ['lint-skill'] }); });
-        expect(f.profileRows()[0]).toMatchObject({ revision: 5, content: { t: 'plain', v: { skillSeeds: ['lint-skill'] } } });
-        // An unrelated edit does not send the seeds, so a skill that has since left the library cannot block it.
-        f.artifacts().delete('lint-skill');
-        const renamed = { ...hook.getCurrent().collection.resolveProfile('editable')!, name: 'Renamed' };
-        expect(renamed.skillSeeds).toEqual(['lint-skill']);
-        await act(async () => { saved = await hook.getCurrent().save(renamed); });
-        expect(saved).not.toBeNull();
-        expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: { skillSeeds: ['lint-skill'], definition: { profile: { name: 'Renamed' } } } });
-        await act(async () => { saved = await hook.getCurrent().save({ ...hook.getCurrent().collection.resolveProfile('editable')!, skillSeeds: [] }); });
-        expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: { skillSeeds: [] } });
-        await hook.unmount();
+        try {
+            const profile = hook.getCurrent().collection.resolveProfile('editable');
+            if (!profile) throw new Error('Fixture Preset unavailable');
+            const selection = SessionSkillSelectionAuthoringV1Schema.parse({ forceIncludeSkillIds: ['lint-skill'] });
+            await act(async () => { await hook.getCurrent().save({ ...profile, capabilitySelection: { skills: selection } }); });
+            expect(f.profileRows()[0]).toMatchObject({ revision: 5, content: { t: 'plain', v: {
+                skillSeeds: [], definition: { profile: { capabilitySelection: { skills: selection } } },
+            } } });
+            const renamed = { ...hook.getCurrent().collection.resolveProfile('editable')!, name: 'Renamed' };
+            expect(renamed.capabilitySelection?.skills).toEqual(selection);
+            await act(async () => { await hook.getCurrent().save(renamed); });
+            expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: {
+                definition: { profile: { name: 'Renamed', capabilitySelection: { skills: selection } } },
+            } });
+            const cleared = { ...selection, forceIncludeSkillIds: [] };
+            await act(async () => { await hook.getCurrent().save({ ...hook.getCurrent().collection.resolveProfile('editable')!,
+                capabilitySelection: { skills: cleared } }); });
+            expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: {
+                definition: { profile: { capabilitySelection: { skills: cleared } } },
+            } });
+        } finally { await hook.unmount(); }
     });
 
     it('returns a direct Profile tombstone receipt after the present-user confirm while Agent delete still asks', async () => {

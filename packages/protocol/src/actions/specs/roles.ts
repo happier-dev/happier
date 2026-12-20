@@ -1,6 +1,7 @@
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import { ROLE_ACTION_IDS_V1, type RoleActionIdV1 } from '../../prompts/roles/roleActionIdsV1.js';
 import { RoleActionTargetInputSchemasV1, RoleActionOutputSchemasV1, isAccountRoleMutationV1 } from '../../prompts/roles/roleActionsV1.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
@@ -32,7 +33,6 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       fields.push(
         { path: 'engine', title: 'Engine', widget: 'json' },
         { path: 'runsAs', title: 'Runs as', widget: 'json' },
-        { path: 'profileId', title: 'Launch profile id', widget: 'text' },
         { path: 'workspaceWrites', title: 'Workspace writes', widget: 'select', options: [
           { value: 'allow', label: 'Allow' }, { value: 'deny', label: 'Deny' },
         ] },
@@ -41,7 +41,7 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
         ] },
       );
       if (id === 'roles.override.set') {
-        fields.push({ path: 'instructionsOverride', title: 'Instructions override', widget: 'textarea' });
+        fields.push({ path: 'instructionsOverride', title: 'Instructions override', widget: 'json' });
       }
     }
     if (id === 'session.notes.set') {
@@ -51,7 +51,18 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       'session.role.set': '{"sessionId":"{{sessionId}}","roleId":"orchestrator"}',
       'session.roles.override.set': '{"sessionId":"{{sessionId}}","roleId":"orchestrator","workspaceWrites":"deny"}',
       'session.roles.override.clear': '{"sessionId":"{{sessionId}}","roleId":"orchestrator"}',
-      'session.roles.add': '{"sessionId":"{{sessionId}}","roleId":"scout_notes","role":{"name":"Scout notes","instructions":"Read the workspace and report findings.","runsAs":{"kind":"session"},"workspaceWrites":"deny","secondOpinion":"off","enabled":true}}',
+      'session.roles.add': JSON.stringify({
+        sessionId: '{{sessionId}}',
+        roleId: 'scout_notes',
+        role: {
+          name: 'Scout notes',
+          instructions: roleInstructionsFromTextV1('Read the workspace and report findings.'),
+          runsAs: { kind: 'session' },
+          workspaceWrites: 'deny',
+          secondOpinion: 'off',
+          enabled: true,
+        },
+      }),
       'session.roles.remove': '{"sessionId":"{{sessionId}}","roleId":"scout_notes"}',
       'session.notes.set': '{"sessionId":"{{sessionId}}","notes":"Verify changes before reporting."}',
       'roles.list': '{}',

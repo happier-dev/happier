@@ -552,7 +552,8 @@ async function startAdmittedExecutionRunInWorkspace(
         toolDelivery: resolveAgentToolsDelivery(agentId, agentCatalog.get(agentId)?.catalogEntry ?? null),
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
-        profileId: args.params.launchProfileId ?? role?.profileId,
+        profileId: args.params.launchProfileId,
+        admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
         baseOverride: null,
         memoryRecallGuidanceEnabled: false,
         ...(inheritedMemory ? { memoryEnabled: inheritedMemory.memoryEnabled, sessionEntries: inheritedMemory.promptStack } : {}),
@@ -801,6 +802,8 @@ async function startAdmittedExecutionRunInWorkspace(
       ? { runtimeDescriptorV1: args.params.runtimeDescriptorV1 }
       : {}),
     ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
+    ...(args.params.admittedRunPromptBehaviorOverrides !== undefined
+      ? { codingPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides } : {}),
     ...(launchModelId ? { modelId: launchModelId } : {}),
     ...(args.params.modelSelection
       ? { modelSelection: args.params.modelSelection }

@@ -120,7 +120,7 @@ conflict requires reviewing the current content rather than overwriting it.
 
 **Not used recently** means Happier has recorded no use in more than 30 days, with enough observation to support that claim. Recorded uses include Claude's SDK skill invocations, Codex skill mentions, and successful Session reads through Happier. Other Agent or launch paths may not report use, so this is not a complete usage history.
 
-## Existing library and Profile seeds
+## Existing library and Profile skills
 
 An upgraded library offers **Choose what's on** for your library skills that have no defaults. Those skills stay off until you choose; the built-in Happier guides follow the defaults above. Suggested selections come from recorded use; without recorded use, none are selected automatically.
 
@@ -128,9 +128,9 @@ An upgraded library offers **Choose what's on** for your library skills that hav
 rules. **Turn on** keeps the selected skills available for retry if the write
 fails; the invitation settles only after the change succeeds.
 
-Legacy enabled skill attachments migrate once: Account context becomes Everywhere rules, Project context becomes Project rules, Profile context becomes Profile seeds, and Session context becomes Session includes. Retained disabled inherited entries become Session excludes. Legacy records stay readable but no longer paste skill instructions; voice skill attachments stop contributing while the skill stays in the library.
+Legacy enabled skill attachments migrate once: Account context becomes Everywhere rules, Project context becomes Project rules, Profile context becomes Skills included by that Profile, and Session context becomes Session includes. Retained disabled inherited entries become Session excludes. Legacy records stay readable but no longer paste skill instructions; voice skill attachments stop contributing while the skill stays in the library.
 
-A Profile's skill seeds add skills to Sessions started with that Profile, at the Session level. They do not create another Where-it's-on level. In the development Profile editor, use **Skills this Profile adds** to add or remove library skills, then save the Profile. A seed whose skill has left the library stays visible so you can remove it. Changing a Profile does not retroactively change an existing Session's selection.
+In 0.3 development builds, use **Skills this Profile adds** in the Profile editor to include library skills when sessions start with that Profile. You can exclude an included skill for a particular Session. If a Skill leaves the library, the editor still lets you remove its selection. A saved change applies to new Sessions.
 
 ## Choose skills for a Session
 

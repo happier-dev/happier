@@ -10,8 +10,6 @@ import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactSt
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 const promptStacksRouterPushSpy = vi.hoisted(() => vi.fn());
 // The real store, translation, modal, navigation hook and approval owner remain mounted.
 async function renderScreen(element: React.ReactElement) {
@@ -28,9 +26,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { applyPromptLibraryCatalogSnapshot, beginPromptLibraryCatalogLoad, getPromptLibraryCatalogValue, resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
-const { applyProfileCatalogSnapshot, beginProfileCatalogLoad, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
-const { resetProfileCatalogEngineForTests } = await import('@/sync/engine/settings/profileCatalogEngine');
 const { PromptStackEditorScreen } = await import('./PromptStackEditorScreen');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { usePromptStackEntries } = await import('./usePromptStackEntries');
@@ -46,9 +42,7 @@ function publish(artifactId: string, revision: number) {
 describe('stack editor catalog source', () => {
     beforeEach(() => {
         resetPromptLibraryCatalogEngineForTests();
-        resetProfileCatalogEngineForTests();
         resetPromptLibraryCatalogSnapshotsForTests();
-        resetProfileCatalogSnapshotsForTests();
         promptStacksRouterPushSpy.mockClear();
         storage.setState({ settings: settingsDefaults, settingsVersion: 7, settingsScope: scope, profileScope: scope });
         // Artifacts and their prompt-library projection outlive a test's store reset; retire them through the real reducer.
@@ -92,34 +86,6 @@ describe('stack editor catalog source', () => {
         expect(Boolean(screen.findHostByTestId('promptStack.entry.row-entry.enabled')?.props.disabled)).toBe(false);
         expect(Boolean(screen.findHostByTestId('promptStack.add')?.props.disabled)).toBe(false);
         expect(Boolean(screen.findHostByTestId('delete')?.props.disabled)).toBe(false);
-    });
-    it('retains Profile stack content while legacy or stale authority prevents editing', async () => {
-        storage.setState({ isDataReady: true });
-        const profile = AIBackendProfileSchema.parse({ id: 'profile-1', name: 'Profile', environmentVariables: [], createdAt: 1, updatedAt: 1 });
-        const entries = [{ id: 'profile-entry', ref: { kind: 'doc' as const, artifactId: 'doc-1' },
-            enabled: true, placement: 'system_append' as const }];
-        const ready = { status: 'ready' as const, source: 'destination' as const, authority: 'inactive' as const,
-            control: null, controlRevision: 'absent' as const, referenceGuardRevision: 1,
-            records: [{ record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'legacy', profile },
-                enabled: true, promptStack: entries, secretBindings: {} }), revision: 3 }], diagnostics: [] };
-        applyProfileCatalogSnapshot(scope, ready, true);
-        vi.useFakeTimers();
-        const screen = await renderScreen(<PromptStackEditorScreen surface="profile" profileId={profile.id} title="Profile Context" />);
-        expect(getProfileCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', source: 'destination',
-            records: [{ record: { id: profile.id, promptStack: entries } }] });
-        await flushHookEffects({ cycles: 1, runOnlyPendingTimers: true });
-        vi.useRealTimers();
-        expect(screen.findHostByTestId('promptStack.entry.profile-entry.enabled')).toBeTruthy();
-        expect(Boolean(screen.findHostByTestId('promptStack.entry.profile-entry.enabled')?.props.disabled)).toBe(false);
-        await act(async () => { beginProfileCatalogLoad(scope); });
-        expect(screen.findHostByTestId('promptStack.entry.profile-entry.enabled')?.props.disabled).toBe(true);
-        expect(screen.findHostByTestId('promptStack.add')?.props.disabled).toBe(true);
-        await act(async () => { applyProfileCatalogSnapshot(scope, { ...ready, source: 'legacy', records: [] }, true,
-            new Map(), { legacyProfiles: [{ ...profile, promptStack: entries }] }); });
-        expect(screen.findHostByTestId('promptStack.entry.profile-entry.enabled')?.props.disabled).toBe(true);
-        await act(async () => { applyProfileCatalogSnapshot(scope, ready, true); });
-        expect(Boolean(screen.findHostByTestId('promptStack.entry.profile-entry.enabled')?.props.disabled)).toBe(false);
-        expect(Boolean(screen.findHostByTestId('promptStack.add')?.props.disabled)).toBe(false);
     });
     it('draws Your memory with search, + and the entry switch in both states (lab c-ctx A)', async () => {
         storage.setState({ isDataReady: true });

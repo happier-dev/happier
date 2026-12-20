@@ -3,7 +3,11 @@ import 'fake-indexeddb/auto';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import {
+    createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture,
+    createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture,
+} from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -56,7 +60,7 @@ import type {
 import {
     PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1,
     ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowReadRequestV1Schema,
-    ProfileRowReadResponseV1Schema, type ProfileRecordV1,
+    ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, type ProfileRecordV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
@@ -197,6 +201,20 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const modalConfirmSpy = vi.fn(async () => false);
     let poolResolveMachineId: string | null = null;
     const servedMachines = new Map<string, Machine>();
+    let profileInventory: ReturnType<typeof createReadyMachineAgentInventoryFixture> | null = null;
+    const profileInventoryRpc = (method: string): unknown => {
+        if (!profileInventory) return undefined;
+        switch (method) {
+            case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
+                return { protocolVersion: 1, projection: profileInventory.projection };
+            case RPC_METHODS.CAPABILITIES_DETECT:
+                return profileInventory.capabilities;
+            case RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST:
+                return { jobs: [] };
+            default:
+                return undefined;
+        }
+    };
     const poolResolveRequests: unknown[] = [];
     const captureSessionSpawnNewRequest = (request: SessionSpawnNewRpcRequest): void => {
         sessionSpawnNewRpcRequest.value = request;
@@ -272,9 +290,12 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             const body = input instanceof Request ? await input.clone().text() : String(init?.body);
             const request = ProfileRowReadRequestV1Schema.parse(JSON.parse(body));
             const record = profileRows.get(request.id);
-            return Response.json(ProfileRowReadResponseV1Schema.parse(record
+            const row = ProfileRowReadResponseV1Schema.parse(record
                 ? { status: 'present', revision: 1, content: { t: 'plain', v: record } }
-                : { status: 'absent' }));
+                : { status: 'absent' });
+            return Response.json(request.includeTransferControl
+                ? ProfileRowReadWithTransferV1Schema.parse({ row, transferControl: { status: 'absent' } })
+                : row);
         }
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 1 });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
@@ -304,6 +325,10 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         if (url.endsWith('/v1/auth/ping')) {
             return Response.json({ ok: true });
         }
+        if (path === '/v1/machines' && method === 'GET') {
+            return Response.json([...servedMachines.values()].map(machine =>
+                createPlainMachineRowFixture({ id: machine.id, accountId, machine })));
+        }
         if (path === '/v1/machines/read-batch' && method === 'POST') {
             return createMachineReadBatchResponseFixture(init?.body, id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId, machine: servedMachines.get(id) }) : null);
         }
@@ -315,7 +340,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
                 machineId: poolResolveMachineId, priorityTier: 0, repositoryLocality: 'matched' });
         }
         if (url.endsWith('/v1/machines/m1')) {
-            return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId }) });
+            return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId, machine: servedMachines.get('m1') }) });
         }
         if (path === '/v1/machines/m1/access') {
             const custodian = { accountId, displayName: 'Test Account' };
@@ -488,6 +513,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const { apiSocket } = await import('@/sync/api/session/apiSocket');
     vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async (machineId, method, input, options) => {
         options?.onIssued?.();
+        const inventoryReply = profileInventoryRpc(method);
+        if (inventoryReply !== undefined) return inventoryReply;
         if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return createExistingSessionDirectoryPreflightResult(input);
         if (method === 'bash') {
             const request = input as Readonly<{ command?: string; argv?: readonly string[]; cwd: string }>;
@@ -510,6 +537,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             expect(event).toBe('rpc-call');
             // This remote-server fixture receives the canonical plain Socket RPC envelope.
             const request = input as Readonly<{ method: string; params: unknown }>;
+            const inventoryReply = request.method.startsWith('m1:') ? profileInventoryRpc(request.method.slice(3)) : undefined;
+            if (inventoryReply !== undefined) return { ok: true, result: inventoryReply };
             if (request.method === `m1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
                 return { ok: true, result: createExistingSessionDirectoryPreflightResult(request.params) };
             }
@@ -560,6 +589,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             artifacts.clear();
             createdSessions.clear();
             profileRows.clear();
+            profileInventory = null;
+            servedMachines.clear();
             captured.value = null;
             spawnActions.length = 0;
             sessionSpawnNewRpcRequest.value = null;
@@ -600,6 +631,12 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         },
         useCreateNewSession,
         async seedProfile(profile: ReturnType<typeof createCompatibleTestProfile>, secretBindings: Readonly<Record<string, string>> = {}) {
+            // The sparse Preset inherits the Machine's available Agent. Supply the daemon
+            // declaration and readiness at their wire boundary, leaving admission real.
+            const machine = createHydratedPlainMachineFixture({ id: 'm1', accountId, machine: { activeAt: Date.now() } });
+            servedMachines.set(machine.id, machine);
+            profileInventory = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+            await publishMachineInventoryForTest({ serverId: 'server-a', accountId }, [machine]);
             // This fixture represents a retained Profile, read through the real
             // Account catalog. Historical definitions are import-only writes.
             profileRows.set(profile.id, ProfileRecordV1Schema.parse({ v: 1, id: profile.id,
@@ -1132,17 +1169,20 @@ describe('useCreateNewSession permission seeding', () => {
         ['different Home', 'server-b', 'm1', true, false],
         ['different Machine', 'server-a', 'm2', true, false],
     ] as const)('emits Machine Pool origin only for a %s', async (_case, originServerId, originMachineId, supportsOrigin, expectedOrigin) => {
-        const { useCreateNewSession, captured, storage, serveMachine, modalAlertSpy } = await setupUseCreateNewSessionHarness();
+        const { useCreateNewSession, captured, serveMachine, renderWithActionExecutor, spawnActions, modalAlertSpy } = await setupUseCreateNewSessionHarness();
         let handleCreateSession: null | (() => Promise<void>) = null;
         const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
-        const selectedMachine = createMachineFixture({
-            id: 'm1',
-            operationProtocolCapabilities: supportsOrigin
-                ? { sessionSpawnPlacementOrigin: { protocolVersions: [1] } }
-                : null,
-        });
-        storage.getState().applyMachines([selectedMachine], true, { sourceServerId: 'server-a' });
+        // The origin assertion must cross an available Machine's actual spawn transport.
+        const selectedMachine = createHydratedPlainMachineFixture({ id: 'm1', accountId: 'account-plain', machine: {
+            activeAt: Date.now(),
+            operationProtocolCapabilities: {
+                sessionSpawn: { protocolVersions: [1] },
+                ...(supportsOrigin ? { sessionSpawnPlacementOrigin: { protocolVersions: [1] } } : {}),
+            },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
         serveMachine(selectedMachine);
+        await publishMachineInventoryForTest({ serverId: 'server-a', accountId: 'account-plain' }, [selectedMachine]);
         const authoringDraft = buildNewSessionAuthoringDraft({
             executionTarget: {
                 kind: 'machine',
@@ -1210,13 +1250,14 @@ describe('useCreateNewSession permission seeding', () => {
             return React.createElement('View');
         }
 
-        await renderScreen(React.createElement(Test));
+        await renderWithActionExecutor(React.createElement(Test));
         await act(async () => {
             await handleCreateSession?.();
         });
 
+        expect(captured.value, JSON.stringify({ actions: spawnActions, alerts: modalAlertSpy.mock.calls })).not.toBeNull();
         if (expectedOrigin) {
-            expect(captured.value?.placementOrigin, JSON.stringify(modalAlertSpy.mock.calls)).toEqual({ kind: 'machine_pool', poolId });
+            expect(captured.value?.placementOrigin).toEqual({ kind: 'machine_pool', poolId });
         } else {
             expect(captured.value).not.toHaveProperty('placementOrigin');
         }
@@ -2233,6 +2274,8 @@ describe('useCreateNewSession permission seeding', () => {
             syncSendMessageSpy,
             mockSessionSpawnSuccess,
             seedProfile,
+            renderWithActionExecutor,
+            spawnActions,
             modalAlertSpy,
         } = await setupUseCreateNewSessionHarness();
 
@@ -2288,13 +2331,13 @@ describe('useCreateNewSession permission seeding', () => {
             return React.createElement('View');
         }
 
-        await renderScreen(React.createElement(Test));
+        await renderWithActionExecutor(React.createElement(Test));
 
         await act(async () => {
             await handleCreateSession?.();
         });
 
-        expect(captured.value, JSON.stringify(modalAlertSpy.mock.calls)).toEqual(expect.objectContaining({
+        expect(captured.value, JSON.stringify({ actions: spawnActions, alerts: modalAlertSpy.mock.calls })).toEqual(expect.objectContaining({
             profileId: 'profile-test',
             initialInput: { text: 'PROMPT' },
         }));
@@ -2307,6 +2350,8 @@ describe('useCreateNewSession permission seeding', () => {
             captured,
             sessionSpawnNewRpcSpy,
             seedProfile,
+            renderWithActionExecutor,
+            spawnActions,
         } = await setupUseCreateNewSessionHarness();
 
         let handleCreateSession: null | (() => Promise<void>) = null;
@@ -2367,12 +2412,12 @@ describe('useCreateNewSession permission seeding', () => {
             return React.createElement('View');
         }
 
-        await renderScreen(React.createElement(Test));
+        await renderWithActionExecutor(React.createElement(Test));
         await act(async () => {
             await handleCreateSession?.();
         });
 
-        expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+        expect(sessionSpawnNewRpcSpy, JSON.stringify(spawnActions)).toHaveBeenCalledOnce();
         expect(captured.value).toMatchObject({ profileId: profile.id });
         expect(captured.value).not.toHaveProperty('environmentVariables');
         expect(JSON.stringify(captured.value)).not.toContain('browser-must-not-send-this');
@@ -2386,6 +2431,8 @@ describe('useCreateNewSession permission seeding', () => {
             mockSessionSpawnSuccess,
             sessionSpawnNewRpcSpy,
             seedProfile,
+            renderWithActionExecutor,
+            spawnActions,
         } = await setupUseCreateNewSessionHarness();
         const profile = createCompatibleTestProfile();
         await seedProfile(profile);
@@ -2431,12 +2478,12 @@ describe('useCreateNewSession permission seeding', () => {
             return React.createElement('View');
         }
 
-        await renderScreen(React.createElement(Test));
+        await renderWithActionExecutor(React.createElement(Test));
         await act(async () => {
             await handleCreateSession?.();
         });
 
-        expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+        expect(sessionSpawnNewRpcSpy, JSON.stringify(spawnActions)).toHaveBeenCalledOnce();
         expect(storage.getState().authoringMemory.lastUsedProfile).not.toBe('profile-test');
 
         mockSessionSpawnSuccess('sess_profile_success');

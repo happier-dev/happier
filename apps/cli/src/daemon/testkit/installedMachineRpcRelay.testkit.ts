@@ -1,3 +1,4 @@
+import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Server, type Socket as ServerSocket } from 'socket.io';
@@ -32,6 +33,8 @@ export function createInstalledMachineRpcDatabaseBoundary(input: Readonly<{
     ownerAccountId: string;
     installation?: MachineInstallationIdentityV1;
     members?: readonly Readonly<{ accountId: string; accessLevel: 'view' | 'admin' }>[];
+    metadata?: Parameters<typeof encodePlainMachineStoredContent>[0];
+    operationProtocol?: Readonly<{ capabilities: MachineOperationProtocolCapabilitiesV1; revision: number }>;
 }>) {
     // Each Account the Machine names has its own row, as in the Home database.
     const accountRow = (id: string) => ({ id, status: 'active', encryptionMode: 'plain',
@@ -44,11 +47,12 @@ export function createInstalledMachineRpcDatabaseBoundary(input: Readonly<{
     const machine = { id: input.machineId, kind: 'persistent', accountId: input.ownerAccountId,
         account, installationId: input.installation?.installationId ?? null,
         installationPublicKey: input.installation ? Buffer.from(input.installation.publicKey, 'base64url') : null,
-        metadata: encodePlainMachineStoredContent({}), metadataVersion: 0,
+        metadata: encodePlainMachineStoredContent(input.metadata ?? {}), metadataVersion: 0,
         daemonState: null, daemonStateVersion: 0,
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         active: true, revokedAt: null as Date | null, replacedByMachineId: null as string | null,
-        operationProtocolCapabilities: null, operationProtocolCapabilitiesRevision: 0,
+        operationProtocolCapabilities: input.operationProtocol?.capabilities ?? null,
+        operationProtocolCapabilitiesRevision: input.operationProtocol?.revision ?? 0,
         grants: (input.members ?? []).map(member => ({ ...member, principalKind: 'account' as const,
             teamId: null, teamGroupId: null, account: { id: member.accountId, status: 'active' },
             team: null, teamGroup: null })) };

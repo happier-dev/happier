@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 
 import { BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, renderSessionRoleBlockV1,
@@ -8,11 +9,14 @@ import { ArtifactEncryptionMaterialUnavailableError } from '@/api/artifacts/acco
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { readAiLaunchProfileCollection } from '@happier-dev/protocol/profiles/read';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
-import { HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE, HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE, HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 
 import {
   resolveAgentCompositionPromptText,
@@ -95,7 +99,7 @@ describe('resolveEffectiveCodingPromptText', () => {
       sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } });
     expect(result.text).not.toContain('change_title');
     expect(result.text).not.toContain('memory_search');
-    expect(result.text).not.toContain(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE);
+    expect(result.text).not.toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
     expect(result.text).not.toContain('action_execute');
     expect(result.text).toContain('Linked workspace files');
   });
@@ -117,32 +121,36 @@ describe('resolveEffectiveCodingPromptText', () => {
     })).text).toContain('change_title');
   });
 
-  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('delivers the shared compact visual Action pointer once through %s', async toolDelivery => {
+  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('delivers the shared visual Action guide once through %s', async toolDelivery => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, settings: {}, profileId: null,
       memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
-    // Assert prompt delivery from the real composition owner, keeping full visual rules lazy via action_spec_get.
-    expect(result.text).toContain(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE);
-    expect(result.text.indexOf(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE));
+    // Assert prompt delivery from the real composition owner, independent of the guide's wording.
+    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
+    expect(result.text.indexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE));
+    expect(result.text.indexOf(HAPPIER_VISUAL_ACTION_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_ACTION_GUIDANCE));
     expect(result.text).toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
   });
 
-  it.each(['native_mcp', 'shell_bridge'] as const)('keeps visual mechanics pointer but drops the when-to-show triggers when visual suggestions are off through %s', async toolDelivery => {
+  it.each(['native_mcp', 'shell_bridge'] as const)('keeps visual mechanics but drops the when-to-show triggers when visual suggestions are off through %s', async toolDelivery => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, profileId: null,
       settings: { codingPromptBehaviorV1: { visualSuggestions: false } },
       memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
-    expect(result.text).toContain(HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
     expect(result.text).not.toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
   });
 
-  it('keeps default visual guidance compact on Turn 1 and defers detailed HTML/network rules to action_spec_get', async () => {
+  it('keeps default visual guidance within the pre-regression first-request size', async () => {
     const { text } = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {},
       profileId: null, agentId: 'claude', memoryRecallGuidanceEnabled: false });
     const visual = text.match(/(?:^|\n)(## Showing visuals\n[\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
     expect(visual).toContain('session.board.item.upsert');
+    expect(visual).toContain('happier-toggle');
     expect(visual).toContain('action_spec_get');
-    expect(visual).not.toContain('happier-toggle');
-    expect(visual).not.toContain('agent_html_network_off');
-    expect(visual.length).toBeLessThanOrEqual(600);
+    expect(visual).toContain('agent_html_network_off');
+    // The 2026-11-17 ADEMark Claude replay's corresponding prompt section was 3,549 characters.
+    expect(visual.length).toBeLessThanOrEqual(3549);
   });
 
   it('composes Session status and decision request guidance from the Account switches', async () => {
@@ -244,15 +252,17 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(text).not.toContain('change_title');
     expect(text).not.toMatch(/rename the session/i);
   });
-  it('places the four-layer stack before Role and Notes and retains caller startup content', async () => {
-    const roleContext = { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' }, notes: 'CURRENT_SESSION_NOTES' };
+  it('places the Session stack before Role and Notes and retains caller startup content', async () => {
+    const instructions = 'CURRENT_BUILDER_INSTRUCTIONS';
+    const roleContext = { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder',
+      instructions: roleInstructionsFromTextV1(instructions) }, notes: 'CURRENT_SESSION_NOTES' };
     const entry = { id: 'session-context', ref: { kind: 'doc' as const, artifactId: 'context' }, enabled: true, placement: 'system_append' as const };
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {}, profileId: null, currentProfile: null,
       baseOverride: 'BASE', memoryRecallGuidanceEnabled: false, roleContext, sessionEntries: [entry],
       startupInstructions: { v: 1, id: 'caller', revision: 1, instructions: 'CALLER_STARTUP' },
       readArtifact: async () => createPromptDocArtifactRecord({ artifactId: 'context', markdown: 'CURRENT_STACK', recipientPublicKey: new Uint8Array() }) });
     expect(result.text.indexOf('CURRENT_STACK')).toBeGreaterThan(result.text.indexOf('BASE'));
-    expect(result.text.indexOf(roleContext.role.instructions)).toBeGreaterThan(result.text.indexOf('CURRENT_STACK'));
+    expect(result.text.indexOf(instructions)).toBeGreaterThan(result.text.indexOf('CURRENT_STACK'));
     expect(result.text.indexOf('CURRENT_SESSION_NOTES')).toBeGreaterThan(result.text.indexOf('CURRENT_STACK'));
     expect(result.text).toContain('CALLER_STARTUP');
   });
@@ -267,7 +277,7 @@ describe('resolveEffectiveCodingPromptText', () => {
       ref: entry.ref, revision: { headerVersion: 1, bodyVersion: 1 }, outcome: 'ready' }]);
   });
   it('composes coding behavior from the destination Profile instead of stale Settings', async () => {
-    const profile = { v: 2 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       codingPromptBehaviorOverrides: { responseOptions: 'disabled' as const }, createdAt: 1, updatedAt: 1 };
     const profileCatalog = { status: 'ready', source: 'destination', authority: 'active', controlRevision: 1,
@@ -284,9 +294,40 @@ describe('resolveEffectiveCodingPromptText', () => {
       planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
   });
 
+  it.each([{ overrides: { planStepsGuidance: false }, expected: false }, { overrides: undefined, expected: true }])
+    ('keeps the admitted prompt behavior after the selected Preset is edited or disabled ($overrides)', async ({ overrides, expected }) => {
+    const correspondence = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'account', creationKey: 'work' },
+      recipe: {
+        organization: { folderId: null, tagIds: [] },
+        execution: { machineId: 'machine', directory: { kind: 'path', path: '/work' } },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        profileId: 'work',
+      },
+    });
+    const futureProfile = readAiLaunchProfileCollection([{
+      id: 'work', name: 'Work', enabled: false, createdAt: 1, updatedAt: 2,
+      codingPromptBehaviorOverrides: { planStepsGuidance: true },
+    }]).entries[0];
+    if (!futureProfile || futureProfile.kind === 'opaque') throw new Error('Expected the edited Preset to open');
+    const profileEntries = [PromptStackEntryV1Schema.parse({ id: 'legacy', ref: { kind: 'doc', artifactId: 'legacy-doc' },
+      enabled: true, required: true, placement: 'system_append' })];
+    const result = await resolveEffectiveCodingPromptPlan({
+      settings: { codingPromptBehaviorV1: { planStepsGuidance: true } }, toolDelivery: 'native_mcp',
+      memoryRecallGuidanceEnabled: false, profileId: 'work', currentProfile: { ...futureProfile.profile, enabled: false, codingPromptBehaviorOverrides: { planStepsGuidance: true } },
+      profileEntries,
+      sessionMetadata: { sessionCreationCorrespondenceV1: {
+        ...correspondence,
+        recipe: { ...correspondence.recipe, ...(overrides ? { codingPromptBehaviorOverrides: overrides } : {}) },
+      } },
+    });
+    expect(result.codingPromptBehavior.planStepsGuidance).toBe(expected);
+    expect(result.admittedEntries).toEqual([]);
+  });
+
   it('composes the first child prompt from its complete spawn role snapshot rather than changed Account instructions', async () => {
     const selected = resolveRoleSelectionV1({ roleId: 'builder',
-      settingsOverrides: { builder: { roleId: 'builder', instructionsOverride: 'Accepted worker task.' } },
+      settingsOverrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Accepted worker task.') } },
       defaultEngine: { agentTargetKey: 'agent:happier.agent.codex/codex' } });
     if (!selected.ok) throw new Error('Builder fixture must resolve');
     const snapshot = snapshotSessionRolesAtSpawnV1({ leadSessionId: 'lead',
@@ -296,7 +337,7 @@ describe('resolveEffectiveCodingPromptText', () => {
       readOrganization: async () => ({ manager: { sessionId: 'lead' } }),
       readRoleSources: async () => ({ status: 'ready', entries: [], diagnostics: [] }),
       readAccountRoleOverrides: () => ({ status: 'ready', overrides: {
-        builder: { roleId: 'builder', instructionsOverride: 'Changed Account instructions.' },
+        builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Changed Account instructions.') },
       } }),
       readDefaultEngine: () => ({ agentTargetKey: 'agent:happier.agent.codex/codex' }),
     });
@@ -309,10 +350,11 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.plan.blocks.filter((block) => block.id === 'session.role_instructions')).toHaveLength(1);
   });
   it('composes host-resolved role instructions without Account credentials when no Artifact is selected', async () => {
-    const role = { ...BUILT_IN_ROLES_V1.scout, roleId: 'scout' };
+    const instructions = 'HOST_RESOLVED_ROLE_INSTRUCTIONS';
+    const role = { ...BUILT_IN_ROLES_V1.scout, roleId: 'scout', instructions: roleInstructionsFromTextV1(instructions) };
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {}, profileId: null,
       baseOverride: null, memoryRecallGuidanceEnabled: false, roleContext: { role } });
-    expect(result.text).toContain(role.instructions);
+    expect(result.text).toContain(instructions);
     expect(result.plan.blocks.filter((block) => block.id === 'session.role_instructions')).toHaveLength(1);
   });
   it('composes role, callable roles, notes, worker and caller startup content into the same session plan', async () => {
@@ -436,6 +478,49 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(first).toContain('BASE\n\nHello from coding\n\nHello from profile');
     expect(second).toContain('BASE\n\nCurrent coding text\n\nHello from profile');
     expect(second).not.toContain('Hello from coding');
+  });
+
+  it('keeps the released preset stack scope and order before the converted Role’s inline instructions', async () => {
+    const credentials = createCredentials();
+    const docs = new Map([
+      ['doc-a', 'Read the opening section.'],
+      ['doc-b', 'Use headings from the source.'],
+    ]);
+    const role = RoleArtifactV1Schema.parse({
+      name: 'Documentation',
+      runsAs: { kind: 'session' },
+      workspaceWrites: 'allow',
+      secondOpinion: 'off',
+      enabled: true,
+      instructions: [
+        { kind: 'reference', id: 'legacy-a', ref: { kind: 'doc', artifactId: 'doc-a' }, scope: 'user_prompt', enabled: true },
+        { kind: 'reference', id: 'legacy-b', ref: { kind: 'doc', artifactId: 'doc-b' }, scope: 'user_prompt', enabled: true },
+        { kind: 'inline', id: 'inline', text: 'Keep the summary short.', scope: 'session' },
+      ],
+    });
+
+    const result = await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'unsupported',
+      credentials,
+      settings: {},
+      profileId: 'converted-docs',
+      currentProfile: null,
+      baseOverride: 'BASE',
+      memoryRecallGuidanceEnabled: false,
+      roleContext: { role: { roleId: 'docs-role', ...role } },
+      readArtifact: async ({ artifactId }) => {
+        const markdown = docs.get(artifactId);
+        return markdown === undefined ? null
+          : createPromptDocArtifactRecord({ artifactId, markdown, recipientPublicKey: credentials.encryption.publicKey });
+      },
+    });
+
+    const instructions = [...docs.values(), 'Keep the summary short.'];
+    const blocks = result.plan.blocks.filter(block => instructions.some(text => block.text.includes(text)));
+    expect(blocks.map(block => block.scope)).toEqual(['user_prompt', 'user_prompt', 'session']);
+    expect(blocks[0]?.text).toBe(docs.get('doc-a'));
+    expect(blocks[1]?.text).toBe(docs.get('doc-b'));
+    expect(blocks[2]?.text).toContain('Keep the summary short.');
   });
 
   it('appends memory recall guidance when explicitly enabled', async () => {

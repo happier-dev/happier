@@ -167,6 +167,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   initialTitle?: string;
   /** The accepted selected Role, never re-resolved from mutable Settings. */
   frozenRole?: ResolvedRoleV1;
+  admittedPresetSecretBindingsV1?: ActionExecutorContext['admittedPresetSecretBindingsV1'];
   observationOnly?: boolean;
   retainedStartupOperation?: ActionCompletionOperation;
   retainedStartupOperationSnapshot?: unknown;
@@ -230,7 +231,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
-  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -294,6 +295,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(launch.connectedServices !== undefined ? { connectedServices: launch.connectedServices } : {}),
       ...(launch.capabilitySelection ? { capabilitySelection: launch.capabilitySelection } : {}),
       ...(launch.transcriptStorage ? { transcriptStorage: launch.transcriptStorage } : {}),
+      ...(launch.initialToolCalls !== undefined ? { initialToolCalls: launch.initialToolCalls } : {}),
+      ...(launch.codingPromptBehaviorOverrides !== undefined ? { codingPromptBehaviorOverrides: launch.codingPromptBehaviorOverrides } : {}),
       ...(launch.terminal ? { terminal: launch.terminal } : {}),
       ...(tools !== undefined
         ? { allowedTools: [...tools], unlistedTools: 'deny' as const }
@@ -589,6 +592,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(request.approvalProfileId === undefined ? {} : { approvalProfileId: request.approvalProfileId }),
         ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
         requestedPermissionMode: permissionMode ?? null, agentModeId: request.agentModeId ?? null, configuration,
+        ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
+        ...(selection.initialToolCalls !== undefined ? { initialToolCalls: selection.initialToolCalls } : {}),
+        ...(selection.codingPromptBehaviorOverrides !== undefined ? { codingPromptBehaviorOverrides: selection.codingPromptBehaviorOverrides } : {}),
         connectedServices: connectedServices ?? null, capabilitySelection: request.capabilitySelection ?? null,
         transcriptStorage: request.transcriptStorage ?? null, terminal: selection.terminal ?? null,
         ...(discussionParticipant ? { discussionParticipant } : {}),
@@ -602,7 +608,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     });
     const creationRequest = { ...request, sessionCreationTag: correspondence.sessionCreationTag,
       sessionCreationCorrespondence: correspondence };
-    const actionAdmission = { context: startupContext,
+    const actionAdmission = { context: { ...startupContext,
+      ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
+    },
       ...(selection.connectedServices === null ? { connectedServices: null } : {}),
       ...(deps.sessionPlacement ? { sessionPlacement: deps.sessionPlacement } : {}),
       ...(deps.projectFiles ? { projectFiles: deps.projectFiles } : {}),
@@ -1496,6 +1504,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ...(toolFree ? { tools: params.tools ?? ([] as const) } : {}),
         ...(params.participant?.kind === 'model' ? { launch: params.participant.launch } : {}),
         ...(frozenRole ? { frozenRole } : {}),
+        ...(params.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: params.admittedPresetSecretBindingsV1 } : {}),
         ...(initialTitle === null ? {} : { initialTitle }),
         workspace: params.workspace,
         creationKey: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}`,

@@ -1,3 +1,4 @@
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse } from './accountSettings.js';
@@ -82,7 +83,7 @@ describe('rolesV1 Account settings', () => {
   );
 
   it('owns only role overrides and rejects a second role-content store', () => {
-    const rolesV1 = { overrides: { builder: { roleId: 'builder', instructionsOverride: 'Keep the retained override' } } };
+    const rolesV1 = { overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Keep the retained override') } } };
     expect(accountSettingsParse({ rolesV1 })).not.toHaveProperty('rolesV1');
     expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('rolesV1');
     expect(readRetainedPromptLibraryRecordV1({}, 'role-overrides')).toEqual({
@@ -101,8 +102,8 @@ describe('rolesV1 Account settings', () => {
     const overrides = Object.fromEntries(Array.from({ length: ACCOUNT_SETTING_MAX_COLLECTION_ENTRIES }, (_, i) => [`role-${i}`, { roleId: `role-${i}` }]));
     expect(RolesV1Schema.safeParse({ overrides }).success).toBe(true);
     expect(RolesV1Schema.safeParse({ overrides: { ...overrides, extra: { roleId: 'extra' } } }).success).toBe(false);
-    expect(RolesV1Schema.safeParse({ overrides: { builder: { roleId: 'builder', instructionsOverride: 'x'.repeat(ACCOUNT_SETTING_MAX_STRING_BYTES) } } }).success).toBe(true);
-    expect(RolesV1Schema.safeParse({ overrides: { builder: { roleId: 'builder', instructionsOverride: 'é'.repeat(ACCOUNT_SETTING_MAX_STRING_BYTES) } } }).success).toBe(false);
+    expect(RolesV1Schema.safeParse({ overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('x'.repeat(ACCOUNT_SETTING_MAX_STRING_BYTES)) } } }).success).toBe(true);
+    expect(RolesV1Schema.safeParse({ overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('é'.repeat(ACCOUNT_SETTING_MAX_STRING_BYTES)) } } }).success).toBe(false);
     expect(RolesV1Schema.safeParse({ overrides: { builder: { roleId: 'another-role' } } }).success).toBe(false);
   });
 
@@ -122,16 +123,16 @@ describe('rolesV1 Account settings', () => {
       engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-sonnet-4-5' },
       enabled: true, workspaceWrites: 'allow', secondOpinion: 'off',
     });
-    expect(entries[0]?.role.instructions).toContain('Suggested intent: review');
-    expect(entries[0]?.role.instructions).toContain('Examples');
-    expect(entries[0]?.role.instructions).toContain('mcp.execution.list');
+    expect(readRoleInlineInstructionsV1(entries[0]?.role.instructions ?? [])).toContain('Suggested intent: review');
+    expect(readRoleInlineInstructionsV1(entries[0]?.role.instructions ?? [])).toContain('Examples');
+    expect(readRoleInlineInstructionsV1(entries[0]?.role.instructions ?? [])).toContain('mcp.execution.list');
     expect(entries[1]?.role).toMatchObject({
       name: 'Scout', enabled: false, runsAs: { kind: 'session' },
       engine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
     });
     expect(entries[2]?.role).toMatchObject({ name: 'Investigate failures.', runsAs: { kind: 'session' } });
     expect(entries[2]?.role.engine).toBeUndefined();
-    expect(entries[2]?.role.instructions).toContain('Choose an engine');
+    expect(readRoleInlineInstructionsV1(entries[2]?.role.instructions ?? [])).toContain('Choose an engine');
     expect(entries[0]?.artifactId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(readLegacyRolesV1(predecessorSettings, 'account-two')[0]?.artifactId).not.toBe(entries[0]?.artifactId);
   });
@@ -166,7 +167,7 @@ describe('rolesV1 Account settings', () => {
     const inventory = readLegacyRoleInventoryV1({ executionRunsGuidanceEntries: [...guidance, { id: 'broken', description: '' }] }, 'account-one');
     expect(inventory.status).toBe('partial');
     expect(inventory.entries).toHaveLength(257);
-    expect(inventory.entries[256]?.role.instructions).toContain('Keep item 256');
+    expect(readRoleInlineInstructionsV1(inventory.entries[256]?.role.instructions ?? [])).toContain('Keep item 256');
     expect(inventory.diagnostics).toEqual([{ index: 257, entryId: 'broken', reason: 'invalid_entry' }]);
     expect(readLegacyRoleInventoryV1({ executionRunsGuidanceEntries: [] }, 'account-one')).toEqual({ status: 'ready', entries: [], diagnostics: [], sourceArtifactIds: [], sourceIdentitiesComplete: true });
   });

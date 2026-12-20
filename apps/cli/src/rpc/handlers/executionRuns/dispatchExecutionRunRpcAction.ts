@@ -8,6 +8,7 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActio
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
@@ -610,6 +611,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ?? actionOptions?.externalActionExecutionAuthorization;
       const caller: (RpcActionExecutorContext & RunInvocationContext) | undefined = actionOptions?.runtimeAccountContext;
       const starterAccountId = caller?.[personRunStarterAccountId];
+      const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
       const qualification = sessionId === null ? undefined
         : invocation?.requesterQualification
@@ -693,6 +695,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
         nativeSandbox,
+        codingPromptBehaviorOverrides,
         ...runStartRequest
       } = parsed.data;
       const requester = sessionId === null
@@ -743,6 +746,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // the public request carries identity only.
         resolvedRole: parsed.data.roleId ? actionOptions?.agentStartContext?.roles[parsed.data.roleId] : undefined,
         promptCredentials,
+        admittedRunPromptBehaviorOverrides: admittedWorkflowRun ? codingPromptBehaviorOverrides : undefined,
         ...(attachedRequesterAuthorization ? { requesterExecutionAuthorization: attachedRequesterAuthorization } : {}),
         ...(parsed.data.intent === 'side_question' && sessionId
           ? { launchOrigin: { kind: 'session' as const, sessionId } } : {}),
