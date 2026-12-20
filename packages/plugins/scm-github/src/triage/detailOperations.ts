@@ -594,24 +594,32 @@ export async function listGithubChangedFiles(
   const binding = JSON.stringify([request.instance.instance, request.instance.binding, admitted.localRef, admitted.route]);
   const previous = frontier?.comparison;
   if (request.comparison === true && request.continuation !== undefined && (previous === undefined || previous.binding !== binding)) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
-  const captured = request.comparison !== undefined
-    ? await readGithubPullRequestComparisonEndpoints(endpointInput, dependencies)
-    : null;
-  if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
   // This route has passed Account/repository admission; the metadata read proves
   // its PR number and repository id. Caller display fields are never this fact.
   const repository = buildGithubRepositoryKey(admitted.route);
   const number = Number(admitted.entryNumber);
   if (request.comparison !== undefined && (repository === null || !Number.isSafeInteger(number) || number < 1)) return unavailable(INVALID_INPUT_FAILURE);
+  const pinnedComparison = typeof request.comparison === 'object' ? request.comparison : null;
+  // Overlap the immutable pinned comparison read with PR metadata so pinned captures avoid
+  // an extra serial GitHub round-trip; PR/membership failures discard the preloaded page.
+  const [captured, preloadedPinnedComparison] = await Promise.all([
+    request.comparison !== undefined
+      ? readGithubPullRequestComparisonEndpoints(endpointInput, dependencies)
+      : null,
+    pinnedComparison !== null
+      ? readGithubPullRequestComparison({ route: admitted.route, ...pinnedComparison }, dependencies)
+      : null,
+  ]);
+  if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
   const locator = Object.freeze({ providerId: 'github' as const, repository: repository ?? '', number });
-  if (captured?.ok && typeof request.comparison === 'object') {
-    const pinned = request.comparison;
+  if (captured?.ok && pinnedComparison !== null) {
+    const pinned = pinnedComparison;
     const membership = await verifyGithubPullRequestComparisonMembership({
       route: admitted.route, pinned, current: captured.value,
     }, dependencies);
     if (!membership.ok) return unavailable(toTriageFailure(membership.failure));
     if (!membership.value) return unavailable({ class: 'unsupportedContract', code: 'github_comparison_membership_mismatch' });
-    const comparison = await readGithubPullRequestComparison({ route: admitted.route, ...pinned }, dependencies);
+    const comparison = preloadedPinnedComparison!;
     if (!comparison.ok) return unavailable(toTriageFailure(comparison.failure));
     const { beforeOid, files } = comparison.value;
     if (!Array.isArray(files)) return unavailable({ class: 'unsupportedContract', code: 'github_comparison_files_unavailable' });

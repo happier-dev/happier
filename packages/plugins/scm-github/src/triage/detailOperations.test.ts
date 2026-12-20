@@ -1023,6 +1023,95 @@ describe('GitHub changed-files plane', () => {
     expect(await capture(unrelated)).toMatchObject({ kind: 'unavailable', failure: { code: 'github_comparison_membership_mismatch' } });
   });
 
+  it('overlaps the pinned PR comparison read with the PR metadata read and discards it when membership fails', async () => {
+    const patch = '@@ -1 +1 @@\n-admitted old\n+admitted new';
+    const currentBase = 'a'.repeat(40);
+    const currentHead = 'b'.repeat(40);
+    const mergeBase = 'c'.repeat(40);
+    const endpoints = Promise.withResolvers<StubHttpResponse>();
+    const stub = createStubGithubTransport({ respond: request => {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith('/pulls/1284')) return endpoints.promise;
+      if (pathname.endsWith(`/compare/${BASE_SHA}...${HEAD_SHA}`)) {
+        return jsonResponse({
+          base_commit: { sha: BASE_SHA },
+          merge_base_commit: { sha: mergeBase },
+          files: [{ ...githubChangedFile({ filename: 'admitted.ts' }), additions: 1, deletions: 1, changes: 2, patch }],
+        });
+      }
+      if (pathname.endsWith(`/compare/${BASE_SHA}...${currentBase}`)) {
+        return jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: BASE_SHA } });
+      }
+      if (pathname.endsWith(`/compare/${HEAD_SHA}...${currentHead}`)) {
+        return jsonResponse({ base_commit: { sha: HEAD_SHA }, merge_base_commit: { sha: HEAD_SHA } });
+      }
+      return undefined;
+    } });
+
+    const opening = listGithubChangedFiles(
+      planeInput({ comparison: { baseOid: BASE_SHA, headOid: HEAD_SHA } }),
+      stub.context,
+    );
+    try {
+      // RED before overlapping: /compare/{BASE}...{HEAD} waited behind /pulls/1284 and membership verification.
+      await vi.waitFor(() => expect(stub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
+        .toEqual(['1284', `${BASE_SHA}...${HEAD_SHA}`]));
+    } finally {
+      endpoints.resolve(jsonResponse({
+        ...GITHUB_PULL_REQUEST_RESPONSE,
+        changed_files: 1,
+        base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: currentBase },
+        head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: currentHead },
+      }));
+    }
+    expect(GithubChangedFilesResultV1Schema.parse(await opening)).toMatchObject({
+      kind: 'changedFiles',
+      rows: [{ path: 'admitted.ts', evidence: { state: 'available', patch } }],
+      comparison: { baseOid: BASE_SHA, headOid: HEAD_SHA, beforeOid: mergeBase, inventory: 'complete' },
+    });
+
+    // Membership failure still fails closed and discards the preloaded comparison payload.
+    const unrelated = 'd'.repeat(40);
+    const mismatchEndpoints = Promise.withResolvers<StubHttpResponse>();
+    const mismatchStub = createStubGithubTransport({ respond: request => {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith('/pulls/1284')) return mismatchEndpoints.promise;
+      if (pathname.endsWith(`/compare/${BASE_SHA}...${unrelated}`)) {
+        return jsonResponse({
+          base_commit: { sha: BASE_SHA },
+          merge_base_commit: { sha: mergeBase },
+          files: [{ ...githubChangedFile({ filename: 'secret.ts' }), additions: 1, deletions: 0, changes: 1, patch }],
+        });
+      }
+      if (pathname.endsWith(`/compare/${BASE_SHA}...${currentBase}`)) {
+        return jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: BASE_SHA } });
+      }
+      if (pathname.endsWith(`/compare/${unrelated}...${currentHead}`)) {
+        return jsonResponse({ base_commit: { sha: unrelated }, merge_base_commit: { sha: mergeBase } });
+      }
+      return undefined;
+    } });
+    const rejected = listGithubChangedFiles(
+      planeInput({ comparison: { baseOid: BASE_SHA, headOid: unrelated } }),
+      mismatchStub.context,
+    );
+    try {
+      await vi.waitFor(() => expect(mismatchStub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
+        .toEqual(['1284', `${BASE_SHA}...${unrelated}`]));
+    } finally {
+      mismatchEndpoints.resolve(jsonResponse({
+        ...GITHUB_PULL_REQUEST_RESPONSE,
+        changed_files: 1,
+        base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: currentBase },
+        head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: currentHead },
+      }));
+    }
+    expect(GithubChangedFilesResultV1Schema.parse(await rejected)).toMatchObject({
+      kind: 'unavailable',
+      failure: { code: 'github_comparison_membership_mismatch' },
+    });
+  });
+
   it('reads the first comparison file page while the merge-base response is pending', async () => {
     const mergeBase = Promise.withResolvers<StubHttpResponse>();
     const stub = createStubGithubTransport({ respond: request => {
