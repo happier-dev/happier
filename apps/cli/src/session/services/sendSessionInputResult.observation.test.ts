@@ -27,6 +27,8 @@ import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvel
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
 import type { AgentState } from '@/api/types';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
 
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('@/api/session/sockets', async (importOriginal) => ({
@@ -40,12 +42,15 @@ vi.mock('@/api/session/sockets', async (importOriginal) => ({
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)(
+it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider-rate-limit', 'stored-provider-rate-limit'] as const)(
   'retains a failed original reply diagnostic through the real Workflow Run attention (%s)', async scenario => {
   const sessionId = 'c' + 'b'.repeat(24), runId = 'quota-reply-run', accountId = 'account', machineId = 'machine';
+  const providerRateLimit = scenario === 'provider-rate-limit' || scenario === 'stored-provider-rate-limit';
+  const storedProviderReply = scenario === 'stored-provider-rate-limit';
+  const agentId = providerRateLimit ? 'opencode' : 'claude';
   const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
   const definition = { version: 1 as const, inputs: [], defaults: {
-    agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    agentTarget: { kind: 'agent' as const, identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
   }, blocks: [{ kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] },
     input: [], result: { kind: 'text' as const } }] };
   const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition,
@@ -69,14 +74,21 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
     checkpoint, encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } },
     storage: stored, revision: stored.run().revision });
   const quota = scenario === 'weekly' || scenario === 'unknown-reset';
-  const preview = scenario === 'legacy-bare' ? "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)"
+  const legacyPreview = scenario === 'legacy-bare' ? "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)"
     : quota ? 'Usage limit reached' : 'Provider rejected the requested model.';
   // Providers claude-ratelimit-issue-1107 owns the native weekly text/reset:
   // classifyPrimarySessionRuntimeIssue.claudeSdk.test.ts proves this emitted shape.
-  const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
+  const occurredAt = Date.parse('2026-11-07T09:52:00Z');
+  const issue = providerRateLimit ? classifyPrimarySessionRuntimeIssue({
+    cause: 'session_error', provider: agentId, occurredAt,
+    error: projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
+      code: 'opencode_provider_session_error', error: { type: 'provider.rate-limit', status: 429, retryAfterMs: 2000 },
+      occurredAt,
+    })),
+  }) : SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
     code: quota ? 'usage_limit' : scenario === 'legacy-bare' ? 'claude_rate_limit' : 'model_not_found',
     source: quota ? 'usage_limit' : 'agent_session_error',
-    agentId: 'claude', occurredAt: Date.parse('2026-11-07T09:52:00Z'), sanitizedPreview: preview,
+    agentId, occurredAt, sanitizedPreview: legacyPreview,
     ...(quota ? { usageLimit: { v: 1,
       resetAtMs: scenario === 'weekly' ? Date.parse('2026-11-09T15:00:00Z') : null,
       retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
@@ -84,6 +96,7 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
         profileId: 'issued-profile', groupId: 'issued-pool' },
     } } : {}),
   });
+  const replyOutcome = storedProviderReply ? { kind: 'failed', runtimeIssueV1: issue } : { kind: 'failed' };
   let localId = '', invocationRecordId = '';
   socketBoundary.create.mockReturnValue(Object.assign(new EventEmitter(), {
     connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
@@ -97,7 +110,8 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
     if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
-      v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'failed-turn', outcome: { kind: 'failed' } } } };
+      v: 1, mode: 'wait', disposition: 'observing', ...(!storedProviderReply ? { acceptedTurnId: 'failed-turn' } : {}),
+      outcome: replyOutcome } } };
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
       id: 'input-row', localId, seq: 7, createdAt: 7, updatedAt: 7, content: { t: 'plain', v: {
         role: 'user', content: { type: 'text', text: 'Work' }, meta: { happierInputAuthorityV1: {
@@ -106,7 +120,7 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
           workflow: { runId, invocationRecordId, purpose: 'invocation', stepOrdinal: '1', workDepth: 1 },
         } } } },
     } } };
-    if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [
+    if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: storedProviderReply ? [] : [
       { turnId: 'unrelated-turn', status: 'failed', startedAt: 1, updatedAt: 2, terminalAt: 2,
         lastRuntimeIssue: { ...issue, code: 'unrelated-private-issue' },
         transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], endSeqInclusive: 2 } },
@@ -130,20 +144,25 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
     } });
   await expect(coordinator.run({ ...materialized.snapshot, runId, signal: new AbortController().signal }))
     .resolves.toMatchObject({ state: 'interrupted' });
-  expect(stored.run()).toMatchObject({ attentionRequired: quota, invocationAttentionRequired: quota });
+  const attentionRequired = quota || providerRateLimit;
+  expect(stored.run()).toMatchObject({ attentionRequired, invocationAttentionRequired: attentionRequired });
   const leaf = stored.rowById(invocationRecordId)!;
-  expect(leaf.index.lifecycle).toBe(quota ? 'needs_attention' : 'failed');
+  expect(leaf.index.lifecycle).toBe(attentionRequired ? 'needs_attention' : 'failed');
   const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: JSON.parse(leaf.contentEnvelope),
     binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationRecordId,
       sequence: leaf.index.sequence, parentRecordId: leaf.index.parentRecordId, memberOrdinal: leaf.index.memberOrdinal,
       attempt: leaf.index.attempt } });
   if (opened.kind !== 'available') throw new Error(opened.kind);
   const progress = opened.content;
-  expect(progress.replyOutcome).toEqual({ kind: 'failed' });
-  expect(progress.reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: {
-    code: issue.code, sanitizedPreview: preview, source: quota ? 'usage_limit' : 'agent_session_error',
-    ...(quota ? { usageLimit: issue.usageLimit } : {}),
-  } });
+  expect(progress.replyOutcome).toMatchObject(replyOutcome);
+  expect(progress.reason).toMatchObject({
+    code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
+    runtimeIssueV1: {
+      code: issue.code, sanitizedPreview: issue.sanitizedPreview, source: issue.source,
+      ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
+      ...(providerRateLimit ? { failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } } : {}),
+    },
+  });
 });
 
 it('pushes a native tool approval and its decision into the Workflow Run attention without duplicate publications', async () => {
