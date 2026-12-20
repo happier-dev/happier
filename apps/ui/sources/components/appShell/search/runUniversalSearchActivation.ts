@@ -1,3 +1,4 @@
+import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import type { PluginSearchActivationOutcome } from './pluginSearchProviderSections';
 
 type SearchActivationFailure = Extract<PluginSearchActivationOutcome, { ok: false }>;
@@ -16,6 +17,8 @@ export async function runUniversalSearchActivation(input: Readonly<{
     dismiss(): void;
     /** Null is a declined navigation, not a failed search. */
     activate(): Promise<boolean | null | SearchActivationFailure>;
+    /** A committed result can still need its lazy client executable after Search closes. */
+    machineClientPluginId?: string;
     /** Contributed commands borrow their current presentation across dismissal. */
     openWithDismissal?(dismiss: () => void): Promise<void>;
     presentFailure(failure?: SearchActivationFailure): void;
@@ -39,8 +42,15 @@ export async function runUniversalSearchActivation(input: Readonly<{
             await input.openWithDismissal(input.dismiss);
             return;
         }
-        input.dismiss();
-        outcome = await input.activate();
+        const releaseOrigin = input.machineClientPluginId
+            ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(input.machineClientPluginId, () => {})
+            : undefined;
+        try {
+            input.dismiss();
+            outcome = await input.activate();
+        } finally {
+            releaseOrigin?.();
+        }
     } catch {
         outcome = false;
     }

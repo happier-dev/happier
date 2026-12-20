@@ -2470,16 +2470,21 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(replies).toHaveLength(count);
     });
 
-    it('keeps the selected cold client Action current through closing Search, then releases its origin', async () => {
+    it.each([
+        ['keeps the selected cold client Action current through closing Search, then releases its origin', 'command'],
+        ['keeps a cold client Action from a Search catalogue result current through dismissal, then releases its origin', 'catalogue result'],
+    ] as const)('%s', async (_title, entry) => {
         const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const { useCommandPalettePluginActionPresentation } =
             await import('@/components/appShell/commandPalette/useCommandPalettePluginActionPresentation');
         const { runUniversalSearchActivation } = await import('@/components/appShell/search/runUniversalSearchActivation');
+        const { dispatchPluginResolvedSemanticCommand } = await import('@/components/plugins/surfaces/dispatchPluginResolvedSemanticCommand');
         const { Modal } = await import('@/modal');
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         onTestFinished(() => alert.mockRestore());
         storageState.machines = [createLiveMachine('machine-1')];
+        persistentStorage.setState({ settingsScope: { serverId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId } });
         const fixture = await createAppShellClientActionFixture({
             pluginId: 'acme.compact-search-open', machineId: 'machine-1',
         });
@@ -2530,14 +2535,28 @@ describe('AppShellPluginUiProjectionProvider', () => {
         try {
             await vi.waitFor(() => expect(getCommand()).toBeDefined());
             const command = getCommand()!;
+            const projection = readCurrentAppShellPluginUiProjection()!;
+            const selectedAction = projection.actionsById[key]!;
             expect(loadInstalledBundle).not.toHaveBeenCalled();
             const failure = vi.fn();
             let completion!: Promise<void>;
             await act(async () => {
                 const activation = {
                     dismiss: dismissSearch,
-                    activate: async () => { await command.action(); return true; },
-                    openWithDismissal: command.openWithDismissal,
+                    activate: async () => {
+                        if (entry === 'command') { await command.action(); return true; }
+                        const outcome = await dispatchPluginResolvedSemanticCommand({
+                            projection,
+                            callerPluginId: fixture.pluginId,
+                            command: { kind: 'executeAction', action: { pluginId: fixture.pluginId, localId: fixture.actionId }, input: {} },
+                            expectedAction: selectedAction,
+                            scopedLaunchFacts: { serverId: readPluginUiContributionOrigin(selectedAction)!.serverId, machineId: null, interactionEnabled: true },
+                            accountLifetime: captureActiveServerAccountScopeLifetime(),
+                        });
+                        return outcome.ok ? true : outcome;
+                    },
+                    ...(entry === 'command' ? { openWithDismissal: command.openWithDismissal }
+                        : { machineClientPluginId: fixture.pluginId }),
                     presentFailure: failure,
                 };
                 completion = runUniversalSearchActivation(activation);

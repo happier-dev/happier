@@ -187,7 +187,10 @@ const styles = StyleSheet.create(() => ({
     root: { flex: 1, minHeight: 0, width: '100%' },
 }));
 
-type PendingActivation = () => Promise<PluginSearchActivationOutcome>;
+type PendingActivation = Readonly<{
+    run(): Promise<PluginSearchActivationOutcome>;
+    machineClientPluginId?: string;
+}>;
 const MEMORY_SEARCH_CORPORA: readonly MemorySearchCorpusV1[] = ['documents', 'sessions', 'external_transcripts'];
 
 function useUniversalSearchDynamicCache(
@@ -1079,7 +1082,9 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         isOccurrenceCurrent: pluginScopeIsCurrent,
         readCurrentUiContext: currentUiContextReader?.readCurrentUiContext,
         openSurface: pluginNavigationBinding?.openSurface,
-        onCommitActivation: (activate) => { committedPluginActivationRef.current = activate; },
+        onCommitActivation: (run, machineClientPluginId) => {
+            committedPluginActivationRef.current = { run, machineClientPluginId };
+        },
     }), [accountLifetime, appShellPluginProjection.interactionEnabled, catalogueProjection, clientRegistrationRevision, currentUiContextReader, localizePluginText, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, pluginSearchHomeMachines, readCurrentCatalogueProjection, scope.machineId, scope.serverId]);
 
     const accountIdByServerId = React.useMemo(() => new Map(
@@ -1479,6 +1484,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     : command !== null,
             // Shortcut capture keeps this mounted writer's Account context until the person finishes.
             dismiss: commandIntent === 'assign' ? () => {} : props.onRequestClose,
+            machineClientPluginId: pluginActivation?.machineClientPluginId,
             openWithDismissal: commandIntent === 'assign' || (commandIntent === 'ask' && command?.chooseTarget)
                 ? undefined : command?.openWithDismissal,
             activate: async () => {
@@ -1514,7 +1520,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     return outcome.ok ? true : outcome.reason === 'cancelled' ? null : false;
                 }
                 if (pluginActivation) {
-                    const outcome = await pluginActivation();
+                    const outcome = await pluginActivation.run();
                     return outcome.ok ? true : outcome;
                 }
                 if (command) {

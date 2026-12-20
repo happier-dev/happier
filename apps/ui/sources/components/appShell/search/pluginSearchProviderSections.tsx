@@ -31,6 +31,7 @@ import { resolvePluginUiText, type PluginLocalizedTextResolver } from '@/sync/do
 import {
     createPluginUiProjectedActionResolver,
     isPluginProjectedActionExecutable,
+    type PluginUiActionProjection,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
 import {
@@ -114,8 +115,14 @@ export type BuildPluginSearchProviderSectionsInput = Readonly<{
      * Universal Search commits this exact activation before its host dismisses,
      * then awaits it and presents the returned outcome through its one error owner.
      */
-    onCommitActivation: (activate: () => Promise<PluginSearchActivationOutcome>) => void;
+    onCommitActivation: (activate: () => Promise<PluginSearchActivationOutcome>, machineClientPluginId?: string) => void;
 }>;
+
+function machineClientPluginId(action: PluginUiActionProjection | null): string | undefined {
+    return action?.execution.target === 'client' && readPluginUiContributionOrigin(action)?.executionOrigin
+        ? action.pluginId
+        : undefined;
+}
 
 function readProviderRowLimit(rowLimit: number | undefined): number {
     if (rowLimit === undefined || !Number.isInteger(rowLimit) || rowLimit < 1) {
@@ -289,8 +296,10 @@ function buildDatabaseCatalogueSection(
                         id: `${id}${PLUGIN_SEARCH_ROW_ID_SEPARATOR}${workbenchTargetKey(descriptor.target)}`,
                         label: descriptor.databaseName ?? descriptor.label,
                         ...(subtitle ? { subtitle } : {}),
-                        onSelect: () => input.onCommitActivation(() => invoke(openDatabaseAction,
-                            projectNativeJsonValueForTransport({ descriptor }))),
+                        onSelect: () => input.onCommitActivation(
+                            () => invoke(openDatabaseAction, projectNativeJsonValueForTransport({ descriptor })),
+                            machineClientPluginId(openAction),
+                        ),
                     });
                 }
                 cursor = page.nextCursor;
@@ -482,7 +491,10 @@ export function buildPluginSearchProviderSections(
                                 // closed icon token and the host's own primitive
                                 // renders it. No provider component crosses here.
                                 : { icon: () => <Icon name={resolvePluginUiIconName(item.icon)} size={16} /> }),
-                            onSelect: () => { input.onCommitActivation(() => activate(command, scopedLaunchFacts)); },
+                            onSelect: () => input.onCommitActivation(
+                                () => activate(command, scopedLaunchFacts),
+                                command.kind === 'executeAction' ? machineClientPluginId(resolveContributedAction(command.action)) : undefined,
+                            ),
                         };
                     });
                 const failedMachineIds = new Set(queryScopes.flatMap((scope, index) =>

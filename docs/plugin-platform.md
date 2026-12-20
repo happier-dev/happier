@@ -8402,8 +8402,11 @@ form retains its own origin, while Session Search retains its Session's Machine.
 While Home Search is presented, its Action catalog requests the existing shared
 projection acquisition for installed Machines declaring global UI Actions with
 `commandPalette` placement. Source-bound installations whose declarations are
-unknown are discovered through that same read. Closing Search releases the
-demand; passive AppShell observers do not acquire catalogs while Search is idle.
+unknown are discovered through that same read. Closing Search releases its
+catalogue demand. A selected Machine-backed client Action keeps its origin
+through dismissal and until invocation completes, including when a catalogue
+result selects the Action. Passive AppShell observers do not acquire catalogs
+while Search is idle.
 
 In 0.3 development source, machine-bound Settings and App pages place that exact
 execution-origin selector once in the route's header actions.
