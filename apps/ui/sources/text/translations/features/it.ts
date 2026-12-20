@@ -18531,6 +18531,8 @@ const shareSheetTranslations = { it: {
             newFolderMessage: "Le persone che aggiungi alla cartella ricevono tutto ciò che ci sposti.",
             namePlaceholder: "Nome della cartella",
             create: "Crea",
+            movedInto: ({ name }) => `Spostato in ${name}`,
+            movedOut: ({ name }) => `Rimosso da ${name}`,
             moveOut: { title: ({ name }) => `Spostare fuori da ${name}?`, message: "Spostarlo fuori rimuove l’accesso dato dalla cartella.", loses: "Perde ciò che dava la cartella", retains: "Mantiene l’accesso", confirm: "Sposta e rimuovi accesso" },
             inside: "Dentro",
             topLevel: "Livello superiore",

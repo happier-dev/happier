@@ -91,6 +91,8 @@ export type ShareSheetTranslations = Readonly<{
         newFolderMessage: string;
         namePlaceholder: string;
         create: string;
+        movedInto: (params: Readonly<{ name: string }>) => string;
+        movedOut: (params: Readonly<{ name: string }>) => string;
         moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; retains: string; confirm: string }>;
         inside: string;
         topLevel: string;
@@ -244,6 +246,8 @@ export const shareSheetTranslationsEnglish = { en: {
             newFolderMessage: "People you add to the folder get everything you move into it.",
             namePlaceholder: "Folder name",
             create: "Create",
+            movedInto: ({ name }) => `Moved into ${name}`,
+            movedOut: ({ name }) => `Moved out of ${name}`,
             moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", retains: "Keeps access", confirm: "Move and remove access" },
             inside: "Inside",
             topLevel: "Top level",

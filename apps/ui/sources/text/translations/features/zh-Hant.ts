@@ -18427,6 +18427,8 @@ const shareSheetTranslations = { 'zh-Hant': {
             newFolderMessage: "你加入資料夾的人可以取得你移入其中的所有內容。",
             namePlaceholder: "資料夾名稱",
             create: "建立",
+            movedInto: ({ name }) => `已移入 ${name}`,
+            movedOut: ({ name }) => `已移出 ${name}`,
             moveOut: { title: ({ name }) => `移出 ${name}？`, message: "移出後將移除資料夾授予的存取權。", loses: "失去資料夾授予的權限", retains: "保留存取權", confirm: "移動並移除存取權" },
             inside: "位於",
             topLevel: "最上層",

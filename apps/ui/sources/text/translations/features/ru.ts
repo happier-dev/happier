@@ -18570,6 +18570,8 @@ const shareSheetTranslations = { ru: {
             newFolderMessage: "Люди, которых вы добавите в папку, получат всё, что вы в неё переместите.",
             namePlaceholder: "Название папки",
             create: "Создать",
+            movedInto: ({ name }) => `Перемещено в папку «${name}»`,
+            movedOut: ({ name }) => `Убрано из папки «${name}»`,
             moveOut: { title: ({ name }) => `Убрать из ${name}?`, message: "Перемещение из папки снимает доступ, который давала папка.", loses: "Теряет то, что давала папка", retains: "Сохраняет доступ", confirm: "Переместить и снять доступ" },
             inside: "Внутри",
             topLevel: "Верхний уровень",

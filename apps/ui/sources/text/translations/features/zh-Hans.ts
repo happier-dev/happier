@@ -18407,6 +18407,8 @@ const shareSheetTranslations = { 'zh-Hans': {
             newFolderMessage: "你添加到文件夹的人可以获得你移入其中的所有内容。",
             namePlaceholder: "文件夹名称",
             create: "创建",
+            movedInto: ({ name }) => `已移入 ${name}`,
+            movedOut: ({ name }) => `已移出 ${name}`,
             moveOut: { title: ({ name }) => `移出 ${name}？`, message: "移出后将移除文件夹授予的访问权限。", loses: "失去文件夹授予的权限", retains: "保留访问权限", confirm: "移动并移除访问权限" },
             inside: "位于",
             topLevel: "顶层",

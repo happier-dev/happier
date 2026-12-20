@@ -4,6 +4,7 @@ import type { SelectionListOption, SelectionListSectionDescriptor } from '@happi
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -56,9 +57,17 @@ export function useDocumentSharedFolderSections(
   const [currentFolder, setCurrentFolder] = React.useState<ArtifactSharedFolderV1 | null>(null);
   const [folders, setFolders] = React.useState<readonly ArtifactSharedFolderV1[]>([]);
   const [busy, setBusy] = React.useState(false);
-  const [undoFolderId, setUndoFolderId] = React.useState<string | null | undefined>(undefined);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
+  const noticeKey = `document-shared-folder:${JSON.stringify([serverId, accountId, artifactId])}`;
+  const activeNoticeKey = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    activeNoticeKey.current = noticeKey;
+    return () => {
+      activeNoticeKey.current = null;
+      retirePresentationNotice(noticeKey);
+    };
+  }, [noticeKey]);
 
   React.useEffect(() => {
     const requestScope: ServerAccountScope = { serverId, accountId };
@@ -93,8 +102,9 @@ export function useDocumentSharedFolderSections(
   }, [accountId, artifactId, editable, projectKey, serverId, showKeyPreparation]);
 
   const moveTo = React.useCallback(
-    async (targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) => {
+    async function move(targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) {
       if (busy) return;
+      retirePresentationNotice(noticeKey);
       setBusy(true);
       setErrorMessage(null);
       const previousFolderId = currentFolder?.id ?? null;
@@ -137,14 +147,24 @@ export function useDocumentSharedFolderSections(
           setErrorMessage(presentSharedFolderFailure(placed.code).message);
           return;
         }
-        setCurrentFolder(placed.value.folder);
-        setUndoFolderId(options?.skipPreview ? undefined : previousFolderId);
+        const destination = placed.value.folder;
+        setCurrentFolder(destination);
         showKeyPreparation(placed.value.keyPreparation);
+        if (!options?.skipPreview && activeNoticeKey.current === noticeKey) {
+          const subject = destination ?? currentFolder;
+          if (subject) publishPresentationNotice({
+            key: noticeKey,
+            severity: 'info',
+            message: t(destination ? 'shareSheet.folders.movedInto' : 'shareSheet.folders.movedOut', { name: subject.name }),
+            emphasis: subject.name,
+            undo: { label: t('common.undo'), run: () => void move(previousFolderId, { skipPreview: true }) },
+          });
+        }
       } finally {
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, scope, showKeyPreparation],
+    [artifactId, busy, currentFolder, noticeKey, scope, showKeyPreparation],
   );
 
   const createFolder = React.useCallback(async () => {
@@ -181,6 +201,8 @@ export function useDocumentSharedFolderSections(
   const sharedFolderTitle = t('shareSheet.folders.section');
   const folderMark = React.useCallback(() => <Icon name="folder" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,
     [theme.colors.text.secondary]);
+  const createFolderMark = React.useCallback(() => <Icon name="folder-plus" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,
+    [theme.colors.text.secondary]);
   return React.useMemo((): readonly SelectionListSectionDescriptor[] => {
     if (!loaded || !available) return NO_SECTIONS;
     if (!editable) {
@@ -195,11 +217,10 @@ export function useDocumentSharedFolderSections(
         rightAccessory: () => <RoundButton display="inverted" size="small" title={t('common.remove')}
           testID="document-shared-folder.remove" disabled={busy} onPress={() => void moveTo(null)} /> }] : []),
       ...destinations.map((folder): SelectionListOption => ({ id: `shared-folder-option:${folder.id}`,
-        testID: `document-shared-folder.option.${folder.id}`, label: folder.name, disabled: busy, onSelect: () => void moveTo(folder.id) })),
-      { id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
-        disabled: busy, onSelect: () => void createFolder() },
-      ...(undoFolderId !== undefined ? [{ id: 'shared-folder-undo', testID: 'document-shared-folder.undo', label: t('common.undo'),
-        disabled: busy, onSelect: () => void moveTo(undoFolderId, { skipPreview: true }) }] : []),
+        testID: `document-shared-folder.option.${folder.id}`, label: folder.name, icon: folderMark,
+        disabled: busy, onSelect: () => void moveTo(folder.id) })),
+      ...(!currentFolder ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
+        icon: createFolderMark, disabled: busy, onSelect: () => void createFolder() }] : []),
       ...(errorMessage ? [{ id: 'shared-folder-error', label: errorMessage, disabled: true,
         content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={errorMessage} /> }] : []),
       ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
@@ -210,8 +231,8 @@ export function useDocumentSharedFolderSections(
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: () => openCurrentFolderSharing() } } : {}) }];
-  }, [available, busy, canManageCurrent, createFolder, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo,
-    openCurrentFolderSharing, sharedFolderTitle, undoFolderId]);
+  }, [available, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo,
+    openCurrentFolderSharing, sharedFolderTitle]);
 }
 
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);

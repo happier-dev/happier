@@ -18545,6 +18545,8 @@ const shareSheetTranslations = { ca: {
             newFolderMessage: "Les persones que afegeixis a la carpeta reben tot el que hi moguis.",
             namePlaceholder: "Nom de la carpeta",
             create: "Crea",
+            movedInto: ({ name }) => `S’ha mogut a ${name}`,
+            movedOut: ({ name }) => `S’ha tret de ${name}`,
             moveOut: { title: ({ name }) => `Treure de ${name}?`, message: "Treure’l elimina l’accés que donava la carpeta.", loses: "Perd el que donava la carpeta", retains: "Conserva l’accés", confirm: "Mou i treu l’accés" },
             inside: "Dins de",
             topLevel: "Nivell superior",

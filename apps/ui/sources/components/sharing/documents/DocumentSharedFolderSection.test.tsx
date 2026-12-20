@@ -45,12 +45,17 @@ vi.mock('@legendapp/list/react-native', async () => {
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
 const { useSharedFolderShareController } = await import('../folders/useSharedFolderShareController');
 const { SelectionList } = await import('@/components/ui/selectionList');
+const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
+const { retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { Modal, ModalProvider } = await import('@/modal');
 
 /** The section as the share sheet draws it: rows of the sheet's own list. */
 function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
   const sections = useDocumentSharedFolderSections(props);
-  return <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />;
+  return <>
+    <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />
+    <PresentationNoticeHost />
+  </>;
 }
 
 const accountId = 'account-owner';
@@ -65,6 +70,7 @@ afterEach(async () => {
   modal.lastBody = '';
   modal.lastFacts = [];
   modal.promptAnswer = null;
+  retirePresentationNotice();
   await standardCleanup();
 });
 
@@ -128,7 +134,7 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
       expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.forbidden'));
       expect(writes).toBe(0);
-      expect(screen.findByTestId('document-shared-folder.undo')).toBeNull();
+      expect(screen.findByTestId('current-session-presentation-notice-undo')).toBeNull();
     } finally {
       await screen.unmount();
     }
@@ -171,7 +177,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('confirms named access loss before moving and offers Undo back to the previous folder', async () => {
+  it('confirms named access loss and offers Undo through the transient move notice', async () => {
     const writes: ServedHomeRequest[] = [];
     let currentFolder: Record<string, unknown> | null = {
       id: 'folder-1',
@@ -239,6 +245,8 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('document-shared-folder.option.folder-2')).not.toBeNull(),
       );
+      expect(screen.findByTestId('document-shared-folder.current')).not.toBeNull();
+      expect(screen.findByTestId('document-shared-folder.create')).toBeNull();
       // Declining the server-owned access downgrade confirmation makes zero PUT writes.
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
@@ -249,17 +257,18 @@ describe('DocumentSharedFolderSection', () => {
       expect(modal.lastTitle).toContain('Team Docs');
       expect(writes).toHaveLength(0);
 
-      // Confirming executes the move and renders Undo.
+      // Confirming executes the move and offers Undo in the shared notice, without adding a list row.
       modal.confirm = true;
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]!.body).toEqual({ folderId: 'folder-2' });
       await vi.waitFor(() =>
-        expect(screen.findByTestId('document-shared-folder.undo')).not.toBeNull(),
+        expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull(),
       );
+      expect(screen.findByTestId('document-shared-folder.undo')).toBeNull();
 
       // Pressing Undo moves back to folder-1.
-      await screen.pressByTestIdAsync('document-shared-folder.undo');
+      await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
       await vi.waitFor(() => expect(writes).toHaveLength(2));
       expect(writes[1]!.body).toEqual({ folderId: 'folder-1' });
     } finally {
@@ -434,7 +443,7 @@ describe('DocumentSharedFolderSection', () => {
       }) : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: bobKeys.secretKey });
       expect(opened).toEqual(dataKey);
       await vi.waitFor(() =>
-        expect(screen.findByTestId('document-shared-folder.undo')).not.toBeNull(),
+        expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull(),
       );
       expect(screen.findByTestId('document-shared-folder.error')).toBeNull();
 

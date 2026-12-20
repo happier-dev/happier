@@ -25,10 +25,14 @@ vi.mock('@/modal', async () =>
 
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
 const { SelectionList } = await import('@/components/ui/selectionList');
+const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 
 function SharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
   const sections = useDocumentSharedFolderSections(props);
-  return <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />;
+  return <>
+    <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />
+    <PresentationNoticeHost />
+  </>;
 }
 
 describe('Document shared-folder Actions through the real folder route and SQLite', () => {
@@ -94,7 +98,7 @@ describe('Document shared-folder Actions through the real folder route and SQLit
       try {
         await vi.waitFor(() => expect(screen.findByTestId(`document-shared-folder.option.${folder.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`document-shared-folder.option.${folder.id}`);
-        await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.undo')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull());
         expect(placements).toHaveLength(1);
         expect(placements[0]).toMatchObject({ accountId: requester.id, status: 200 });
         expect(ArtifactSharedFolderPlaceArtifactResponseV1Schema.parse(placements[0]!.body)).toMatchObject({ folder: { id: folder.id } });
@@ -108,7 +112,7 @@ describe('Document shared-folder Actions through the real folder route and SQLit
           payload: { artifactId: artifact.id, principal: { kind: 'account', accountId: requester.id } },
         });
         expect(revoked.statusCode, revoked.body).toBe(200);
-        await screen.pressByTestIdAsync('document-shared-folder.undo');
+        await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
         await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
         expect(placements).toHaveLength(2);
         expect(placements[1]).toMatchObject({ accountId: requester.id, status: 403 });
