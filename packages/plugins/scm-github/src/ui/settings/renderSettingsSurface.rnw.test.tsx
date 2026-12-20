@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../adapter.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
 import { decodeGithubTriageConfiguration } from '../../triage/configuration.js';
 import {
@@ -40,6 +41,7 @@ import { GITHUB_TEST_ACCOUNT } from '../../triage/testkit/githubTriage.test-supp
 
 const recorded: { action: unknown; input: unknown }[] = [];
 const mounted: PluginUiTestkit[] = [];
+const openedPurposes: unknown[] = [];
 
 async function executeAction(
   { action, input }: Readonly<{ action: unknown; input: unknown }>,
@@ -68,6 +70,7 @@ async function mountSettings(handler = executeAction, surfaceContext = createSur
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         executeAction: async ({ action, input }) => action === listConnectedAccounts ? readAccounts(input) : await handler({ action, input }),
+        openConnectedAccounts: async ({ request }) => { openedPurposes.push(request); return null; },
       },
     });
   });
@@ -77,10 +80,22 @@ async function mountSettings(handler = executeAction, surfaceContext = createSur
 
 afterEach(async () => {
   recorded.splice(0);
+  openedPurposes.splice(0);
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
 describe('the mounted GitHub PRs & Issues settings page', () => {
+  it('lets a requester choose their GitHub account for private repository access', async () => {
+    const page = await mountSettings();
+
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Choose account' })); });
+
+    expect(openedPurposes).toEqual([{ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, purpose: {
+      consumer: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID },
+      purpose: 'authentication',
+    } }]);
+  });
+
   it.each(['plain', 'e2ee'] as const)('refreshes saved Account identities with zero Machines (%s)', async accountEncryptionMode => {
     let reads = 0;
     const page = await mountSettings(executeAction, createSurfaceContextFixture({
