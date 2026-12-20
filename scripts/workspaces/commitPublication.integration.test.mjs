@@ -2168,7 +2168,7 @@ for (const accepted of [true, false]) {
   });
 }
 
-for (const outcome of ['disjoint', 'conflicting', 'staged', 'duplicated insertion', 'untracked collision', 'directory collision', 'ignored collision']) {
+for (const outcome of ['disjoint', 'matching addition', 'matching addition only', 'conflicting', 'staged', 'duplicated insertion', 'untracked collision', 'directory collision', 'ignored collision']) {
   test('v0.3 publication catches up with a dirty checkout — ' + outcome, async t => {
     const original = 'one\ntwo\nthree\nfour\nfive\n';
     const { repo, base, git, commit } = fixture(t, { 'draft.txt': original });
@@ -2185,14 +2185,15 @@ for (const outcome of ['disjoint', 'conflicting', 'staged', 'duplicated insertio
     commit('draft.txt', incoming);
     const upstream = commit('worker.txt', 'new upstream file\n');
     git('read-tree', base);
-    rmSync(join(repo, 'worker.txt'));
+    const matching = outcome.startsWith('matching addition');
+    if (!matching) rmSync(join(repo, 'worker.txt'));
     if (outcome === 'directory collision') {
       mkdirSync(join(repo, 'worker.txt'));
       writeFileSync(join(repo, 'worker.txt', 'private'), 'kept');
     }
     if (outcome === 'ignored collision') writeFileSync(join(repo, '.gitignore'), 'worker.txt\n');
     if (outcome === 'untracked collision' || outcome === 'ignored collision') writeFileSync(join(repo, 'worker.txt'), 'private\n');
-    const local = duplicate ? original + 'same block\n'
+    const local = outcome === 'matching addition only' ? original : duplicate ? original + 'same block\n'
       : original.replace(outcome === 'conflicting' ? 'one' : 'five', 'draft');
     writeFileSync(join(repo, 'draft.txt'), local);
     if (outcome === 'staged') git('add', '--', 'draft.txt');
@@ -2203,13 +2204,13 @@ for (const outcome of ['disjoint', 'conflicting', 'staged', 'duplicated insertio
       git('push', '-q', 'origin', upstream + ':' + ref);
       pushed = true;
     });
-    if (outcome === 'disjoint') {
+    if (outcome === 'disjoint' || matching) {
       assert.ok(result.commit, JSON.stringify(result));
       assert.equal(git('rev-parse', 'HEAD^'), upstream);
       assert.equal(git('--git-dir', origin, 'rev-parse', ref), result.commit);
       assert.equal(git('write-tree'), git('rev-parse', 'HEAD^{tree}'));
       assert.equal(git('show', 'HEAD:draft.txt'), incoming.trim());
-      assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), incoming.replace('five', 'draft'));
+      assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), outcome === 'matching addition only' ? incoming : incoming.replace('five', 'draft'));
       assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'new upstream file\n');
     } else {
       assert.equal(result.gate?.reason?.code, 'origin_fast_forward_failed', JSON.stringify(result));
@@ -2903,6 +2904,9 @@ for (const fixed of [false, true]) {
     }
     assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 1, 'one render for unchanged generator inputs');
     assert.equal(logs.filter(line => line.includes('"check":"local import closure"')).length, fixed ? 2 : 1);
+    const retry = logs.find(line => line.includes('"refusedCheck":"local import closure"'));
+    const detail = JSON.parse(retry.split('\t')[1]);
+    assert.match(detail.importFinding, /apps\/example\/consumer\.mjs -> \.\/producer\.mjs/u);
   });
 }
 

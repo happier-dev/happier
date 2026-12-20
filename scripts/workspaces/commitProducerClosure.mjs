@@ -261,12 +261,20 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   // Default imports need not spell the export name or a filename. Include exact
   // tsconfig aliases and the owning workspace's public package spelling.
   let exactAliases;
+  // Match a module stem at a path boundary, not a keyword such as "new"
+  // throughout every function body. Include extensions, index paths, escaped
+  // characters and any suffix a TypeScript wildcard alias appends.
+  const moduleEndings = new Set(["'", '"', '.', '/', '\\']);
   const moduleSearchTerms = file => {
     if (!exactAliases) {
       exactAliases = new Map();
       for (const config of configPaths) {
         for (const alias of Object.keys(optionsFor(config).paths ?? {})) {
-          if (alias.includes('*')) continue;
+          if (alias.includes('*')) {
+            const suffix = alias.slice(alias.indexOf('*') + 1);
+            if (suffix) moduleEndings.add(suffix);
+            continue;
+          }
           const target = resolveImport(config, alias);
           if (target.kind !== 'file') continue;
           if (!exactAliases.has(target.path)) exactAliases.set(target.path, new Set());
@@ -274,7 +282,9 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
         }
       }
     }
-    const terms = [stemOf(file), ...(exactAliases.get(file) ?? [])];
+    const stem = stemOf(file);
+    const terms = [...moduleEndings].map(ending => stem + ending);
+    terms.push(...exactAliases.get(file) ?? []);
     let owner;
     for (const [name, dir] of workspaces) {
       if (file.startsWith(`${dir}/`) && (!owner || dir.length > owner.dir.length)) owner = { name, dir };

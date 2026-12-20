@@ -35,6 +35,27 @@ const presets = 'apps/ui/sources/machinePresetsResource.ts';
 const query = 'apps/ui/sources/usageQueryResource.ts';
 const failure = 'apps/ui/sources/usageReadFailure.ts';
 
+test('a default export removal checks module spellings without scanning constructor calls', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  await write('apps/ui/tsconfig.json', JSON.stringify({ compilerOptions: {
+    module: 'esnext', moduleResolution: 'bundler', paths: { route: ['./sources/new'], 'page-*-view': ['./sources/*'] },
+  } }));
+  await write(dir + '/new.ts', 'export default 1;');
+  await write(query, 'export const entries = new Map();');
+  const specifiers = ['./new', './new.js', 'route', 'page-new-view'];
+  for (const [i, specifier] of specifiers.entries())
+    await write(dir + '/consumer' + i + '.ts', `import Page from '${specifier}';`);
+  const base = commit('apps/ui');
+  await write(dir + '/new.ts', 'export const replacement = 1;');
+  const tree = commit(dir + '/new.ts');
+  const observe = { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() };
+  const { findings } = commitLocalImportClosure({ repo, base, tree, observe });
+  assert.deepEqual(findings, specifiers.map((specifier, i) =>
+    `missing export: ${dir}/consumer${i}.ts imports { default } from ${specifier}`));
+  assert.equal(observe.files.has(query), false, 'a constructor call is not a potential module reference');
+});
+
 test('generator and plugin walks share runtime imports but follow different edges on the same tree', async t => {
   const { repo, write, commit } = await fixture(t);
   await write(hook, "import './machinePresetsResource.js';\n");

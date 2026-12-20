@@ -252,12 +252,11 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
   if (!incoming.length || changedPaths?.some(path => incoming.includes(path))) return;
   const status = git(['--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
     '--untracked-files=no', '--no-renames', '--', ...incoming]).split('\0').filter(Boolean);
-  if (!status.length || status.some(row => !row.startsWith(' M '))) return;
-  // A directory at an incoming file can fail late during apply. Refuse all
-  // occupied additions, including ignored files that read-tree would replace.
-  const occupied = () => changes.some(({ status, path }) => status === 'A'
-    && lstatSync(join(repo, path), { throwIfNoEntry: false }));
-  if (occupied()) return false;
+  if (status.some(row => !row.startsWith(' M '))) return;
+  const additions = changes.filter(row => row.status === 'A').map(row => row.path);
+  const occupied = path => lstatSync(join(repo, path), { throwIfNoEntry: false });
+  const present = additions.filter(occupied);
+  if (!status.length && !present.length) return;
   const dirty = status.map(row => row.slice(3));
   const env = { ...objectEnv ?? originObjects(git, scratch), GIT_INDEX_FILE: join(scratch, 'origin-index'), GIT_LITERAL_PATHSPECS: '1' };
   const run = (args, options) => git(args, { env, ...options });
@@ -267,11 +266,21 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
   const hunks = (from, to, path) => run([...diff, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0',
     from, to, '--', path], { encoding: 'latin1' });
   run(['read-tree', head]);
-  run(['add', '-u', '--', ...dirty]);
+  // An upstream addition may already be on disk. Include it on both
+  // sides of the private merge so the checkout patch never writes it.
+  for (const path of present) {
+    if (!occupied(path)?.isFile()) return false;
+    const blob = run(['hash-object', '--no-filters', '--', path]).trim();
+    if (blob !== run(['rev-parse', remote + ':' + path]).trim()) return false;
+  }
+  if (present.length) run(['update-index', '-z', '--index-info'], { input: run(['ls-tree', '-z', remote, '--', ...present]) });
+  const upstreamBase = present.length ? run(['write-tree']).trim() : head;
+  if (dirty.length) run(['add', '-u', '--', ...dirty]);
   const before = run(['write-tree']).trim();
   const apply = ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn'];
   try {
-    run([...apply, '--cached', '--3way'], { input: patch(head, remote) });
+    const delta = patch(upstreamBase, remote);
+    if (delta.length) run([...apply, '--cached', '--3way'], { input: delta });
   } catch (error) {
     if (error.status === 1 && run(['ls-files', '-u'])) return false;
     throw error;
@@ -291,11 +300,11 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
   }
   return () => {
     run(['read-tree', before]);
-    const tracked = changes.filter(row => row.status !== 'A').map(row => row.path);
+    const tracked = changes.filter(row => row.status !== 'A' || present.includes(row.path)).map(row => row.path);
     run(['add', '--refresh', '--', ...tracked]);
     run(['diff-files', '--quiet', '--', ...tracked]);
     const input = patch(before, merged);
-    if (occupied()) return false;
+    if (additions.some(path => !present.includes(path) && occupied(path))) return false;
     if (input.length) run([...apply, '--index'], { input });
     return true;
   };
@@ -365,7 +374,7 @@ function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) 
             { env: { ...process.env, LC_ALL: 'C' } });
         } catch (error) {
           // A lock, unfinished merge or any other Git failure is not permission to write.
-          if (error.status !== 1 || !error.stderr?.startsWith('error: Your local changes to the following files would be overwritten by merge:')) throw error;
+          if (error.status !== 1 || !/^error: (?:Your local changes to the following files|The following untracked working tree files) would be overwritten by merge:/u.test(error.stderr)) throw error;
           const install = dirtyFastForward(git, { repo, head, remote, scratch });
           if (!install) return blockedFastForward(ref, remote);
           git(['diff', '--cached', '--quiet', head, '--']);
@@ -876,6 +885,7 @@ async function publishFrozenCommit({
             candidate, head, currentHead,
             reason: 'parent-moved-after-prepare',
             refusedCheck: prepared.value?.gate?.check,
+            importFinding: gate?.check === 'local import closure' ? gate.findings[0] : undefined,
           });
           return { retryOrigin: true };
         }
