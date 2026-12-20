@@ -3,6 +3,12 @@ import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } fro
 import * as React from 'react';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import {
+    PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityIntentsListActionInputV1Schema,
+    type PluginAccountAvailabilityIntentReadResponseV1,
+    type PluginAccountPluginIntentV1,
+} from '@happier-dev/protocol/plugins/availability';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,6 +55,70 @@ const { useProviderCatalogCounts, useProviderConnectionCatalogCount } = await im
 const { useProviderModelPickerVisibility } = await import('./useProviderModelPickerVisibility');
 
 describe('useProviderConnections', () => {
+    it('reopens the saved Account catalog with the disabled plugin source unavailable and preserves sibling sources', async () => {
+        const ollamaKey = 'happier.provider.ollama/ollama';
+        const deepseekKey = 'happier.provider.deepseek/deepseek';
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [[ollamaKey, 'pc_ollama', 'Saved Ollama'], [deepseekKey, 'pc_deepseek', 'Saved DeepSeek']]
+                .map(([contributionKey, id, displayName]) => ({
+                    v: 1, id, source: { kind: 'contribution', contributionKey },
+                    role: 'named', displayName, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+                })),
+        });
+        const accountRef = await account.restore({ catalog, machines: [] });
+        serverId = accountRef.serverId;
+        const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        const useCatalog = () => useProviderConnections({ enabled: true, machineId: null, serverId });
+        const before = await renderHook(useCatalog);
+        await waitForHomeGovernance(() => expect(before.getCurrent().data?.connections)
+            .toEqual(expect.arrayContaining([expect.objectContaining({ connectionId: 'pc_ollama', sourceStatus: 'available' })])));
+        await before.unmount();
+        const pluginId = 'happier.provider.ollama';
+        const intent: PluginAccountPluginIntentV1 = { pluginId, desiredVersion: null, enabled: false,
+            offlineUiHosting: 'disabled', writableCollections: [], revision: 'disabled-1' };
+        const responseFor = (id: string): PluginAccountAvailabilityIntentReadResponseV1 => ({
+            availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [], release: null,
+            intent: id === pluginId ? intent : null,
+        });
+        account.home.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+            select: value => {
+                const { knownPluginIds, pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(value);
+                const ids = [...new Set([...(pluginIds ?? knownPluginIds ?? []), pluginId])];
+                return { body: { availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [],
+                    intentReads: ids.map(id => ({ pluginId: id, response: responseFor(id) })),
+                } };
+            },
+        });
+        await act(async () => replacePluginAccountAvailabilityProjection({
+            scope,
+            snapshot: {
+                availabilityCursor: 1, materializations: [], snapshots: [],
+                intentReads: [{ pluginId, response: responseFor(pluginId) }],
+            },
+        }));
+        expect(readPluginAccountAvailability(scope).readCurrentAccountEnablement(pluginId)).toBe(false);
+        const reopened = await renderHook(useCatalog);
+        await waitForHomeGovernance(() => expect(reopened.getCurrent().data?.connections).toHaveLength(2));
+        expect(reopened.getCurrent().data?.connections).toEqual(expect.arrayContaining([
+            expect.objectContaining({ connectionId: 'pc_ollama', displayName: 'Saved Ollama', sourceStatus: 'unavailable',
+                authorizationError: expect.objectContaining({ code: 'provider_contribution_unavailable' }) }),
+            expect.objectContaining({ connectionId: 'pc_deepseek', sourceStatus: 'available' }),
+        ]));
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await expect(createDefaultActionExecutor().execute('providers.connections.describe', { connectionId: 'pc_ollama' }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId, expectedAccountId: accountRef.accountId,
+        })).resolves.toMatchObject({
+            ok: true, result: { connections: [{
+                connectionId: 'pc_ollama', sourceStatus: 'unavailable',
+                authorizationError: { code: 'provider_contribution_unavailable' },
+            }] },
+        });
+    });
+
     it.each(['disabled', 'failed'] as const)('keeps saved DeepSeek models and picker preference independent of Machine declarations (%s)', async state => {
         const declaration = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.definition.id === 'deepseek')!;
         const source = declaration.definition;

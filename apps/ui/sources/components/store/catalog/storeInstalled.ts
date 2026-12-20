@@ -29,6 +29,7 @@ import type { McpServerCatalogValueSnapshot } from '@/sync/store/settings/mcpSer
 import { useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { useAccountProviderDeclarationContext } from '@/providers/hooks/useAccountProviderDeclarationContext';
 import { usePluginMachineDetails } from '@/components/settings/plugins/model/usePluginMachineDetails';
 import type { InstalledPluginEntry } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
@@ -290,6 +291,7 @@ export function useInstalledAgents(input: StoreInstalledInput, demand: StoreDema
 
 export function useInstalledProviders(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledProvidersResult {
     const snapshot = useProviderCatalog(admitted.scope, { enabled: demand.presented });
+    const declarationContext = useAccountProviderDeclarationContext(admitted.scope, demand.presented);
     const held = useInstalledMachines(input, { presented: demand.presented && input.machine !== null }, admitted.scope);
     return React.useMemo<InstalledProvidersResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
@@ -297,7 +299,7 @@ export function useInstalledProviders(input: StoreInstalledInput, demand: StoreD
         const scope = admitted.scope;
         const catalog = snapshot?.data;
         const views = new Map((catalog ? describeAccountProviderConnectionsV1(catalog,
-            readAccountProviderDeclarations({ kind: 'account' })).connections : []).map(view => [view.connectionId, view]));
+            readAccountProviderDeclarations(declarationContext)).connections : []).map(view => [view.connectionId, view]));
         // Connections have Account/Machine grants, never Project membership. A checkout on the
         // granted Machine does not make the connection a Project resource.
         const rows = input.projectKey ? EMPTY_ROWS : catalog?.connections.flatMap(connection => {
@@ -311,7 +313,7 @@ export function useInstalledProviders(input: StoreInstalledInput, demand: StoreD
         const native = snapshot?.catalog;
         return { rows, coverage: !native || native.status === 'loading' ? 'loading'
             : native.status === 'unavailable' ? { unavailable: native } : native.status === 'partial' ? { partial: native } : 'available' };
-    }, [admitted.scope, admitted.coverage, held.failure, input.machine, input.projectKey, snapshot]);
+    }, [admitted.scope, admitted.coverage, declarationContext, held.failure, input.machine, input.projectKey, snapshot]);
 }
 
 export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledPluginsResult {

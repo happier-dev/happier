@@ -5,8 +5,9 @@ import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/e
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { applyProviderDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountProviderDeclarations, readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountProviderDeclarations, readAccountAgentProviderRequirements, readProviderDeclarationPluginIds } from '@/providers/catalog/accountProviderDeclarations';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { readDisabledAccountPluginIds } from '@/sync/domains/plugins/availability/projection';
 import { readProviderCatalogForMutationInContext,
   writeProviderCatalogAndPublishInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
@@ -88,9 +89,12 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         },
         writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
         writeInitialCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
-        // An optional Machine supplies installed declarations to this Account Action.
-        // The Account's bundled declarations remain available for the write.
-        readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account', projection: await readDeclarationProjection() }),
+        readDefinitions: async () => {
+          const projection = await readDeclarationProjection();
+          const scope = { serverId: account.serverId, accountId: account.accountId };
+          const disabledPluginIds = new Set(readDisabledAccountPluginIds(scope, readProviderDeclarationPluginIds(projection)));
+          return readAccountProviderDeclarations({ kind: 'account', projection, disabledPluginIds });
+        },
         readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
         now: Date.now,
       });

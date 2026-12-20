@@ -1117,8 +1117,10 @@ Saved Secret changes and E2EE Provider writes supply all proofs. Use matching
 
 In 0.3 development, Account connection descriptions distinguish a pending Machine
 declaration read (`sourceStatus: 'loading'`) from a settled missing source
-(`unavailable`). The Machine declaration reader supplies that lifecycle fact;
-presentation adds no delay or fallback declaration authority. Account gateway
+(`unavailable`). The Machine declaration reader supplies that lifecycle fact.
+A settled Account plugin disable from Plugin Availability withdraws the
+plug-in's declarations from App Account Provider descriptions. The saved
+connection remains visible as Source unavailable. Account gateway
 descriptions use the shared managed-purpose binding resolver to retain
 `managed_purpose_bindings_missing` before a Machine is selected. Machine enable
 and explicit local start preserve that same reason when a required Account or
