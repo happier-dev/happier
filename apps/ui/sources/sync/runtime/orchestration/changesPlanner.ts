@@ -1,5 +1,6 @@
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/profiles/read';
+import { readReviewChangeScopeV1, type ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { readReviewCommentChangesHintV1, type ReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
@@ -1145,6 +1146,31 @@ export function plannedReviewCommentChanges(planned: PlannedChangeActions): read
         else if (artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint) ?? undefined, [REVIEW_ARTIFACT_KIND_V1])) return undefined;
     }
     return result;
+}
+
+/** A coalesced or unclassified wake can hide an earlier structural change. */
+export function plannedReviewChangeScopes(planned: PlannedChangeActions): readonly ReviewChangeScopeV1[] | undefined {
+    const { changes, afterCursor } = planned;
+    if (afterCursor === undefined || !changes.every((row, index) => row.cursor === afterCursor + index + 1)) return undefined;
+    const scopes: ReviewChangeScopeV1[] = [];
+    for (const change of changes) {
+        if (change.kind !== 'artifact'
+            || !artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint) ?? undefined, [REVIEW_ARTIFACT_KIND_V1])) continue;
+        const scope = readReviewChangeScopeV1(change.hint);
+        if (!scope) return undefined;
+        scopes.push(scope);
+    }
+    return scopes.length ? scopes : undefined;
+}
+
+/** The companion Review reader can rule out a change using immutable selection facts. */
+export function reviewChangeMayAffectSelection(
+    event: HomeAccountChangeEvent,
+    input: Readonly<{ projectSourceId?: string; workflowId?: string }>,
+): boolean {
+    return event.reviewChangeScopes?.some(scope =>
+        (input.projectSourceId === undefined || input.projectSourceId === scope.projectSourceId)
+        && (input.workflowId === undefined || input.workflowId === scope.workflowId)) ?? true;
 }
 
 /** The existing focused Home fanout consumes this decision, not copied key/hint classifiers. */

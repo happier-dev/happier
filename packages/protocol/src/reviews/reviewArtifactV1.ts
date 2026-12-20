@@ -57,6 +57,19 @@ export const ReviewMetadataV1Schema = z.strictObject({
   sourceSessionSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
 });
 export type ReviewMetadataV1 = z.infer<typeof ReviewMetadataV1Schema>;
+
+/** Immutable, server-readable routing facts for a Review AccountChange. */
+const ReviewChangeScopeV1Schema = z.strictObject({
+  v: z.literal(1),
+  ...z.pick(ReviewMetadataV1Schema, { projectSourceId: true, workflowId: true }).shape,
+});
+export type ReviewChangeScopeV1 = z.infer<typeof ReviewChangeScopeV1Schema>;
+
+export function readReviewChangeScopeV1(hint: unknown): ReviewChangeScopeV1 | undefined {
+  if (!hint || typeof hint !== 'object' || !('reviewScope' in hint)) return undefined;
+  const parsed = ReviewChangeScopeV1Schema.safeParse(hint.reviewScope);
+  return parsed.success ? parsed.data : undefined;
+}
 export const ReviewRoundSettlementMetadataV1Schema = z.strictObject({
   currentRoundOrdinal: z.number().check(z.int(), z.minimum(1)),
   state: z.enum(['completed', 'partial', 'failed', 'cancelled']), finishedAt: z.number(),

@@ -4,7 +4,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readReviewHistory } from '@/sync/api/reviews/history';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
-import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
+import { homeAccountChangeAffectsArtifactKinds, reviewChangeMayAffectSelection } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyReviewHistory, applyReviewHistoryFailure, beginReviewHistoryLoad, getReviewHistorySnapshot,
     invalidateReviewHistory, retireReviewHistory, reviewHistoryKey } from '@/sync/store/domains/reviews/history';
 
@@ -29,7 +29,7 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateTarget: target => invalidateReviewHistory(target.key),
     // Earlier Reviews contribute independent open decisions; their changes also refresh this selected source.
     matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds),
-    prepareWake: () => true,
+    prepareWake: (event, target) => !('workflowId' in target.input) || reviewChangeMayAffectSelection(event, target.input),
     onCredentialMutation: (_event, target) => { retireReviewHistory(target.key); return true; },
 });
 

@@ -4235,6 +4235,14 @@ together; an older hint reader falls back to coarse Review invalidation. The
 inspected `../0.2` frontier `73c533b470ac33a7605b50689b6cd93089a3ae6f` has no Review
 comment hint contract, so this adds no predecessor adapter or migration.
 
+A changed Review comment can add the optional sibling `reviewScope` V1 hint
+with the same immutable project source and workflow identifiers as Review List.
+A new UI can exclude disjoint List and Hunt history demand when every relevant
+row on a contiguous consumed page includes the hint. Gaps, generic mutations
+and older hints retain the existing broad refresh. Older UI readers ignore the
+sibling key and continue to parse Review comment hints. This adds no schema
+migration or feature bit.
+
 The existing Account-change wake adds optional `artifactKinds`, and Artifact
 catch-up hints may carry the same array of encoded, server-visible `Artifact.kind`
 values. New UI readers accept omission from an older server and retain the existing

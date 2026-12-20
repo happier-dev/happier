@@ -1,4 +1,5 @@
 import { isProjectSourceAccountChangeEntityIdV1, isProjectSourceRowOnlyWakeV1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
@@ -141,6 +142,8 @@ export type HomeAccountChangeEvent = Readonly<{
     resourceSpaceMembershipSpaceIds?: readonly string[];
     /** Parsed committed Review comment routing, supplied only by the consumed change page. */
     reviewCommentChanges?: readonly ReviewCommentChange[];
+    /** Complete scoped Review changes on a contiguous consumed page. */
+    reviewChangeScopes?: readonly ReviewChangeScopeV1[];
     /** Exact content-free record/access routing; an empty list excludes record changes. */
     sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
     /**
@@ -225,6 +228,7 @@ type HomeAccountChangeDetails = Readonly<{
     teamIds?: readonly string[];
     deploymentSavedCheckEnvironmentIds?: readonly string[];
     reviewCommentChanges?: readonly ReviewCommentChange[];
+    reviewChangeScopes?: readonly ReviewChangeScopeV1[];
     entityRevisions?: Readonly<Record<string, number>>;
     sessionFollowSourceIds?: readonly string[];
     workflowRunsMaterialized?: true;
@@ -1071,6 +1075,8 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.entityRevisions ? { entityRevisions: Object.freeze({ ...details.entityRevisions }) } : {}),
         ...(details?.reviewCommentChanges !== undefined
             ? { reviewCommentChanges: Object.freeze([...details.reviewCommentChanges]) } : {}),
+        ...(details?.reviewChangeScopes !== undefined
+            ? { reviewChangeScopes: Object.freeze([...details.reviewChangeScopes]) } : {}),
         ...(details?.workflowRunsMaterialized ? { workflowRunsMaterialized: true as const } : {}),
         ...(!coarse && details?.workflowRunChanges ? { workflowRunChanges: details.workflowRunChanges } : {}),
         ...(details?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),

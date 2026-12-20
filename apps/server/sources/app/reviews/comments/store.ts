@@ -6,6 +6,7 @@ import type { ReviewCommentListRequestV1, ReviewCommentPublicationDispatchInstru
 import type { ReviewCommentPublicationTransportResultV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { BoundReviewCommentEventSensitiveEnvelopeV1Schema, ReviewCommentStructuralV1Schema, splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, openStoredReviewCommentV1, type ReviewCommentStructuralV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentEventV1Schema, ReviewCommentV1Schema, type ReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentPublicationTransportResultV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -786,8 +787,13 @@ export async function publishReviewChangeInTx(tx: Tx, input: Readonly<{
     commentChanges?: ReviewCommentChangesHintV1['changes'];
 }>): Promise<readonly string[]> {
     const accountIds = await resolveArtifactAudienceInTx(tx, input.reviewId);
+    const metadata = input.commentChanges && await tx.reviewMetadata.findUnique({
+        where: { artifactId: input.reviewId }, select: { projectSourceId: true, workflowId: true },
+    });
+    const reviewScope = metadata ? { v: 1, ...metadata } satisfies ReviewChangeScopeV1 : undefined;
     await markAccountsChanged(tx, { accountIds, kind: 'artifact', entityId: input.reviewId,
         hint: { artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
+            ...(reviewScope ? { reviewScope } : {}),
             ...(input.commentChanges ? { reviewComments: { v: 1, changes: input.commentChanges } } : {}) } });
     return accountIds;
 }

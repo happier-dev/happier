@@ -4,7 +4,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readReviewList } from '@/sync/api/reviews/list';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
-import { homeAccountChangeAffectsArtifactKinds, homeAccountChangeAffectsResourceSpaceMembership } from '@/sync/runtime/orchestration/changesPlanner';
+import { homeAccountChangeAffectsArtifactKinds, homeAccountChangeAffectsResourceSpaceMembership, reviewChangeMayAffectSelection } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyReviewListFailure, applyReviewListPage, beginReviewListLoad, getReviewListSnapshot,
     invalidateReviewList, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
 
@@ -52,7 +52,8 @@ const loader = createScopedSnapshotLoader<Target>({
     matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds)
         || Boolean(event.resourceSpaceMembershipSpaceIds?.length)
         || (event.changeKinds?.includes('account') === true && event.entityIds?.includes('session-organization') === true),
-    prepareWake: (event, target) => homeAccountChangeAffectsArtifactKinds(event, kinds)
+    prepareWake: (event, target) => (homeAccountChangeAffectsArtifactKinds(event, kinds)
+        && reviewChangeMayAffectSelection(event, target.input))
         || homeAccountChangeAffectsResourceSpaceMembership(event, target.input.spaceId),
     onCredentialMutation: (_event, target) => { retireReviewList(target.key); return true; },
 });
