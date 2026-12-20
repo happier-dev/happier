@@ -7,9 +7,17 @@ import { runSavedHealthCheck, type SavedHealthCheckRunInput } from '@happier-dev
 import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
+type RetainedHealthCheck = HealthResultProjection['checks'][number];
+type HealthSample = RetainedHealthCheck['result'];
+type DisplayHealthSample = Omit<HealthSample, 'evidence'> & Pick<Partial<HealthSample>, 'evidence'>;
+type ConfiguredHealthCheck = Omit<RetainedHealthCheck, 'result' | 'recentResults'> & Readonly<{
+    result: DisplayHealthSample;
+    recentResults?: readonly DisplayHealthSample[];
+}>;
+
 export type ConfiguredHealthResultsState = Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'neverObserved' }>
     | Readonly<{ kind: 'notLoaded' }> | Readonly<{ kind: 'unavailable'; code: string }>
-    | Readonly<{ kind: 'available'; checks: HealthResultProjection['checks']; source?: HealthResultProjectionPage['items'][number]['source'] }>;
+    | Readonly<{ kind: 'available'; checks: readonly ConfiguredHealthCheck[]; source?: HealthResultProjectionPage['items'][number]['source'] }>;
 export const CONFIGURED_HEALTH_LOADING: ConfiguredHealthResultsState = Object.freeze({ kind: 'loading' });
 const NEVER_OBSERVED: ConfiguredHealthResultsState = Object.freeze({ kind: 'neverObserved' });
 const NOT_LOADED: ConfiguredHealthResultsState = Object.freeze({ kind: 'notLoaded' });

@@ -37,7 +37,12 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Status } from '@happier-dev/plugin-ui';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useDeploymentSavedChecks } from './useDeploymentSavedChecks';
-import { serviceCheckStatusTone, serviceCheckStatusWord } from './serviceCheckPresentation';
+import { serviceCheckListFacts, serviceCheckStale, serviceCheckStatusTone, serviceCheckStatusWord, type ServiceCheckStatus } from './serviceCheckPresentation';
+import { formatServiceCheckMoment } from './formatServiceCheckMoment';
+import { SharedServiceCheckIssues } from './SharedServiceCheckState';
+import { serviceCheckRowForCheck, serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
+import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
@@ -565,9 +570,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           ) : undefined}
         >
           {/* The checks the person saved for this Environment are listed whether or not it has deployed yet (R17-D3). */}
-          <SavedCheckRows {...props} testID={section('checks-alerts')} />
-          {/* Health says what the one Health owner says, deployed or not ("Not checked" until something reads it). */}
-          <ChecksRows {...props} testID={section('checks-alerts')} />
+          <EnvironmentCheckRows {...props} testID={section('checks-alerts')} />
           <Item
             testID={`${section('checks-alerts')}.alerts`}
             title={t('projects.deployments.alertsRow')}
@@ -692,33 +695,78 @@ type SectionProps = Readonly<{
   testID: string;
 }>;
 
+/** The person's saved checks, then what colleagues set up here (D42), then what Health says. */
+function EnvironmentCheckRows(props: SectionProps) {
+  const shared = useSharedServiceChecks(props.lifetime ?? null, props.detail.environment.id, props.demand.mounted && props.demand.visible && props.demand.focused);
+  return (
+    <>
+      <SavedCheckRows {...props} />
+      {shared.rows.flatMap(row => row.definitionFacts.kind !== 'available' ? [] : row.definitionFacts.checks.map(({ checkId }) =>
+        <SharedCheckRow key={`${row.key}:${checkId}`} row={row} checkId={checkId} testID={props.testID} />))}
+      {Array.from({ length: shared.expected }, (_, index) => <SkeletonItem key={`pending:${index}`} testID={`${props.testID}.shared.pending`} />)}
+      <SharedServiceCheckIssues checks={shared} testID={`${props.testID}.shared`} />
+      {/* Health says what the one Health owner says, deployed or not ("Not checked" until something reads it). */}
+      <ChecksRows {...props} checkedByOthers={shared.rows.length > 0 || shared.issues.length > 0} />
+    </>
+  );
+}
+
+/** One check as this section lists it: its name, its state when it speaks, what it is, and its own page. */
+function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; status: ServiceCheckStatus | null; meta: string | null; href: string }>) {
+  const router = useRouter();
+  const { theme } = useUnistyles();
+  const tone = props.status ? serviceCheckStatusTone(props.status) : null;
+  return (
+    <Item testID={props.testID} title={props.title} subtitle={props.meta ?? undefined}
+      subtitleLeading={tone ? <StatusDot size={6} color={tone === 'danger'
+        ? theme.colors.state.danger.foreground : theme.colors.state.warning.foreground} /> : undefined}
+      showChevron
+      onPress={() => router.push(props.href as never)} />
+  );
+}
+
+/** A colleague's check: the same row, with when it was last observed and who set it up. */
+function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; checkId: string; testID: string }>) {
+  const { checkId } = props;
+  const row = React.useMemo(() => serviceCheckRowForCheck(props.row, checkId) ?? props.row, [props.row, checkId]);
+  const facts = React.useMemo(() => serviceCheckListFacts(row), [row]);
+  const rows = React.useMemo(() => [row], [row]);
+  const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, row.scope));
+  const observedAt = facts.recent.bars.at(-1)?.observedAt ?? null;
+  const moment = observedAt === null ? null : formatServiceCheckMoment(observedAt);
+  const k = 'projects.deployments.monitoring' as const;
+  return (
+    <EnvironmentCheckRow testID={`${props.testID}.shared.${row.triggerId}.${checkId}`} title={facts.title} href={serviceCheckRowHref(row, checkId)}
+      status={!row.native.enabled || stale ? null : facts.status}
+      meta={[
+        !row.native.enabled ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
+          : facts.status === 'notChecked' ? t(`${k}.waiting`) : serviceCheckStatusWord(facts.status),
+        stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),
+        row.setUpBy ? t(`${k}.setUpBy`, { name: row.setUpBy }) : null,
+      ].filter(Boolean).join(' · ')} />
+  );
+}
+
 /** The scoped owner supplies each saved check's latest observation and exact destination. */
 function SavedCheckRows(props: SectionProps) {
   const { environment } = props.detail;
   const presented = props.demand.mounted && props.demand.visible;
   const saved = useDeploymentSavedChecks(props.lifetime ?? null, environment.id, presented,
     props.environmentTitle(environment.id) ?? undefined);
-  const router = useRouter();
-  const { theme } = useUnistyles();
-  return saved.rows.map(row => {
-    const tone = row.healthStatus ? serviceCheckStatusTone(row.healthStatus) : null;
-    return (
-      <Item key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
-        testID={`${props.testID}.saved.${row.check.checkId}`} title={row.title}
-        subtitle={[row.healthStatus ? serviceCheckStatusWord(row.healthStatus) : null, row.targetLabel].filter(Boolean).join(' · ') || undefined}
-        subtitleLeading={tone ? <StatusDot size={6} color={tone === 'danger'
-          ? theme.colors.state.danger.foreground : theme.colors.state.warning.foreground} /> : undefined}
-        showChevron
-        onPress={() => router.push(row.href as never)} />
-    );
-  });
+  return saved.rows.map(row => (
+    <EnvironmentCheckRow key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
+      testID={`${props.testID}.saved.${row.check.checkId}`} title={row.title} status={row.healthStatus}
+      meta={[row.healthStatus ? serviceCheckStatusWord(row.healthStatus) : null, row.targetLabel].filter(Boolean).join(' · ') || null}
+      href={row.href} />
+  ));
 }
 
-function ChecksRows(props: SectionProps) {
+function ChecksRows(props: SectionProps & Readonly<{ checkedByOthers: boolean }>) {
   const { environment, runtimeTargetLink } = props.detail;
   const { fact: health, causeTitle } = deploymentEnvironmentHealthPresentation(props.detail);
   // A missing check is said once, as the Overview's Health fact says it, with where one is added (UI-FIDELITY-R4 R4-5).
-  const missingCheck = deploymentMissingHealthCheckDetail(props.detail.healthAggregate, runtimeTargetLink);
+  // A colleague's check listed above is a check: nothing asks for a first one beside it.
+  const missingCheck = props.checkedByOthers ? null : deploymentMissingHealthCheckDetail(props.detail.healthAggregate, runtimeTargetLink);
   const checks = useDeploymentEnvironmentChecks(props.controller, environment.id, props.demand);
   const interruptions = useDeploymentServiceInterruptions(props.demand.mounted && props.demand.visible && props.demand.focused
     ? props.controller.scope : null, environment.id, runtimeTargetLink?.id, runtimeTargetLink?.activeDeploymentId);

@@ -10,6 +10,7 @@ import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } 
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { readSharedEnvironmentSavedHealth, savedHealthReadFailure, type SavedHealthReadFailure } from './readEnvironmentSavedHealth';
 import { projectServiceCheckDefinition, serviceCheckTitle } from './serviceCheckPresentation';
 
 type Result = NonNullable<ReturnType<Awaited<ReturnType<typeof readHealthResultProjectionsForSources>>['get']>>;
@@ -18,11 +19,17 @@ type StatusProjection = Readonly<{
     checks: readonly Readonly<{ checkId: string; status: DeploymentSavedCheckObservationV1['status'] }>[];
 }>;
 type Source = WorkflowTriggerHealthSourceV1;
+type SharedResult = Awaited<ReturnType<typeof readSharedEnvironmentSavedHealth>>;
+type SharedRead = Readonly<{ kind: 'loading'; triggerCount?: number }>
+    | Readonly<{ kind: 'ready'; value: SharedResult }>
+    | (Readonly<{ kind: 'failed' }> & SavedHealthReadFailure);
+type Demand = Readonly<{ definitions: boolean; shared?: true | 'observe' }>;
 type Subscriber = (observation: DeploymentSavedCheckSnapshot) => void;
 export type DeploymentSavedCheckSnapshot = Readonly<{
     pending: boolean;
     observations: readonly DeploymentSavedCheckObservationV1[];
     result: StatusProjection | undefined;
+    shared?: SharedRead;
     definitions: Readonly<{ status: 'loading' | 'ready' | 'failed'; sources: readonly Source[]; failure?: unknown }>;
 }>;
 const EMPTY = Object.freeze([]);
@@ -62,7 +69,6 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         watch: { dispose(): void };
     }>();
     let externalBorrowers = 0;
-    const isIdle = () => targets.size === 0 && checkpointWatches.size === 0 && externalBorrowers === 0;
     function subscribeCheckpoint(sourceId: string, listener: () => void): () => void {
         let entry = checkpointWatches.get(sourceId);
         if (!entry) {
@@ -92,6 +98,16 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         };
     }
     type Target = NonNullable<ReturnType<typeof targets.get>>;
+    const sharedTargets = new Map<string | null, {
+        environmentId: string | null;
+        subscribers: Map<Subscriber, boolean>;
+        snapshot: DeploymentSavedCheckSnapshot;
+        inFlight?: Promise<void>;
+        refreshPending?: boolean;
+    }>();
+    type SharedTarget = NonNullable<ReturnType<typeof sharedTargets.get>>;
+    const isIdle = () => targets.size === 0 && sharedTargets.size === 0
+        && checkpointWatches.size === 0 && externalBorrowers === 0;
     const dirty = new Set<string>();
     const pendingDefinitions = new Set<string>();
     let queued = false;
@@ -257,7 +273,67 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
             }
         } finally { reading = false; }
     }
+    function refreshShared(key: string | null, target: SharedTarget) {
+        if (!lifetime.isCurrent() || signal.aborted || sharedTargets.get(key) !== target
+            || ![...target.subscribers.values()].some(Boolean)) return;
+        if (target.inFlight) {
+            target.refreshPending = true;
+            return;
+        }
+        const publishShared = (shared: SharedRead, pending = shared.kind === 'loading') => {
+            if (!lifetime.isCurrent() || signal.aborted || sharedTargets.get(key) !== target) return;
+            const next = retainDeep(target.snapshot, { ...target.snapshot, pending, shared });
+            if (next === target.snapshot) return;
+            target.snapshot = next;
+            for (const subscriber of target.subscribers.keys()) subscriber(next);
+        };
+        const previous = target.snapshot.shared;
+        target.inFlight = readSharedEnvironmentSavedHealth(lifetime, target.environmentId, signal, triggerCount => {
+            if (previous?.kind !== 'ready') publishShared({ kind: 'loading', triggerCount });
+        }).then(value => {
+            publishShared({ kind: 'ready', value });
+        }, error => {
+            publishShared({ kind: 'failed', ...savedHealthReadFailure(error) });
+        }).finally(() => {
+            target.inFlight = undefined;
+            if (target.refreshPending) {
+                target.refreshPending = false;
+                refreshShared(key, target);
+            }
+        });
+        publishShared(previous?.kind === 'ready' ? previous : { kind: 'loading' }, true);
+    }
+
+    function subscribeShared(environmentId: string | null, subscriber: Subscriber, active: boolean) {
+        const key = environmentId;
+        let target = sharedTargets.get(key);
+        if (!target) {
+            target = { environmentId, subscribers: new Map(),
+                snapshot: { pending: false, observations: EMPTY, result: undefined,
+                    definitions: { status: 'loading', sources: EMPTY } } };
+            sharedTargets.set(key, target);
+        }
+        const demand = target;
+        const alreadyDemanded = [...demand.subscribers.values()].some(Boolean);
+        demand.subscribers.set(subscriber, active);
+        subscriber(demand.snapshot);
+        if (active && !alreadyDemanded && !demand.inFlight) refreshShared(key, demand);
+        return {
+            retry() { refreshShared(key, demand); },
+            unsubscribe() {
+                demand.subscribers.delete(subscriber);
+                if (demand.subscribers.size === 0 && sharedTargets.get(key) === demand) sharedTargets.delete(key);
+                return isIdle();
+            },
+        };
+    }
+
     const stopDefinitionChanges = subscribeHomeAccountChange(event => {
+        // Shared watcher checkpoints are outside this member's Account feed.
+        // Recover demanded reads after reconnect or a Home snapshot repair.
+        if (event.source === 'connected' || event.source === 'snapshot') {
+            for (const [key, target] of sharedTargets) refreshShared(key, target);
+        }
         if (event.entityIds !== undefined && event.workflowTriggersAffect === false) return;
         const environments = event.deploymentSavedCheckEnvironmentIds;
         const candidates = environments === undefined ? [...targets.entries()] : environments.flatMap(environmentId => {
@@ -278,7 +354,8 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
             });
         });
     }, { serverIds: [lifetime.scope.serverId],
-        reconnect: { readNotCurrent: () => [...targets.values()].some(target => target.snapshot.definitions.status === 'failed') } });
+        reconnect: { readNotCurrent: () => [...sharedTargets.values()].some(target => [...target.subscribers.values()].some(Boolean))
+            || [...targets.values()].some(target => target.snapshot.definitions.status === 'failed') } });
     const stopAvailability = reader.subscribe(() => {
         if (storageUnavailable) for (const id of targets.keys()) mark(id);
     }, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
@@ -292,6 +369,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         for (const entry of checkpointWatches.values()) entry.watch.dispose();
         checkpointWatches.clear();
         targets.clear();
+        sharedTargets.clear();
         dirty.clear();
         pendingDefinitions.clear();
     }
@@ -310,7 +388,10 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                 },
             };
         },
-        subscribe(environmentId: string, subscriber: Subscriber, readSavedDefinitions: boolean) {
+        subscribe(environmentId: string | null, subscriber: Subscriber, options: Demand) {
+            if (options.shared) return subscribeShared(environmentId, subscriber, options.shared === true);
+            if (environmentId === null) throw new Error('An Account saved-check read requires an Environment');
+            const readSavedDefinitions = options.definitions;
             const id = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId });
             let target = targets.get(id);
             if (!target) {
@@ -365,14 +446,14 @@ export function borrowDeploymentHealthCheckOwner(lifetime: ServerAccountScopeLif
     };
 }
 
-/** One demanded Account read for the exact sources, shared by list, detail and Settings. */
-export function observeDeploymentSavedChecks(lifetime: ServerAccountScopeLifetime, environmentId: string,
-    subscriber: Subscriber, options?: Readonly<{ definitions: boolean }>) {
+/** One demanded read from this Account. Shared reads accept null to discover across the Home. */
+export function observeDeploymentSavedChecks(lifetime: ServerAccountScopeLifetime, environmentId: string | null,
+    subscriber: Subscriber, options: Demand = { definitions: false }) {
     const ownerLifetime = readServerAccountScopeOwnerLifetime(lifetime);
     if (!ownerLifetime.isCurrent()) return { dispose() {}, retry() {} };
     const owner = owners.get(ownerLifetime) ?? createOwner(ownerLifetime);
     owners.set(ownerLifetime, owner);
-    const { unsubscribe, retry } = owner.subscribe(environmentId, subscriber, options?.definitions === true);
+    const { unsubscribe, retry } = owner.subscribe(environmentId, subscriber, options);
     return { retry, dispose() {
         if (unsubscribe()) {
             owner.dispose();

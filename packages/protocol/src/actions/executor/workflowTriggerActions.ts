@@ -445,20 +445,22 @@ type SavedHealthCheckReadDeps = Readonly<{
 
 /** Open each admitted saved probe with its actual watcher and exact removal target. */
 async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
-  selection: NonNullable<AutomationDefinitionListRequest['healthCheckSources']>) {
+  selection: NonNullable<AutomationDefinitionListRequest['healthCheckSources']>, triggerIds?: ReadonlySet<string>) {
   if (!deps.openPluginEventTrigger) refuse('source_unavailable');
   for (const row of await automationRows(deps.automations.listDetails, { healthCheckSources: selection })) {
     for (const trigger of row.triggers) {
-      if (trigger.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(trigger)) continue;
+      if (trigger.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(trigger)
+        || (triggerIds !== undefined && !triggerIds.has(trigger.id))) continue;
       const definition = await deps.openPluginEventTrigger(row, trigger);
       // Transition listeners use these Events without defining saved probes.
       const source = HealthCheckSourceConfigV1Schema.safeParse(definition.sourceConfig);
       if (!source.success) continue;
       const sourceInstanceId = definition.sourceInstanceId;
-      yield { sourceInstanceId, revision: workflowTriggerHealthSourceRevisionV1(row.id, trigger.id, trigger.revision),
+      const saved = { sourceInstanceId, revision: workflowTriggerHealthSourceRevisionV1(row.id, trigger.id, trigger.revision),
         source: source.data, enabled: row.enabled && trigger.enabled,
         observer: trigger.observation.kind === 'checkpointedPull' ? trigger.observation.watcher : null,
         automationId: row.id, triggerId: trigger.id, templateVersion: row.templateVersion } satisfies WorkflowTriggerHealthSourceV1;
+      yield { saved, triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId };
     }
   }
 }
@@ -467,11 +469,26 @@ async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
 export async function readSavedHealthCheckSourceSnapshotV1(deps: SavedHealthCheckReadDeps,
   selection: Pick<WorkflowSubjectsListRequestV1, 'sources'> = {}): Promise<ReadonlyMap<string, WorkflowTriggerHealthSourceV1>> {
   const candidates = new Map<string, WorkflowTriggerHealthSourceV1>();
-  for await (const candidate of readSavedHealthCheckCandidates(deps, selection)) {
+  for await (const { saved: candidate } of readSavedHealthCheckCandidates(deps, selection)) {
     const previous = candidates.get(candidate.sourceInstanceId);
     candidates.set(candidate.sourceInstanceId, preferWorkflowTriggerHealthSourceV1(previous, candidate));
   }
   return candidates;
+}
+
+/** Local checkpoint reader selects the exact installed Environment triggers before opening their definitions. */
+export async function readSavedEnvironmentHealthCheckDefinitionsV1(deps: SavedHealthCheckReadDeps,
+  selection: Readonly<{ environmentId: string; triggerIds: readonly string[]; machineId: string; installationId: string }>) {
+  const { environmentId, machineId, installationId } = selection;
+  const triggerIds = new Set(selection.triggerIds);
+  const definitions = [];
+  for await (const { saved, triggerRevision, sourceSelectorId } of readSavedHealthCheckCandidates(deps, { environmentId }, triggerIds)) {
+    if (!sourceSelectorId || saved.observer?.machineId !== machineId || saved.observer.machineInstallationId !== installationId
+      || saved.source.subject.kind !== 'environment' || saved.source.subject.environmentId !== environmentId) continue;
+    definitions.push({ sourceInstanceId: saved.sourceInstanceId, automationId: saved.automationId, triggerId: saved.triggerId,
+      enabled: saved.enabled, triggerRevision, sourceSelectorId, checks: saved.source.checks });
+  }
+  return definitions;
 }
 
 export async function readSavedHealthCheckSourcesV1(sourceInstanceIds: readonly string[],
@@ -1531,8 +1548,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         // Environment inventory retains every removal target, including paused sources.
         const healthSources = new Map<string, WorkflowTriggerHealthSourceV1>();
-        for await (const source of readSavedHealthCheckCandidates(deps, selection)) {
-          healthSources.set(JSON.stringify([source.automationId, source.triggerId]), source);
+        for await (const { saved } of readSavedHealthCheckCandidates(deps, selection)) {
+          healthSources.set(JSON.stringify([saved.automationId, saved.triggerId]), saved);
         }
         return { sets: [], healthSources: [...healthSources.values()] };
       }

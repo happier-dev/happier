@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { TriageGetResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { exceptionLocalRefV1, getTelemetryException, TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from './source.js';
@@ -168,7 +168,6 @@ async function fixture(
         await publish?.(transition);
       };
     },
-    ...(grant ? { teamOf: () => teamId } : {}),
   });
   const writer = createWriter();
   writer.reconcileEnvironments([environment.environmentId]);
@@ -545,72 +544,34 @@ describe('native exception issue writer on the collector', () => {
     } finally { await f.close(); }
   });
 
-  it('arms the Team grant once per created issue, and a refused grant keeps the issue and its transition while reporting the typed state', async () => {
-    const shared: string[] = [];
-    let refuse = false;
-    const f = await fixture(async (rowId) => {
-      if (refuse) throw new PluginError({ code: 'collection_invalid_recipient_envelope', message: 'refused' });
-      shared.push(rowId);
-      return { changed: true };
-    });
+  it('refreshes an Environment issue despite a retained automatic Team grant failure', async () => {
+    const f = await fixture();
     try {
       await f.post(failure('00000000000000c1', 'build-1', clock));
-      await f.post(failure('00000000000000c2', 'build-1', clock));
-      expect(shared).toHaveLength(1);
-      expect(f.writer.status()).toEqual({ state: 'ready' });
-      refuse = true;
-      const other = failure('00000000000000c3', 'build-1', clock);
-      other.resourceSpans[0]!.resource.attributes[0]!.value = text('billing');
-      await f.post(other);
-      const rows = await f.rows();
-      expect(rows).toHaveLength(2);
-      const rejected = rows.find(row => row.value.serviceName === 'billing')!;
-      const older = rows.find(row => row.rowId !== rejected.rowId)!;
-      expect(f.published.map((item) => item.phase)).toEqual(['open', 'open']);
-      expect((await f.readIssue(older.rowId)).detailData).not.toHaveProperty('teamGrantFailure');
-      expect((await f.readIssue(rejected.rowId)).detailData).toMatchObject({
-        teamGrantFailure: { code: 'collection_invalid_recipient_envelope', teamId: 'team-checkout' },
+      const [issue] = await f.rows();
+      await f.account.collection.put({ ...issue!.value, teamGrantFailure: {
+        teamId: 'legacy-team', code: 'collection_access_forbidden',
+      } }, { expectedRevision: issue!.revision });
+      await expect(f.createWriter().refresh({ environment, rowId: issue!.rowId })).resolves.toMatchObject({
+        value: { status: 'open', count: 1 },
       });
-      expect(f.writer.status()).toEqual({ state: 'unavailable', code: 'collection_invalid_recipient_envelope' });
-      refuse = false;
-      const restarted = f.createWriter();
-      await expect(restarted.replay(environment, 10)).rejects.toMatchObject({
-        code: 'collection_invalid_recipient_envelope',
-      });
-      expect(shared).toHaveLength(1);
-      expect(f.published.map((item) => item.phase)).toEqual(['open', 'open']);
-      expect(restarted.status()).toEqual({ state: 'unavailable', code: 'collection_invalid_recipient_envelope' });
-
-      const principal = { kind: 'team', teamId: 'team-checkout' } as const;
-      await f.sharing.setGrant(rejected.rowId, {
-        principal, accessLevel: 'view', expectedRevision: rejected.revision,
-      });
-      await restarted.refresh({ environment, rowId: rejected.rowId });
-      expect((await f.readIssue(rejected.rowId)).detailData).not.toHaveProperty('teamGrantFailure');
-
-      await f.sharing.revokeGrant(rejected.rowId, { principal });
-      await restarted.replay(environment, 10);
-      expect((await f.readIssue(rejected.rowId)).detailData).not.toHaveProperty('teamGrantFailure');
-      expect(shared).toHaveLength(2);
-      expect(restarted.status()).toEqual({ state: 'ready' });
+      expect((await f.readIssue(issue!.rowId)).detailData.teamGrantFailure).toBeUndefined();
     } finally {
       await f.close();
     }
   });
 
-  it('publishes the committed open when the grant diagnostic cannot be stored', async () => {
-    let writingDiagnostic = false;
-    const f = await fixture(async () => {
-      writingDiagnostic = true;
-      throw new PluginError({ code: 'collection_invalid_recipient_envelope' });
-    }, undefined, async () => {
-      if (writingDiagnostic) throw new PluginError({ code: 'collection_unavailable' });
-    });
+  it('opens and replays Environment issues without arming a Team grant', async () => {
+    const setGrant = vi.fn(async () => ({ changed: true }));
+    const f = await fixture(setGrant);
     try {
-      await f.post(failure('00000000000000d3', 'build-1', clock));
-      expect(await f.rows()).toMatchObject([{ value: { status: 'open' } }]);
+      await f.post(failure('00000000000000c1', 'build-1', clock));
+      const [issue] = await f.rows();
+      expect(issue).toMatchObject({ value: { status: 'open' } });
+      await f.createWriter().replay(environment, 10);
       expect(f.published.map(item => item.phase)).toEqual(['open']);
-      expect(f.writer.status()).toEqual({ state: 'unavailable', code: 'collection_unavailable' });
+      expect((await f.sharing.listGrants(issue!.rowId)).grants).toEqual([]);
+      expect(setGrant).not.toHaveBeenCalled();
     } finally {
       await f.close();
     }

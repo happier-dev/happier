@@ -21078,6 +21078,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Na ${machine} nie można teraz dodać sprawdzenia.`,
           addCheckSaving: "Dodawanie sprawdzenia…",
           addCheckFailed: "Sprawdzenie nie zostało dodane.",
+          checkSavedResultsUnavailable: 'Zapisano kontrolę. Członkowie nie mogą jeszcze wyświetlić jej wyników.',
           openSavedCheck: "Otwórz zapisane sprawdzenie",
           checkEditOpening: ({ machine }: { machine: string }) => `Odczytywanie ustawień tego sprawdzenia na ${machine}…`,
           checkSaving: "Zapisywanie tego sprawdzenia…",

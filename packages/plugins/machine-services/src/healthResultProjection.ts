@@ -1,4 +1,4 @@
-import { HealthCheckResultV1ProtocolSchema, HealthCheckSubjectV1ProtocolSchema, computeCanonicalDomainSeparatedDigest,
+import { EnvironmentHealthSampleV1ProtocolSchema, HealthCheckResultV1ProtocolSchema, HealthCheckSubjectV1ProtocolSchema, computeCanonicalDomainSeparatedDigest,
     createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import type { AccountKvListItem, AccountKvService } from '@happier-dev/plugin-sdk/storage';
 export { HEALTH_REMOVE_ACTION_REF, HEALTH_RESULTS_ACTION_ID, HEALTH_RESULTS_ACTION_REF } from './actionIds.js';
@@ -45,6 +45,69 @@ export const healthResultProjectionPageSchema = defineProtocolObject({
 }, { policy: 'closed' });
 export type HealthResultProjectionPage = ReturnType<typeof healthResultProjectionPageSchema.parse>;
 type HealthResultProjectionItem = HealthResultProjectionPage['items'][number];
+
+export const savedEnvironmentHealthResultsSchema = defineProtocolObject({ items: defineProtocolArray(defineProtocolObject({
+    automationId: defineProtocolString(), triggerId: defineProtocolString(), enabled: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+    checkId: defineProtocolString(), name: defineProtocolString().optional(), kind: defineProtocolObject({
+        pluginId: defineProtocolString(), localId: defineProtocolString(),
+    }, { policy: 'closed' }),
+    retained: defineProtocolObject({ result: EnvironmentHealthSampleV1ProtocolSchema, history: historySchema.optional(),
+        recentResults: defineProtocolArray(EnvironmentHealthSampleV1ProtocolSchema).optional(),
+        recentResultsCoverage: defineProtocolUnion([defineProtocolLiteral('complete'), defineProtocolLiteral('partial')]).optional(),
+        recentResultsOmittedThrough: count.optional(), failingSince: count.nullable().optional(), failureStreak: count.optional(),
+    }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' })) }, { policy: 'closed' });
+
+type SavedEnvironmentHealthResults = ReturnType<typeof savedEnvironmentHealthResultsSchema.parse>;
+type SavedEnvironmentHealthCheck = Pick<SavedEnvironmentHealthResults['items'][number], 'checkId' | 'name' | 'kind'>;
+type SavedEnvironmentHealthDefinition = Pick<HealthResultProjection['members'][number], 'automationId' | 'triggerId' | 'sourceSelectorId'> & Readonly<{
+    sourceInstanceId: string;
+    triggerRevision: number;
+    enabled: boolean;
+    checks: readonly SavedEnvironmentHealthCheck[];
+}>;
+
+/** Projects the admitted checks against the observer's original checkpoint in one read. */
+export async function readSavedEnvironmentHealthResults(kv: Pick<AccountKvService, 'transaction'>,
+    request: Readonly<{ environmentId: string; definitions: readonly SavedEnvironmentHealthDefinition[] }>,
+    signal: AbortSignal): Promise<SavedEnvironmentHealthResults> {
+    if (request.definitions.length === 0) return { items: [] };
+    const sourceIds = [...new Set(request.definitions.map(definition => definition.sourceInstanceId))];
+    const checkpoints = await readHealthResultProjectionsForSources(kv, sourceIds, signal);
+    signal.throwIfAborted();
+    const bySource = new Map([...checkpoints].flatMap(([sourceInstanceId, { source, projection }]) => {
+        if (source && (source.sourceInstanceId !== sourceInstanceId || source.subject.kind !== 'environment'
+            || source.subject.environmentId !== request.environmentId)) return [];
+        return [[sourceInstanceId, { members: projection.members,
+            checks: new Map(projection.checks.map(check => [check.checkId, check])) }] as const];
+    }));
+    const items = request.definitions.flatMap(definition => {
+        const { automationId, triggerId, enabled } = definition;
+        const checkpoint = bySource.get(definition.sourceInstanceId);
+        const retained = checkpoint?.members.some(member => member.automationId === automationId && member.triggerId === triggerId
+            && member.triggerRevision === definition.triggerRevision && member.sourceSelectorId === definition.sourceSelectorId);
+        return definition.checks.map(({ checkId, name, kind }) => {
+            const check = retained ? checkpoint?.checks.get(checkId) : undefined;
+            const display = { automationId, triggerId, enabled, checkId, ...(name === undefined ? {} : { name }),
+                kind: { pluginId: kind.pluginId, localId: kind.localId } };
+            if (!check) return display;
+            const { result, history, recentResults, recentResultsCoverage, recentResultsOmittedThrough, failingSince, failureStreak } = check;
+            return { ...display, retained: { result: projectEnvironmentSample(result),
+                ...(history === undefined ? {} : { history }),
+                ...(recentResults === undefined ? {} : { recentResults: recentResults.map(projectEnvironmentSample) }),
+                ...(recentResultsCoverage === undefined ? {} : { recentResultsCoverage }),
+                ...(recentResultsOmittedThrough === undefined ? {} : { recentResultsOmittedThrough }),
+                ...(failingSince === undefined ? {} : { failingSince }),
+                ...(failureStreak === undefined ? {} : { failureStreak }) } };
+        });
+    });
+    return { items };
+}
+
+function projectEnvironmentSample({ status, observedAt, latencyMs, measurements }: HealthResultProjection['checks'][number]['result']) {
+    return { status, observedAt, ...(latencyMs === undefined ? {} : { latencyMs }),
+        ...(measurements === undefined ? {} : { measurements }) };
+}
 
 function projectHealthResultCheckpoint(row: AccountKvListItem, at: number): HealthResultProjectionItem | null {
     if ('deleted' in row || row.value === null || typeof row.value !== 'object' || !('current' in row.value)) return null;

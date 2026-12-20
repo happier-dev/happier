@@ -184,7 +184,8 @@ export type ServiceCheckDefinitionFacts = Readonly<{
   name: string | null;
   targetLabel: string | null;
   titleTarget: ServiceCheckTitleTarget | null;
-  periodMs: number;
+  /** How often it runs; null where its watcher does not disclose it (a colleague's check). */
+  periodMs: number | null;
   domainId: string | null;
   address: string | null;
   expectStatus: number | null;
@@ -234,6 +235,24 @@ export function projectHomeServiceCheckDefinition(
   });
 }
 
+function bundledCheckKindTitle(kind: Readonly<{ pluginId: string; localId: string }>): string | null {
+  return peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS?.find(plugin => plugin.pluginId === kind.pluginId)
+    ?.healthCheckKindTitles?.find(candidate => candidate.id === kind.localId)?.title ?? null;
+}
+
+/**
+ * A colleague's check on a shared Environment, as far as its watcher discloses it: its name and kind. What it opens,
+ * expects and how often it runs stay with the person who set it up, so it is named by the Environment it watches.
+ */
+export function projectSharedServiceCheckDefinition(
+  check: Readonly<{ checkId: string; name?: string; kind: Readonly<{ pluginId: string; localId: string }> }>,
+  environmentId: string,
+): ServiceCheckDefinitionFacts {
+  return { checkId: check.checkId, customName: check.name?.trim() || null, name: bundledCheckKindTitle(check.kind),
+    titleTarget: { kind: 'environment', id: environmentId }, targetLabel: null, periodMs: null, domainId: null, address: null,
+    expectStatus: null, keyword: null, keyFlow: null };
+}
+
 export function projectServiceCheckDefinition(
   source: HealthCheckSourceConfigV1 | null,
   check: Pick<HealthCheckDefinitionV1, 'checkId' | 'kind' | 'binding' | 'config' | 'periodMs'> & Partial<Pick<HealthCheckDefinitionV1, 'name'>>,
@@ -266,10 +285,7 @@ export function projectServiceCheckDefinition(
     else if (source?.subject.kind === 'machineService') titleTarget = { kind: 'service', label: source.subject.serviceId };
     else if (source?.subject.kind === 'environment') titleTarget = { kind: 'environment', id: source.subject.environmentId };
   }
-  const name = options.kindName?.(check.kind)
-    ?? peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS?.find(plugin => plugin.pluginId === check.kind.pluginId)
-      ?.healthCheckKindTitles?.find(kind => kind.id === check.kind.localId)?.title
-    ?? null;
+  const name = options.kindName?.(check.kind) ?? bundledCheckKindTitle(check.kind);
   return {
     titleTarget,
     checkId: check.checkId, customName: check.name?.trim() || null, name,
@@ -557,6 +573,23 @@ export function formatServiceCheckKeyFlowValue(config: TelemetryKeyFlowConfigV1,
   return measure.kind === 'route' ? formatServiceCheckLatency(value) : String(value);
 }
 
+type ServiceCheckMeasurements = NonNullable<RetainedCheck['result']['measurements']>;
+
+/** A measured value without its saved flow (a colleague's Key flow): the result names its own measure and unit. */
+export function formatServiceCheckMeasurement(measured: Pick<ServiceCheckMeasurements, 'measure' | 'unit' | 'value'>): string | null {
+  if (measured.value === undefined) return null;
+  return measured.measure === 'errorRate' ? formatServiceCheckShare(measured.value)
+    : measured.unit === 'ms' ? formatServiceCheckLatency(measured.value)
+      // '1' is the unit of a plain count or ratio: the number says it alone.
+      : measured.unit === '1' ? String(measured.value) : `${measured.value} ${measured.unit}`.trim();
+}
+
+/** What a result says it measured, in the words a saved Key flow uses ("p95", "Error rate", "Spend"). */
+export function serviceCheckMeasurementWord(measured: Pick<ServiceCheckMeasurements, 'measure'>): string {
+  const k = 'projects.deployments.monitoring' as const;
+  return measured.measure === 'errorRate' ? t(`${k}.keyFlowErrors`) : measured.measure === 'spend' ? t(`${k}.keyFlowSpend`) : measured.measure;
+}
+
 type ServiceCheckUnitName = 'millisecond' | 'second' | 'minute' | 'hour';
 const SERVICE_CHECK_UNIT_FALLBACK: Readonly<Record<ServiceCheckUnitName, string>> = Object.freeze({
   millisecond: 'ms',
@@ -608,6 +641,18 @@ export function serviceCheckWindowEnds(since: number, until: number, nowMs: numb
   return [formatMoment(since, nowMs), formatMoment(until, nowMs)];
 }
 
+function unknownMeasurementCause(reason: string | undefined, window: string): Readonly<{ text: string; noTraffic: boolean }> {
+  if (reason === 'no_traffic') return { text: t('projects.deployments.monitoring.keyFlowNoTraffic', { window }), noTraffic: true };
+  return { text: telemetryComparisonReasons(reason ? [reason] : [], key => t(`deploymentTelemetry.comparison.${key}`)).join(' '), noTraffic: false };
+}
+
+/** Why a measurement says Unknown, from the result alone (a colleague's Key flow, whose saved flow stays with them). */
+export function serviceCheckMeasurementCause(result: Pick<RetainedCheck['result'], 'status' | 'measurements'>): string | null {
+  const measured = result.measurements;
+  if (result.status !== 'unknown' || !measured) return null;
+  return unknownMeasurementCause(measured.reasons?.[0], formatServiceCheckPeriod(measured.window.until - measured.window.since)).text || null;
+}
+
 /** Presents the saved measurement or the producer's cause when the result is Unknown. */
 export function serviceCheckKeyFlowCause(config: TelemetryKeyFlowConfigV1, result: RetainedCheck['result']): Readonly<{
   text: string | null;
@@ -616,20 +661,15 @@ export function serviceCheckKeyFlowCause(config: TelemetryKeyFlowConfigV1, resul
   const k = 'projects.deployments.monitoring' as const;
   const measured = result.measurements;
   const window = formatServiceCheckPeriod(measured ? measured.window.until - measured.window.since : config.windowMs);
-  if (result.status === 'unknown') {
-    const reason = result.cause?.reason ?? measured?.reasons?.[0];
-    if (reason === 'no_traffic') return { text: t(`${k}.keyFlowNoTraffic`, { window }), noTraffic: true };
-    const text = telemetryComparisonReasons(reason ? [reason] : [], key => t(`deploymentTelemetry.comparison.${key}`)).join(' ');
-    return { text, noTraffic: false };
-  }
+  if (result.status === 'unknown') return unknownMeasurementCause(result.cause?.reason ?? measured?.reasons?.[0], window);
   const text = measured?.value === undefined ? null
-    : t(`${k}.keyFlowMeasured`, { measure: keyFlowMeasureWord(config), value: formatServiceCheckKeyFlowValue(config, measured.value), window,
+    : t(`${k}.keyFlowMeasured`, { measure: serviceCheckKeyFlowMeasureWord(config), value: formatServiceCheckKeyFlowValue(config, measured.value), window,
       limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
   return { text, noTraffic: false };
 }
 
 /** What a Key flow measures, in one word: its latency statistic ("p95"), its error rate, its runtime metric or spend. */
-function keyFlowMeasureWord(config: TelemetryKeyFlowConfigV1): string {
+export function serviceCheckKeyFlowMeasureWord(config: TelemetryKeyFlowConfigV1): string {
   const k = 'projects.deployments.monitoring' as const;
   return config.measure.kind === 'route'
     ? (config.measure.statistic === 'errorRate' ? t(`${k}.keyFlowErrors`) : config.measure.statistic)
@@ -643,7 +683,7 @@ function keyFlowMeasureWord(config: TelemetryKeyFlowConfigV1): string {
 function keyFlowRuleText(config: TelemetryKeyFlowConfigV1): string {
   const k = 'projects.deployments.monitoring' as const;
   const window = formatServiceCheckPeriod(config.windowMs);
-  return t(`${k}.keyFlowWindowLimit`, { measure: keyFlowMeasureWord(config), window,
+  return t(`${k}.keyFlowWindowLimit`, { measure: serviceCheckKeyFlowMeasureWord(config), window,
     limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
 }
 
@@ -797,10 +837,12 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
   const shownDefinition = row.definitionFacts.kind === 'available'
     ? row.definitionFacts.checks.find((check) => check.checkId === shown?.checkId) ?? definition : null;
   const keyFlow = shownDefinition?.keyFlow ?? null;
+  // Only a Key flow measures; without its saved flow the result's own measure stands in for the response time.
+  const measured = keyFlow ? null : shown?.result.measurements ?? null;
   const keyFlowCause = keyFlow && shown && (serviceCheckStatusTone(shown.result.status) !== null || shown.result.status === 'unknown')
     ? serviceCheckKeyFlowCause(keyFlow, shown.result).text : null;
   const newest = recent?.results[0]?.observedAt;
-  const collectorTrend = shownDefinition?.collectorMachineId && keyFlow && newest !== undefined
+  const collectorTrend = shownDefinition?.collectorMachineId && keyFlow && newest !== undefined && shownDefinition.periodMs !== null
     ? { collectorMachineId: shownDefinition.collectorMachineId, config: keyFlow, periodMs: shownDefinition.periodMs, until: newest } : null;
   const named = serviceCheckTitle(definition ? { ...definition, keyFlow } : null,
     row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined);
@@ -810,20 +852,21 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
     targetLabel: definition?.targetLabel ?? null,
     targetMeta: addressBeyondTitle(definition, named.identifier),
     kind: definition?.name ?? null,
-    every: definition ? formatServiceCheckPeriod(definition.periodMs) : null,
+    every: typeof definition?.periodMs === 'number' ? formatServiceCheckPeriod(definition.periodMs) : null,
     lastResult: word ? [word, shown?.result.latencyMs === undefined ? null : formatServiceCheckLatency(shown.result.latencyMs)]
       .filter(Boolean).join(' · ') : null,
     lastTone: shown ? serviceCheckStatusTone(shown.result.status) : null,
     status: facts.status,
     recent: serviceCheckRecentBars(recent, slots),
     latencyMs: shown?.result.latencyMs ?? null,
-    response24h: recent && !keyFlow ? serviceCheckResponseSeries(recent, SERVICE_CHECK_RESPONSE_WINDOW_MS) : [],
+    response24h: recent && !keyFlow && !measured ? serviceCheckResponseSeries(recent, SERVICE_CHECK_RESPONSE_WINDOW_MS) : [],
     collectorTrend,
     usualMs: usual.length === 0 ? null : usual.reduce((sum, value) => sum + value, 0) / usual.length,
     valueText: keyFlow ? (shown?.result.measurements?.value === undefined ? null
       : formatServiceCheckKeyFlowValue(keyFlow, shown.result.measurements.value))
+      : measured ? formatServiceCheckMeasurement(measured)
       : shown?.result.latencyMs === undefined ? null : formatServiceCheckLatency(shown.result.latencyMs),
-    valueLabel: keyFlow ? keyFlowMeasureWord(keyFlow) : null,
+    valueLabel: keyFlow ? serviceCheckKeyFlowMeasureWord(keyFlow) : measured ? serviceCheckMeasurementWord(measured) : null,
     ruleText: keyFlow && shown
       ? (shown.result.status === 'unknown' ? keyFlowCause
         : shown.result.measurements?.value === undefined ? null : keyFlowRuleText(keyFlow))

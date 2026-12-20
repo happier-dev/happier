@@ -40,6 +40,20 @@ On an encrypted Account, an API token needs **Encryption access** to list
 saved check definitions for a selected Environment or service, or to edit a
 check. You can also open and edit the check in the signed-in Happier app.
 
+## Checks other people set up
+
+When you can open a shared Environment, you also see the checks other people set
+up on it. Monitoring lists them under **On shared Environments**, and the
+Environment's **Settings** list them with its own health checks. Each one says
+who set it up and when it was last checked. Open it to read its results and
+history. Its settings and alerts stay with the person who set it up.
+
+Results come from the Machine that runs the check. Monitoring refreshes when
+you open or return to the view and shows the time of the latest observation.
+If a refresh cannot reach the Machine, Monitoring reports the failure and offers
+**Retry**. If the check needs to be saved again, ask the person who set it up to
+open it and save it, then choose **Retry**.
+
 ## Related
 
 - [OpenTelemetry insights](/extras/telemetry)

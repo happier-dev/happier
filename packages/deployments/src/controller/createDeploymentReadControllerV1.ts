@@ -777,9 +777,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                         || !detail.targetLinks.every(link => link.targetLink.environmentId === environmentId)) throw new Error('Foreign Environment');
                     const aggregate = detail.healthAggregate;
                     if (aggregate && (aggregate.environmentId !== detail.environment.id
-                        || aggregate.targetLinkId !== detail.environment.runtimeTargetLinkId
+                        || aggregate.targetLinkId !== (detail.environment.runtimeTargetLinkId ?? null)
                         || aggregate.protection !== detail.environment.protection
-                        || !detail.targetLinks.some(link => link.targetLink.id === aggregate.targetLinkId))) throw new Error('Foreign health aggregate');
+                        || (aggregate.targetLinkId !== null && !detail.targetLinks.some(link => link.targetLink.id === aggregate.targetLinkId)))) throw new Error('Foreign health aggregate');
                     return detail;
                 },
             }, demand, options?.health);

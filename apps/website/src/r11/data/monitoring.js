@@ -153,7 +153,7 @@ export default {
       title: 'Checks, alerts, errors and machine health, on hardware you own',
       lede: 'Click any capability to jump straight to how it works.',
       items: [
-        { icon: 'pulse', title: 'Monitoring status board', text: 'Worst state leads at the top under Needs you; switch between List with 30-check bars and Cards.', href: '#uptime-checks' },
+        { icon: 'pulse', title: 'Monitoring status board', text: 'Your failing checks lead under Needs you. See the latest saved check results your teammates publish for shared Environments.', href: '#uptime-checks' },
         { icon: 'check', title: 'Five kinds of health check', text: 'HTTP, certificate, TCP, DNS and heartbeat checks, plus Key flow checks on real traffic from Telemetry.', href: '#uptime-checks' },
         { icon: 'target', title: 'Uptime Kuma & Gatus adapters', text: 'Keep your existing external monitors and route their failures straight into Happier Inbox.', href: '#uptime-checks' },
         { icon: 'search', title: 'Check detail forensics & Check now', text: '60-check bars, 5-fact strip, response curve, 30-day calendar, and manual Check now.', href: '#incident-loop' },

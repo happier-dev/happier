@@ -21163,6 +21163,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `現在 ${machine} ではチェックを追加できません。`,
           addCheckSaving: "チェックを追加しています…",
           addCheckFailed: "チェックは追加されませんでした。",
+          checkSavedResultsUnavailable: 'チェックを保存しました。メンバーはまだ結果を確認できません。',
           openSavedCheck: "保存済みのチェックを開く",
           checkEditOpening: ({ machine }: { machine: string }) => `${machine} でこのチェックの設定を読み込んでいます…`,
           checkSaving: "このチェックを保存しています…",

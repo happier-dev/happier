@@ -234,6 +234,7 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Compare retained deployment windows' },
     [database.TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read regression check time' },
     [database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'Read exception occurrences' },
+    [database.TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read Environment issues' },
     // Native issue edits go to the collector's single writer. A person commits the change in issue detail.
     [database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1]: {
         ...write, title: 'Edit a Happier exception', placementBindings: ['secondary'],

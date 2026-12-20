@@ -1,6 +1,7 @@
+import { EnvironmentSavedHealthReadActionMetadataV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema, type DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { isTerminalDeploymentTelemetryReadAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isEnvironmentIssuesReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
@@ -20,9 +21,15 @@ export type MachinePluginActionExecuteOptions = Readonly<Omit<DaemonPluginStruct
 
 /** Local routing for an exact mounted Issue or saved Check read. Home admits the requester. */
 export function readEnvironmentTelemetryActionCarrier(admission: DeploymentReadAdmissionV1 | undefined, input: unknown) {
-    if (!admission || !('telemetryCollector' in admission)) return undefined;
+    if (!admission) return undefined;
+    if ('savedHealthWatcher' in admission) {
+        const { environmentId, serverId } = admission.savedHealthWatcher;
+        return { kind: 'savedCheck' as const, environmentId, serverId, metadata: EnvironmentSavedHealthReadActionMetadataV1 };
+    }
+    if (!('telemetryCollector' in admission)) return undefined;
     const [environmentId] = admission.telemetryCollector.environmentIds;
     const { serverId } = admission.telemetryCollector;
+    if (isEnvironmentIssuesReadAdmissionV1(admission)) return { kind: 'environmentIssues' as const, environmentId, serverId };
     if (isTerminalDeploymentTelemetryReadAdmissionV1(admission)) return { kind: 'savedCheck' as const, environmentId, serverId };
     if (admission.telemetryCollector.environmentIds.length !== 1
         || formatQualifiedPluginActionId(admission.action) !== TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1) return undefined;

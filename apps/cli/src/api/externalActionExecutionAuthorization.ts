@@ -61,7 +61,7 @@ import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machi
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentReadAdmissionHomeIdV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -1492,10 +1492,16 @@ async function prepareOriginalAccountAction(
   const usageContext = input.usageCollectorParent;
   // Terminal saved checks use the same finite collector carrier as Account reads.
   // Usage instead takes its requester from the signed parent.
-  const collector = !workflow && !input.executeOnRequester && input.target.kind === 'machine' && !input.target.project
-    ? projectDeploymentTelemetryReadAdmissionV1(input.actionId, input.input) : undefined;
+  const rawDeploymentReadAdmission = !workflow && !input.executeOnRequester && input.target.kind === 'machine' && !input.target.project
+    ? (() => {
+      try { return projectDeploymentReadAdmissionV1(input.actionId, input.input); }
+      catch { return undefined; }
+    })()
+    : undefined;
+  const collector = isDeploymentEnvironmentMachineReadAdmissionV1(rawDeploymentReadAdmission) ? rawDeploymentReadAdmission : undefined;
   const telemetryRead = provenance?.provenance.kind === 'account'
-    || provenance?.provenance.kind === 'terminal' && (usageContext || isTerminalDeploymentTelemetryReadAdmissionV1(collector))
+    || provenance?.provenance.kind === 'terminal' && collector
+      && ('savedHealthWatcher' in collector || usageContext || isTerminalDeploymentTelemetryReadAdmissionV1(collector))
     ? collector : undefined;
   const usageParent = usageContext?.externalActionExecutionAuthorization?.binding;
   if (usageContext && (!usageParent || 'authentication' in usageParent || !telemetryRead
@@ -1506,14 +1512,8 @@ async function prepareOriginalAccountAction(
   const signUsageRequest = usageContext ? (path: string, body: unknown) =>
     resolveExternalActionRequesterServerRequestHeaders({ context: usageContext, effectActionId: input.actionId,
       serverHttpBaseUrl: homeUrl, method: 'POST', path, body }) : undefined;
-  if (telemetryRead && telemetryRead.telemetryCollector.serverId !== input.serverIdentityId)
+  if (telemetryRead && readDeploymentReadAdmissionHomeIdV1(telemetryRead, input.input) !== input.serverIdentityId)
     return fail('server_target_mismatch');
-  const rawDeploymentReadAdmission = !workflow && !input.executeOnRequester && input.target.kind === 'machine' && !input.target.project
-    ? (() => {
-      try { return projectDeploymentReadAdmissionV1(input.actionId, input.input); }
-      catch { return undefined; }
-    })()
-    : undefined;
   const deploymentReadCarrier = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
     ? rawDeploymentReadAdmission : undefined;
   let machines: Awaited<ReturnType<typeof listCurrentAccountMachines>> | undefined;
@@ -2083,7 +2083,8 @@ async function prepareOriginalAccountAction(
     if (!matchesRequester || root.accountId !== accountId
       || (transportMaterial && root.custodianAccountId === root.accountId)
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
-      || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
+      || (telemetryRead ? !root.telemetryCollectorCodec || ('telemetryCollector' in telemetryRead && !root.deploymentTelemetryRead)
+        || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
         : linkCarrierDispatch ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
         : root.custodianAccountId !== custodianAccountId || root.installationId !== installed?.installationId)
       || root.accountEncryptionMode !== mode.mode || root.actionId !== actionId || root.requestId !== input.requestId
@@ -2176,11 +2177,18 @@ async function prepareOriginalAccountAction(
           if (!installationPublicKey || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           try {
             // The sealing owner refuses a Home-delivered key its Environment content does not pin.
+            const requiresPin = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding);
             const collectorKeyPins = telemetryRead ? await readTelemetryCollectorKeyPins(authorization, { homeUrl, headers,
               credentials: input.credentials, serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
-            if (collectorKeyPins && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
+            const savedHealthWatcherPin = requiresPin && 'savedHealthWatcher' in telemetryRead
+              ? await (await import('@happier-dev/deployments/telemetry')).readSavedHealthWatcherKeyPinV1({
+                environmentId: telemetryRead.savedHealthWatcher.environmentId, machineId: root.machineId, installationId: root.installationId,
+              }, createTelemetryCollectorKeyPinPorts({ homeUrl, headers, credentials: input.credentials,
+                serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
+            if (requiresPin && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerMaterial,
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
+              ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
               ...(invocation ? { invocation } : {}),
               ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
               ...(encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),

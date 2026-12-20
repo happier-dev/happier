@@ -9,7 +9,7 @@ import { DeploymentComposeDefinitionInputV1Schema, DeploymentIngressV1Schema,
 import { DeploymentPreviewTemplateV1Schema } from './deploymentPreviewTemplateV1.js';
 import { DeploymentBindingsPatchV1Schema } from './deploymentBindingPatchV1.js';
 
-import { DeploymentTelemetryFunnelPatchV1Schema } from './deploymentTelemetryV1.js';
+import { DeploymentSavedHealthWatcherPinV1Schema, DeploymentTelemetryFunnelPatchV1Schema } from './deploymentTelemetryV1.js';
 
 const composePreloadLibraryName = z.string().check(
     z.trim(),
@@ -459,13 +459,15 @@ export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.s
     bindings: z.optional(DeploymentBindingsPatchV1Schema),
     retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
     telemetryFunnel: z.optional(DeploymentTelemetryFunnelPatchV1Schema),
+    savedHealthWatcherPin: z.optional(DeploymentSavedHealthWatcherPinV1Schema),
     previewTemplate: z.optional(z.nullable(DeploymentPreviewTemplateV1Schema)),
 }).check(z.refine(patch => patch.definition === undefined || patch.serviceEdit === undefined, {
     message: 'Choose either a full Compose definition or a single-service edit.',
 })));
 
 /** These authored leaves travel only in the private invocation and prepared Artifact. */
-export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, serviceEdit: true, railpack: true, bindings: true, telemetryFunnel: true } as const;
+export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, serviceEdit: true, railpack: true,
+    bindings: true, telemetryFunnel: true, savedHealthWatcherPin: true } as const;
 
 type MetadataPatch<T extends object> = Omit<T, keyof typeof deploymentEnvironmentPrivateContentPatchFieldsV1 | 'ownServer'> & {
     ownServer?: T extends { ownServer?: infer Policy } ? Omit<NonNullable<Policy>, 'serviceExports' | 'migration'> : never;

@@ -1,6 +1,7 @@
 import {
   databaseActionLocalIdV1,
   TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
+  TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -23,7 +24,10 @@ import {
   type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
 import {
+  environmentIssuesResultSchema,
+  TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
   TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
+  type EnvironmentIssueRecord,
   type ExceptionIssueRecord,
 } from './issueRecord.js';
 import { exceptionOccurrencesReadResultSchema, type ExceptionDetailDataV1 } from './contracts.js';
@@ -32,10 +36,11 @@ export const TELEMETRY_EXCEPTION_SOURCE_V1 = { pluginId: 'happier.telemetry', lo
 export const TELEMETRY_EXCEPTION_ISSUE_WATCH_V1 = { publication: 'commit' } as const;
 export const TELEMETRY_EXCEPTION_KIND_ID_V1 = 'exception';
 const LABEL = 'Happier exceptions';
-type IssueReadContext = PluginAccountStorageConsumerContext & Pick<PluginAccountActionContext, 'accountScope'> & Readonly<{ signal: AbortSignal }>;
-type IssueDetailContext = IssueReadContext & Pick<PluginAccountActionContext, 'invokedAtMs'> & {
+type IssueCollectionContext = PluginAccountStorageConsumerContext & Pick<PluginAccountActionContext, 'accountScope'> & Readonly<{ signal: AbortSignal }>;
+type IssueReadContext = IssueCollectionContext & {
   services: Pick<PluginAccountActionContext['services'], 'actions'>;
 };
+type IssueDetailContext = IssueReadContext & Pick<PluginAccountActionContext, 'invokedAtMs'>;
 
 /** The built-in, credentialless Account-data source (D30): one per Account, no connection row. */
 export const TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1 = {
@@ -122,11 +127,12 @@ const INVALID = {
 
 type Item = Readonly<{
   rowId: string;
-  value: ExceptionIssueRecord;
+  value: EnvironmentIssueRecord;
   ownerAccountId?: string;
+  environmentMember?: true;
 }>;
 
-function state(record: ExceptionIssueRecord) {
+function state(record: EnvironmentIssueRecord) {
   return record.status === 'open'
     ? {
         presentation: 'active' as const,
@@ -156,7 +162,9 @@ function observation(
   const displayTitle = title.value || 'Exception';
   return {
     kind: 'present',
-    localRef: exceptionLocalRefV1(item.rowId, item.ownerAccountId),
+    localRef: item.environmentMember
+      ? { kindId: TELEMETRY_EXCEPTION_KIND_ID_V1, collisionScope: `environment:${record.environmentId}`, entryId: item.rowId }
+      : exceptionLocalRefV1(item.rowId, item.ownerAccountId),
     locator: {
       v: 1,
       displayPath: displayTitle,
@@ -167,7 +175,7 @@ function observation(
       title: displayTitle,
       scopeLabel: LABEL,
       scopeDisplayName: record.serviceName ?? LABEL,
-      scopeUnitId: record.environmentId,
+      ...(record.environmentId ? { scopeUnitId: record.environmentId } : {}),
       state: state(record),
       createdAtMs: record.createdAtMs,
       ...(record.status === 'resolved' && record.resolution
@@ -202,14 +210,18 @@ function observation(
  * Source-owned presentation for the detail surface, on the exact read only: what its occurrence and stack reads
  * address (the Environment and fingerprint) and the lifecycle facts its overview states. Never retained.
  */
-function detailData(record: Item['value'], shared: boolean, revision: number): ExceptionDetailDataV1 {
-  const failure = shared ? undefined : record.teamGrantFailure;
+function detailData(
+  record: EnvironmentIssueRecord & Partial<Pick<ExceptionIssueRecord, 'fingerprint' | 'teamGrantFailure'>>,
+  shared: boolean,
+  revision: number,
+): ExceptionDetailDataV1 {
+  const failure = shared || record.environmentId ? undefined : record.teamGrantFailure;
   return {
     v: 1 as const,
     environmentId: record.environmentId,
     ...(record.applicationOrigin ? { applicationOrigin: record.applicationOrigin } : {}),
     // A Team-shared read never carries the owner's fingerprint (the collector address of its occurrences).
-    ...(shared ? {} : { fingerprint: record.fingerprint }),
+    ...(shared || record.fingerprint === undefined ? {} : { fingerprint: record.fingerprint }),
     status: record.status,
     ...(record.regressed ? { regressed: true as const } : {}),
     count: record.count,
@@ -237,7 +249,7 @@ function grantCollectionRef() {
 }
 
 async function readFixVerification(
-  record: ExceptionIssueRecord,
+  record: EnvironmentIssueRecord,
   shared: boolean,
   issueId: string,
   { accountScope, invokedAtMs, services: { actions }, signal }: IssueDetailContext,
@@ -270,18 +282,17 @@ async function readFixVerification(
   }
 }
 
-async function exactReadProjection(item: Item & { revision: number }, shared: boolean, context: IssueDetailContext) {
-  const record = item.value;
-  const verification = await readFixVerification(record, shared, item.rowId, context);
+async function exactReadProjection(record: Parameters<typeof detailData>[0], issueId: string, shared: boolean, revision: number, context: IssueDetailContext) {
+  const verification = await readFixVerification(record, shared, issueId, context);
   return {
-    detailData: { ...detailData(record, shared, item.revision), ...verification },
+    detailData: { ...detailData(record, shared, revision), ...verification },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
   };
 }
 
-function collection(context: IssueReadContext) {
+function collection(context: IssueCollectionContext) {
   return (
     context.services.storage.account?.collection(
       TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
@@ -290,19 +301,35 @@ function collection(context: IssueReadContext) {
 }
 
 type ScanPosition = Readonly<{
-  scope: 'own' | 'shared';
+  scope: 'own' | 'shared' | 'environment';
   cursor?: string;
   limit: number;
   changeCursor?: number;
   moving?: boolean;
+  issueCursor?: string;
+  issueChangeCursor?: number;
+  incomplete?: boolean;
 }>;
+
+const environmentIssuesAction = { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+  localId: databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1) } as const;
+
+export async function readEnvironmentIssues(context: IssueReadContext, environment: Readonly<{
+  serverId: string; environmentId: string; collector: string;
+}>, selection: Readonly<{ selection: 'exact'; issueId: string }
+  | { selection: 'page'; limit: number; cursor?: string }>) {
+  const { serverId, environmentId, collector } = environment;
+  const result = await context.services.actions.execute(environmentIssuesAction,
+    { serverId, environmentId, ...selection }, { machineId: collector, signal: context.signal, machineAvailability: 'current' });
+  return environmentIssuesResultSchema.parse(result);
+}
 
 function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null {
   if (page.kind === 'initial') return { scope: 'own', limit: page.limit };
   try {
     const value: unknown = JSON.parse(page.continuation.token);
     if (!value || typeof value !== 'object'
-      || !('scope' in value) || (value.scope !== 'own' && value.scope !== 'shared')
+      || !('scope' in value) || (value.scope !== 'own' && value.scope !== 'shared' && value.scope !== 'environment')
       || !('limit' in value) || typeof value.limit !== 'number' || !Number.isSafeInteger(value.limit) || value.limit < 1) return null;
     const cursor = 'cursor' in value ? value.cursor : undefined;
     if (cursor !== undefined && typeof cursor !== 'string') return null;
@@ -310,14 +337,20 @@ function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null 
     if (changeCursor !== undefined
       && (typeof changeCursor !== 'number' || !Number.isSafeInteger(changeCursor) || changeCursor < 0)) return null;
     const moving = 'moving' in value ? value.moving : undefined;
-    if (moving !== undefined && typeof moving !== 'boolean') return null;
-    return { scope: value.scope, limit: value.limit, cursor, changeCursor, moving };
+    const incomplete = 'incomplete' in value ? value.incomplete : undefined;
+    const issueCursor = 'issueCursor' in value ? value.issueCursor : undefined;
+    const issueChangeCursor = 'issueChangeCursor' in value ? value.issueChangeCursor : undefined;
+    if (moving !== undefined && moving !== true || incomplete !== undefined && incomplete !== true
+        || issueCursor !== undefined && typeof issueCursor !== 'string'
+        || issueChangeCursor !== undefined && (typeof issueChangeCursor !== 'number'
+            || !Number.isSafeInteger(issueChangeCursor) || issueChangeCursor < 0)) return null;
+    return { scope: value.scope, limit: value.limit, cursor, changeCursor, moving, issueCursor, issueChangeCursor, incomplete };
   } catch {
     return null;
   }
 }
 
-/** Own records first, then Team-shared records. Each group uses the Home's row write order. */
+/** Walk own records, explicitly shared personal records, then the admitted Environment collectors. */
 export async function scanTelemetryExceptions(
   input: TriageScanInputV1,
   context: IssueReadContext,
@@ -327,6 +360,7 @@ export async function scanTelemetryExceptions(
   let next = position;
   let { changeCursor } = position;
   let moving = position.moving === true || (input.page.kind === 'continuation' && changeCursor === undefined);
+  let incomplete = position.incomplete === true;
   // A change can put an unvisited row ahead of the keyset. Only a walk with
   // one reader snapshot can claim that an unobserved issue was absent.
   const observeReaderSnapshot = (cursor: number | undefined) => {
@@ -346,10 +380,8 @@ export async function scanTelemetryExceptions(
     const issues = collection(context);
     if (!issues) return { kind: 'failed', failure: UNAVAILABLE };
     while (items.length < position.limit) {
-      const query = {
-        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc',
-        cursor: next.cursor, limit: Math.min(position.limit - items.length, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1),
-      } as const;
+      const limit = Math.min(position.limit - items.length, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+      const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: next.cursor, limit } as const;
       if (next.scope === 'own') {
         const own = await issues.query(query, cancellation);
         observeReaderSnapshot(own.changeCursor);
@@ -359,16 +391,55 @@ export async function scanTelemetryExceptions(
           : { scope: 'shared', limit: position.limit };
         continue;
       }
-      try {
-        const shared = await issues.sharing.sharedWithMe({ query }, cancellation);
-        observeReaderSnapshot(shared.changeCursor);
-        items.push(...shared.rows);
-        if (!shared.nextCursor) return completed(false);
-        next = { ...next, cursor: shared.nextCursor };
-      } catch (error) {
-        if (context.signal.aborted) throw error;
-        return completed(true);
+
+      if (next.scope === 'shared') {
+        try {
+          const shared = await issues.sharing.sharedWithMe({ query }, cancellation);
+          observeReaderSnapshot(shared.changeCursor);
+          // A legacy automatic grant is not the Environment authorization.
+          items.push(...shared.rows.filter(row => !row.value.environmentId));
+          next = shared.nextCursor ? { ...next, cursor: shared.nextCursor } : { scope: 'environment', limit: position.limit };
+        } catch (error) {
+          if (context.signal.aborted) throw error;
+          incomplete = true;
+          next = { scope: 'environment', limit: position.limit };
+        }
+        continue;
       }
+
+      if (!context.accountScope) return completed(incomplete);
+      const homes = await context.services.actions.execute('deployments.environments.list', {
+        serverId: context.accountScope.serverId, limit: 1, ...(next.cursor ? { cursor: next.cursor } : {}),
+      }, cancellation);
+      if (!('ok' in homes) || !homes.ok) return completed(true);
+      const selected = homes.items[0];
+      if (!selected) return completed(incomplete);
+      if (selected.telemetryMachineId) {
+        try {
+          const page = await readEnvironmentIssues(context, { serverId: selected.serverId, environmentId: selected.id,
+            collector: selected.telemetryMachineId }, {
+            selection: 'page', limit, ...(next.issueCursor ? { cursor: next.issueCursor } : {}),
+          });
+          if (page.kind === 'page') {
+            if (page.items.some(item => item.environmentId !== selected.id)) return completed(true);
+            if (next.issueCursor && (next.issueChangeCursor === undefined || next.issueChangeCursor !== page.changeCursor)) moving = true;
+            const own = page.items.length === 0 ? [] : (await issues.query({ index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
+              order: 'asc', prefixes: page.items.map(({ id }) => [selected.id, id]), limit: page.items.length }, cancellation)).rows;
+            const ownIds = new Set(own.map(row => row.rowId));
+            items.push(...page.items.filter(item => !ownIds.has(item.id)).map(value =>
+              ({ rowId: value.id, value, environmentMember: true as const })));
+            if (page.nextCursor) {
+              next = { ...next, issueCursor: page.nextCursor, issueChangeCursor: page.changeCursor };
+              continue;
+            }
+          } else if (page.kind !== 'disabled') incomplete = true;
+        } catch (error) {
+          if (context.signal.aborted) throw error;
+          incomplete = true;
+        }
+      }
+      if (!homes.nextCursor) return completed(incomplete);
+      next = { scope: 'environment', cursor: homes.nextCursor, limit: position.limit };
     }
   } catch (error) {
     if (context.signal.aborted) throw error;
@@ -378,8 +449,25 @@ export async function scanTelemetryExceptions(
     kind: 'page',
     observations: items.map(item => observation(item, context.accountScope?.accountId)),
     evidence: { kind: 'partial', reason: 'pageLimit' },
-    continuation: { v: 1, token: JSON.stringify({ ...next, changeCursor, ...(moving ? { moving: true } : {}) }) },
+    continuation: { v: 1, token: JSON.stringify({ ...next, changeCursor, ...(moving ? { moving: true } : {}), ...(incomplete ? { incomplete: true } : {}) }) },
   };
+}
+
+async function readMemberIssue(input: TriageGetInputV1, environmentId: string, context: IssueDetailContext): Promise<TriageGetResultV1> {
+  const { localRef } = input;
+  const unresolved = (code: string): TriageGetResultV1 => ({ kind: 'unresolved', localRef, failure: { ...UNAVAILABLE, code } });
+  if (!context.accountScope) return unresolved(UNAVAILABLE.code);
+  const loaded = await context.services.actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    { serverId: context.accountScope.serverId, environmentId }, { signal: context.signal });
+  if (!('ok' in loaded)) return unresolved(UNAVAILABLE.code);
+  if (!loaded.ok) return unresolved(loaded.error);
+  if (!loaded.environment.telemetryMachineId) return unresolved('deployment_target_role_unavailable');
+  const result = await readEnvironmentIssues(context, { serverId: loaded.environment.serverId, environmentId,
+    collector: loaded.environment.telemetryMachineId }, { selection: 'exact', issueId: localRef.entryId });
+  if (result.kind === 'absent') return { kind: 'absent', localRef };
+  if (result.kind !== 'present' || result.item.id !== localRef.entryId || result.item.environmentId !== environmentId) return unresolved(UNAVAILABLE.code);
+  return { ...observation({ rowId: result.item.id, value: result.item, environmentMember: true }, context.accountScope.accountId),
+    localRef, ...await exactReadProjection(result.item, result.item.id, true, 0, context) };
 }
 
 export async function getTelemetryException(
@@ -387,7 +475,9 @@ export async function getTelemetryException(
   context: IssueDetailContext,
 ): Promise<TriageGetResultV1> {
   const owner = ownerOf(input.localRef);
-  if (!isTelemetryExceptionInstanceV1(input.instance) || owner === null)
+  const environmentId = input.localRef.kindId === TELEMETRY_EXCEPTION_KIND_ID_V1
+    && input.localRef.collisionScope.startsWith('environment:') ? input.localRef.collisionScope.slice('environment:'.length) : null;
+  if (!isTelemetryExceptionInstanceV1(input.instance) || (owner === null && !environmentId))
     return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
   const issues = collection(context);
   if (!issues)
@@ -397,21 +487,24 @@ export async function getTelemetryException(
       failure: UNAVAILABLE,
     };
   try {
+    if (environmentId) return await readMemberIssue(input, environmentId, context);
+    if (owner === null) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
     if (owner === undefined) {
       const row = await issues.get(input.localRef.entryId, {
         signal: context.signal,
       });
       return row === null
         ? { kind: 'absent', localRef: input.localRef }
-        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...await exactReadProjection(row, false, context) };
+        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...await exactReadProjection(row.value, row.rowId, false, row.revision, context) };
     }
     const row = await issues.sharing.get(
       { ownerAccountId: owner, rowId: input.localRef.entryId },
       { signal: context.signal },
     );
+    if (row.value.environmentId) return await readMemberIssue(input, row.value.environmentId, context);
     return {
       ...observation({ rowId: row.rowId, value: row.value, ownerAccountId: row.ownerAccountId }, context.accountScope?.accountId),
-      ...await exactReadProjection(row, true, context),
+      ...await exactReadProjection(row.value, row.rowId, true, row.revision, context),
     };
   } catch (error) {
     if (context.signal.aborted) throw error;

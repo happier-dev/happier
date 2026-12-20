@@ -435,7 +435,7 @@ export function deploymentSettledStateLabel(state: ReceiptState): string {
 }
 
 type HealthAggregate = NonNullable<DeploymentEnvironmentDetailV1['healthAggregate']>;
-type HealthEvidence = Pick<HealthAggregate, 'status'> & Partial<Pick<HealthAggregate, 'members' | 'primarySavedCheck'>>;
+type HealthEvidence = Pick<HealthAggregate, 'status'> & Partial<Pick<HealthAggregate, 'members' | 'primarySavedCheck' | 'savedChecksUnavailable'>>;
 
 /** Only current native evidence can confirm that a running service lacks a check. */
 export function deploymentEnvironmentHealthKind(
@@ -616,6 +616,9 @@ export function deploymentHealthFact(
   const kind = deploymentEnvironmentHealthKind(health);
   const deploying = latestState === 'queued' || latestState === 'running';
   if (kind === 'unchecked' && !deploying) return { value: t('projects.deployments.review.noHealthCheck') };
+  if (health?.savedChecksUnavailable && (kind === 'unknown' || kind === 'unchecked')) {
+    return { value: t('projects.deployments.services.checkSavedResultsUnavailable'), tone: 'attention' };
+  }
   if (!health || kind === 'unknown' || kind === 'unchecked') {
     return { value: t('projects.deployments.monitoring.notChecked'),
       ...(deploying || health?.primarySavedCheck ? {} : { offerCheck: true as const }) };

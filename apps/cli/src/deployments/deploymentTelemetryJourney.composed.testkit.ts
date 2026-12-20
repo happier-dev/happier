@@ -1185,8 +1185,8 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                     }
                     if (process.env.HAPPIER_RUN_DBW_EXCEPTIONS_F18A === '1') {
                         await runProductionExceptionsJourney({ serverId: home.serverId, environmentId, appUrl: movedAppUrl,
-                            signal: lifetime.signal, teamId: sourceTeam.id, acceptedOnCollector,
-                            owner: { accountId: home.accountId, accepted }, teammate });
+                            signal: lifetime.signal, acceptedOnCollector,
+                            owner: { accountId: home.accountId, accepted }, teammate, outsider });
                     }
                 }
                 await secondCollector.restart();

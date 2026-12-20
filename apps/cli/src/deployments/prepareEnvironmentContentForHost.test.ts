@@ -1,9 +1,11 @@
 import axios from 'axios';
 import { createHash } from 'node:crypto';
+import { x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createOwnServerEnvironmentConfigurationV1, DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -31,7 +33,11 @@ const authoredPreviewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
     runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [] } satisfies NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>;
 
 describe('opened Environment content preparation', () => {
-    it.each(['plain', 'e2ee'] as const)('saves release settings, private exports, source and funnel through the %s Environment update', async mode => {
+    it.each([
+        ['plain', 'release settings'],
+        ['e2ee', 'release settings'],
+        ['e2ee', 'a saved watcher pin'],
+    ] as const)('saves %s Environment content for %s', async (mode, change) => {
         const detail = createDeploymentEnvironmentDetailV1();
         const originalDefinitionInput = { from: 'compose' as const,
             document: 'services: {app: {image: "example/app:1"}}', profiles: [], services: ['app'] };
@@ -42,8 +48,11 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+            type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey),
+            contentRoot: deriveAccountContentRootV2(machineKey),
         } };
+        const serverIdentityId = 'srv_environment_content';
+        const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, serverIdentityId);
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -51,7 +60,7 @@ describe('opened Environment content preparation', () => {
         // Only Home HTTP is replaced; Account codecs, Artifact publication and Action preparation stay real.
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
-            if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+            if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: sealCurrentness };
             if (path.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
             const id = path.split('/').at(-1)!;
             return { status: 200, data: { ...(created.get(id) ?? { id,
@@ -73,7 +82,7 @@ describe('opened Environment content preparation', () => {
             updates.push(request.data);
             return { status: 200, data: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 } };
         });
-        const artifacts = createCredentialedAccountArtifactStore(credentials);
+        const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId });
         const host = { credentials, accountArtifacts: artifacts, serverHttpBaseUrl: 'https://home.test',
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) };
         const deps = createCliDeploymentActionDeps({ ...host, admitAccount: () => null,
@@ -83,6 +92,24 @@ describe('opened Environment content preparation', () => {
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
             contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
             contentBodyVersion: detail.environment.contentBodyVersion, patch };
+        if (change === 'a saved watcher pin') {
+            const collector = { machineId: 'collector', installationKeyFingerprint: 'c'.repeat(43) };
+            const existing = { machineId: 'existing', installationId: 'existing-installation',
+                installationKeyFingerprint: 'a'.repeat(43) };
+            const watcher = { machineId: 'watcher', installationId: 'watcher-installation',
+                installationKeyFingerprint: 'b'.repeat(43) };
+            detail.content.telemetryCollector = collector;
+            detail.content.savedHealthWatcherPins = [existing];
+            const result = await deps.deploymentAction!('deployments.environments.update',
+                { ...input, patch: { savedHealthWatcherPin: watcher } }, {});
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+            expect(updates.at(-1)).toMatchObject({ patch: {} });
+            const pinUpdate = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
+                prepareRecipients: false, includeSharedAudience: false,
+            }));
+            expect(parseInlineBody(pinUpdate)).toMatchObject({ telemetryCollector: collector, savedHealthWatcherPins: [existing, watcher] });
+            return;
+        }
         expect(await deps.deploymentAction!('deployments.environments.update', input, {})).toMatchObject({ ok: true });
         expect(created.size).toBe(1);
         expect(updates).toEqual([expect.objectContaining({ patch, contentArtifactId: [...created.keys()][0] })]);

@@ -21208,6 +21208,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Сейчас на ${machine} нельзя добавить проверку.`,
           addCheckSaving: "Добавляем проверку…",
           addCheckFailed: "Проверка не добавлена.",
+          checkSavedResultsUnavailable: 'Проверка сохранена. Участники пока не могут видеть её результаты.',
           openSavedCheck: "Открыть сохранённую проверку",
           checkEditOpening: ({ machine }: { machine: string }) => `Читаем настройки этой проверки на ${machine}…`,
           checkSaving: "Сохраняем эту проверку…",

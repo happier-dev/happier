@@ -26,6 +26,8 @@ import { loadAutomationScheduleOccurrences } from '@/app/automations/automationS
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { listEnvironmentSavedHealthWatchersInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { loadAutomationArmingReadbacks, readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
 import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
@@ -238,7 +240,7 @@ const AutomationRunNowHeadersSchema = z.looseObject({
 
 const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationDefinitionListRequestSchema, AutomationDefinitionDetailsRequestSchema, AutomationSchedulePreviewRequestSchema,
-    AutomationTriggerEventDeclarationsRequestSchema,
+    AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
 ]);
 
 async function submitProvisionArmRequest<T extends z.ZodMiniType>(reply: FastifyReply, body: unknown, schema: T) {
@@ -275,6 +277,13 @@ export function registerAutomationV3Routes(
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
         authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
         try {
+            if ('savedHealthWatchers' in query) {
+                const page = await inReadSnapshot(tx => listEnvironmentSavedHealthWatchersInTx(tx, {
+                    ...query.savedHealthWatchers, accountId, authentication, cursor: query.cursor,
+                }));
+                return page ? AutomationSavedHealthWatchersResponseV1Schema.parse(page)
+                    : reply.code(403).send({ error: 'source_access_denied', errorCode: 'source_access_denied' });
+            }
             if ('proposedSchedule' in query) return previewAutomationSchedule(query.proposedSchedule);
             if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
             if (!('details' in query) && query.workflowSummaries === true) {

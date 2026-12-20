@@ -12,6 +12,8 @@ import { readExternalActionBindingAuthority } from '@happier-dev/protocol/action
 import { MachineServicesDetailResultV1Schema, type AccountSettings, type ActionExecutorContext } from '@happier-dev/protocol';
 import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, type EnvironmentSavedHealthReadInputV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue } from '@happier-dev/plugin-sdk';
@@ -103,6 +105,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
     resolveAdoptedDefinitionSet: ResolveAutomationEventAdoptedDefinitionSetV1;
     readKinds?(): HealthCheckKindCatalogV1;
     readSavedSource?(sourceInstanceId: string, signal: AbortSignal): Promise<SavedHealthCheckSourceRead>;
+    readEnvironmentSavedResults?(request: EnvironmentSavedHealthReadInputV1 & Readonly<{ machineId: string; installationId: string }>,
+        seed: PluginInvocationServicesSeed, signal: AbortSignal): Promise<unknown>;
     readAccountSettings?(signal: AbortSignal): Promise<Readonly<{ accountId: string; settings: Pick<AccountSettings, 'deploymentDefaultsV1'> }>>;
     resolveSourceOwner?(): Readonly<{ caller: PluginMachineMaterializationRefV1; occurrenceId: string }> | null;
     readCollectorTelemetry?(request: Readonly<{ accountId: string; serverId: string; machineId: string;
@@ -312,6 +316,26 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         ...owner, sourceInstanceId: request.sourceInstanceId, signal });
                     return batch.kind === 'available' ? batch.source : unavailable(batch.reason);
                 },
+                ...(input.readEnvironmentSavedResults ? {
+                    async readEnvironmentSavedResults(request: EnvironmentSavedHealthReadInputV1, options?: { signal?: AbortSignal }) {
+                        const signal = options?.signal ? AbortSignal.any([seed.signal, options.signal]) : seed.signal;
+                        signal.throwIfAborted();
+                        const authorization = seed.approvalContext?.externalActionExecutionAuthorization
+                            ?? seed.externalActionContext?.externalActionExecutionAuthorization;
+                        const binding = readRetainedVerifiedExternalActionRequester(authorization)?.authorization.binding;
+                        const scope = binding?.deploymentReadAdmission;
+                        const observer = input.readObserver();
+                        if (!binding?.telemetryCollectorCodec || !scope || !('savedHealthWatcher' in scope)
+                            || binding.custodianAccountId !== input.sourceAccountId || scope.savedHealthWatcher.serverId !== input.homeServerIdentityId
+                            || !observer || binding.machineId !== observer.machineId || binding.installationId !== observer.installationId
+                            || seed.plugin.id !== ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1.pluginId
+                            || seed.contribution.id !== ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1.localId
+                            || createCanonicalJsonSigningInput(scope.savedHealthWatcher) !== createCanonicalJsonSigningInput({
+                                ...request, triggerIds: [...new Set(request.triggerIds)],
+                            })) return unavailable('source_access_denied');
+                        return input.readEnvironmentSavedResults!({ ...scope.savedHealthWatcher, ...observer }, seed, signal);
+                    },
+                } : {}),
                 ...(input.readCollectorTelemetry ? {
                     async readCollectorTelemetry(request: Parameters<ReadCollectorTelemetry>[0], options?: Parameters<ReadCollectorTelemetry>[1]) {
                         const { environmentId, measure, serviceVersion, ...window } = request;

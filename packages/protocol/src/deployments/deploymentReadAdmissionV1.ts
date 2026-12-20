@@ -18,7 +18,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
-  isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
+  isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -26,12 +26,15 @@ import { DatabaseAgentLevelV1Schema } from './deploymentEnvironmentDeployerV1.js
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentTelemetryCapabilitiesV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadInputV1Schema } from './healthCheckV1.js';
 export { isDeploymentReadActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
 
 const references = { environmentId: id, deploymentId: id, targetLinkId: id, machineId: id, installationId: id };
 const deploymentDatabaseTarget = z.union([DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema]);
 
 const telemetryCollector = z.strictObject({ serverId: id, environmentIds: z.array(id).check(z.minLength(1)) });
+const savedHealthWatcher = EnvironmentSavedHealthReadInputV1Schema;
+const savedHealthReadActionId = formatQualifiedPluginActionId(ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1);
 const telemetryEnvironment = z.object({ serverId: id, environmentId: id });
 export function readDeploymentTelemetryEnvironmentAddressV1(input: unknown) {
   return telemetryEnvironment.safeParse(input);
@@ -84,6 +87,8 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
   z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
     z.refine(action => telemetryCollectorActionSourceV1(formatQualifiedPluginActionId(action)) !== undefined)),
     telemetryCollector }),
+  z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
+    z.refine(action => formatQualifiedPluginActionId(action) === savedHealthReadActionId)), savedHealthWatcher }),
   // The Environment database listing (mounted Data page) reads one Environment before any target is chosen.
   z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
     z.refine(action => formatQualifiedPluginActionId(action) === DATABASE_TARGETS_LIST_ACTION_ID_V1)),
@@ -93,6 +98,20 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
 export type DeploymentReadAdmissionV1 = z.infer<typeof DeploymentReadAdmissionV1Schema>;
 
 export type DeploymentTelemetryReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { telemetryCollector: unknown }>;
+export type DeploymentSavedHealthReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { savedHealthWatcher: unknown }>;
+export type DeploymentEnvironmentMachineReadAdmissionV1 = DeploymentTelemetryReadAdmissionV1 | DeploymentSavedHealthReadAdmissionV1;
+
+/** These Environment reads use the signed codec with no requester Account custody transfer. */
+export function isDeploymentEnvironmentMachineReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined):
+  admission is DeploymentEnvironmentMachineReadAdmissionV1 {
+  return admission !== undefined && ('telemetryCollector' in admission || 'savedHealthWatcher' in admission);
+}
+
+/** The Triage source reads one admitted Environment's native issue projection. */
+export function isEnvironmentIssuesReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
+  return admission !== undefined && 'telemetryCollector' in admission && admission.telemetryCollector.environmentIds.length === 1
+    && formatQualifiedPluginActionId(admission.action) === TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1;
+}
 
 /** Terminal saved checks read only their selected Environment's metrics or spend. */
 export function isTerminalDeploymentTelemetryReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
@@ -148,6 +167,7 @@ export function readDeploymentReadAdmissionHomeIdV1(admission: DeploymentReadAdm
   if ('databaseTarget' in admission) return admission.databaseTarget.environment.serverId;
   if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId;
   if ('telemetryCollector' in admission) return admission.telemetryCollector.serverId;
+  if ('savedHealthWatcher' in admission) return admission.savedHealthWatcher.serverId;
   const serverId = readRecord(input).serverId;
   return typeof serverId === 'string' ? serverId : null;
 }
@@ -211,6 +231,12 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
     const invoked = ActionInvokeInputSchema.safeParse(input);
     if (!invoked.success || invoked.data.input === undefined) return undefined;
     const qualifiedId = formatQualifiedPluginActionId(invoked.data.action);
+    if (qualifiedId === savedHealthReadActionId) {
+      const selected = savedHealthWatcher.safeParse(invoked.data.input);
+      return selected.success ? { actionId, action: invoked.data.action, savedHealthWatcher: {
+        ...selected.data, triggerIds: [...new Set(selected.data.triggerIds)],
+      } } : undefined;
+    }
     const sourceKind = telemetryCollectorActionSourceV1(qualifiedId);
     if (sourceKind && !(sourceKind === 'sourceOrDatabaseTarget' && 'target' in readRecord(invoked.data.input))) {
       const operands = invoked.data.input;

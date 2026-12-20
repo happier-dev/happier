@@ -21252,6 +21252,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Al momento non è possibile aggiungere un controllo su ${machine}.`,
           addCheckSaving: "Aggiunta del controllo…",
           addCheckFailed: "Il controllo non è stato aggiunto.",
+          checkSavedResultsUnavailable: 'Controllo salvato. I membri non possono ancora vederne i risultati.',
           openSavedCheck: "Apri il controllo salvato",
           checkEditOpening: ({ machine }: { machine: string }) => `Lettura delle impostazioni di questo controllo su ${machine}…`,
           checkSaving: "Salvataggio di questo controllo…",

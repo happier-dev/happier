@@ -25,8 +25,6 @@ export function startCollectorIssueProjection(
     account: PluginAccountStorageScope | undefined;
     runtime: CaptureRuntime;
     publicationBatch: ExceptionIssuePublicationBatch;
-    /** D34: the Team owning this Environment's Project, from the collector's current assignment. */
-    teamOf: (environmentId: string) => string | undefined;
   }>,
 ): Readonly<{
   observe(
@@ -38,7 +36,7 @@ export function startCollectorIssueProjection(
 }> {
   if (!input.account) return { observe() {}, reconcileEnvironments() {}, stop() {} };
   const issues = input.account.collection(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1);
-  const writer = createExceptionIssueWriter({ issues, store: input.runtime.store, publicationBatch: input.publicationBatch, teamOf: input.teamOf });
+  const writer = createExceptionIssueWriter({ issues, store: input.runtime.store, publicationBatch: input.publicationBatch });
   current = writer;
   return {
     // The OTLP response never waits for Account publication; a failure is the writer's typed status.

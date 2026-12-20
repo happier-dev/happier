@@ -36,6 +36,16 @@ describe('deployment Artifact content boundary', () => {
         const { body: _body, ...header } = artifact;
         expect(readDeploymentEnvironmentArtifactHeaderV1(reference, header)).toEqual({ ok: true, title: 'Staging' });
     });
+    it('opens saved watcher installation pins beside the independent collector pin', () => {
+        const telemetryCollector = { machineId: 'collector', installationKeyFingerprint: 'a'.repeat(43) };
+        const savedHealthWatcherPins = [
+            { machineId: 'watcher', installationId: 'watcher-installation', installationKeyFingerprint: 'b'.repeat(43) },
+            { ...telemetryCollector, installationId: 'collector-installation' },
+        ];
+        const content = { ...detail.content, telemetryCollector, savedHealthWatcherPins };
+        const pinned = { ...artifact, body: JSON.stringify(content) };
+        expect(readDeploymentEnvironmentArtifactV1(reference, pinned)).toMatchObject({ ok: true, content });
+    });
     it('names a bound Environment only through the reader’s admitted, current Deployment content', async () => {
         const ref = formatSharedSavedSecretRefV1('shared-secret');
         const references = projectSavedSecretUsedByV1({ ref, references: [], deploymentReferenceState: 'referenced' });

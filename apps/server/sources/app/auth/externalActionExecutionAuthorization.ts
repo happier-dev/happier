@@ -751,6 +751,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const native = input.executionBinding;
     const requesterOperationRead = input.requesterOperationRead || native?.requesterOperationRead;
     const telemetryRead = input.telemetryCollectorCodec || native?.telemetryCollectorCodec;
+    const collectorScope = telemetryRead && (native?.deploymentReadAdmission
+        ?? (input.envelope?.v === 2 ? input.envelope.deploymentReadAdmission : undefined));
     const selectInstalledCarrierInTx = async (
         options?: Readonly<{ deploymentReadCarrierLinkGrant?: true }>,
     ): Promise<ExternalActionExecutionMachineAdmission> => {
@@ -762,7 +764,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         if ((input.requesterOperationRead || options?.deploymentReadCarrierLinkGrant) && !machine?.installationPublicKey
             || telemetryRead && (input.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || input.envelope?.target?.kind !== 'machine' || input.envelope.target.machineId !== input.machineId
-                || input.envelope.target.project || input.sessionActionOrigin && (input.envelope.v !== 2
+                || input.envelope.target.project || input.sessionActionOrigin
+                    && !(collectorScope && 'savedHealthWatcher' in collectorScope) && (input.envelope.v !== 2
                     || !isSessionDeploymentTelemetryReadAdmissionV1(input.envelope.deploymentReadAdmission)))
             || !machine?.installationId || mode?.status !== 'ready'
             || classifyMachineAvailabilityState(machine) !== 'available'

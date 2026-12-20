@@ -36,7 +36,7 @@ it.each([
     } finally { await host.dispose(); }
 });
 
-it('follows the issue count and last occurrence across the bounded own and Team reads', async () => {
+it('follows the issue count and last occurrence across own records and the admitted collector, without following a legacy grant', async () => {
     const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
     try {
         const resource = host.registration('resources', 'environment-open-issues');
@@ -50,12 +50,11 @@ it('follows the issue count and last occurrence across the bounded own and Team 
         const own = vi.fn(async (_query: { cursor?: string }) => _query.cursor === 'own-next'
             ? { rows: [row('resolved', 'resolved', resolvedLastSeenAtMs)], changeCursor: 2 }
             : { rows: [row('same-id', 'open', 3)], nextCursor: 'own-next', changeCursor: 2 });
-        const sharedRow = (ownerAccountId: string, rowId: string, access: 'owner' | 'view') => ({
-            ...row(rowId, 'open', access === 'owner' ? 10 : 7), ownerAccountId, access,
+        const shared = vi.fn(async () => ({ rows: [{ ...row('legacy', 'open', 20), ownerAccountId: 'legacy-owner', access: 'view' }] }));
+        const collector = vi.fn(async (_environmentId: string, cursor?: string) => {
+            const { fingerprint: _fingerprint, ...visible } = row(cursor ? 'second-member' : 'member', cursor ? 'ignored' : 'open', cursor ? 5 : 7).value;
+            return { kind: 'page' as const, items: [visible], ...(cursor ? {} : { nextCursor: 'collector-next' }) };
         });
-        const shared = vi.fn(async ({ query }: { query: { cursor?: string } }) => query.cursor === 'team-next'
-            ? { rows: [sharedRow('other', 'same-id', 'view')] }
-            : { rows: [sharedRow('own', 'same-id', 'owner'), sharedRow('other', 'same-id', 'view')], nextCursor: 'team-next' });
         const dispose = vi.fn();
         let notifyHost: ((environmentId?: string) => void) | undefined;
         const watch = vi.fn((selection: { prefixes?: readonly (readonly string[])[] }, callback: () => void) => {
@@ -68,7 +67,23 @@ it('follows the issue count and last occurrence across the bounded own and Team 
         // The SDK Account Collection is the transport and envelope boundary.
         const accountStorage = { collection: () => ({ query: own, sharing: { sharedWithMe: shared }, watch }) } as unknown as
             NonNullable<PluginDynamicResourceInvocationOptionsV1['accountStorage']>;
-        const options = createTestResourceInvocationContext({ accountStorage, context: {
+        const signal = new AbortController().signal;
+        const context = {
+            accountScope: { serverId: 'home', accountId: 'reader' }, signal,
+            services: { storage: { account: accountStorage }, actions: { async execute(action: unknown, input: { environmentId: string; cursor?: string }) {
+                if (action === 'deployments.environments.get') return { ok: true, environment: { id: input.environmentId,
+                    serverId: 'home', telemetryMachineId: input.environmentId === 'app' ? 'member-colocated-collector' : undefined } };
+                return collector(input.environmentId, input.cursor);
+            } } },
+        };
+        const options = createTestResourceInvocationContext({ accountStorage, signal, async readAction(ref, input) {
+            // Supply the resource's real same-plugin Account Action; Home and the collector are transport boundaries.
+            const actions = (await import('./exceptions/sourceActions.js')).TELEMETRY_EXCEPTION_SOURCE_ACTIONS;
+            if (!(ref.localId in actions)) throw new Error('Unregistered Telemetry read');
+            const action = actions[ref.localId as keyof typeof actions];
+            const run = action.run as (request: unknown, context: unknown) => Promise<import('@happier-dev/plugin-sdk').JsonValue>;
+            return { ok: true, result: await run(input, context) };
+        }, context: {
             kind: 'surface', mountInstanceKey: 'services', launchInput: {
                 entity: 'service', serverId: 'home', environmentIds: ['app', 'empty'], includeTrend: false,
             },
@@ -81,12 +96,13 @@ it('follows the issue count and last occurrence across the bounded own and Team 
         const entry = snapshot.items[0]?.facts?.['latest-issue-entry']?.value;
         expect(typeof entry === 'string' && readTriageEntryRouteSegmentV1(entry)).toEqual({
             source: { pluginId: 'happier.telemetry', localId: 'exceptions' },
-            kindId: 'exception', collisionScope: 'account:other', entryId: 'same-id',
+            kindId: 'exception', collisionScope: 'environment:app', entryId: 'member',
         });
         expect(snapshot.items[1]).toEqual({ environmentId: 'empty', value: null, facts: { 'last-issue-seen': { value: null } } });
         const index = { index: 'by-environment', prefixes: [['app'], ['empty']], order: 'asc' };
         expect(own.mock.calls.map(([query]) => query)).toEqual([index, { ...index, cursor: 'own-next' }]);
-        expect(shared.mock.calls.map(([request]) => request)).toEqual([{ query: index }, { query: { ...index, cursor: 'team-next' } }]);
+        expect(shared).not.toHaveBeenCalled();
+        expect(collector.mock.calls).toEqual([['app', undefined], ['app', 'collector-next']]);
         resolvedLastSeenAtMs = 8;
         notifyHost?.('another-environment');
         expect(notify).toHaveBeenCalledTimes(0);

@@ -57,10 +57,6 @@ function issueNotFound(): PluginError {
   });
 }
 
-function signalAborted(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
-}
-
 function failureCode(error: unknown): string {
   return error !== null &&
     typeof error === 'object' &&
@@ -83,8 +79,6 @@ export function createExceptionIssueWriter(
     issues: ExceptionIssueCollection;
     store: Store;
     publicationBatch: ExceptionIssuePublicationBatch;
-    /** D34: the Team owning the Environment's Project, from the collector assignment. */
-    teamOf?: (environmentId: string) => string | undefined;
     now?: () => number;
   }>,
 ) {
@@ -114,9 +108,14 @@ export function createExceptionIssueWriter(
       throw error;
     }
   }
+  async function readEnvironmentIssue(environment: ExceptionIssueEnvironment, rowId: string, signal: AbortSignal) {
+    const row = await options.issues.get(rowId, { signal });
+    return row?.value.environmentId === environment.environmentId ? row : null;
+  }
+
   async function readIssue(environment: ExceptionIssueEnvironment, rowId: string, signal: AbortSignal) {
-    const current = await options.issues.get(rowId, { signal });
-    if (!current || current.value.environmentId !== environment.environmentId) throw issueNotFound();
+    const current = await readEnvironmentIssue(environment, rowId, signal);
+    if (!current) throw issueNotFound();
     return current.value;
   }
   async function readRecurrence(environment: ExceptionIssueEnvironment, issue: ExceptionIssueRecord) {
@@ -167,25 +166,11 @@ export function createExceptionIssueWriter(
     return { row: null, changed: false };
   }
 
-  /** Explicit demand can acknowledge the Collection owner's settled grant. */
-  async function reconcileGrant(row: ExceptionIssueRow, rows: IssueRows | undefined): Promise<ExceptionIssueRow> {
-    const failure = row.value.teamGrantFailure;
-    if (failure === undefined) return row;
-    const { grants } = await options.issues.sharing.listGrants(row.rowId);
-    if (!grants.some(({ principal }) => principal.kind === 'team' && principal.teamId === failure.teamId)) return row;
-    const cleared = await write(row.rowId, row, rows, (existing) => {
-      if (!existing?.value.teamGrantFailure) return null;
-      const { teamGrantFailure: _failure, ...value } = existing.value;
-      return value;
-    });
-    return cleared.row ?? row;
-  }
-
   async function observeGroups(
     environment: ExceptionIssueEnvironment,
     groups: readonly CaptureExceptionGroup[],
     refreshSummary: boolean,
-  ): Promise<string | undefined> {
+  ): Promise<void> {
     const publish = options.publicationBatch();
     const projection = known.get(environment.environmentId);
     const rows = projection?.rows;
@@ -215,7 +200,7 @@ export function createExceptionIssueWriter(
       } while (cursor);
     }
 
-    const shareFailures = await Promise.all(addresses.map(async ({ id, group }): Promise<string | undefined> => {
+    await Promise.all(addresses.map(async ({ id, group }) => {
       const current = rows?.get(id) ?? (batchRead ? observed.get(id) ?? null : await options.issues.get(id));
       if (current === null) {
         const { row, changed } = await write(id, current, rows, (existing) =>
@@ -228,28 +213,8 @@ export function createExceptionIssueWriter(
                 now: now(),
               }),
         );
-        if (!changed || !row) return undefined;
-        const teamId = options.teamOf?.(environment.environmentId);
-        let diagnosticWrite: ReturnType<typeof write> | undefined;
-        let localShareFailure: string | undefined;
-        if (teamId !== undefined) {
-          try {
-            await options.issues.sharing.setGrant(id, {
-              principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: row.revision,
-            });
-            rows?.delete(id); // Granting may re-key the row.
-          } catch (error) {
-            if (signalAborted(error)) throw error;
-            const code = failureCode(error);
-            localShareFailure = code;
-            diagnosticWrite = write(id, row, rows, (existing) => existing && {
-              ...existing.value,
-              teamGrantFailure: { code, teamId },
-            });
-          }
-        }
-        await Promise.all([publish({ phase: 'open', row, regressed: false }), diagnosticWrite]);
-        return localShareFailure;
+        if (row && changed) await publish({ phase: 'open', row, regressed: false });
+        return;
       }
       rows?.set(id, current);
       const recurrence = await readRecurrence(environment, current.value);
@@ -271,13 +236,7 @@ export function createExceptionIssueWriter(
         return null;
       });
       if (row && changed && regressed) await publish({ phase: 'open', row, regressed: true });
-      if (row && refreshSummary) {
-        const settledRow = await reconcileGrant(row, rows);
-        return settledRow.value.teamGrantFailure?.code;
-      }
-      return undefined;
     }));
-    return shareFailures.find((code) => code !== undefined);
   }
 
   return {
@@ -286,6 +245,11 @@ export function createExceptionIssueWriter(
     readIssue,
     /** Share the writer's retained occurrence query without changing the Account issue. */
     readRecurrence,
+    readEnvironmentIssue,
+    readEnvironmentIssuePage(environment: ExceptionIssueEnvironment, limit: number, cursor: string | undefined, signal: AbortSignal) {
+      return options.issues.query({ index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, prefixes: [[environment.environmentId]],
+        order: 'asc', limit, ...(cursor === undefined ? {} : { cursor }) }, { signal });
+    },
     reconcileEnvironments(environmentIds: readonly string[]) {
       // Only assigned Environments retain their Account row projection.
       // Work in flight can finish into a retired map without retaining it.
@@ -306,10 +270,9 @@ export function createExceptionIssueWriter(
       const pending = new Set(fingerprints);
       const result = serial(async () => {
         batch.delete(environment.environmentId);
-        const code = await observeGroups(environment, await options.store.exceptionGroups({
+        await observeGroups(environment, await options.store.exceptionGroups({
           worktree: environment.partition, fingerprints: [...pending], limit: pending.size,
         }), false);
-        if (code !== undefined) throw new PluginError({ code });
       });
       batch.set(environment.environmentId, { fingerprints: pending, result });
       return result;
@@ -379,9 +342,7 @@ export function createExceptionIssueWriter(
           return refreshed === existing.value ? null : refreshed;
         }, cached !== undefined);
         if (!row) throw issueNotFound();
-        const settledRow = await reconcileGrant(row, rows);
-        if (settledRow.value.teamGrantFailure) throw new PluginError({ code: settledRow.value.teamGrantFailure.code });
-        return settledRow;
+        return row;
       });
     },
     /** Recovery after Account storage was unavailable: replay retained groups idempotently. */
@@ -393,16 +354,13 @@ export function createExceptionIssueWriter(
       return serial(async () => {
         // Every retained group, newest first, one host-bounded page at a time.
         let after: Readonly<{ lastAt: number; fingerprint: string }> | undefined;
-        let failure: string | undefined;
         for (;;) {
           const page = await options.store.exceptionGroups({ worktree: environment.partition, limit: pageSize, ...(after ? { after } : {}) });
-          const code = await observeGroups(environment, page, true);
-          failure ??= code;
+          await observeGroups(environment, page, true);
           const last = page.at(-1);
           if (!last || page.length < pageSize) break;
           after = { lastAt: last.lastAt, fingerprint: last.fingerprint };
         }
-        if (failure !== undefined) throw new PluginError({ code: failure });
       });
     },
   };

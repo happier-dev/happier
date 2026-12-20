@@ -21357,6 +21357,7 @@ settingsSession: {
               addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Auf ${machine} kann gerade keine Prüfung hinzugefügt werden.`,
               addCheckSaving: "Prüfung wird hinzugefügt…",
               addCheckFailed: "Die Prüfung wurde nicht hinzugefügt.",
+              checkSavedResultsUnavailable: 'Prüfung gespeichert. Mitglieder können die Ergebnisse noch nicht sehen.',
               openSavedCheck: "Gespeicherte Prüfung öffnen",
               checkEditOpening: ({ machine }: { machine: string }) => `Die Einstellungen dieser Prüfung werden auf ${machine} gelesen…`,
               checkSaving: "Diese Prüfung wird gespeichert…",

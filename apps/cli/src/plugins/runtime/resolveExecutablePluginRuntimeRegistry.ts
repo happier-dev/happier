@@ -83,7 +83,8 @@ import {
 } from './composition/connectedAccountAssembly';
 import { createMcpSignInConnectedAccountRegistration } from '@/mcp/oauth/mcpSignInRuntime';
 import { assembleAutomationRuntime } from './composition/automationAssembly';
-import { createCliHealthCheckSourceSnapshotReader } from '@/session/actions/workflowTriggers';
+import { createCliHealthCheckSourceSnapshotReader, createCliSavedEnvironmentHealthCheckDefinitionsReader } from '@/session/actions/workflowTriggers';
+import { readSavedEnvironmentHealthResults } from '@happier-dev/plugins-machine-services/health-results';
 import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -238,6 +239,7 @@ import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsPr
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isEnvironmentIssuesReadAdmissionV1, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { DatabaseAccessReadResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -3723,6 +3725,33 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         requiredDangerLevel: request.requiredDangerLevel,
                     }));
                 }
+                const invocation = { action: request.action, input: request.input };
+                const issueRead = explicitTarget && !request.readObservation && !request.admittedTargetedOperation
+                    && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
+                    && request.expectedContributorOccurrenceId === undefined && request.caller.pluginId === request.action.pluginId
+                    && isEnvironmentIssuesReadAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, invocation));
+                if (issueRead) {
+                    // The Account source was admitted locally. Home and the collector admit the
+                    // finite Environment read under that same Account, with no mounted-caller custody.
+                    const account = params.accountExecution;
+                    if (!await accountActivationSources!.revalidate(request.caller.pluginId, request.signal)) return {
+                        status: 'unavailable', code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
+                        actionHandlerInvocation: 'notStarted',
+                    };
+                    await request.beforeHandlerInvocation?.();
+                    const { dispatchOriginalAccountAction } = await import('@/api/externalActionExecutionAuthorization');
+                    const result = await dispatchOriginalAccountAction({
+                        actionId: ACTION_INVOKE_ACTION_ID_V1, input: invocation, requestId: request.requestId ?? randomUUID(),
+                        target: { kind: 'machine', machineId }, credentials: account.credentials,
+                        serverIdentityId: account.serverIdentityId, serverHttpBaseUrl: account.serverUrl,
+                        authority: 'account_automation', signal: request.signal,
+                        isCurrent: async () => await account.isCredentialCurrent?.() !== false && account.isCurrent(),
+                        invocation: { caller: { kind: 'host' },
+                            surface: request.originSurface === 'agent' || request.originSurface === 'mcp' ? request.originSurface : 'cli',
+                            authority: 'account_automation' },
+                    });
+                    return projectContributedActionExecuteResult(result);
+                }
                 const { declarations: sources } = await readAccountMachineSourceDeclarations!({ machineId,
                     targetPluginId: request.caller.pluginId, sourcePluginId: request.action.pluginId, signal: request.signal,
                     ...(explicitTarget?.availability === 'current' ? { requireOnlineIfKnown: true } : {}) });
@@ -4190,6 +4219,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
             })),
             resolveSourceOwner: resolveHealthCheckSourceOwner,
             readSavedSource: sourceInstanceId => automationAssembly.readHealthAlertSource(sourceInstanceId),
+            async readEnvironmentSavedResults(request, seed, signal) {
+                const credentials = await readHealthCheckCredentials();
+                const owner = resolveHealthCheckSourceOwner();
+                if (!credentials || !owner) throw new PluginError({ code: 'target_unavailable', retryable: true });
+                // This is the observer's private checkpoint port. The requester and its signed admission
+                // remain bound to the enclosing Action, and only the closed member projection can leave.
+                const storage = accountStorageHost.bind({ pluginId: owner.caller.pluginId, occurrenceId: owner.occurrenceId, signal,
+                    isOccurrenceCurrent: () => seed.isOccurrenceCurrent() && isCurrentPluginOccurrence(owner.caller.pluginId, owner.occurrenceId) });
+                if (!storage) throw new PluginError({ code: 'target_unavailable', retryable: true });
+                const readDefinitions = createCliSavedEnvironmentHealthCheckDefinitionsReader({ credentials,
+                    serverHttpBaseUrl: notificationServerHttpBaseUrl, signal });
+                const definitions = await readDefinitions(request);
+                if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
+                return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions }, signal);
+            },
             readCollectorTelemetry: async request => {
                 const credentials = await readHealthCheckCredentials();
                 if (!credentials || readAccountIdFromToken(credentials.token) !== request.accountId) {

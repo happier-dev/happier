@@ -21124,6 +21124,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Impossible d’ajouter une vérification sur ${machine} pour le moment.`,
           addCheckSaving: "Ajout de la vérification…",
           addCheckFailed: "La vérification n’a pas été ajoutée.",
+          checkSavedResultsUnavailable: 'Vérification enregistrée. Les membres ne peuvent pas encore en consulter les résultats.',
           openSavedCheck: "Ouvrir la vérification enregistrée",
           checkEditOpening: ({ machine }: { machine: string }) => `Lecture des réglages de cette vérification sur ${machine}…`,
           checkSaving: "Enregistrement de cette vérification…",

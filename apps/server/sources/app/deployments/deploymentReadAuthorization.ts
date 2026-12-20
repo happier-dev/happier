@@ -16,8 +16,13 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
@@ -38,6 +43,55 @@ type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly 
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
     | Readonly<{ ok: false; placement: ActionExecuteFailure }> | null;
+
+const environmentSavedHealthTrigger = {
+    kind: 'pluginEvent', deletedAt: null, observationTransport: 'checkpointedPull',
+    eventPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, eventLocalId: HEALTH_CHECK_EVENT_REFS_V1.status.localId,
+} as const;
+
+export async function listEnvironmentSavedHealthWatchersInTx(tx: Tx, input: Readonly<{
+    accountId: string; serverId: string; environmentId?: string; cursor?: string; authentication: DeploymentAuthentication;
+}>) {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return null;
+    const source = await resolveProjectSourceQueryScopeInTx(tx, {
+        actorAccountId: input.accountId, authentication: input.authentication, includeDeleted: true,
+    });
+    if (!source.ok) return null;
+    const limit = AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS;
+    const { sql, raw, empty } = prismaRuntime;
+    const exact = input.environmentId;
+    const trigger = environmentSavedHealthTrigger;
+    // The exact read retains a null watcher row for an admitted Environment
+    // with an empty page. Aggregate discovery only needs matching watchers.
+    const join = raw(exact === undefined ? 'JOIN' : 'LEFT JOIN');
+    const page = sql`
+        SELECT e."id" AS "environmentId", w."triggerId", w."machineId", w."installationId", w."authorAccountId"
+        FROM "DeploymentEnvironment" e
+        JOIN "ProjectSource" s ON s."id" = e."projectSourceId"
+        ${join} (
+            SELECT a."deploymentEnvironmentId" AS "environmentId", a."accountId" AS "authorAccountId",
+                t."id" AS "triggerId", t."watcherMachineId" AS "machineId", t."watcherMachineInstallationId" AS "installationId"
+            FROM "Automation" a JOIN "AutomationTrigger" t ON a."id" = t."automationId"
+            WHERE a."accountId" <> ${input.accountId} AND a."deletedAt" IS NULL AND t."deletedAt" IS NULL
+                AND t."kind" = ${raw("'" + trigger.kind + "'")} AND t."observationTransport" = ${raw("'" + trigger.observationTransport + "'")}
+                AND t."eventPluginId" = ${trigger.eventPluginId} AND t."eventLocalId" = ${trigger.eventLocalId}
+                AND t."watcherMachineId" IS NOT NULL AND t."watcherMachineInstallationId" IS NOT NULL
+                ${input.cursor === undefined ? empty : sql`AND t."id" > ${input.cursor}`}
+        ) w ON w."environmentId" = e."id"
+        WHERE e."deletedAt" IS NULL AND ${source.where}
+            ${exact === undefined ? empty : sql`AND e."id" = ${exact}`}
+        ORDER BY w."triggerId" ASC LIMIT ${limit + 1}`;
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const query = dialect === 'postgres' ? page.text : dialect === 'mysql' ? page.sql.replaceAll('"', '`') : page.sql;
+    type Watcher = { environmentId: string; triggerId: string; machineId: string; installationId: string; authorAccountId: string };
+    const rows = await tx.$queryRawUnsafe<(Watcher | { environmentId: string; triggerId: null })[]>(query, ...page.values);
+    if (exact !== undefined && rows.length === 0) return null;
+    const watchers = rows.filter((row): row is Watcher => row.triggerId !== null);
+    return {
+        savedHealthWatchers: watchers.slice(0, limit),
+        nextCursor: watchers.length > limit ? watchers[limit - 1]!.triggerId : null,
+    };
+}
 
 /** Registry demand selects current metadata only; the Environment remains its private-content authority. */
 export async function readRegistryAppUpdateAuthorizationInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
@@ -134,6 +188,23 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if ('action' in admission) {
         if (binding.actionId !== admission.actionId || binding.target.kind !== 'machine'
             || binding.target.machineId !== binding.machineId) return null;
+        if ('savedHealthWatcher' in admission) {
+            const { serverId, environmentId, triggerIds } = admission.savedHealthWatcher;
+            const denied = { ok: false, code: 'source_access_denied' } as const;
+            if (serverId !== binding.serverIdentityId) return denied;
+            const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, serverId, environmentId, authentication);
+            if (!loaded.ok || loaded.row.deletedAt) return denied;
+            for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1 })) {
+                const count = await tx.automationTrigger.count({ where: {
+                    ...environmentSavedHealthTrigger,
+                    id: { in: [...ids] }, watcherMachineId: binding.machineId,
+                    watcherMachineInstallationId: binding.installationId,
+                    automation: { accountId: binding.custodianAccountId, deploymentEnvironmentId: environmentId, deletedAt: null },
+                } });
+                if (count !== ids.length) return denied;
+            }
+            return { ok: true, artifactIds: [] };
+        }
         if ('telemetryCollector' in admission) {
             if (admission.telemetryCollector.serverId !== binding.serverIdentityId) return null;
             const { environmentIds } = admission.telemetryCollector;

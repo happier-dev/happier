@@ -1,3 +1,4 @@
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
@@ -353,6 +354,33 @@ describe('deployment UI Action callbacks', () => {
         if (mode === 'e2ee') expect(JSON.stringify(homes.requestsFor('/v1/actions/deployments.environments.update')))
             .not.toContain('private-owner/private-app');
         expect(homes.artifacts(serverId).list()).toEqual([]);
+    });
+
+    it('carries a watcher pin in a sealed Environment update from an E2EE author', async () => {
+        const accountId = 'health-content-owner';
+        const homeId = `srv_${'9'.repeat(32)}`;
+        const secret = new Uint8Array(32).fill(27);
+        const serverId = await homes.addHome({ name: 'Private watcher pin', serverUrl: 'https://watcher-pin.test',
+            serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') } });
+        homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, owner: { kind: 'account', accountId } });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+        const pin = { machineId: 'private-watcher', installationId: 'private-installation',
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(new Uint8Array(32).fill(17)) };
+        await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+            actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
+                const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+                expect(input).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision,
+                    patch: { savedHealthWatcherPin: pin } });
+                return { ok: true, environmentId: environment.id, revision: environment.revision + 1 };
+            } });
+        await expect(createDeploymentActions(lifetime, environment.projectSourceId)
+            .updateEnvironment(environment, { savedHealthWatcherPin: pin }))
+            .resolves.toMatchObject({ ok: true, environmentId: environment.id, revision: environment.revision + 1 });
+        expect(JSON.stringify(homes.requestsFor('/v1/actions/deployments.environments.update'))).not.toContain(pin.installationKeyFingerprint);
     });
 
     it('sends Worker Builds choices and selection through the existing Environment Update', async () => {

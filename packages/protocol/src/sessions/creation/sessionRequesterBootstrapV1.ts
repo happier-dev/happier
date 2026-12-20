@@ -11,6 +11,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
+import type { DeploymentSavedHealthWatcherPinV1 } from '../../deployments/deploymentTelemetryV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -799,6 +800,7 @@ export type TelemetryCollectorKeyPinV1 = Readonly<{
   collector?: InstallationKeyPinV1;
   environmentContent?: Readonly<{ reference: DeploymentArtifactContentReferenceV1; contentKey: Uint8Array | null }>;
 }>;
+export type SavedHealthWatcherKeyPinV1 = Readonly<{ environmentId: string; watcher: DeploymentSavedHealthWatcherPinV1 }>;
 
 /** Funnel and product comparisons are single-Environment collector reads. */
 export function readTelemetryEnvironmentContentV1(binding: ExternalActionExecutionAuthorizationV1['binding']) {
@@ -838,20 +840,28 @@ function isInstallationKeyPinnedV1(pin: InstallationKeyPinV1, machineId: string,
   return pin.machineId === machineId && pin.installationKeyFingerprint === fingerprint;
 }
 
-function assertCollectorKeyPinnedV1(binding: ExternalActionExecutionAuthorizationV1['binding'], installationPublicKey: Uint8Array,
-  input: Readonly<{ collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[] }>): void {
+function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizationV1['binding'], installationPublicKey: Uint8Array,
+  input: Readonly<{ collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[]; savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1 }>): void {
+  if (!isTelemetryCollectorKeyPinRequiredV1(binding)) return;
   const fingerprint = computeMachineInstallationKeyFingerprintV1(installationPublicKey);
-  if (isTelemetryCollectorKeyPinRequiredV1(binding)) {
-    const admission = binding.deploymentReadAdmission;
-    const environmentIds = admission && 'telemetryCollector' in admission ? admission.telemetryCollector.environmentIds : [];
-    const byEnvironment = new Map(input.collectorKeyPins?.map(pin => [pin.environmentId, pin.collector]));
-    const unbound = environmentIds.filter(environmentId => !byEnvironment.get(environmentId));
-    if (!environmentIds.length || unbound.length)
-      refuseInstallationKey('installation_key_unbound', { environmentIds: unbound, recovery: 'telemetry_setup' });
-    const mismatched = environmentIds.filter(environmentId =>
-      !isInstallationKeyPinnedV1(byEnvironment.get(environmentId)!, binding.machineId, fingerprint));
-    if (mismatched.length) refuseInstallationKey('installation_key_mismatch', { environmentIds: mismatched, recovery: 'telemetry_setup' });
+  const admission = binding.deploymentReadAdmission;
+  if (admission && 'savedHealthWatcher' in admission) {
+    const { environmentId } = admission.savedHealthWatcher;
+    const pin = input.savedHealthWatcherPin;
+    const details = { environmentIds: [environmentId], recovery: 'retry' };
+    if (!pin || pin.environmentId !== environmentId) refuseInstallationKey('installation_key_unbound', details);
+    if (pin.watcher.installationId !== binding.installationId || !isInstallationKeyPinnedV1(pin.watcher, binding.machineId, fingerprint))
+      refuseInstallationKey('installation_key_mismatch', details);
+    return;
   }
+  const environmentIds = admission && 'telemetryCollector' in admission ? admission.telemetryCollector.environmentIds : [];
+  const byEnvironment = new Map(input.collectorKeyPins?.map(pin => [pin.environmentId, pin.collector]));
+  const unbound = environmentIds.filter(environmentId => !byEnvironment.get(environmentId));
+  if (!environmentIds.length || unbound.length)
+    refuseInstallationKey('installation_key_unbound', { environmentIds: unbound, recovery: 'telemetry_setup' });
+  const mismatched = environmentIds.filter(environmentId =>
+    !isInstallationKeyPinnedV1(byEnvironment.get(environmentId)!, binding.machineId, fingerprint));
+  if (mismatched.length) refuseInstallationKey('installation_key_mismatch', { environmentIds: mismatched, recovery: 'telemetry_setup' });
 }
 
 export function sealManagedControllerActionCodecV1(input: Readonly<{
@@ -866,6 +876,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
   /** Required for an E2EE Environment collector read; see isTelemetryCollectorKeyPinRequiredV1. */
   collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[];
+  savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1;
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
@@ -885,7 +896,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   const installationXWing = isInstallationXWingCodecRootV1(authorization.binding) ? input.installationXWing : undefined;
   if (isInstallationXWingCodecRootV1(authorization.binding) && !installationXWing)
     throw new Error('installation_xwing_recipient_required');
-  assertCollectorKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
+  assertEnvironmentKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
   const environment = isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
     ? readTelemetryEnvironmentContentV1(authorization.binding) : undefined;
   const scoped = input.collectorKeyPins?.find(pin => pin.environmentId === environment?.environmentId)?.environmentContent;

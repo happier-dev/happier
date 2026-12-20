@@ -21249,6 +21249,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Ahora no se puede añadir una comprobación en ${machine}.`,
           addCheckSaving: "Añadiendo la comprobación…",
           addCheckFailed: "No se añadió la comprobación.",
+          checkSavedResultsUnavailable: 'Comprobación guardada. Los miembros aún no pueden ver los resultados.',
           openSavedCheck: "Abrir la comprobación guardada",
           checkEditOpening: ({ machine }: { machine: string }) => `Leyendo los ajustes de esta comprobación en ${machine}…`,
           checkSaving: "Guardando esta comprobación…",

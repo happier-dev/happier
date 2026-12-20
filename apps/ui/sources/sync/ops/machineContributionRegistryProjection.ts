@@ -1245,18 +1245,21 @@ export async function machinePluginStructuredMessageActionExecute(
             ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
-        const environmentTelemetry = telemetryCarrier?.kind === 'savedCheck' && !payload.invocation
+        const environmentIssues = telemetryCarrier?.kind === 'environmentIssues';
+        const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'savedCheck' && !payload.invocation
             || telemetryCarrier?.kind === 'issueOccurrences' && opts.presentedByPerson === true;
         if (!machineRequest && (!(environmentDatabase || environmentTelemetry) || payload.executionSurface !== 'ui'
             || payload.selectedActionInputCarrier !== undefined || payload.resolveClientMessageContext
-            || payload.messageActionReference !== undefined || (payload.invocation && payload.invocation.kind !== 'mountedPluginSurface'))) {
+            || payload.messageActionReference !== undefined || (payload.invocation
+                && payload.invocation.kind !== 'mountedPluginSurface'
+                && !(environmentIssues && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
         if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !environmentDatabase && payload.requiredReadOnly)) return {
+                : !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
@@ -1271,8 +1274,11 @@ export async function machinePluginStructuredMessageActionExecute(
                 // The containing Session belongs to requester context. The
                 // Action wrapper carries only the contributor and its operands.
                 const target = { kind: 'machine' as const, machineId };
-                const pluginInvocation = (environmentDatabase || environmentTelemetry) && opts.presentedByPerson ? undefined : mounted;
-                const authority = pluginInvocation ? 'account_automation' as const : 'present_user' as const;
+                // The Account source was admitted on the app. Its finite Environment read
+                // carries the same Account at the automation ceiling, without transferring custody.
+                const pluginInvocation = environmentIssues || (environmentDatabase || environmentTelemetry)
+                    && opts.presentedByPerson ? undefined : mounted;
+                const authority = environmentIssues || pluginInvocation ? 'account_automation' as const : 'present_user' as const;
                 const callerBinding = pluginInvocation?.kind === 'mountedPluginSurface' ? pluginInvocation.mountedBinding : pluginInvocation?.clientActionBinding;
                 const context: ActionExecutorContext = { surface: payload.executionSurface, authority,
                     actionCaller: callerBinding ? { kind: 'plugin' as const, pluginId: callerBinding.pluginId,

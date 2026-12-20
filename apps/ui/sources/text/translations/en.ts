@@ -23991,6 +23991,7 @@ const enProjects = {
         addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `Adding a check isn’t available on ${machine} right now.`,
         addCheckSaving: "Adding the check…",
         addCheckFailed: "The check wasn’t added.",
+        checkSavedResultsUnavailable: 'Check saved. Members can’t see its results yet.',
         openSavedCheck: "Open saved check",
         checkEditOpening: ({ machine }: { machine: string }) => `Reading this check’s settings on ${machine}…`,
         checkSaving: "Saving this check…",

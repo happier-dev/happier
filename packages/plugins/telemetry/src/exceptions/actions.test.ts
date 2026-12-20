@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TriageGetResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -258,7 +258,6 @@ describe('native exception Actions on the collector', () => {
         publicationBatch: () => async (transition) => {
           published.push(transition);
         },
-        teamOf: () => undefined,
       });
       const refresh = await host.invokeAction(
         local(database.TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1),
@@ -322,15 +321,37 @@ describe('native exception Actions on the collector', () => {
       const serverId = 'home';
       const environmentId = 'env';
       const sharedContext = { surface: 'plugin' as const, accountScope: { serverId, accountId: 'member-1' } };
-      const shared = TriageGetResultV1Schema.parse(await host.invokeAction(
-        TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get,
-        { v: 1, instance, localRef: exceptionLocalRefV1(row!.rowId, 'collector-owner') },
-        { ...sharedContext, services: { storage: { account: { collection: () => ({
-          sharing: { get: async () => ({ ...row!, ownerAccountId: 'collector-owner', access: 'view' }) },
-        }) } } as unknown as PluginServices['storage'] } },
+      const legacyRef = exceptionLocalRefV1(row!.rowId, 'collector-owner');
+      const environmentRef = { ...legacyRef, collisionScope: `environment:${environmentId}` };
+      const sharedServices = {
+        storage: { account: { collection: () => ({
+          sharing: { get: async () => ({
+            ...row!, value: { ...row!.value, count: 99 }, ownerAccountId: 'collector-owner', access: 'view',
+          }) },
+        }) } },
+        actions: { execute: async (target: string | { pluginId: string; localId: string }, input: JsonValue) => {
+          if (typeof target === 'string') {
+            expect(target).toBe('deployments.environments.get');
+            expect(input).toEqual({ serverId, environmentId });
+            return { ok: true, environment: { serverId, telemetryMachineId: 'collector' } };
+          }
+          expect(target).toEqual({
+            pluginId: 'happier.telemetry', localId: local(database.TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1),
+          });
+          return host.invokeAction(target.localId, input, sharedContext);
+        } },
+      } as unknown as Partial<PluginServices>;
+      const readMemberIssue = async (localRef: typeof legacyRef) => TriageGetResultV1Schema.parse(await host.invokeAction(
+        TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get, { v: 1, instance, localRef },
+        { ...sharedContext, services: sharedServices },
       ));
-      if (shared.kind !== 'present') throw new Error('Expected the Team-shared issue');
+      const shared = await readMemberIssue(environmentRef);
+      if (shared.kind !== 'present') throw new Error('Expected the admitted Environment issue');
+      expect(shared).toMatchObject({ localRef: environmentRef, detailData: { count: 2, status: 'resolved' } });
       expect(shared.detailData).not.toHaveProperty('fingerprint');
+      await expect(readMemberIssue(legacyRef)).resolves.toMatchObject({
+        kind: 'present', localRef: legacyRef, detailData: { count: 2 },
+      });
       const readById = (issueId: string, selectedEnvironment = environmentId) => host.invokeAction(
         local(database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
         { serverId, environmentId: selectedEnvironment, issueId, page: { limit: 1 }, occurrenceId: 'exception:b' },

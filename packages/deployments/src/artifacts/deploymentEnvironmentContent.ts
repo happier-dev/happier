@@ -10,7 +10,7 @@ import { deploymentStoredContentV1Schema } from './storedDeploymentContent.js';
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '../templates/deploymentTemplateProvenance.js';
 import { DeploymentPreviewProvenanceV1Schema, DeploymentPreviewTemplateV1Schema } from '../projection/deploymentPreviewSchemas.js';
 import { DeploymentEnvironmentBackupV1Schema } from '../backups/deploymentBackupContracts.js';
-import { DeploymentEventsPublicKeyV1Schema, DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema,
+import { DeploymentEventsPublicKeyV1Schema, DeploymentSavedHealthWatcherPinV1Schema, DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema,
     DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -102,6 +102,7 @@ const environmentContentShape = {
     eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
     /** The selected collector's installation key, pinned by the telemetry writer so readers need not trust Home for it. */
     telemetryCollector: z.optional(DeploymentTelemetryCollectorPinV1Schema),
+    savedHealthWatcherPins: z.optional(z.array(DeploymentSavedHealthWatcherPinV1Schema)),
     template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),
     previewTemplate: z.optional(DeploymentPreviewTemplateV1Schema),
     previewProvenance: z.optional(DeploymentPreviewProvenanceV1Schema),

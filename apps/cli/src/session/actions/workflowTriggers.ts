@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
+  createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -119,15 +120,23 @@ export function createCliHealthCheckSourceReader(params: Readonly<{
 }
 
 /** The existing automation assembly borrows the complete typed source projection. */
-export function createCliHealthCheckSourceSnapshotReader(params: Readonly<{
+function cliHealthCheckSourceReaderParams(params: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
-}>) {
-  return createAccountHealthCheckSourceSnapshotReaderV1({
+}>): Parameters<typeof createAccountHealthCheckSourceSnapshotReaderV1>[0] {
+  return {
     automations: { listDetails: input => runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
       () => listAutomationDefinitionDetails({ token: params.credentials.token, ...input,
         ...(params.signal ? { signal: params.signal } : {}) })) },
     resolveEncryption: createCliAutomationEncryptionResolver(params),
-  });
+  };
+}
+
+export function createCliHealthCheckSourceSnapshotReader(params: Parameters<typeof cliHealthCheckSourceReaderParams>[0]) {
+  return createAccountHealthCheckSourceSnapshotReaderV1(cliHealthCheckSourceReaderParams(params));
+}
+
+export function createCliSavedEnvironmentHealthCheckDefinitionsReader(params: Parameters<typeof cliHealthCheckSourceReaderParams>[0]) {
+  return createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1(cliHealthCheckSourceReaderParams(params));
 }
 
 /** CLI adapts canonical Account currentness/crypto and Automation transport, not trigger semantics. */

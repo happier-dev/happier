@@ -267,6 +267,16 @@ envelope can then read the substituted installation key.
   pin. An E2EE reader opens each admitted Environment's content with its own
   Artifact opener. A missing pin refuses with recovery `telemetry_setup`: run
   telemetry setup again, which writes the pin.
+- **Environment saved health reads.** When a manager saves a check in the app,
+  the app pins the check's watcher Machine, installation and installation-key
+  fingerprint in the Environment's private content. An encrypted reader opens
+  that content and checks the pin before sealing the invocation. A missing or
+  mismatched pin leaves the result unavailable. The manager can save the check
+  again or retry a failed pin write. The watcher returns the admitted checks'
+  status and retained measurements without the check configuration or
+  credentials. The watcher trusts Home's Environment admission, as the
+  telemetry collector does. A dishonest Home could admit its own reader and
+  receive that limited projection.
 - **Every installation seal (executor pin).** The daemon publishes its own
   installation public key in its E2EE Machine metadata on every metadata
   refresh. The one installation sealer (`sealInstallationContext`) checks the

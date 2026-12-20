@@ -1,4 +1,4 @@
-import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { defineAccountCollection, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
@@ -27,6 +27,49 @@ const resolutionSchema = defineProtocolObject(
   { policy: 'closed' },
 );
 
+const environmentIssueFields = {
+  id: defineProtocolString(),
+  environmentId: defineProtocolString(),
+  applicationOrigin: exceptionApplicationOriginSchema.optional(),
+  title: defineProtocolString(),
+  serviceName: defineProtocolString().optional(),
+  type: defineProtocolString().optional(),
+  topFrame: defineProtocolString().optional(),
+  status,
+  regressed: defineProtocolLiteral(true).optional(),
+  count: millis(),
+  firstSeenAtMs: millis(),
+  lastSeenAtMs: millis(),
+  asOfMs: millis(),
+  ...exceptionIssueMetadataFields,
+  lastServiceVersion: defineProtocolString().optional(),
+  resolution: resolutionSchema.optional(),
+  createdAtMs: millis(),
+  updatedAtMs: millis(),
+};
+
+/** Member issue metadata excludes the collector address and Account-only sharing diagnostics. */
+export const environmentIssueRecordSchema = defineProtocolObject(environmentIssueFields, { policy: 'closed' });
+export type EnvironmentIssueRecord = ReturnType<typeof environmentIssueRecordSchema.parse>;
+
+const id = defineProtocolString({ minLength: 1 });
+const scope = { serverId: id, environmentId: id };
+const issueLimit = defineProtocolNumber({ integer: true, minimum: 1, maximum: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 });
+export const environmentIssuesInputSchema = defineProtocolUnion([
+  defineProtocolObject({ ...scope, selection: defineProtocolLiteral('page'), limit: issueLimit,
+    cursor: id.optional() }, { policy: 'closed' }),
+  defineProtocolObject({ ...scope, selection: defineProtocolLiteral('exact'), issueId: id }, { policy: 'closed' }),
+]);
+
+export const environmentIssuesResultSchema = defineProtocolUnion([
+  defineProtocolObject({ kind: defineProtocolLiteral('page'),
+    items: defineProtocolArray(environmentIssueRecordSchema), nextCursor: id.optional(),
+    changeCursor: defineProtocolNumber({ integer: true, minimum: 0 }).optional() }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('present'), item: environmentIssueRecordSchema }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('disabled') }, { policy: 'closed' }),
+]);
+
 /**
  * One native issue: Account data (D30), private on E2EE Accounts. Only the
  * Environment id, which the server already knows, is server-readable.
@@ -39,26 +82,9 @@ export const TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 = defineAccountCollection(
     schemaVersion: 1,
     schema: defineProtocolObject(
       {
-        id: defineProtocolString(),
-        environmentId: defineProtocolString(),
+        ...environmentIssueFields,
         fingerprint: defineProtocolString(),
-        applicationOrigin: exceptionApplicationOriginSchema.optional(),
-        title: defineProtocolString(),
-        serviceName: defineProtocolString().optional(),
-        type: defineProtocolString().optional(),
-        topFrame: defineProtocolString().optional(),
-        status,
-        regressed: defineProtocolLiteral(true).optional(),
-        count: millis(),
-        firstSeenAtMs: millis(),
-        lastSeenAtMs: millis(),
-        asOfMs: millis(),
-        ...exceptionIssueMetadataFields,
-        lastServiceVersion: defineProtocolString().optional(),
-        resolution: resolutionSchema.optional(),
         teamGrantFailure: exceptionTeamGrantFailureSchema.optional(),
-        createdAtMs: millis(),
-        updatedAtMs: millis(),
       },
       { policy: 'closed' },
     ),

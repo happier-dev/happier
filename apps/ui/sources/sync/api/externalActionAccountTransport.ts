@@ -30,7 +30,7 @@ import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRe
 import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
+import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -100,8 +100,8 @@ import { ServerFetchWriteTimeoutError } from '@/sync/http/client';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isDeploymentReadCarrierAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1,
-    projectDeploymentReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1,
-    type DeploymentReadAdmissionV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+    isDeploymentEnvironmentMachineReadAdmissionV1, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1,
+    type DeploymentEnvironmentMachineReadAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -518,7 +518,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     requestFailureCode?: string;
     /** Fresh captured-Home identity only; inventory hints never select private custody. */
     machineCustody?: MachineCustody;
-    telemetryCollector?: Readonly<{ scope: DeploymentTelemetryReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
+    telemetryCollector?: Readonly<{ scope: DeploymentEnvironmentMachineReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
     deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
     invocation?: ExternalActionRequesterInvocationV1;
     requesterContext?: ActionExecutorContext;
@@ -651,7 +651,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
     const buildLogInstallationId = params.deploymentReadCarrier?.buildLogInstallationId;
-    if (telemetryRead && (telemetryRead.telemetryCollector.serverId !== binding.serverIdentityId
+    if (telemetryRead && (readDeploymentReadAdmissionHomeIdV1(telemetryRead, params.input) !== binding.serverIdentityId
         || params.pluginInvocation || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
     if (deploymentReadCarrier && (account.credentialAuthorityKind !== 'account' || binding.target.kind !== 'machine')) {
         return failure('admission_unavailable');
@@ -879,7 +879,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 && accountCrypto.writePolicy.writeRule === 'current' && signedForeign)
             || root.machineId !== receivingMachineId
             || (buildLogInstallationId !== undefined && root.installationId !== buildLogInstallationId)
-            || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
+            || (telemetryRead ? !root.telemetryCollectorCodec || ('telemetryCollector' in telemetryRead && !root.deploymentTelemetryRead)
+                || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
                 : deploymentReadCarrier ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
                 : !custody || root.installationId !== custody.installationId || root.custodianAccountId !== custody.custodian.accountId)
             || root.accountEncryptionMode !== (params.telemetryCollector?.accountMode ?? params.deploymentReadCarrier?.accountMode ?? custody?.accountMode)
@@ -988,14 +989,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!installationPublicKey || wake) return failure('admission_unavailable');
             try {
                 // The sealing owner refuses a Home-delivered key its Environment content does not pin.
-                const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root)
+                const requiresPin = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root);
+                const collectorKeyPins = requiresPin && 'telemetryCollector' in telemetryRead
                     ? await readAccountTelemetryCollectorKeyPins(account, telemetryRead.telemetryCollector.environmentIds, params.signal,
                         readTelemetryEnvironmentContentV1(root)) : undefined;
+                const savedHealthWatcherPin = requiresPin && 'savedHealthWatcher' in telemetryRead
+                    ? await readSavedHealthWatcherKeyPinV1({ environmentId: telemetryRead.savedHealthWatcher.environmentId,
+                        machineId: root.machineId, installationId: root.installationId }, createTelemetryCollectorKeyPinPorts(account, params.signal))
+                    : undefined;
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: codecMaterial, installationPublicKey, randomBytes: getRandomBytes,
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
+                    ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
                     ...(restrictedStartValues ? { startValues: restrictedStartValues } : {}),
                     ...(installationXWing ? { installationXWing } : {}),
@@ -1432,11 +1439,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
                 ...(routedInvocation ? { invocation: routedInvocation } : {}) };
         }
     }
-    const telemetryRead = params.machineTarget?.project ? undefined : projectDeploymentTelemetryReadAdmissionV1(params.actionId, params.input);
     const rawDeploymentReadAdmission = params.machineTarget?.project ? undefined : (() => {
         try { return projectDeploymentReadAdmissionV1(params.actionId, params.input); }
         catch { return undefined; }
     })();
+    const telemetryRead = isDeploymentEnvironmentMachineReadAdmissionV1(rawDeploymentReadAdmission) ? rawDeploymentReadAdmission : undefined;
     const deploymentReadCarrier = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
         ? rawDeploymentReadAdmission : undefined;
     // The stage reference names the exact installation. Its signed Home mint

@@ -34,7 +34,7 @@ const RESOURCE = {
   localId: TELEMETRY_OPEN_ISSUES_FIELD.source.resource,
 };
 
-/** The latest issue facts follow the selected Account and remain readable when the collector is offline. */
+/** The issue facts follow the selected Environment, with its reader’s retained facts available offline. */
 export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionSummary(props: Readonly<{
   active: boolean;
   environmentId: string;

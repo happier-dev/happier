@@ -2,12 +2,49 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import { plugin } from './manifest.js';
-import { healthResultCheckpointKey, retainHealthResult, readHealthResultProjections } from './healthResultProjection.js';
+import { healthResultCheckpointKey, retainHealthResult, readHealthResultProjections, readSavedEnvironmentHealthResults } from './healthResultProjection.js';
 import { activate as activateAccount } from './accountRuntime.js';
 import { HEALTH_RESULTS_ACTION_ID } from './actionIds.js';
 import { createHealthCheckSourceAdapter } from './healthObserver.js';
 
 afterEach(() => vi.useRealTimers());
+
+it('projects only admitted saved checks from the owner checkpoint and strips private probe evidence', async () => {
+    const now = Date.now();
+    const member = { automationId: 'owner-workflow', triggerId: 'saved-trigger', triggerRevision: 3, sourceSelectorId: 'saved-selector' };
+    const stale = { ...member, triggerId: 'changed-trigger', triggerRevision: 2 };
+    const evidence = { v: 1 as const, items: [{ source: { kind: 'alert' as const, label: 'HTTP' },
+        author: { kind: 'process' as const }, text: 'Private response excerpt' }] };
+    const receipt = retainHealthResult(undefined, 'receipt', { status: 'down', observedAt: now, latencyMs: 20,
+        measurements: { measure: 'requestCount', value: 12, unit: 'requests', basis: 'metric_points',
+            producers: [], window: { since: now - 60_000, until: now }, completeness: 'complete', reasons: [], requestCount: 12 },
+        cause: { kind: 'http', observerMachineId: 'watcher', vantage: 'sameMachine', httpStatus: 500, reason: 'Private origin' }, evidence });
+    const hidden = retainHealthResult(undefined, 'private-check', { status: 'up', observedAt: now, evidence });
+    const unused = async (): Promise<never> => { throw new Error('Unexpected non-snapshot storage access'); };
+    const kv: AccountKvService = { get: unused, list: unused, set: unused, delete: unused,
+        async transaction(operation) {
+            return operation({ ...kv, async get(key) {
+                expect(key).toBe(healthResultCheckpointKey('health:production'));
+                return { version: 1, value: { current: { v: 1, members: [member, stale], checks: [receipt, hidden] } } };
+            } });
+        },
+    };
+    const check = { checkId: 'receipt', name: 'Receipt', kind: { pluginId: 'happier.machine.services', localId: 'http' } };
+    const sourceInstanceId = 'health:production';
+    const result = await readSavedEnvironmentHealthResults(kv, {
+        environmentId: 'production',
+        definitions: [{ ...member, sourceInstanceId, enabled: true, checks: [check] },
+            { ...stale, sourceInstanceId, triggerRevision: 3, enabled: false, checks: [{ ...check, checkId: 'changed' }] }],
+    }, new AbortController().signal);
+    expect(result.items).toMatchObject([
+        { automationId: member.automationId, triggerId: member.triggerId, enabled: true,
+            ...check, retained: { result: { status: 'down', latencyMs: 20, measurements: { requestCount: 12 } },
+                recentResults: [{ status: 'down', measurements: { requestCount: 12 } }] } },
+        { automationId: stale.automationId, triggerId: stale.triggerId, enabled: false, checkId: 'changed' },
+    ]);
+    expect(result.items[1]).not.toHaveProperty('retained');
+    expect(JSON.stringify(result)).not.toMatch(/Private|private-check|sourceSelectorId|triggerRevision/);
+});
 
 it('opens only the requested saved observations in one Account snapshot', async () => {
     const sourceInstanceId = 'health:target';
@@ -36,6 +73,21 @@ it('opens only the requested saved observations in one Account snapshot', async 
         expect(await kit.invokeAction(HEALTH_RESULTS_ACTION_ID, { sourceInstanceIds: [sourceInstanceId, sourceInstanceId] }, { surface: 'plugin' }))
             .toMatchObject({ items: [{ key, projection: { checks: [{ checkId: 'tcp', result: { status: 'up' } }] } }] });
         expect(reads).toEqual([key]);
+    } finally { await kit.dispose(); }
+});
+
+it('serves Environment saved observations through the daemon Action on the watcher', async () => {
+    const request = { serverId: 'home', environmentId: 'production', triggerIds: ['saved-trigger'] };
+    const item = { automationId: 'saved-workflow', triggerId: 'saved-trigger', enabled: true,
+        checkId: 'receipt', name: 'Receipt', kind: { pluginId: 'happier.machine.services', localId: 'http' },
+        retained: { result: { status: 'up', observedAt: Date.now() } } };
+    const services = { healthChecks: { async readEnvironmentSavedResults(input: unknown) {
+        expect(input).toEqual(request);
+        return { items: [item] };
+    } } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate }, services });
+    try {
+        expect(await kit.invokeAction('health/environment/read', request, { surface: 'agent' })).toEqual({ items: [item] });
     } finally { await kit.dispose(); }
 });
 

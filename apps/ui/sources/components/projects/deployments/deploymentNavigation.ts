@@ -23,11 +23,14 @@ export const SERVICES_ROUTE = '/projects/deployments';
 /** One saved Check (an Automation's health trigger) as its own Services page; the details pane's Open as page. */
 export const SERVICE_CHECK_ROUTE = '/projects/deployments/check';
 
-export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: string; checkId?: string }>;
+export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: string; checkId?: string;
+    /** The shared Environment a colleague's check is read through; absent for the person's own check. */
+    environmentId?: string }>;
 
 export function buildServiceCheckHref(input: ServiceCheckAddress): string {
     return `${SERVICE_CHECK_ROUTE}?automation=${encodeURIComponent(input.automationId)}&trigger=${encodeURIComponent(input.triggerId)}`
-        + (input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`);
+        + (input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`)
+        + (input.environmentId === undefined ? '' : `&environment=${encodeURIComponent(input.environmentId)}`);
 }
 
 export function readServiceCheckRouteParams(params: Readonly<Record<string, string | string[] | undefined>>): ServiceCheckAddress | null {

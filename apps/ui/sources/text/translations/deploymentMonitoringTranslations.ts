@@ -3,6 +3,8 @@ import { plural } from './englishPlural';
 
 type Count = { count: number };
 type Time = { time: string };
+type Person = { name: string };
+type PersonChecks = Person & Count;
 
 /** Monitoring (MONITOR-LAB-1115 B) and the Check history bars (A): the page, its glance line, rows and the Check page facts. */
 const en = {
@@ -44,6 +46,24 @@ const en = {
   latest: 'latest',
   heroOldest: ({ count }: Count) => `${count} ${plural({ count, singular: 'check', plural: 'checks' })} ago`,
   checkedAt: ({ time }: Time) => `checked ${time}`,
+  sharedChecks: 'On shared Environments',
+  setUpBy: ({ name }: Person) => `Set up by ${name}`,
+  sharedCause: ({ name }: Person) => `The reason stays with the person who set this check up. Ask ${name}.`,
+  sharedOwnerTitle: 'Set up by',
+  sharedOwnerBody: 'You see its results because you can open this Environment. Its settings and alerts stay with the person who set it up.',
+  sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+    ? `${name} needs to save a check again before you can see its results.`
+    : `${name} needs to save ${count} checks again before you can see their results.`,
+  sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+    ? `${name}’s check couldn’t be verified, so its results are hidden. Saving it again fixes this.`
+    : `${count} of ${name}’s checks couldn’t be verified, so their results are hidden. Saving them again fixes this.`,
+  sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+    ? `The Machine that runs ${name}’s check can’t be reached. Its results return when it’s back.`
+    : `The Machine that runs ${count} of ${name}’s checks can’t be reached. Their results return when it’s back.`,
+  sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+    ? `${name}’s check couldn’t be read. ${reason}`
+    : `${count} of ${name}’s checks couldn’t be read. ${reason}`,
+  sharedReadFailed: ({ reason }: { reason: string }) => `The checks other people set up couldn’t be read. ${reason}`,
   today: 'Today',
   noChecksBefore: ({ day }: { day: string }) => `no checks before ${day}`,
   responseTime: 'Response time',
@@ -131,6 +151,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'última',
     heroOldest: ({ count }: Count) => `fa ${count} comprovacions`,
     checkedAt: ({ time }: Time) => `comprovat a les ${time}`,
+    sharedChecks: 'En entorns compartits',
+    setUpBy: ({ name }: Person) => `Configurada per ${name}`,
+    sharedCause: ({ name }: Person) => `El motiu es queda amb la persona que va configurar aquesta comprovació. Pregunta-ho a ${name}.`,
+    sharedOwnerTitle: 'Configurada per',
+    sharedOwnerBody: 'En veus els resultats perquè pots obrir aquest entorn. La configuració i les alertes es queden amb qui la va configurar.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} ha de tornar a desar una comprovació perquè en puguis veure els resultats.`
+      : `${name} ha de tornar a desar ${count} comprovacions perquè en puguis veure els resultats.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `No s’ha pogut verificar una comprovació de ${name}; per això se n’amaguen els resultats. Es resol tornant-la a desar.`
+      : `No s’han pogut verificar ${count} comprovacions de ${name}; per això se n’amaguen els resultats. Es resol tornant-les a desar.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `No es pot accedir a la Machine que fa una comprovació de ${name}. Els resultats tornaran quan torni a estar disponible.`
+      : `No es pot accedir a la Machine que fa ${count} comprovacions de ${name}. Els resultats tornaran quan torni a estar disponible.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `No s’ha pogut llegir una comprovació de ${name}. ${reason}`
+      : `No s’han pogut llegir ${count} comprovacions de ${name}. ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `No s’han pogut llegir les comprovacions que han configurat altres persones. ${reason}`,
     today: 'Avui',
     noChecksBefore: ({ day }: { day: string }) => `cap comprovació abans del ${day}`,
     responseTime: 'Temps de resposta',
@@ -214,6 +252,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'zuletzt',
     heroOldest: ({ count }: Count) => `vor ${count} Prüfungen`,
     checkedAt: ({ time }: Time) => `geprüft um ${time}`,
+    sharedChecks: 'In geteilten Umgebungen',
+    setUpBy: ({ name }: Person) => `Eingerichtet von ${name}`,
+    sharedCause: ({ name }: Person) => `Den Grund sieht nur, wer diese Prüfung eingerichtet hat. Frag ${name}.`,
+    sharedOwnerTitle: 'Eingerichtet von',
+    sharedOwnerBody: 'Du siehst die Ergebnisse, weil du diese Umgebung öffnen kannst. Einstellungen und Alarme bleiben bei der Person, die sie eingerichtet hat.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} muss eine Prüfung erneut speichern, bevor du ihre Ergebnisse sehen kannst.`
+      : `${name} muss ${count} Prüfungen erneut speichern, bevor du ihre Ergebnisse sehen kannst.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `Eine Prüfung von ${name} konnte nicht verifiziert werden, daher sind ihre Ergebnisse ausgeblendet. Erneutes Speichern behebt das.`
+      : `${count} Prüfungen von ${name} konnten nicht verifiziert werden, daher sind ihre Ergebnisse ausgeblendet. Erneutes Speichern behebt das.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `Die Machine, die eine Prüfung von ${name} ausführt, ist nicht erreichbar. Die Ergebnisse kommen zurück, sobald sie wieder da ist.`
+      : `Die Machine, die ${count} Prüfungen von ${name} ausführt, ist nicht erreichbar. Die Ergebnisse kommen zurück, sobald sie wieder da ist.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `Eine Prüfung von ${name} konnte nicht gelesen werden. ${reason}`
+      : `${count} Prüfungen von ${name} konnten nicht gelesen werden. ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `Die von anderen eingerichteten Prüfungen konnten nicht gelesen werden. ${reason}`,
     today: 'Heute',
     noChecksBefore: ({ day }: { day: string }) => `keine Prüfungen vor dem ${day}`,
     responseTime: 'Antwortzeit',
@@ -297,6 +353,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'última',
     heroOldest: ({ count }: Count) => `hace ${count} comprobaciones`,
     checkedAt: ({ time }: Time) => `comprobado a las ${time}`,
+    sharedChecks: 'En entornos compartidos',
+    setUpBy: ({ name }: Person) => `Configurada por ${name}`,
+    sharedCause: ({ name }: Person) => `El motivo se queda con la persona que configuró esta comprobación. Pregúntale a ${name}.`,
+    sharedOwnerTitle: 'Configurada por',
+    sharedOwnerBody: 'Ves sus resultados porque puedes abrir este entorno. Su configuración y sus alertas se quedan con quien la configuró.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} tiene que volver a guardar una comprobación para que puedas ver sus resultados.`
+      : `${name} tiene que volver a guardar ${count} comprobaciones para que puedas ver sus resultados.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `No se pudo verificar una comprobación de ${name}, así que sus resultados están ocultos. Se arregla guardándola de nuevo.`
+      : `No se pudieron verificar ${count} comprobaciones de ${name}, así que sus resultados están ocultos. Se arregla guardándolas de nuevo.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `No se puede acceder a la Machine que hace una comprobación de ${name}. Los resultados volverán cuando esté disponible.`
+      : `No se puede acceder a la Machine que hace ${count} comprobaciones de ${name}. Los resultados volverán cuando esté disponible.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `No se pudo leer una comprobación de ${name}. ${reason}`
+      : `No se pudieron leer ${count} comprobaciones de ${name}. ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `No se pudieron leer las comprobaciones que configuraron otras personas. ${reason}`,
     today: 'Hoy',
     noChecksBefore: ({ day }: { day: string }) => `sin comprobaciones antes del ${day}`,
     responseTime: 'Tiempo de respuesta',
@@ -382,6 +456,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'dernière',
     heroOldest: ({ count }: Count) => `il y a ${count} vérifications`,
     checkedAt: ({ time }: Time) => `vérifié à ${time}`,
+    sharedChecks: 'Dans les environnements partagés',
+    setUpBy: ({ name }: Person) => `Configuré par ${name}`,
+    sharedCause: ({ name }: Person) => `La raison reste chez la personne qui a configuré ce contrôle. Demandez à ${name}.`,
+    sharedOwnerTitle: 'Configuré par',
+    sharedOwnerBody: 'Vous voyez ses résultats parce que vous pouvez ouvrir cet environnement. Ses réglages et ses alertes restent chez la personne qui l’a configuré.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} doit enregistrer à nouveau un contrôle pour que vous puissiez voir ses résultats.`
+      : `${name} doit enregistrer à nouveau ${count} contrôles pour que vous puissiez voir leurs résultats.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `Un contrôle de ${name} n’a pas pu être vérifié ; ses résultats sont donc masqués. L’enregistrer à nouveau corrige le problème.`
+      : `${count} contrôles de ${name} n’ont pas pu être vérifiés ; leurs résultats sont donc masqués. Les enregistrer à nouveau corrige le problème.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `La Machine qui exécute un contrôle de ${name} est injoignable. Ses résultats reviendront avec elle.`
+      : `La Machine qui exécute ${count} contrôles de ${name} est injoignable. Leurs résultats reviendront avec elle.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `Un contrôle de ${name} n’a pas pu être lu. ${reason}`
+      : `${count} contrôles de ${name} n’ont pas pu être lus. ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `Les contrôles configurés par d’autres personnes n’ont pas pu être lus. ${reason}`,
     today: 'Aujourd’hui',
     noChecksBefore: ({ day }: { day: string }) => `aucune vérification avant le ${day}`,
     responseTime: 'Temps de réponse',
@@ -465,6 +557,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'ultima',
     heroOldest: ({ count }: Count) => `${count} controlli fa`,
     checkedAt: ({ time }: Time) => `controllato alle ${time}`,
+    sharedChecks: 'Negli ambienti condivisi',
+    setUpBy: ({ name }: Person) => `Configurato da ${name}`,
+    sharedCause: ({ name }: Person) => `Il motivo resta a chi ha configurato questo controllo. Chiedi a ${name}.`,
+    sharedOwnerTitle: 'Configurato da',
+    sharedOwnerBody: 'Vedi i risultati perché puoi aprire questo ambiente. Impostazioni e avvisi restano a chi l’ha configurato.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} deve salvare di nuovo un controllo prima che tu possa vederne i risultati.`
+      : `${name} deve salvare di nuovo ${count} controlli prima che tu possa vederne i risultati.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `Non è stato possibile verificare un controllo di ${name}, quindi i risultati sono nascosti. Basta salvarlo di nuovo.`
+      : `Non è stato possibile verificare ${count} controlli di ${name}, quindi i risultati sono nascosti. Basta salvarli di nuovo.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `La Machine che esegue un controllo di ${name} non è raggiungibile. I risultati torneranno quando sarà disponibile.`
+      : `La Machine che esegue ${count} controlli di ${name} non è raggiungibile. I risultati torneranno quando sarà disponibile.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `Non è stato possibile leggere un controllo di ${name}. ${reason}`
+      : `Non è stato possibile leggere ${count} controlli di ${name}. ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `Non è stato possibile leggere i controlli configurati da altre persone. ${reason}`,
     today: 'Oggi',
     noChecksBefore: ({ day }: { day: string }) => `nessun controllo prima del ${day}`,
     responseTime: 'Tempo di risposta',
@@ -546,6 +656,24 @@ export const deploymentMonitoringTranslations = {
     latest: '最新',
     heroOldest: ({ count }: Count) => `${count} 回前`,
     checkedAt: ({ time }: Time) => `${time} にチェック`,
+    sharedChecks: '共有された環境',
+    setUpBy: ({ name }: Person) => `${name} が設定`,
+    sharedCause: ({ name }: Person) => `理由はこのチェックを設定した人だけが確認できます。${name} に聞いてください。`,
+    sharedOwnerTitle: '設定した人',
+    sharedOwnerBody: 'この環境を開けるため、結果が表示されています。設定とアラートは、設定した人が管理します。',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `結果を見るには、${name} がチェックを保存し直す必要があります。`
+      : `結果を見るには、${name} が ${count} 件のチェックを保存し直す必要があります。`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} のチェックを検証できなかったため、結果を表示していません。保存し直すと解決します。`
+      : `${name} のチェック ${count} 件を検証できなかったため、結果を表示していません。保存し直すと解決します。`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} のチェックを実行する Machine に接続できません。復帰すると結果も戻ります。`
+      : `${name} のチェック ${count} 件を実行する Machine に接続できません。復帰すると結果も戻ります。`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `${name} のチェックを読み込めませんでした。${reason}`
+      : `${name} のチェック ${count} 件を読み込めませんでした。${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `ほかの人が設定したチェックを読み込めませんでした。${reason}`,
     today: '今日',
     noChecksBefore: ({ day }: { day: string }) => `${day} より前の確認なし`,
     responseTime: '応答時間',
@@ -627,6 +755,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'ostatnie',
     heroOldest: ({ count }: Count) => `${count} sprawdzeń temu`,
     checkedAt: ({ time }: Time) => `sprawdzono o ${time}`,
+    sharedChecks: 'W udostępnionych środowiskach',
+    setUpBy: ({ name }: Person) => `Konfiguracja: ${name}`,
+    sharedCause: ({ name }: Person) => `Przyczynę widzi tylko osoba, która skonfigurowała to sprawdzenie. Zapytaj: ${name}.`,
+    sharedOwnerTitle: 'Konfiguracja',
+    sharedOwnerBody: 'Widzisz wyniki, bo możesz otworzyć to środowisko. Ustawienia i alerty pozostają u osoby, która je skonfigurowała.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} musi ponownie zapisać sprawdzenie, aby jego wyniki były dla Ciebie widoczne.`
+      : `${name} musi ponownie zapisać sprawdzenia (${count}), aby ich wyniki były dla Ciebie widoczne.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `Nie udało się zweryfikować sprawdzenia (${name}), więc jego wyniki są ukryte. Pomoże ponowne zapisanie.`
+      : `Nie udało się zweryfikować sprawdzeń (${name}, ${count}), więc ich wyniki są ukryte. Pomoże ponowne zapisanie.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `Brak połączenia z Machine, która wykonuje sprawdzenie (${name}). Wyniki wrócą, gdy będzie dostępna.`
+      : `Brak połączenia z Machine, która wykonuje sprawdzenia (${name}, ${count}). Wyniki wrócą, gdy będzie dostępna.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `Nie udało się odczytać sprawdzenia (${name}). ${reason}`
+      : `Nie udało się odczytać sprawdzeń (${name}, ${count}). ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `Nie udało się odczytać sprawdzeń skonfigurowanych przez inne osoby. ${reason}`,
     today: 'Dziś',
     noChecksBefore: ({ day }: { day: string }) => `brak sprawdzeń przed ${day}`,
     responseTime: 'Czas odpowiedzi',
@@ -710,6 +856,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'última',
     heroOldest: ({ count }: Count) => `há ${count} verificações`,
     checkedAt: ({ time }: Time) => `verificado às ${time}`,
+    sharedChecks: 'Em ambientes partilhados',
+    setUpBy: ({ name }: Person) => `Configurada por ${name}`,
+    sharedCause: ({ name }: Person) => `O motivo fica com a pessoa que configurou esta verificação. Pergunte a ${name}.`,
+    sharedOwnerTitle: 'Configurada por',
+    sharedOwnerBody: 'Vê os resultados porque pode abrir este ambiente. As definições e os alertas ficam com quem a configurou.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} precisa de guardar novamente uma verificação para que possa ver os resultados.`
+      : `${name} precisa de guardar novamente ${count} verificações para que possa ver os resultados.`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `Não foi possível validar uma verificação de ${name}, por isso os resultados estão ocultos. Guardá-la novamente resolve.`
+      : `Não foi possível validar ${count} verificações de ${name}, por isso os resultados estão ocultos. Guardá-las novamente resolve.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `Não é possível contactar a Machine que executa uma verificação de ${name}. Os resultados voltam quando ela estiver disponível.`
+      : `Não é possível contactar a Machine que executa ${count} verificações de ${name}. Os resultados voltam quando ela estiver disponível.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `Não foi possível ler uma verificação de ${name}. ${reason}`
+      : `Não foi possível ler ${count} verificações de ${name}. ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `Não foi possível ler as verificações configuradas por outras pessoas. ${reason}`,
     today: 'Hoje',
     noChecksBefore: ({ day }: { day: string }) => `sem verificações antes de ${day}`,
     responseTime: 'Tempo de resposta',
@@ -792,6 +956,24 @@ export const deploymentMonitoringTranslations = {
     latest: 'последний',
     heroOldest: ({ count }: Count) => `проверок назад: ${count}`,
     checkedAt: ({ time }: Time) => `проверено в ${time}`,
+    sharedChecks: 'В общих окружениях',
+    setUpBy: ({ name }: Person) => `Настройка: ${name}`,
+    sharedCause: ({ name }: Person) => `Причину видит только тот, кто настроил эту проверку. Спросите: ${name}.`,
+    sharedOwnerTitle: 'Настройка',
+    sharedOwnerBody: 'Вы видите результаты, потому что можете открыть это окружение. Настройки и оповещения остаются у того, кто настроил проверку.',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `Чтобы вы увидели результаты, ${name} нужно снова сохранить проверку.`
+      : `Чтобы вы увидели результаты, ${name} нужно снова сохранить проверки (${count}).`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `Не удалось подтвердить проверку (${name}), поэтому её результаты скрыты. Поможет повторное сохранение.`
+      : `Не удалось подтвердить проверки (${name}, ${count}), поэтому их результаты скрыты. Поможет повторное сохранение.`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `Нет связи с Machine, которая выполняет проверку (${name}). Результаты вернутся, когда она будет доступна.`
+      : `Нет связи с Machine, которая выполняет проверки (${name}, ${count}). Результаты вернутся, когда она будет доступна.`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `Не удалось прочитать проверку (${name}). ${reason}`
+      : `Не удалось прочитать проверки (${name}, ${count}). ${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `Не удалось прочитать проверки, настроенные другими людьми. ${reason}`,
     today: 'Сегодня',
     noChecksBefore: ({ day }: { day: string }) => `нет проверок до ${day}`,
     responseTime: 'Время ответа',
@@ -873,6 +1055,24 @@ export const deploymentMonitoringTranslations = {
     latest: '最新',
     heroOldest: ({ count }: Count) => `${count} 次检查前`,
     checkedAt: ({ time }: Time) => `${time} 检查`,
+    sharedChecks: '共享环境中',
+    setUpBy: ({ name }: Person) => `由 ${name} 设置`,
+    sharedCause: ({ name }: Person) => `原因只有设置此检查的人能看到。请询问 ${name}。`,
+    sharedOwnerTitle: '设置者',
+    sharedOwnerBody: '你可以打开此环境，因此能看到结果。设置和告警由设置者管理。',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} 需要重新保存检查，你才能看到结果。`
+      : `${name} 需要重新保存 ${count} 项检查，你才能看到结果。`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `无法验证 ${name} 的检查，因此已隐藏结果。重新保存即可解决。`
+      : `无法验证 ${name} 的 ${count} 项检查，因此已隐藏结果。重新保存即可解决。`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `无法连接运行 ${name} 的检查的 Machine。恢复后结果会重新显示。`
+      : `无法连接运行 ${name} 的 ${count} 项检查的 Machine。恢复后结果会重新显示。`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `无法读取 ${name} 的检查。${reason}`
+      : `无法读取 ${name} 的 ${count} 项检查。${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `无法读取其他人设置的检查。${reason}`,
     today: '今天',
     noChecksBefore: ({ day }: { day: string }) => `${day} 之前没有检查`,
     responseTime: '响应时间',
@@ -954,6 +1154,24 @@ export const deploymentMonitoringTranslations = {
     latest: '最新',
     heroOldest: ({ count }: Count) => `${count} 次檢查前`,
     checkedAt: ({ time }: Time) => `${time} 檢查`,
+    sharedChecks: '共享環境中',
+    setUpBy: ({ name }: Person) => `由 ${name} 設定`,
+    sharedCause: ({ name }: Person) => `原因只有設定此檢查的人能看到。請詢問 ${name}。`,
+    sharedOwnerTitle: '設定者',
+    sharedOwnerBody: '你可以開啟此環境，因此能看到結果。設定和提醒由設定者管理。',
+    sharedNotPublished: ({ name, count }: PersonChecks) => count === 1
+      ? `${name} 需要重新儲存檢查，你才能看到結果。`
+      : `${name} 需要重新儲存 ${count} 項檢查，你才能看到結果。`,
+    sharedNotVerified: ({ name, count }: PersonChecks) => count === 1
+      ? `無法驗證 ${name} 的檢查，因此已隱藏結果。重新儲存即可解決。`
+      : `無法驗證 ${name} 的 ${count} 項檢查，因此已隱藏結果。重新儲存即可解決。`,
+    sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
+      ? `無法連線至執行 ${name} 的檢查的 Machine。恢復後結果會重新顯示。`
+      : `無法連線至執行 ${name} 的 ${count} 項檢查的 Machine。恢復後結果會重新顯示。`,
+    sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
+      ? `無法讀取 ${name} 的檢查。${reason}`
+      : `無法讀取 ${name} 的 ${count} 項檢查。${reason}`,
+    sharedReadFailed: ({ reason }: { reason: string }) => `無法讀取其他人設定的檢查。${reason}`,
     today: '今天',
     noChecksBefore: ({ day }: { day: string }) => `${day} 之前沒有檢查`,
     responseTime: '回應時間',

@@ -1,3 +1,4 @@
+import { projectDeploymentReadAdmissionV1, isEnvironmentIssuesReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -2030,7 +2031,9 @@ async function executeClientContributedAction(
                                 code: 'plugin_action_execution_placement_unavailable',
                                 message: 'A selected Machine requires a contributed daemon Action',
                             });
-                            if (nestedInput.machineAvailability === 'current') {
+                            const environmentIssues = isEnvironmentIssuesReadAdmissionV1(
+                                projectDeploymentReadAdmissionV1('action.invoke', { action: nestedIdentity, input: value }));
+                            if (!environmentIssues && nestedInput.machineAvailability === 'current') {
                                 const currentMachine = resolveCurrentUiActionMachineId(accountLifetime.scope, machineId);
                                 if (typeof currentMachine !== 'string') throw createPluginActionHandlerNotStartedError({
                                     code: currentMachine.errorCode, message: currentMachine.error,

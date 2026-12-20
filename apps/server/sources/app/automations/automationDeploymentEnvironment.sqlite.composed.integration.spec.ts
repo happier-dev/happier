@@ -2,14 +2,20 @@ import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugi
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
-import { admitAccountWritePolicy, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
+import nacl from 'tweetnacl';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { admitAccountWritePolicy, API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
 import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { readAutomationEventStoredDefinitionsV1 } from '@/app/automations/automationEventStoredDefinitionService';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -17,40 +23,35 @@ import { listArtifactAccessGrants, projectPlainArtifactSharingResourceV1, readAr
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
-import { createDeploymentEnvironmentInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader } from '@/app/deployments/deploymentEnvironmentService';
+import { createDeploymentEnvironmentInTx, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader } from '@/app/deployments/deploymentEnvironmentService';
 import { deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
 import { createAutomation, createAutomationTrigger, deleteAutomation, getAutomation, updateAutomation, reconcileAutomationDefinition, runAutomationNow } from '@/app/automations/automationCrudService';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { removeAutomationMachineAssignmentsTx } from '@/app/automations/automationMachineAssignmentRemoval';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
-import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import nacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 
-const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux',
-    happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
-    dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) };
-const environmentContent = createDeploymentEnvironmentV1().content;
-if (environmentContent.t !== 'plain') throw new Error('Expected plain Environment fixture');
-const environmentArtifactBody = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(environmentContent.v) }));
+import { environmentArtifactBody, publishedMachine, seedSavedChecksEnvironment } from './savedHealthEnvironment.testkit';
 
 describe('Environment-owned Automation controller assignment', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-controller-automations-', initEncrypt: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-controller-automations-', initEncrypt: true, initAuth: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
@@ -160,71 +161,9 @@ describe('Environment-owned Automation controller assignment', () => {
         expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toBeNull();
     });
 
-    async function seedSavedChecksEnvironment(teamId?: string, deployerAccountId?: string, withoutController = false, teamOwned = false) {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        if (teamId) await db.teamMembership.create({ data: { teamId, accountId: owner.id, role: 'owner' } });
-        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
-            serverId, requestKey: crypto.randomUUID(), name: 'Check vantage',
-            ...(teamId && teamOwned ? { owner: { kind: 'team', teamId } } : {
-                audience: teamId ? [{ principal: { kind: 'team', teamId }, level: 'view' }] : [],
-            }),
-        }));
-        if (!source.ok) throw new Error(source.error);
-        const addMachine = () => db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            ...publishedMachine, installationId: crypto.randomUUID(), pluginMaterializationRevision: 1n } });
-        const [controller, alternate, replacement] = await Promise.all([addMachine(), addMachine(), addMachine()]);
-        const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
-            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Check vantage' })),
-            body: environmentArtifactBody, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
-        if (!artifact.ok) throw new Error(artifact.error);
-        if (teamId && teamOwned) {
-            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.artifact.id,
-                teamId, accessLevel: 'admin', createdByAccountId: owner.id } });
-            await db.machineGrant.create({ data: { principalKind: 'team', machineId: controller.id,
-                teamId, accessLevel: 'view', createdByAccountId: owner.id } });
-        }
-        const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
-            serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',
-            purpose: 'standard', ...(withoutController ? {} : { controllerMachineId: controller.id }),
-            ...(deployerAccountId ? { deployerMode: 'chosen', deployerPrincipals: [{ kind: 'account', accountId: deployerAccountId }] }
-                : { deployerMode: 'managers' }),
-            contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
-        }));
-        if (!environment.ok) throw new Error(environment.error);
-
-        const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
-        const manifest = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL('../../../../cli/assets/bundled-plugin-manifests/machine-services.json', import.meta.url)));
-        const declaration = createReleaseLessDeclarationV1(manifest);
-        await db.accountPluginIntent.create({ data: { accountId: owner.id, pluginId: manifest.id, enabled: true,
-            writableCollections: [], releaseLessDeclaration: declaration } });
-        const materializationId = 'daemon-selected:happier.machine.services';
-        for (const machine of [controller, alternate, replacement]) {
-            await db.pluginMachineMaterialization.create({ data: { accountId: owner.id, serverIdentityId: serverId,
-                machineId: machine.id, materializationId, pluginId: manifest.id, version: manifest.version,
-                sourceClass: 'bundledFirstParty', portableRelease: false, archiveDigestSha256: declaration.manifestDigestSha256,
-                uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
-        }
-        const reference = { serverId, projectSourceId: source.source.id, environmentId: environment.environmentId };
-        const create = (machineId: string, checkId: string, linked: boolean) => ({
-            automationId: crypto.randomUUID(), name: checkId, enabled: true, assignments: [],
-            observationOnly: { kind: 'observationOnly', templateVersion: 1, ...(linked ? { deploymentEnvironment: reference } : {}) },
-            triggers: [{ triggerId: crypto.randomUUID(), trigger: {
-                kind: 'pluginEvent', enabled: true, eventRef, sourceContractVersion: 1, sourceInstanceId: 'health:saved-environment',
-                displayLabel: checkId, filter: null, maximumObservationAgeMs: null,
-                sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: environment.environmentId },
-                    checks: [{ checkId, kind: { pluginId: eventRef.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
-                        config: { endpoint: 'https://production.example.test/health', expectStatus: 200 },
-                        periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] },
-                observationTransport: { kind: 'checkpointedPull',
-                    watcherMaterializationRef: { machineId, pluginId: eventRef.pluginId, materializationId } },
-            } }],
-        });
-        return { owner, controller, alternate, replacement, environment, reference, create };
-    }
-
     async function seedTeamDomainWatcher() {
         const team = await db.team.create({ data: { name: 'Domain check managers' } });
-        const f = await seedSavedChecksEnvironment(team.id, undefined, false, true);
+        const f = await seedSavedChecksEnvironment(serverId, team.id, undefined, false, undefined, true);
         // Keep the accepted native placement at the writer's storage boundary.
         // Signed Domain Add establishes these rows in the deployment composition.
         const artifact = async (kind: string, value: object) => {
@@ -340,7 +279,7 @@ describe('Environment-owned Automation controller assignment', () => {
     });
 
     it('keeps an observation-only check on its Machine alert owner when Home placement is requested', async () => {
-        const f = await seedSavedChecksEnvironment();
+        const f = await seedSavedChecksEnvironment(serverId);
         const created = AutomationDefinitionCreateRequestSchema.parse(f.create(f.controller.id, 'http', true));
         const automation = await createAutomation({ accountId: f.owner.id, input: created });
         const configured = created.triggers[0]!;
@@ -373,7 +312,7 @@ describe('Environment-owned Automation controller assignment', () => {
     });
 
     it('disables the dedicated Deploy on push after deleting its Environment', async () => {
-        const f = await seedSavedChecksEnvironment();
+        const f = await seedSavedChecksEnvironment(serverId);
         const manifest = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(
             new URL('../../../../cli/assets/bundled-plugin-manifests/scm-github.json', import.meta.url)));
         const declaration = createReleaseLessDeclarationV1(manifest);
@@ -508,7 +447,7 @@ describe('Environment-owned Automation controller assignment', () => {
             }));
             if (!teamEnvironment.ok) throw new Error(teamEnvironment.error);
             const teamRef = { serverId, projectSourceId: source.source.id, environmentId: teamEnvironment.environmentId };
-            const foreign = await seedSavedChecksEnvironment();
+            const foreign = await seedSavedChecksEnvironment(serverId);
             for (const [account, role, reference] of [
                 [deployer, 'deployer', teamRef], [reader, 'reader', teamRef], [stranger, null, foreign.reference],
             ] as const) {
@@ -539,7 +478,7 @@ describe('Environment-owned Automation controller assignment', () => {
     });
 
     it('admits a saved Environment check with a current alternate watcher and keeps the selected vantage', async () => {
-        const f = await seedSavedChecksEnvironment();
+        const f = await seedSavedChecksEnvironment(serverId);
         const headers = { 'x-test-user-id': f.owner.id };
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const control = await app.inject({ method: 'POST', url: '/v3/automations', headers,
@@ -568,8 +507,165 @@ describe('Environment-owned Automation controller assignment', () => {
         });
     });
 
+    it('discovers the owner-saved check for a different signed Account without leaking the private trigger', async () => {
+        const team = await db.team.create({ data: { name: 'Environment watch discovery' } });
+        const f = await seedSavedChecksEnvironment(serverId, team.id);
+        const memberEnvironment = await seedSavedChecksEnvironment(serverId);
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: memberEnvironment.owner.id, role: 'member' } });
+
+        const saved = f.create(f.alternate.id, 'owner-private-readiness', true);
+        const memberSaved = memberEnvironment.create(memberEnvironment.controller.id, 'member-private-latency', true);
+        const token = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const [authorToken, memberToken, outsiderToken] = await Promise.all([
+            token(f.owner.id), token(memberEnvironment.owner.id), token(outsider.id),
+        ]);
+        const headers = (bearer: string) => ({
+            authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders,
+        });
+        const restricted = await auth.createApiToken({
+            accountId: memberEnvironment.owner.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(memberEnvironment.owner.id, 'Different Machine only'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [ACTION_INVOKE_ACTION_ID_V1] },
+                targets: { sessions: [], machines: [memberEnvironment.controller.id] } },
+        });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            for (const [bearer, payload] of [[authorToken, saved], [memberToken, memberSaved]] as const) {
+                const response = await app.inject({ method: 'POST', url: '/v3/automations', headers: headers(bearer), payload });
+                expect(response.statusCode, response.body).toBe(200);
+            }
+            const read = (bearer: string, environmentId?: string, cursor?: string) => app.inject({
+                method: 'POST', url: '/v3/automations/query', headers: headers(bearer),
+                payload: { savedHealthWatchers: { serverId, ...(environmentId === undefined ? {} : { environmentId }) },
+                    ...(cursor === undefined ? {} : { cursor }) },
+            });
+            const expected = { savedHealthWatchers: [{ triggerId: saved.triggers[0]!.triggerId,
+                environmentId: f.environment.environmentId, machineId: f.alternate.id,
+                installationId: f.alternate.installationId, authorAccountId: f.owner.id }], nextCursor: null };
+            const visible = await read(memberToken, f.environment.environmentId);
+            expect(visible.statusCode, `shared watcher query: ${visible.body}`).toBe(200);
+            expect(visible.json()).toEqual(expected);
+            expect((await read(memberToken)).json()).toEqual(expected);
+            expect((await read(memberToken, memberEnvironment.environment.environmentId)).json())
+                .toEqual({ savedHealthWatchers: [], nextCursor: null });
+            expect((await read(outsiderToken)).json()).toEqual({ savedHealthWatchers: [], nextCursor: null });
+            const denied = await read(outsiderToken, f.environment.environmentId);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toMatchObject({ errorCode: 'source_access_denied' });
+            const limited = await read(restricted.token, f.environment.environmentId);
+            expect(limited.statusCode, limited.body).toBe(403);
+            expect(limited.json()).toMatchObject({ error: 'present_user_required' });
+
+            const linkContent = await createArtifact({ actorUserId: f.owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Link only' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!linkContent.ok) throw new Error(linkContent.error);
+            await db.deploymentTargetLink.create({ data: {
+                environmentId: f.environment.environmentId, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+                targetKind: 'ownServer', state: 'deployed', createdByAccountId: f.owner.id, contentArtifactId: linkContent.artifact.id,
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: linkContent.artifact.id,
+                accessLevel: 'view', accountId: outsider.id, createdByAccountId: f.owner.id } });
+            const linkRead = await inTx(tx => loadDeploymentEnvironmentForReadInTx(tx, outsider.id,
+                serverId, f.environment.environmentId, {}, { linkGrant: { kind: 'environment' } }));
+            expect(linkRead).toMatchObject({ ok: true, linkGrantOnly: true });
+            expect((await read(outsiderToken)).json()).toEqual({ savedHealthWatchers: [], nextCursor: null });
+            expect((await read(outsiderToken, f.environment.environmentId)).statusCode).toBe(403);
+
+            const additional = Array.from({ length: AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS }, (_, index) =>
+                f.create(f.alternate.id, `page-check-${index}`, true).triggers[0]!);
+            const created = await app.inject({ method: 'POST', url: '/v3/automations', headers: headers(authorToken),
+                payload: { ...saved, automationId: crypto.randomUUID(), triggers: additional } });
+            expect(created.statusCode, created.body).toBe(200);
+            const first = AutomationSavedHealthWatchersResponseV1Schema.parse((await read(memberToken, f.environment.environmentId)).json());
+            expect(first.savedHealthWatchers).toHaveLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
+            expect(first.nextCursor).toBe(first.savedHealthWatchers.at(-1)?.triggerId);
+            const last = AutomationSavedHealthWatchersResponseV1Schema.parse(
+                (await read(memberToken, f.environment.environmentId, first.nextCursor ?? undefined)).json());
+            expect(last.nextCursor).toBeNull();
+            expect([...first.savedHealthWatchers, ...last.savedHealthWatchers].map(row => row.triggerId))
+                .toEqual([saved.triggers[0]!.triggerId, ...additional.map(trigger => trigger.triggerId)].sort());
+
+            await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
+            expect((await read(memberToken)).json()).toEqual({ savedHealthWatchers: [], nextCursor: null });
+            const archived = await read(memberToken, f.environment.environmentId);
+            expect(archived.statusCode, archived.body).toBe(403);
+            expect(archived.json()).toMatchObject({ errorCode: 'source_access_denied' });
+        }, { authentication: 'real' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('admits a %s Team reader only on the saved watcher, separately from the telemetry collector', async encryptionMode => {
+        const team = await db.team.create({ data: { name: 'Environment check readers' } });
+        const f = await seedSavedChecksEnvironment(serverId, team.id);
+        const member = await db.account.create({ data: { encryptionMode,
+            ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.environmentId },
+            data: { telemetryMachineId: f.controller.id } });
+        const installation = nacl.sign.keyPair();
+        await db.machine.update({ where: { id: f.alternate.id }, data: { active: true, lastActiveAt: new Date(),
+            installationPublicKey: installation.publicKey } });
+        const authored = f.create(f.alternate.id, 'receipt', true);
+        const triggerId = authored.triggers[0]!.triggerId;
+        const observation = await createAutomation({ accountId: f.owner.id,
+            input: AutomationDefinitionCreateRequestSchema.parse(authored) });
+        expect(observation).toMatchObject({ deploymentEnvironmentId: f.environment.environmentId });
+
+        const token = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const [memberToken, outsiderToken] = await Promise.all([token(member.id), token(outsider.id)]);
+        await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
+            const admit = (accountId: string, bearer: string, machineId: string, ids = [triggerId]) => {
+                const target = { kind: 'machine' as const, machineId };
+                const envelope = sealExternalActionRequestV2({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    input: { action: ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1,
+                        input: { serverId, environmentId: f.environment.environmentId, triggerIds: ids } },
+                    binding: { accountId, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, target,
+                        requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: 0 } },
+                });
+                return app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
+                    headers: { authorization: `Bearer ${bearer}` },
+                    payload: { v: 1, machineId, envelope: { ...envelope, telemetryCollectorCodec: true } } });
+            };
+            const allowed = await admit(member.id, memberToken, f.alternate.id);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(allowed.json()).binding).toMatchObject({
+                accountId: member.id, custodianAccountId: f.owner.id, machineId: f.alternate.id,
+                installationId: f.alternate.installationId,
+            });
+            const collector = await admit(member.id, memberToken, f.controller.id);
+            expect(collector.statusCode, collector.body).toBe(409);
+            expect(collector.json()).toMatchObject({ code: 'target_unavailable' });
+            const denied = await admit(outsider.id, outsiderToken, f.alternate.id);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toMatchObject({ code: 'source_access_denied' });
+
+            const other = await seedSavedChecksEnvironment(serverId);
+            const unrelated = other.create(other.alternate.id, 'unrelated', true);
+            await createAutomation({ accountId: other.owner.id, input: AutomationDefinitionCreateRequestSchema.parse(unrelated) });
+            const mixed = await admit(member.id, memberToken, f.alternate.id, [triggerId, unrelated.triggers[0]!.triggerId]);
+            expect(mixed.statusCode).toBe(403);
+
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: member.id } });
+            const revoked = await admit(member.id, memberToken, f.alternate.id);
+            expect(revoked.statusCode).toBe(403);
+            expect(revoked.json()).toMatchObject({ code: 'source_access_denied' });
+        }, { authentication: 'real' });
+    });
+
+
     it('pages exact saved checks for an undeployed Environment and retains disabled rows after withdrawal', async () => {
-        const f = await seedSavedChecksEnvironment();
+        const f = await seedSavedChecksEnvironment(serverId);
         const headers = { 'x-test-user-id': f.owner.id };
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
@@ -616,7 +712,7 @@ describe('Environment-owned Automation controller assignment', () => {
             db.account.create({ data: { encryptionMode: 'plain' } })));
         await db.teamMembership.createMany({ data: [member, deployer].map(({ id }) =>
             ({ teamId: team.id, accountId: id, role: 'member' })) });
-        const f = await seedSavedChecksEnvironment(team.id, deployer.id);
+        const f = await seedSavedChecksEnvironment(serverId, team.id, deployer.id);
         const deployerMachine = await db.machine.create({ data: { ...publishedMachine,
             id: crypto.randomUUID(), accountId: deployer.id, installationId: crypto.randomUUID() } });
         const deployment = await inTx(tx => loadDeploymentEnvironmentInTx(tx, deployer.id, serverId, f.environment.environmentId));
@@ -805,7 +901,7 @@ describe('Environment-owned Automation controller assignment', () => {
     });
 
     it.each([true, false])('keeps schedule placement independent of the Environment controller (has controller: %s)', async hasController => {
-        const f = await seedSavedChecksEnvironment(undefined, undefined, !hasController);
+        const f = await seedSavedChecksEnvironment(serverId, undefined, undefined, !hasController);
         const schedule = { kind: 'schedule', enabled: true,
             schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } as const;
         const { enabled: _enabled, ...eventDefinition } = f.create(f.controller.id, 'Current health', true).triggers[0]!.trigger;

@@ -179,11 +179,18 @@ it('shows saved Checks from the next Automation page without requiring Show more
 it('keeps a known Check pending until its current definition and content are available', async () => {
   const first = await healthCheckDetail('1');
   const definitionPage = createDeferred<void>();
-  await account.restore({ serverIdentityId: 'srv_monitoring_checks_overlap', machines: [], httpAnswers: {
-    'POST /v3/automations/query': { body: { automations: [first], nextCursor: null }, respondAfter: definitionPage.promise },
-  } });
   const definitionPath = '/v3/automations/query';
+  const isWatcherSelection = (input: unknown) => typeof input === 'object' && input !== null && 'savedHealthWatchers' in input;
+  const isFilteredSelection = (input: unknown) => typeof input === 'object' && input !== null
+    && ('legacySessionLifecycleSelections' in input || 'managedTargetUnindexed' in input || isWatcherSelection(input));
+  await account.restore({ serverIdentityId: 'srv_monitoring_checks_overlap', machines: [], httpAnswers: {
+    [`POST ${definitionPath}`]: { select: input => isWatcherSelection(input)
+      ? { body: { savedHealthWatchers: [], nextCursor: null } }
+      : { body: { automations: [first], nextCursor: null }, respondAfter: definitionPage.promise } },
+  } });
   const before = account.home.requests.length;
+  const definitionReads = () => account.home.requests.slice(before)
+    .filter(request => request.path === definitionPath && !isFilteredSelection(request.input));
   await act(async () => {
     storage.setState({ automations: { '1': healthCheckSummary('1') }, isDataReady: true, automationDefinitionNextCursor: null });
   });
@@ -191,10 +198,7 @@ it('keeps a known Check pending until its current definition and content are ava
     <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
   </InboxArtifactSourceBoundary>);
   try {
-    await vi.waitFor(() => {
-      const paths = account.home.requests.slice(before).map(request => request.path);
-      expect(paths.filter(path => path === definitionPath)).toHaveLength(1);
-    });
+    await vi.waitFor(() => expect(definitionReads()).toHaveLength(1));
     // Last-known-good continuity (5232e9a0a5d): the stored summary keeps its row while the definition
     // page is pending, but not the definition's content.
     expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull();
@@ -204,12 +208,7 @@ it('keeps a known Check pending until its current definition and content are ava
   }
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('shop.example'));
   expect(screen.getTextContent()).toContain('/ready');
-  // The Check definition window is read once; Session-lifecycle and managed-target selections are other
-  // surfaces' own filtered reads of the same endpoint.
-  const isFilteredSelection = (input: unknown) => typeof input === 'object' && input !== null
-    && ('legacySessionLifecycleSelections' in input || 'managedTargetUnindexed' in input);
-  expect(account.home.requests.slice(before)
-    .filter(request => request.path === definitionPath && !isFilteredSelection(request.input))).toHaveLength(1);
+  expect(definitionReads()).toHaveLength(1);
 });
 
 it('names a Check for a local Environment with one Artifact header read', async () => {

@@ -1056,9 +1056,10 @@ export function registerExternalActionRoutes(
                 ? target.machineId : body.data.machineId;
             const requesterOperationRead = body.data.envelope.v === 2 && body.data.envelope.requesterOperationRead;
             const telemetryCollectorCodec = body.data.envelope.v === 2 && body.data.envelope.telemetryCollectorCodec;
-            if (telemetryCollectorCodec && (!deploymentReadAdmission || !('telemetryCollector' in deploymentReadAdmission)
+            const savedHealthRead = deploymentReadAdmission && 'savedHealthWatcher' in deploymentReadAdmission;
+            if (telemetryCollectorCodec && (!deploymentReadAdmission || !('telemetryCollector' in deploymentReadAdmission || savedHealthRead)
                 || !usageCollectorParent && !('authentication' in principal)
-                || (body.data.sessionActionOrigin || body.data.sessionActionSource)
+                || !savedHealthRead && (body.data.sessionActionOrigin || body.data.sessionActionSource)
                     && !(body.data.sessionActionOrigin && body.data.sessionActionSource && isSessionDeploymentTelemetryReadAdmissionV1(deploymentReadAdmission))
                 || body.data.workflowActionOrigin
                 || body.data.envelope.pluginInvocation || body.data.envelope.managedCreationCodec)) {
@@ -1369,7 +1370,8 @@ export function registerExternalActionRoutes(
                     || (principal.authority === 'present_user' && 'authentication' in principal && principal.authentication.kind === 'account'
                         && isExactDeploymentBuildLogCarrierAdmissionV1(readScope, receivingMachineId)
                         && readScope.installationId === authorization.binding.installationId));
-                if (requesterOperationRead || telemetryCollectorCodec && authorization.binding.deploymentTelemetryRead
+                if (requesterOperationRead || telemetryCollectorCodec && (authorization.binding.deploymentTelemetryRead
+                    || readScope && 'savedHealthWatcher' in readScope)
                     || deploymentReadCarrier) {
                     if (!requesterOperationRead && (authorization.binding.installationId !== admission.installationId
                         || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {

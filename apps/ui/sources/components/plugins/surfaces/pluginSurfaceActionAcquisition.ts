@@ -1,3 +1,4 @@
+import type { EnvironmentSavedHealthReadActionMetadataV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -32,19 +33,23 @@ function acquireUnpinnedEnvironmentCarrierAction(
         action: identity,
         ...(input.input === undefined ? {} : { input: input.input }),
     });
+    const actionId = formatQualifiedPluginActionId(identity);
+    const declaredDatabaseAction = Object.prototype.hasOwnProperty.call(databaseActionMetadata, actionId)
+        ? databaseActionMetadata[actionId as keyof typeof databaseActionMetadata] : undefined;
+    let metadata: typeof declaredDatabaseAction | typeof EnvironmentSavedHealthReadActionMetadataV1;
     if (scope === 'database') {
         if (!isEnvironmentDatabaseAdmissionV1(admission)) return null;
+        metadata = declaredDatabaseAction;
     } else {
         const carrier = readEnvironmentTelemetryActionCarrier(admission, input.input);
         const context = input.hostAction?.context;
         const nativeSavedCheck = carrier?.kind === 'savedCheck' && context && (input.originSurface ?? input.invocationSurface) === 'ui'
             && !input.admissionOnly && !input.callerPluginId && !input.callerBinding && !input.invocation && !input.resourceCaller
             && isPresentUserHostInvocation(context);
-        if (!nativeSavedCheck && !(carrier?.kind === 'issueOccurrences' && isPresentedPluginSurfaceActionControl(input))) return null;
+        if (!nativeSavedCheck && carrier?.kind !== 'environmentIssues' && !(carrier?.kind === 'issueOccurrences' && isPresentedPluginSurfaceActionControl(input))) return null;
+        metadata = carrier && 'metadata' in carrier ? carrier.metadata : declaredDatabaseAction;
     }
-    const actionId = formatQualifiedPluginActionId(identity);
-    if (!Object.prototype.hasOwnProperty.call(databaseActionMetadata, actionId)) return null;
-    const metadata = databaseActionMetadata[actionId as keyof typeof databaseActionMetadata];
+    if (!metadata) return null;
     const action = {
         ...metadata,
         id: identity.localId,
@@ -93,8 +98,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
     accountLifetime = input.actionAccountLifetime ?? machine?.accountLifetime,
     accountDeclaration?: PluginAccountExecutionAdmission,
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
-    // These explicitly addressed reads use the Environment's collector. They
-    // do not depend on the requesting Account having installed Telemetry.
+    // Explicitly addressed Environment reads use the admitted collector or watcher.
     if (machine) {
         const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'telemetry');
         if (telemetry) return telemetry;
@@ -124,13 +128,21 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
             return acquired;
         }
     }
-    return machine ? acquirePluginSurfaceMachineAction(input, identity, machine, accountLifetime) : null;
+    return machine ? acquireProjectedMachineAction(input, identity, machine, accountLifetime) : null;
 }
 
 /** Acquire the addressed contribution from the selected Machine's projection. */
 export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime = input.actionAccountLifetime ?? machine.accountLifetime,
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+    const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'telemetry');
+    return telemetry ?? acquireProjectedMachineAction(input, identity, machine, accountLifetime);
+}
+
+async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
+    accountLifetime: DispatchPluginSurfaceActionInput['actionAccountLifetime'],
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
     // Reuse this plugin's Actions at the current revision. The daemon still
     // checks the expected occurrence before execution.

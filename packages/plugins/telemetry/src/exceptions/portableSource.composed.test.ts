@@ -25,7 +25,7 @@ import { activate as activateAccount } from './accountRuntime.js';
 import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, type ExceptionIssueRecord } from './issueRecord.js';
 import { exceptionLocalRefV1, TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from './source.js';
 
-it('reads a Team-shared native issue through the portable runtime without the collector or a reader Machine', async () => {
+it('retains explicit personal issue sharing in the portable runtime without using a reader Machine', async () => {
   const source = PLUGIN_MANIFEST.contributes.targetedPluginContributions.find(
     contribution => contribution.id === TELEMETRY_EXCEPTION_SOURCE_V1.localId,
   );
@@ -42,13 +42,14 @@ it('reads a Team-shared native issue through the portable runtime without the co
   };
   const member = createInMemoryAccountCollection(collectionDefinition).collection;
   const owner = createInMemoryAccountCollection(collectionDefinition);
+  const nativeEnvironment = 'production';
   const shared = {
     rowId: 'shared-issue',
     ownerAccountId: 'owner-account',
     revision: 1,
     access: 'view' as const,
     value: {
-      id: 'shared-issue', environmentId: 'production', fingerprint: 'collector-only',
+      id: 'shared-issue', environmentId: '', fingerprint: 'collector-only',
       title: 'Test exception', status: 'resolved', serviceName: 'api', count: 1, firstSeenAtMs: 1, lastSeenAtMs: 1,
       asOfMs: 1, createdAtMs: 1, updatedAtMs: 1,
       resolution: { atMs: 2, version: 'v2', priorVersions: ['v1'] },
@@ -70,9 +71,19 @@ it('reads a Team-shared native issue through the portable runtime without the co
   // The fixture models this plugin's only Collection at the authenticated storage boundary.
   const accountStorage = (collection: typeof member) =>
     ({ account: { collection: () => collection } }) as unknown as PluginServices['storage'];
+  const unexpectedAction = async () => { throw new Error('Unexpected transport operation'); };
+  const execute = async (action: string | { pluginId: string; localId: string }) => {
+    if (action === 'deployments.environments.list') return { ok: true, items: [], nextCursor: null };
+    return unexpectedAction();
+  };
+  const actions = {
+    execute: execute as ActionsService['execute'], observe: unexpectedAction, executeWithExecutionOrigin: unexpectedAction,
+    executeAdmittedTargetedOperation: unexpectedAction, observeAdmittedTargetedOperation: unexpectedAction,
+    executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedAction,
+  } satisfies ActionsService;
   const runtime = await createPluginTestkit({
     manifest: PLUGIN_MANIFEST, module: { activate, activateAccount },
-    services: { storage: accountStorage(memberCollection) },
+    services: { storage: accountStorage(memberCollection), actions },
   });
   try {
     const { sourceInstanceId, draft } = TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1.accountDataInstance!;
@@ -88,7 +99,7 @@ it('reads a Team-shared native issue through the portable runtime without the co
       kind: 'complete', observations: [{ kind: 'present', localRef }],
     });
     const detail = TriageGetResultV1Schema.parse(await exact());
-    expect(detail).toMatchObject({ kind: 'present', localRef, detailData: { environmentId: 'production',
+    expect(detail).toMatchObject({ kind: 'present', localRef, detailData: { environmentId: '',
       fixVerification: { status: 'inconclusive', reason: 'history_unavailable' } } });
     expect(JSON.stringify(detail)).not.toContain('collector-only');
     const detached = await runtime.invokeAction(get, { v: 1, instance, localRef }, { ...options, surface: 'agent' });
@@ -105,7 +116,7 @@ it('reads a Team-shared native issue through the portable runtime without the co
       kind: 'present', detailData: { fingerprint: shared.value.fingerprint, status: 'resolved' },
     });
 
-    const environment = { serverId: options.accountScope.serverId, environmentId: shared.value.environmentId };
+    const environment = { serverId: options.accountScope.serverId, environmentId: nativeEnvironment };
     const collectorActions = [
       [TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, { ...environment, fingerprint: shared.value.fingerprint, page: { limit: 1 } }],
       [TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, { ...environment, issueId: shared.rowId, action: 'resolve' }],

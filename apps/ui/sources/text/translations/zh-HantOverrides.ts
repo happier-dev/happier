@@ -15787,6 +15787,7 @@ settingsSession: {
                 addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `目前無法在 ${machine} 上新增檢查。`,
                 addCheckSaving: "正在新增檢查…",
                 addCheckFailed: "未新增檢查。",
+                checkSavedResultsUnavailable: '檢查已儲存。成員暫時無法查看結果。',
                 openSavedCheck: "開啟已儲存的檢查",
                 checkEditOpening: ({ machine }: { machine: string }) => `正在 ${machine} 上讀取此檢查的設定…`,
                 checkSaving: "正在儲存此檢查…",

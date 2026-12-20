@@ -13,6 +13,8 @@ import {
   servicesFamilyCoverage,
   servicesFamilyMore,
 } from '@/components/projects/deployments/ServicesChecks';
+import { SharedServiceCheckState } from '@/components/projects/deployments/SharedServiceCheckState';
+import { useSharedServiceChecks, type ServiceCheckRow, type SharedServiceChecks } from '@/components/projects/deployments/sharedServiceChecks';
 import { ServicesPaging } from '@/components/projects/deployments/ServicesViews';
 import {
   serviceCheckMonitorSummary,
@@ -60,6 +62,8 @@ export function MonitoringScreen() {
     }),
     [presented, scope],
   );
+  // What colleagues set up on the Environments this person can open (D42), beside their own.
+  const shared = useSharedServiceChecks(lifetime, null, presented);
   const [view, setView] = React.useState<MonitoringView>('list');
   const { selection, details, closeCheck } = useServiceCheckSelection(true);
   const title = t(`${m}.title`);
@@ -88,6 +92,7 @@ export function MonitoringScreen() {
             {(state) => (
               <MonitoringSectionBody
                 state={state}
+                shared={shared}
                 scope={scope}
                 view={view}
                 onView={setView}
@@ -104,6 +109,7 @@ export function MonitoringScreen() {
 function MonitoringSectionBody(
   props: Readonly<{
     state: ManagedInventorySectionsState;
+    shared: SharedServiceChecks;
     scope: ServerAccountScope | null;
     view: MonitoringView;
     onView: (view: MonitoringView) => void;
@@ -140,6 +146,7 @@ function MonitoringSectionBody(
   return (
     <MonitoringBody
       rows={rows}
+      shared={props.shared}
       scope={props.scope}
       view={props.view}
       onView={props.onView}
@@ -155,6 +162,8 @@ function MonitoringSectionBody(
 export const MonitoringBody = React.memo(function MonitoringBody(
   props: Readonly<{
     rows: readonly ManagedConfiguredCheckRow[];
+    /** The checks other people set up on shared Environments. */
+    shared?: SharedServiceChecks;
     scope: ServerAccountScope | null;
     view: MonitoringView;
     onView: (view: MonitoringView) => void;
@@ -165,12 +174,19 @@ export const MonitoringBody = React.memo(function MonitoringBody(
   }>,
 ) {
   const router = useRouter();
-  const offlineObservers = useServiceCheckOfflineObservers(props.rows, props.scope);
-  const summary = React.useMemo(
-    () => serviceCheckMonitorSummary(props.rows, offlineObservers),
-    [props.rows, offlineObservers],
+  const { shared } = props;
+  const rows = React.useMemo<readonly ServiceCheckRow[]>(
+    () => shared && shared.rows.length > 0 ? [...props.rows, ...shared.rows] : props.rows,
+    [props.rows, shared],
   );
-  const empty = props.rows.length === 0 && !props.reading;
+  const offlineObservers = useServiceCheckOfflineObservers(rows, props.scope);
+  const summary = React.useMemo(
+    () => serviceCheckMonitorSummary(rows, offlineObservers),
+    [rows, offlineObservers],
+  );
+  // Nothing is said to be missing while a colleague's checks may still arrive, or could not be read.
+  const awaitingShared = shared !== undefined && shared.pending && rows.length === 0 && !props.reading;
+  const empty = rows.length === 0 && !props.reading && !awaitingShared && !shared?.issues.length;
   const openServices = React.useCallback(
     () => router.push(SERVICES_ROUTE as never),
     [router],
@@ -206,11 +222,11 @@ export const MonitoringBody = React.memo(function MonitoringBody(
             testID: 'monitoring.empty.openServices',
           }}
         />
-      ) : props.rows.length > 0 ? (
+      ) : rows.length > 0 ? (
         <>
           <ServiceCheckList
             testID="monitoring.checks"
-            rows={props.rows}
+            rows={rows}
             scope={props.scope}
             offlineObservers={offlineObservers}
             selection={props.selection}
@@ -220,6 +236,9 @@ export const MonitoringBody = React.memo(function MonitoringBody(
           />
           <ServicesPaging testID="monitoring.checks.paging" more={props.more} />
         </>
+      ) : null}
+      {shared && !props.reading ? (
+        <SharedServiceCheckState testID="monitoring.shared" checks={shared} rows={awaitingShared ? 3 : shared.expected} />
       ) : null}
     </>
   );

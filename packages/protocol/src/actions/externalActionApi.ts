@@ -2112,6 +2112,8 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   const telemetry = value.deploymentReadAdmission && 'telemetryCollector' in value.deploymentReadAdmission
     ? value.deploymentReadAdmission.telemetryCollector : undefined;
+  const savedHealth = value.deploymentReadAdmission && 'savedHealthWatcher' in value.deploymentReadAdmission
+    ? value.deploymentReadAdmission.savedHealthWatcher : undefined;
   const usageCollector = value.usageCollectorParent !== undefined && !('authentication' in value)
     && hasApiTokenUsageAppCallsScopeV1(value.grant) && value.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
     && 'telemetryCollector' in value.deploymentReadAdmission
@@ -2122,11 +2124,12 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   // Home proves the Session's installed source before this binding carries its origin.
   const sessionCollector = 'authentication' in value && value.sessionActionOrigin !== undefined
     && value.sessionActionSource !== undefined && isSessionDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission);
-  if (telemetry && telemetry.serverId !== value.serverIdentityId
-    || value.telemetryCollectorCodec && (!telemetry || (value.sessionActionOrigin || value.sessionActionSource) && !sessionCollector
-      || value.workflowActionOrigin || value.target.kind !== 'machine' || value.target.project
-      || !usageCollector && !sessionCollector && (!('authentication' in value)
-        || value.authentication.kind === 'terminal' && !isTerminalDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission)))
+  if ((telemetry ?? savedHealth) && (telemetry ?? savedHealth)?.serverId !== value.serverIdentityId
+    || savedHealth && !value.telemetryCollectorCodec
+    || value.telemetryCollectorCodec && (value.target.kind !== 'machine' || value.target.project || value.workflowActionOrigin
+      || (savedHealth ? !('authentication' in value) : !telemetry || (value.sessionActionOrigin || value.sessionActionSource) && !sessionCollector
+        || !usageCollector && !sessionCollector && (!('authentication' in value)
+          || value.authentication.kind === 'terminal' && !isTerminalDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission))))
     || value.deploymentTelemetryRead && (!telemetry || !sameStrictJsonValue(
       value.deploymentTelemetryRead.map(environment => environment.environmentId), telemetry.environmentIds))) {
     context.addIssue({ code: 'custom', path: ['deploymentTelemetryRead'], message: 'Telemetry facts belong to their exact Home and Environment operands.' });
@@ -2352,7 +2355,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
     context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
   }
-  if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || !value.binding.deploymentTelemetryRead)) {
+  if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || (!value.binding.deploymentTelemetryRead
+    && (!value.binding.deploymentReadAdmission || !('savedHealthWatcher' in value.binding.deploymentReadAdmission))))) {
     context.addIssue({ code: 'custom', path: ['telemetryReadInstallationPublicKey'], message: 'Expected the admitted telemetry collector carrier' });
   }
   if (value.deploymentReadCarrierInstallationPublicKey && !isDeploymentReadCarrierAdmissionV1(value.binding.deploymentReadAdmission)) {

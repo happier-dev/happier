@@ -16,6 +16,26 @@ export const HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 = {
 export const HEALTH_CHECK_SETUP_ACTION_REF_V1 = {
   pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health/setup',
 } as const;
+/** Reads the saved observer's member projection using R16 admission. */
+export const ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1 = {
+    pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health/environment/read',
+} as const;
+export const EnvironmentSavedHealthReadActionMetadataV1 = {
+    title: 'Read Environment health results',
+    description: 'Read saved checks and retained observations from their Environment watcher.',
+    scopes: ['global', 'machine'],
+    surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
+    dangerLevel: 'safe',
+    readOnly: true,
+    execution: { target: 'daemon' },
+} as const;
+export const EnvironmentSavedHealthReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+    serverId: DeploymentIdentifierV1Schema,
+    environmentId: DeploymentIdentifierV1Schema,
+    triggerIds: z.array(DeploymentIdentifierV1Schema).check(z.minLength(1)),
+}));
+export type EnvironmentSavedHealthReadInputV1 = z.infer<typeof EnvironmentSavedHealthReadInputV1Schema>;
+export const EnvironmentSavedHealthReadInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(EnvironmentSavedHealthReadInputV1Schema));
 export const HEALTH_CHECK_EVENT_REFS_V1 = {
   status: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-status' },
   failed: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-check-failed' },
@@ -148,3 +168,9 @@ export const HealthCheckResultV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type HealthCheckResultV1 = z.infer<typeof HealthCheckResultV1Schema>;
 export const HealthCheckResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckResultV1Schema));
+
+/** Observations for Environment members omit private probe evidence and causes. */
+const environmentHealthSampleSchema = lazyZodSchema(() => z.pick(HealthCheckResultV1Schema, {
+    status: true, observedAt: true, latencyMs: true, measurements: true,
+}));
+export const EnvironmentHealthSampleV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(environmentHealthSampleSchema));

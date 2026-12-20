@@ -2,8 +2,11 @@ import type { DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protoc
 import { projectDeploymentHealthAggregateV1 } from './deploymentHealthAggregate.js';
 import { createDeploymentProjectionV1 } from './deploymentStore.js';
 
-/** Complete current owner facts; acquisition and cross-call ordering stay with the observer. */
-export type DeploymentHealthAggregateSnapshotV1 = Parameters<typeof projectDeploymentHealthAggregateV1>[0];
+/** Complete current facts for a linked runtime; acquisition and ordering stay with the observer. */
+type ProjectionInput = Parameters<typeof projectDeploymentHealthAggregateV1>[0];
+export type DeploymentHealthAggregateSnapshotV1 = ProjectionInput & Readonly<{
+    targetLink: NonNullable<ProjectionInput['targetLink']>;
+}>;
 
 /** One Environment/runtime-link fact consumed by the read carrier and P50 C1 adapter. */
 export type DeploymentHealthAggregateLeaseV1 = Readonly<{

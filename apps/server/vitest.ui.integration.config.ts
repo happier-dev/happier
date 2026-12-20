@@ -42,6 +42,7 @@ export default defineConfig({
             'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
             'sources/app/automations/automationCrudService.composed.integration.spec.ts',
             'sources/app/automations/composerScheduleConflict.sqlite.composed.integration.spec.tsx',
+            'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
             'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
             'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
             'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',

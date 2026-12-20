@@ -418,7 +418,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
             pending = pending.catch(() => {}).then(async () => {
                 if (!currentHealth()) return;
                 const fresh = admittedEnvironment;
-                if (!fresh || aggregate.environmentId !== fresh.environment.id
+                if (!fresh || aggregate.targetLinkId === null || aggregate.environmentId !== fresh.environment.id
                     || aggregate.targetLinkId !== fresh.environment.runtimeTargetLinkId) return;
                 const aggregateSubject = { kind: 'environment' as const,
                     environmentId: aggregate.environmentId, targetLinkId: aggregate.targetLinkId, condition: 'health' as const };
@@ -436,7 +436,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 if (!currentHealth()) return;
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
                     accountId, source: { kind: 'host', topic: 'service_health', subject: aggregateSubject },
-                    page: { kind: 'host', page: 'environment', targetLinkId: aggregate.targetLinkId,
+                    page: { kind: 'host', page: 'environment', targetLinkId: aggregateSubject.targetLinkId,
                         environment: { serverId: input.serverId, projectSourceId: fresh.environment.projectSourceId,
                             environmentId: aggregate.environmentId } },
                     title: recovered ? 'Environment recovered' : `${aggregate.down} of ${aggregate.n} servers down`,

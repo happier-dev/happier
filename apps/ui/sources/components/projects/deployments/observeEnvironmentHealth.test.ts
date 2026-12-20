@@ -11,6 +11,7 @@ import type { DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protoc
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
@@ -52,6 +53,74 @@ beforeEach(async () => {
         serverIdentityId: 'srv_current_edge', accountId: 'account', currentAccount: true, active: false });
 });
 afterEach(async () => { await homes.reset(); });
+
+const memberHomeIdentity = `srv_${'e'.repeat(32)}`;
+async function addMemberHome() {
+    const home = await homes.addHome({ name: 'Member Home', serverUrl: 'https://saved-check-member.test',
+        serverIdentityId: memberHomeIdentity, accountId: 'member', currentAccount: true, active: false });
+    const lifetime = { scope: { serverId: resolveServerProfileScopeIdForIdentifier(home), accountId: 'member' },
+        isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    return { home, lifetime };
+}
+
+it('retains the Home refusal when a member opens Environment saved checks', async () => {
+    const { home, lifetime } = await addMemberHome();
+    const environmentId = 'private-check-environment';
+    const path = '/v3/automations/query';
+    homes.answer(home, path, { select: input => {
+        expect(input).toEqual({ savedHealthWatchers: { serverId: memberHomeIdentity, environmentId } });
+        return { status: 403, body: { error: 'source_access_denied' } };
+    } });
+    const publish = vi.fn();
+    const options = { definitions: false, shared: true } as const;
+    const observer = observeDeploymentSavedChecks(lifetime, environmentId, publish, options);
+    try {
+        await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ pending: false })));
+        expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({
+            shared: { kind: 'failed', code: 'source_access_denied', retryable: false },
+        }));
+    } finally {
+        observer.dispose();
+    }
+});
+
+it('retains a shared read during refresh and consumes a notice that arrives in flight', async () => {
+    const { home, lifetime } = await addMemberHome();
+    const path = '/v3/automations/query';
+    let resolveRefresh!: () => void;
+    const refreshing = new Promise<void>(resolve => { resolveRefresh = resolve; });
+    let requests = 0;
+    homes.answer(home, path, { select: input => {
+        expect(input).toEqual({ savedHealthWatchers: { serverId: memberHomeIdentity } });
+        return { ...(++requests === 2 ? { respondAfter: refreshing } : {}),
+            body: { savedHealthWatchers: [], nextCursor: null } };
+    } });
+    const publish = vi.fn();
+    const observer = observeDeploymentSavedChecks(lifetime, null, publish, { definitions: false, shared: true });
+    const wake = () => publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'snapshot' });
+    try {
+        await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({
+            shared: { kind: 'ready', value: { items: [], unavailable: [] } },
+        })));
+        publish.mockClear();
+        wake();
+        await vi.waitFor(() => expect(requests).toBe(2));
+        wake();
+        expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({
+            pending: true, shared: { kind: 'ready', value: { items: [], unavailable: [] } },
+        }));
+        resolveRefresh();
+        await vi.waitFor(() => {
+            expect(requests).toBe(3);
+            expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({
+                pending: false, shared: { kind: 'ready', value: { items: [], unavailable: [] } },
+            }));
+        });
+    } finally {
+        resolveRefresh();
+        observer.dispose();
+    }
+});
 
 it('keeps an open Environment saved-check definition list idle until Home publishes a change', async () => {
     const environmentId = 'saved-check-environment';

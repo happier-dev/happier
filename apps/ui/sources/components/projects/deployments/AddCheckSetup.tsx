@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { isActionOutcomeUnknownErrorCodeV1, UNEXPECTED_ACTION_FAILURE_CODES_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
-import type { WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { preferWorkflowTriggerHealthSourceV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
@@ -11,6 +12,7 @@ import type { PluginEventAutomationSetupSurfaceRefusal } from '@/components/auto
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeWorkflowOperationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SavedHealthWatcherPinRecovery, useSavedHealthWatcherPin } from './SavedHealthWatcherPinRecovery';
 import { readAddCheckRefusalRemedyTarget } from './addCheckRefusalRemedy';
 import { buildServiceCheckHref } from './deploymentNavigation';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -107,18 +109,24 @@ export function AddCheckSetup(
 ) {
   const { lifetime } = props;
   const router = useRouter();
-  const sourceInstanceId = props.seed?.sourceInstanceId;
+  const environmentId = props.deploymentEnvironment?.environmentId;
+  const seedSourceInstanceId = props.seed?.sourceInstanceId;
   const [sourceRead, setSourceRead] = React.useState<SavedSourceRead>({ kind: 'loading' });
   const [sourceReadAttempt, retrySourceRead] = React.useReducer(value => value + 1, 0);
   React.useEffect(() => {
-    if (!sourceInstanceId) return;
+    if (!seedSourceInstanceId) return;
+    const sourceInstanceId = environmentId
+      ? createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId })
+      : seedSourceInstanceId;
+    const healthSource = environmentId ? { environmentId } : { sourceInstanceIds: [sourceInstanceId] };
     const controller = new AbortController();
     const { signal } = controller;
     setSourceRead({ kind: 'loading' });
-    void listWorkflowTriggerPage({ healthSource: { sourceInstanceIds: [sourceInstanceId] } },
+    void listWorkflowTriggerPage({ healthSource },
       { accountLifetime: lifetime, signal }).then(({ healthSources }) => {
       if (signal.aborted || !lifetime.isCurrent()) return;
-      const source = healthSources?.[0];
+      const matches = healthSources?.filter(source => source.sourceInstanceId === sourceInstanceId);
+      const source = matches?.reduce<WorkflowTriggerHealthSourceV1 | undefined>(preferWorkflowTriggerHealthSourceV1, undefined);
       if (healthSources === undefined || (source && source.templateVersion === undefined)) {
         setSourceRead({ kind: 'failed', failure: { ok: false, errorCode: 'source_unavailable' } });
       } else {
@@ -130,11 +138,13 @@ export function AddCheckSetup(
       if (!signal.aborted && lifetime.isCurrent()) setSourceRead({ kind: 'failed', failure: workflowActionFailure(error) });
     });
     return () => controller.abort();
-  }, [sourceInstanceId, lifetime, sourceReadAttempt]);
+  }, [environmentId, seedSourceInstanceId, lifetime, sourceReadAttempt]);
 
   // Only a write that may have landed leaves the form: it cannot be corrected and saved again.
   const [unsettledWrite, setUnsettledWrite] = React.useState<PluginUiActionFailureV1 | null>(null);
+  const pin = useSavedHealthWatcherPin();
   const save = useEventCallback(async (settlement: Configured): Promise<PluginEventAutomationSetupSurfaceRefusal | undefined> => {
+    let source;
     try {
       if (sourceRead.kind !== 'ready') throw new WorkflowActionError({
         message: 'source_unavailable', rawCode: 'source_unavailable',
@@ -143,15 +153,17 @@ export function AddCheckSetup(
       if (saved) {
         // Validate the whole native draft against the saved revision from when this sheet opened.
         const { enabled: _enabled, ...trigger } = settlement.trigger;
-        await updateWorkflowTrigger({ automationId: saved.automationId, triggerId: saved.triggerId,
+        const receipt = await updateWorkflowTrigger({ automationId: saved.automationId, triggerId: saved.triggerId,
           expectedRevision: saved.templateVersion, patch: { trigger } }, { accountLifetime: lifetime });
+        source = { receipt, triggerId: saved.triggerId };
       } else {
-        await addWorkflowTrigger(
+        const receipt = await addWorkflowTrigger(
           { trigger: settlement.trigger,
             observationOnly: { ...settlement.observationOnly,
               ...(props.deploymentEnvironment ? { deploymentEnvironment: props.deploymentEnvironment } : {}) } },
           { accountLifetime: lifetime },
         );
+        source = { receipt };
       }
     } catch (error) {
       const failure = workflowActionFailure(error);
@@ -172,7 +184,7 @@ export function AddCheckSetup(
       } } : {}) };
     }
     fireAndForget(sync.refreshAutomations());
-    props.onClose();
+    await pin.publish({ lifetime, source, onPublished: props.onClose });
     return undefined;
   });
   const onSettled = useEventCallback((settlement: Settlement) => {
@@ -199,13 +211,15 @@ export function AddCheckSetup(
     && (inventoryStatus === 'loading' || (inventoryStatus === 'idle' && awaitingOwnedPresence));
   const collectorRefused = needsFallback && inventoryStatus === 'idle' && !awaitingOwnedPresence;
   const seed = React.useMemo(() => {
-    if (!sourceInstanceId || !props.seed) return undefined;
+    if (!seedSourceInstanceId || !props.seed) return undefined;
     return fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
-  }, [props.seed, fallbackMachineId, sourceInstanceId]);
+  }, [props.seed, fallbackMachineId, seedSourceInstanceId]);
   const writeFailure = unsettledWrite && presentAddCheckWriteFailure(unsettledWrite);
   return (
     <View testID={props.testID}>
-      {unsettledWrite && writeFailure ? (
+      {pin.recoveryProps ? (
+        <SavedHealthWatcherPinRecovery testID={`${props.testID}.pin-recovery`} {...pin.recoveryProps} />
+      ) : unsettledWrite && writeFailure ? (
         <SurfaceStateCard
           testID={`${props.testID}.failed`}
           size="line"

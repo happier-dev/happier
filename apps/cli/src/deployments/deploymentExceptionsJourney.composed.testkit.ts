@@ -2,6 +2,9 @@ import { expect, vi } from 'vitest';
 import { z } from 'zod';
 import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
 import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import {
   TriageGetResultV1Schema,
@@ -13,6 +16,9 @@ import {
   TELEMETRY_EXCEPTION_SOURCE_V1,
 } from '../../../../packages/plugins/telemetry/src/exceptions/source';
 import {
+  TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS,
+} from '../../../../packages/plugins/telemetry/src/exceptions/sourceActions';
+import {
   exceptionIssueTransitionResultSchema,
   exceptionOccurrencesReadResultSchema,
 } from '../../../../packages/plugins/telemetry/src/exceptions/actions';
@@ -21,27 +27,12 @@ type Viewer = Readonly<{
   accountId: string;
   accepted(name: string, input: unknown): Promise<unknown>;
 }>;
-const sharedRowSchema = z.object({
-  rowId: z.string(),
-  ownerAccountId: z.string(),
-  value: z.record(z.string(), z.unknown()),
-});
-const sharedListSchema = z.object({ rows: z.array(sharedRowSchema) });
-const grantsSchema = z.object({
-  grants: z.array(
-    z
-      .object({
-        principal: z.record(z.string(), z.unknown()),
-        accessLevel: z.string(),
-      })
-      .passthrough(),
-  ),
-});
+const grantsSchema = z.object({ grants: z.array(z.unknown()) });
 
 /**
  * F18a: a real SDK app's recordException span event → collector ingest
  * (redacted occurrence) → the collector's single writer creates the Account
- * issue and shares it with the Project's Team (D34) → occurrence demand read →
+ * issue → Environment-admitted teammate reads the issue → occurrence demand read →
  * deliberate resolve → qualifying recurrence regresses the same issue.
  * Every call is a credentialed Action through Home (Postgres) to the daemon.
  */
@@ -51,9 +42,9 @@ export async function runProductionExceptionsJourney(
     environmentId: string;
     appUrl: string;
     signal: AbortSignal;
-    teamId: string;
     owner: Viewer;
     teammate: Viewer;
+    outsider: Viewer;
     acceptedOnCollector(name: string, value: unknown): Promise<unknown>;
   }>,
 ) {
@@ -127,7 +118,7 @@ export async function runProductionExceptionsJourney(
   );
   expect(exact.kind).toBe('present');
 
-  // D34: the single writer armed the Project's Team grant; the teammate reads the owner's record, never a copy.
+  // D42: native issue visibility follows Environment membership on the collector.
   const contract = normalizePluginAccountCollectionContractV1({
     pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
     contribution: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 as never,
@@ -139,28 +130,37 @@ export async function runProductionExceptionsJourney(
     contractDigest: contract.contractDigest,
   };
   const grants = grantsSchema.parse(
-    await input.owner.accepted('plugins.collections.shared.grants.list', {
+    await input.owner.accepted(PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1.listGrants, {
       collectionRef,
       rowId,
     }),
   );
-  expect(grants.grants).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        principal: { kind: 'team', teamId: input.teamId },
-        accessLevel: 'view',
-      }),
-    ]),
-  );
-  const shared = sharedListSchema.parse(
-    await input.teammate.accepted('plugins.collections.shared.list', {
-      collectionRef,
-      sharedWithTeamId: input.teamId,
+  expect(grants.grants).toEqual([]);
+  const memberScan = TriageScanResultV1Schema.parse(
+    await input.teammate.accepted('action.invoke', {
+      action: { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId, localId: TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.scan },
+      input: { v: 1, instance, page: { kind: 'initial', limit: 50 } },
     }),
   );
-  const teammateRow = shared.rows.find((row) => row.rowId === rowId);
-  expect(teammateRow?.ownerAccountId).toBe(input.owner.accountId);
-  const fingerprint = z.string().parse(teammateRow?.value.fingerprint);
+  if (memberScan.kind === 'failed') throw new Error(`D42 member source scan failed (${memberScan.failure.code})`);
+  const teammateIssue = memberScan.observations.find(row => row.kind === 'present' && row.localRef.entryId === rowId);
+  if (!teammateIssue) throw new Error('The admitted member did not receive the issue through Environment admission');
+  expect(teammateIssue).toMatchObject({ kind: 'present', snapshot: { scopeUnitId: input.environmentId, title: issue!.snapshot.title } });
+  const memberIssue = TriageGetResultV1Schema.parse(await input.teammate.accepted('action.invoke', {
+    action: { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId, localId: TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get },
+    input: { v: 1, instance, localRef: teammateIssue.localRef },
+  }));
+  expect(memberIssue.kind).toBe('present');
+  expect(JSON.stringify(memberIssue)).not.toContain('fingerprint');
+  const outsiderEnvironment = DeploymentEnvironmentGetResultV1Schema.parse(await input.outsider.accepted(
+    DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId: input.serverId, environmentId: input.environmentId },
+  ));
+  if (outsiderEnvironment.ok) throw new Error('The unrelated Account was admitted to the issue Environment');
+  const outsiderIssue = TriageGetResultV1Schema.parse(await input.outsider.accepted('action.invoke', {
+    action: { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId, localId: TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get },
+    input: { v: 1, instance, localRef: teammateIssue.localRef },
+  }));
+  expect(outsiderIssue).toMatchObject({ kind: 'unresolved', failure: { code: outsiderEnvironment.error } });
 
   // Occurrence and stack are demand reads from the collector, through the Environment's R16 admission.
   const firstPage = exceptionOccurrencesReadResultSchema.parse(
@@ -168,7 +168,7 @@ export async function runProductionExceptionsJourney(
       {
         serverId: input.serverId,
         environmentId: input.environmentId,
-        fingerprint,
+        issueId: rowId,
         page: { limit: 5 },
       },
     ),
@@ -181,7 +181,7 @@ export async function runProductionExceptionsJourney(
       {
         serverId: input.serverId,
         environmentId: input.environmentId,
-        fingerprint,
+        issueId: rowId,
         page: { limit: 1 },
         occurrenceId: occurrence.id,
       },
@@ -232,7 +232,7 @@ export async function runProductionExceptionsJourney(
     ),
   ).toHaveLength(1);
   console.info(
-    'F18a native exception issue opened, shared, read, resolved and regressed',
+    'F18a native exception issue opened, read through Environment admission, resolved and regressed',
     {
       environmentId: input.environmentId,
       issueId: rowId,

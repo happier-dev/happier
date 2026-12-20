@@ -1,5 +1,7 @@
+import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
+import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
+    AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
@@ -57,6 +59,19 @@ export type AutomationAssignmentInput = Readonly<{
     enabled?: boolean;
     priority?: number;
 }>;
+
+/** Read only the installed watcher operands admitted by the Environment owner. */
+export async function listEnvironmentSavedHealthWatchers(
+    credentials: AuthCredentials,
+    query: z.input<typeof AutomationSavedHealthWatchersRequestV1Schema>,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+) {
+    return AutomationSavedHealthWatchersResponseV1Schema.parse(await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(AutomationSavedHealthWatchersRequestV1Schema.parse(query)), signal,
+    }, { includeAuth: false }, context, context.request, credentials));
+}
 
 /** Read-only evaluation at the saved schedule's server owner. */
 export async function previewAutomationSchedule(credentials: AuthCredentials, proposedSchedule: unknown, context: AutomationRequestContext, signal?: AbortSignal) {

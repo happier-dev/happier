@@ -146,6 +146,18 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let desiredOwnServer = previous.content.ownServer;
                 let desiredPreviewTemplate = previous.content.previewTemplate;
                 let desiredTelemetryFunnel = previous.content.telemetryFunnel;
+                let desiredSavedHealthWatcherPins = previous.content.savedHealthWatcherPins;
+                const watcherPin = request.input.patch?.savedHealthWatcherPin;
+                if (watcherPin) {
+                    if (!currentReference) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    const pins = desiredSavedHealthWatcherPins ?? [];
+                    const existing = pins.find(pin => pin.machineId === watcherPin.machineId && pin.installationId === watcherPin.installationId);
+                    if (!isDeepStrictEqual(existing, watcherPin)) {
+                        desiredSavedHealthWatcherPins = [...pins.filter(pin => pin !== existing), watcherPin];
+                        candidate = { ...candidate, content: { ...candidate.content, savedHealthWatcherPins: desiredSavedHealthWatcherPins } };
+                        preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    }
+                }
                 const funnelPatch = request.input.patch?.telemetryFunnel;
                 if (funnelPatch) {
                     const updated = currentReference && applyDeploymentTelemetryFunnelPatchV1(desiredTelemetryFunnel, funnelPatch);
@@ -249,6 +261,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
+                    || !isDeepStrictEqual(desiredSavedHealthWatcherPins, candidate.content.savedHealthWatcherPins)
                     || previous.content.eventsPublicKey !== candidate.content.eventsPublicKey
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)

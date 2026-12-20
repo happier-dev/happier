@@ -77,6 +77,7 @@ import {
   createWorkflowTriggerActions,
   readManagedMachineTriggerAction,
   readSavedHealthCheckSourceSnapshotV1,
+  readSavedEnvironmentHealthCheckDefinitionsV1,
   type WorkflowTriggerActionsDependencies,
   type WorkflowTriggerAutomationOperations,
   type WorkflowTriggerActions,
@@ -1331,10 +1332,11 @@ async function assertAccountDisclosureCurrent(opened: AvailableAutomationAccount
 }
 
 /** Internal assembly consumers borrow the same decoded census before public selection. */
-export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthCheckSourceReaderParams) {
-  return () => withRetainedAccountHistory(async readHistory => {
+function readWithHealthCheckSourceOwner<Result>(params: HealthCheckSourceReaderParams,
+  read: (deps: Parameters<typeof readSavedHealthCheckSourceSnapshotV1>[0]) => Promise<Result>) {
+  return withRetainedAccountHistory(async readHistory => {
     const current = await params.resolveEncryption();
-    const sources = await readSavedHealthCheckSourceSnapshotV1({
+    const sources = await read({
       automations: params.automations,
       openPluginEventTrigger: async (row, trigger) => (await openRetainedAccountDefinition(readHistory, current,
         history => readAccountStoredPluginEventTriggerV1(row, trigger.id, current, history))).definition,
@@ -1342,6 +1344,15 @@ export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthChe
     await assertAccountDisclosureCurrent(current, params.resolveEncryption);
     return sources;
   });
+}
+
+export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthCheckSourceReaderParams) {
+  return () => readWithHealthCheckSourceOwner(params, readSavedHealthCheckSourceSnapshotV1);
+}
+
+export function createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1(params: HealthCheckSourceReaderParams) {
+  return (selection: Parameters<typeof readSavedEnvironmentHealthCheckDefinitionsV1>[1]) =>
+    readWithHealthCheckSourceOwner(params, deps => readSavedEnvironmentHealthCheckDefinitionsV1(deps, selection));
 }
 
 export function createAccountHealthCheckSourcesReaderV1(params: HealthCheckSourceReaderParams) {

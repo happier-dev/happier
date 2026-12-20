@@ -20869,6 +20869,7 @@ settingsSession: {
           addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `目前无法在 ${machine} 上添加检查。`,
           addCheckSaving: "正在添加检查…",
           addCheckFailed: "未添加检查。",
+          checkSavedResultsUnavailable: '检查已保存。成员暂时无法查看结果。',
           openSavedCheck: "打开已保存的检查",
           checkEditOpening: ({ machine }: { machine: string }) => `正在 ${machine} 上读取此检查的设置…`,
           checkSaving: "正在保存此检查…",

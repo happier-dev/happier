@@ -5,6 +5,7 @@ import type { PluginLocalizedStringV2 } from './manifest.js';
 import type { ProtocolComposableSchema } from './protocol/protocolFacade.js';
 import type { PluginCancellationOptions } from './lifecycle.js';
 import type { HealthCheckKindCatalogV1 } from '@happier-dev/protocol/plugins/contributions/healthCheckKinds';
+import type { EnvironmentSavedHealthReadInputV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { SavedHealthTransitionSourceV1ProtocolSchema as canonicalSavedTransitionSource } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { SavedHealthTransitionSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 export type { SavedHealthTransitionSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -62,6 +63,8 @@ export { HEALTH_CHECK_KINDS_V1 } from '@happier-dev/protocol/activity/usageNotic
 export { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 export { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+export { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadActionMetadataV1, EnvironmentHealthSampleV1ProtocolSchema,
+    EnvironmentSavedHealthReadInputV1ProtocolSchema } from '@happier-dev/protocol/deployments/healthCheckV1';
 export { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 export { isHealthCheckLoopbackRefusedV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 export type { HealthCheckSetupInputV1, HealthCheckSetupDraftV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -89,6 +92,8 @@ export interface HealthChecksService {
     /** Read one selected Environment's retained telemetry when its collector is on another Machine. */
     readCollectorTelemetry?(input: Omit<TelemetryMetricsReadInputV1, 'serverId'> & Pick<TelemetryKeyFlowConfigV1, 'serviceName'>,
         options?: PluginCancellationOptions): Promise<Readonly<{ kind: 'local' } | { kind: 'remote'; result: unknown }>>;
+    /** Read only the saved observations selected by this Environment member's admitted watcher request. */
+    readEnvironmentSavedResults?(input: EnvironmentSavedHealthReadInputV1, options?: PluginCancellationOptions): Promise<unknown>;
     /** Control an exact saved heartbeat without disclosing its secret address. */
     manageHeartbeat(input: PluginWebhookHeartbeatManageInputV1, options?: PluginCancellationOptions): Promise<PluginWebhookHeartbeatManageResultV1>;
     /** Explicit setup enrolls declared capability endpoints; saved config retains only nonsecret identities. */
