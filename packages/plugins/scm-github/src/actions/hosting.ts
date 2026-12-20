@@ -6,10 +6,7 @@ import { GITHUB_CONNECTED_ACCOUNT_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_P
 import { GITHUB_ACCOUNT_EXECUTION, TRIAGE_READ_HOST_ACCESS } from '../triage/readActions.js';
 import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from './hostingActionIds.js';
 
-export const GITHUB_HOSTING_OPERATION_ACTIONS_V1: Readonly<Record<
-  (typeof GITHUB_HOSTING_OPERATION_ACTION_IDS_V1)[keyof typeof GITHUB_HOSTING_OPERATION_ACTION_IDS_V1],
-  PluginActionDefinition<Extract<PluginActionDeclaration, Readonly<{ execution: Readonly<{ target: 'account' }> }>>>
->> = createHostingProviderOperationActions({
+const hostingActions = createHostingProviderOperationActions({
   operationActions: GITHUB_HOSTING_OPERATION_ACTION_IDS_V1,
   adapter: { pullRequests: githubPullRequestAdapter, pullRequestCheckout: githubPullRequestAdapter,
     repositoryPublishing: githubRepositoryProvisioningAdapter, repositoryClone: githubRepositoryProvisioningAdapter },
@@ -18,3 +15,22 @@ export const GITHUB_HOSTING_OPERATION_ACTIONS_V1: Readonly<Record<
   hostAccess: TRIAGE_READ_HOST_ACCESS,
   execution: GITHUB_ACCOUNT_EXECUTION,
 });
+
+const { createRepository, getRepository } = GITHUB_HOSTING_OPERATION_ACTION_IDS_V1;
+
+export const GITHUB_HOSTING_OPERATION_ACTIONS_V1: Readonly<Record<
+  (typeof GITHUB_HOSTING_OPERATION_ACTION_IDS_V1)[keyof typeof GITHUB_HOSTING_OPERATION_ACTION_IDS_V1],
+  PluginActionDefinition<Extract<PluginActionDeclaration, Readonly<{ execution: Readonly<{ target: 'account' }> }>>>
+>> = {
+  ...hostingActions,
+  [createRepository]: {
+    ...hostingActions[createRepository],
+    title: 'Create a GitHub repository',
+    description: 'Create a repository on GitHub with the selected owner, name, and visibility.',
+  },
+  [getRepository]: {
+    ...hostingActions[getRepository],
+    title: 'Get a GitHub repository',
+    description: 'Read details for a GitHub repository by owner and name.',
+  },
+};
