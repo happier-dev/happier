@@ -103,7 +103,40 @@ function connectedAccount(resources, command) {
     });
 }
 
-async function replay(resources, fixture, rebindOnly) {
+async function replaySupabaseLastLook(resources, { projectSourceId, environmentId, linkId, marker }) {
+    await resources.browserStep(async (page, open) => {
+        await page.setViewportSize({ width: 1100, height: 844 });
+        const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+        const openWorkbench = async () => {
+            await open('/deployments/' + encodeURIComponent(projectSourceId), {
+                deploymentEnvironment: environmentId, deploymentService: linkId,
+            });
+            await page.getByTestId('project-deployments.database.query').filter({ visible: true })
+                .or(button('Open')).first().click();
+        };
+        const openInsights = () => button('Insights')
+            .or(page.getByRole('tab', { name: 'Insights', exact: true }).filter({ visible: true })).last().click();
+        const statementStats = page.getByText(/SELECT.*(?:public\.)?dbw_invoices/i).filter({ visible: true }).last();
+
+        await openWorkbench();
+        await button('Console').press('Enter');
+        await focusMonacoEditor(page.locator('body'));
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.insertText('SELECT label FROM public.dbw_invoices WHERE id = 2');
+        await button('Run').press('Enter');
+        await page.getByTestId('database-result').getByText(marker, { exact: true }).waitFor();
+        await openInsights();
+        await statementStats.waitFor();
+
+        await openWorkbench();
+        await openInsights();
+        await statementStats.waitFor();
+        await page.getByText('Last look needs permission to read all statement statistics.', { exact: true }).waitFor();
+    });
+    console.log('PASS Supabase selected Last look remains populated after reopening and explains restricted statistics');
+}
+
+async function replay(resources, fixture, { rebindOnly, lastLook }) {
     const { accountId, homeId: serverId, signed, reviewed, cli } = resources;
     const { machineId } = signed;
     const { projectRef, providerAccountId, marker, token, writer, directReader, poolerReader } = fixture;
@@ -191,6 +224,11 @@ async function replay(resources, fixture, rebindOnly) {
         assert.equal(matches.length, 1);
         const target = matches[0];
 
+        if (lastLook) {
+            await bind('readOnlyPassword', (await saveSecret('restricted statement-statistics reader', fixture.statsReader)).source);
+            await replaySupabaseLastLook(resources, { ...owned, marker });
+            return;
+        }
         await bind('write', (await saveSecret('writer', writer)).source);
         if (!rebindOnly) {
             assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
@@ -217,12 +255,16 @@ async function replay(resources, fixture, rebindOnly) {
     }
 }
 
-const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' } });
+const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' },
+    'last-look': { type: 'boolean' } });
 assert(config.values['fixture-file'], 'Pass the private read-only Supabase fixture description');
+assert(!(config.values['rebind-only'] && config.values['last-look']));
 if (config.values['check-config']) console.log('config parsed');
 else {
     const fixture = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
-    assert([fixture.projectRef, fixture.providerAccountId, fixture.token, fixture.writer, fixture.directReader, fixture.poolerReader, fixture.marker]
+    const lastLook = config.values['last-look'];
+    const logins = lastLook ? [fixture.statsReader] : [fixture.writer, fixture.directReader, fixture.poolerReader];
+    assert([fixture.projectRef, fixture.providerAccountId, fixture.token, fixture.marker, ...logins]
         .every(value => typeof value === 'string' && value.trim()), 'Supply the fixture credentials and expected marker');
-    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, config.values['rebind-only']));
+    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly: config.values['rebind-only'], lastLook }));
 }
