@@ -163,18 +163,18 @@ export type ProvidersActionInputById = {
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
-        providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
-        currentSelection?: ActionDtoShape_56c0264516797c5f;
-        teamCredentialResources?: ActionDtoShape_6df2cd43f0ff1fc4;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
+        providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
         connectedAccountSourcePurpose?: ActionDtoShape_9c5a8a95784359ae;
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
+        teamCredentialResources?: ActionDtoShape_6df2cd43f0ff1fc4;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         refreshPolicy?: 'current_only' | undefined;
         forceRefresh?: undefined;
+        currentSelection?: ActionDtoShape_56c0264516797c5f;
         machineId?: string | undefined;
     };
     readonly "providers.models.refresh": {
