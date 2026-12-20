@@ -89,10 +89,12 @@ async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInp
     if (querySchema && native.options) {
         const draft = refreshManagedConfiguratorOptions({ ...createManagedConfiguratorDraft({ provisioner, controller,
             name: machine.launch.name }), selected: { id: 'retained', title: machine.launch.name, launch: machine.launch.choices } }, native.options);
-        selected = managedConfiguratorFacts(draft)?.optionStatus === 'current' ? draft.selected : null;
+        const projection = managedConfiguratorProjection(draft);
+        // A value the provider names as no longer offered to new Machines (a deleted snapshot) still describes this one:
+        // Keep and Reset need its retained facts, not the creation verdict. A refusal naming no field stays unavailable.
+        selected = managedConfiguratorFacts(draft)?.optionStatus === 'current' || (projection?.kind === 'unavailable' && projection.unavailableReason?.fieldPath !== undefined) ? draft.selected : null;
         // Rebuild reviews the current native effect at the retained query; Reset
         // continues to require exactly the retained executable launch.
-        const projection = managedConfiguratorProjection(draft);
         if (projection?.kind === 'ready' && projection.effectReview) {
             const projected = querySchema.safeParse(projection.launch);
             if (projected.success && pluginJsonValuesEqual(projected.data, selectors)) effectReview = projection.effectReview;

@@ -3283,6 +3283,55 @@ describe('managed Machine detail', () => {
             await scope.unmount();
         }
     });
+    it('reads the policy parent of a Machine whose own value the provider no longer offers to new Machines (F20: a deleted Daytona snapshot)', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-gone-value.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_gone_value');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+            id: controller.machineId, installationId: controller.installationId, updatedAt: Date.now() })]);
+        const launch: ManagedMachineFullV1['launch'] = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Old receipt', choices: {} };
+        const machine: ManagedMachineFullV1 = { id: 'gone-value', homeId: 'srv_managed_gone_value', custodianAccountId: 'owner', launch,
+            controller, allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: launch.provider, schemaVersion: 1, value: {} }, desired: 'start', desiredWhen: 'now',
+            intentRevision: 6, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
+                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        const provisioner = { contribution: launch.provider, occurrenceId: 'fresh-occurrence', acquireExecutionTarget: 'daemon' as const, descriptor: {
+            id: 'vm', title: 'Virtual machine', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+            launchSchema: { type: 'object', properties: {}, additionalProperties: false }, resourceSchema: { type: 'object', properties: {}, additionalProperties: false },
+            platforms: ['linux'], prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'billed' },
+            retention: { supportedIntents: ['start', 'stop', 'delete'] },
+            actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } } };
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            const machines = managedControllerReadBatch(machine, url, init);
+            if (machines) return machines;
+            const authorization = managedControllerAuthorization(machine, url, init);
+            if (authorization) return authorization;
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            expect(url.pathname.startsWith('/v1/actions/')).toBe(true);
+            const request = readNativeControllerRequest(init);
+            const actionId = url.pathname.slice('/v1/actions/'.length);
+            // The provider refuses this value for new Machines on its field; the Machine already exists.
+            const result = actionId === 'machines.provisioners.list' ? { provisioners: [provisioner] }
+                : actionId === 'machines.provisioners.check' ? { available: true }
+                    : createMachineProvisionerOptionsFixture({ base: { launch: machine.launch.choices, available: false,
+                        unavailableReason: { code: 'gone_value', status: 'The provider has no such value.', fieldPath: 'value' },
+                        billing: { location: 'cloud', stoppedBilling: 'not-billed' } } });
+            return Response.json({ v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } });
+        });
+        const scope = await renderHook(() => useServerCredentialAccountScopeBinding(target.id));
+        await waitForHomeGovernance(() => expect(scope.getCurrent().binding?.isCurrent()).toBe(true));
+        const binding = scope.getCurrent().binding;
+        if (!binding) throw new Error('Expected the current Account binding');
+        const { readManagedMachinePolicyParent } = await import('./managedMachinePolicyParent');
+        expect(await readManagedMachinePolicyParent({ machine, binding, signal: new AbortController().signal,
+            onApprovalPending: () => {} })).toMatchObject({ kind: 'ready', parent: { providerTitle: 'Virtual machine' } });
+        await scope.unmount();
+    });
     it.each(['enrolled-failure', 'enrolled-activation-failure', 'enrolled-retention-failure', 'controller-restart', 'enrolled-observation-unavailable',
         'enrolled-incomplete-retention', 'enrolled-incomplete-no-history', 'enrolled-review-required-no-history'] as const)('keeps one native Check now and same-resource recovery through Ask with %s operation history', async basis => {
         const incomplete = basis.startsWith('enrolled-incomplete') || basis === 'enrolled-review-required-no-history';

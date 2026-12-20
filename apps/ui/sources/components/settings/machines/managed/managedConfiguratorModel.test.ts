@@ -23,6 +23,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { PLUGIN as HETZNER_PLUGIN, MACHINE_PROVISIONER as HETZNER_MACHINE_PROVISIONER } from '../../../../../../../packages/plugins/machine-hetzner/src/index';
 import { createManagedConfiguratorDraft, type ManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, selectManagedConfiguratorDimension, managedConfiguratorDimensionSelection, managedConfiguratorDimensionChoices, managedConfiguratorFacts, managedConfiguratorAcquireInput, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities, managedConfiguratorEnrollmentDefault, managedConfiguratorChoiceOwnsField, resolveManagedConfiguratorAcquireDraft } from './managedConfiguratorModel';
 import { managedConfiguratorReadiness, managedConfiguratorSoleUsableCredential, managedConfiguratorSoleUsableCredentials } from './managedConfiguratorModel';
+import { managedConfiguratorRefusedSelectorPath } from './managedConfiguratorModel';
 
 const descriptor = MachineProvisionerContributionV1Schema.parse({
     id: 'vm', title: 'Virtual machine', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
@@ -759,5 +760,36 @@ describe('the one account a credential purpose can use without asking (REREVIEW-
         expect(managedConfiguratorSoleUsableCredentials(kind, [{ ref: only, status: 'connected' }])).toHaveLength(1);
         expect(managedConfiguratorSoleUsableCredentials(kind, [{ ref: only, status: 'needs_reauth' }])).toBeUndefined();
         expect(managedConfiguratorSoleUsableCredentials({ descriptor, credentialPurposes: [] }, [])).toBeUndefined();
+    });
+});
+
+describe('the form value its options schema refuses (F20)', () => {
+    const schema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false,
+        properties: { snapshot: { type: 'string', minLength: 1 }, cpus: { type: 'integer', minimum: 1 } } };
+    it('names a value the person entered that the schema refuses', () => {
+        expect(managedConfiguratorRefusedSelectorPath(schema, { snapshot: 'daytona-small', cpus: 0 }, ['snapshot', 'cpus'])).toBe('cpus');
+    });
+    it.each(['', null])('does not call a field the person left blank (%j) refused: nothing was entered to refuse', blank => {
+        expect(managedConfiguratorRefusedSelectorPath(schema, { snapshot: blank }, ['snapshot'])).toBeUndefined();
+    });
+});
+
+describe('the options a form asks the provider with (F20)', () => {
+    const schema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false,
+        properties: { cpu: { type: 'integer', minimum: 1 }, version: { type: 'string', minLength: 1 } } };
+    const hints = (required: boolean) => ({ fields: [
+        { path: 'cpu', title: 'CPUs', widget: 'integer' as const },
+        { path: 'version', title: 'Version', widget: 'text' as const, ...(required ? { required: true as const } : {}) },
+    ] });
+    const asked = (blank: unknown, required: boolean) => managedConfiguratorOptionsSelectors(
+        setManagedConfiguratorOptionsSelectors(fresh(), { cpu: 2, version: blank }), schema, hints(required));
+    it.each(['', null])('asks without an optional field the person emptied (%j), so the rest of the form still reads', blank => {
+        expect(asked(blank, false)).toEqual({ cpu: 2 });
+    });
+    it('keeps an emptied required field, so the form stays incomplete rather than reading with the provider default', () => {
+        expect(asked('', true)).toBeNull();
+    });
+    it('still asks with an optional field that has a value', () => {
+        expect(asked('1.2', false)).toEqual({ cpu: 2, version: '1.2' });
     });
 });

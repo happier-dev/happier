@@ -39,7 +39,7 @@ it.each(['network', 'credential'] as const)('keeps Check unavailable and static 
   } finally { await kit.dispose(); }
 });
 
-it('uses one current-key GET per configuration question with snapshot selectors', async () => {
+it('uses one current-key GET per configuration question, and asks Daytona once about a snapshot the person chose', async () => {
   const requests: { path: string; method: string }[] = [];
   // Only the host credential store and vendor HTTP transport are substituted.
   const services = {
@@ -62,14 +62,21 @@ it('uses one current-key GET per configuration question with snapshot selectors'
       ]);
       expect(MachineProvisionerCheckResultV1Schema.parse(check)).toMatchObject({ available: true });
       expect(MachineProvisionerOptionsResultV1Schema.parse(choices).base?.launch).toEqual({ snapshot });
-      expect(requests).toEqual([{ path: '/api/api-keys/current', method: 'GET' }]);
+      const chosen = snapshot === 'daytona-small' ? [] : [{ path: '/api/snapshots/' + snapshot, method: 'GET' }];
+      expect([...requests].sort((x, y) => x.path.localeCompare(y.path)))
+        .toEqual([{ path: '/api/api-keys/current', method: 'GET' }, ...chosen]);
     }
   } finally { await kit.dispose(); }
 });
 
 // REREVIEW-G G2: the host uses assignments to replace an echoed image with its editable field.
 it.each([undefined, 'private/custom-image'])('declares the exact editable image assignment for %s', async image => {
-  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN });
+  // Only the host credential store and vendor HTTP transport are substituted; Daytona confirms the chosen image.
+  const services = {
+    connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer test-token' } }) },
+    http: { request: async (request: { url: string }) => ({ finalUrl: request.url, status: 200, headers: {}, body: new TextEncoder().encode('{}') }) },
+  } as unknown as PluginTestServicesFixture;
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services });
   try {
     const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options',
       image === undefined ? {} : { snapshot: image }, { surface: 'plugin' }));

@@ -17,6 +17,7 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
+const DEFAULT_SNAPSHOT = 'daytona-small';
 const confirmation = { title: 'Manage this Daytona sandbox?', body: 'Daytona charges for sandbox resources. Stopping retains its filesystem; deleting permanently removes it.' };
 const retention = { supportedIntents: ['start', 'stop', 'resume', 'delete'] } as const;
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createDaytonaNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
@@ -63,12 +64,16 @@ export const PLUGIN = definePlugin({
     check: { ...defaults, title: 'Check Daytona access', dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) { return runtime(context).check(); } },
     options: { ...defaults, title: 'Choose Daytona snapshot', dangerLevel: 'safe', inputSchema: DaytonaOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
-      inputHints: { fields: [{ path: 'snapshot', title: 'Snapshot', widget: 'text', required: true, defaultValue: 'daytona-small' }] },
-      async run(input): Promise<MachineProvisionerOptionsResultV1> {
-        const snapshot = input.snapshot ?? 'daytona-small';
+      inputHints: { fields: [{ path: 'snapshot', title: 'Snapshot', widget: 'text', required: true, defaultValue: DEFAULT_SNAPSHOT }] },
+      async run(input, context): Promise<MachineProvisionerOptionsResultV1> {
+        const snapshot = input.snapshot ?? DEFAULT_SNAPSHOT;
+        // Daytona's own default needs no lookup; a snapshot the person chose is asked of Daytona once and refused on its field.
+        const missing = snapshot !== DEFAULT_SNAPSHOT && await runtime(context).snapshotMissing(snapshot);
         // The clean-build branch requests Linux/AMD64; this is no assertion that
         // the selected base is ready/supported. Build alone classifies that base.
-        return { base: { launch: { snapshot }, guestPlatform: 'linux' as const, retention },
+        return { base: { launch: { snapshot }, guestPlatform: 'linux' as const, retention,
+          ...(missing ? { available: false, unavailableReason: { code: 'daytona_snapshot_not_found', fieldPath: 'snapshot',
+            status: `Daytona has no snapshot named “${snapshot}”.` } } : {}) },
           dimensions: { size: [], image: [{ id: snapshot, title: snapshot, guestPlatform: 'linux' as const, assignments: [{ path: 'snapshot', value: snapshot }], nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: DAYTONA_PREPARATION_HOME },
             image: { id: snapshot, title: snapshot },

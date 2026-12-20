@@ -100,7 +100,7 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
-    managedConfiguratorRefusedSelectorPath, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
+    managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
@@ -899,8 +899,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : launchRefusal ? blockedCreation('launchRefused', localized(catalogProvisioner.contribution.pluginId, launchRefusal.status))
         : refusedLaunchField ? blockedCreation('launchFieldRefused', t('managedMachines.options.fieldNotOffered', { field: refusedLaunchField.title, provider: title }))
         : error?.during === 'read' && error.reason ? blockedCreation('readFailed', error.reason)
-        : !facts ? missingLaunchField ? blockedCreation('launchFieldRequired', t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title }))
-            : missingDimension ? blockedCreation('dimensionRequired', t('session.actionsDraft.validation.requiredField', {
+        : missingLaunchField ? blockedCreation('launchFieldRequired', t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title }))
+        : !facts ? missingDimension ? blockedCreation('dimensionRequired', t('session.actionsDraft.validation.requiredField', {
                 field: missingDimension === 'duration' ? t('managedRetention.ends') : t(`managedMachines.config.${missingDimension}`),
             }))
             : draft?.optionStatus === 'loading' || launchPresentationPending
@@ -2232,9 +2232,4 @@ function ManagedConfigurationApprovalNotice(props: Readonly<{ approvalId: string
     useCurrentUiContextLocalCommands([{ key: 'managed-config.approval', title: t('approvals.details'), invoke: openApproval }]);
     return <AttentionBanner testID="managed-config.approval" title={t('approvals.title')} description={t('approvals.status.open')}
         action={{ label: t('approvals.details'), onPress: openApproval }} />;
-}
-
-/** A required field is blank when its value is absent or empty text. The launch schema validates supplied values. */
-function isBlankInput(value: unknown): boolean {
-    return value === undefined || value === null || value === '';
 }

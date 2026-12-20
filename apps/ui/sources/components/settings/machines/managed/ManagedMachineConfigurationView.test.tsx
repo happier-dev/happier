@@ -785,6 +785,7 @@ describe('mounted managed configurator', () => {
     const optionsSchema = defineProtocolObject({ image: image.optional(), region: region.optional(), vcpus: vcpus.optional(),
       timeoutMs: timeoutMs.optional() }, { policy: 'closed' }).jsonSchema;
     const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', launchSchema } };
+    const providerName = resolvePluginLocalizedStringV2Text(native.descriptor.title);
     const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
       occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
       execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
@@ -857,12 +858,18 @@ describe('mounted managed configurator', () => {
       expect(drawn('image')).toBe(1);
       // A size it refuses is said once, by name, with no band and no row repeating it; the fields keep their places.
       await typeSize(0);
-      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('managedMachines.options.fieldNotOffered', { field: 'vCPUs', provider: native.descriptor.title })));
+      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('managedMachines.options.fieldNotOffered', { field: 'vCPUs', provider: providerName })));
       expect(screen.findByTestId('managed-config.retained-choice')).toBeNull();
       expect(occurrences(screen.getTextContent(), unavailable) + occurrences(await footerText(), unavailable)).toBe(0);
       expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
       expect(drawn('image')).toBe(1);
       expect(drawn('vcpus')).toBe(1);
+      // F20: a field the person left empty entered nothing for the provider to refuse; the footer says what is needed.
+      await typeSize(2);
+      await act(async () => screen.tree.findAllByType(HappierInputField).find(node => node.props.field.path === 'image')!.props.onChange(''));
+      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Image' })));
+      expect(await footerText()).not.toContain(t('managedMachines.options.fieldNotOffered', { field: 'Image', provider: providerName }));
+      expect(drawn('image')).toBe(1);
     } finally { await screen.unmount(); }
   });
   it('projects the pool owner answer before Use without deciding availability again', async () => {
