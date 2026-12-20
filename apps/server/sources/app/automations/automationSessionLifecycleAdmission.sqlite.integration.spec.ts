@@ -219,6 +219,62 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         expect(presenceReadCount()).toBe(priorPresenceReads);
     });
 
+    it('prepares only the matching Attention preset before publishing a real Session request', async () => {
+        const current = await source();
+        const listen = (events: Parameters<typeof trigger>[0]['events'], attentionKind?: 'approval' | 'blocked') => trigger({
+            ...current, workflow: true, events, policy: { kind: 'everyMatch' },
+            ...(attentionKind ? { filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: attentionKind }] } } : {}),
+        });
+        const matching = await listen(['userActionRequired'], 'approval');
+        const wrongKind = await listen(['userActionRequired'], 'blocked');
+        const wrongEvent = await listen(['parentTurnCompleted']);
+        const matchPool = await attachAccountPoolPreset(current.accountId, matching.automationId);
+        await attachAccountPoolPreset(current.accountId, wrongKind.automationId);
+        await attachAccountPoolPreset(current.accountId, wrongEvent.automationId);
+        const session = await db.session.findUniqueOrThrow({ where: { id: current.sessionId }, select: { agentStateVersion: true } });
+        const automationRecipesRead: string[] = [];
+        let poolPresenceReads = 0;
+        const stop = observeSqliteRequests({ after: ({ model, action, transactionId }, result) => {
+            // The admitting transaction reads the current recipe independently of pool preflight.
+            if (model !== 'Automation' || action !== 'findMany' || transactionId !== undefined || !Array.isArray(result)) return;
+            for (const row of result) {
+                if (row && typeof row === 'object' && 'templateCiphertext' in row && typeof row.id === 'string') {
+                    automationRecipesRead.push(row.id);
+                }
+            }
+        } });
+        try {
+            const write = (expectedVersion: number, kind: 'decision' | 'approval') => updateSessionAgentState({
+                actorUserId: current.accountId, sessionId: current.sessionId, expectedVersion,
+                agentStateCiphertext: JSON.stringify({ fixture: kind }),
+                userActionRequiredOccurrences: [{
+                    requestId: `d3-pool-${kind}`, sourceTurnId: current.turnId,
+                    requestKind: kind === 'approval' ? 'permission' : 'user_action', occurredAt: Date.now(),
+                    followEvent: { kind: 'needs_you', type: kind },
+                }],
+                poolTransport: { readMachinePresence: async () => {
+                    poolPresenceReads++;
+                    return { state: 'known', machineIds: new Set([matchPool.controllerId]) };
+                } },
+            });
+            const noMatch = await write(session.agentStateVersion, 'decision');
+            expect(noMatch).toMatchObject({ ok: true });
+            if (!noMatch.ok) throw new Error('Expected the unmatched Session request to publish');
+            await expect(db.automationRun.count({ where: { triggerId: { in: [matching.id, wrongKind.id, wrongEvent.id] } } })).resolves.toBe(0);
+            expect(automationRecipesRead).toEqual([]);
+            expect(poolPresenceReads).toBe(0);
+
+            await expect(write(noMatch.version, 'approval')).resolves.toMatchObject({ ok: true });
+            expect(automationRecipesRead).toEqual([matching.automationId]);
+            expect(poolPresenceReads).toBe(1);
+            await expect(db.automationRun.findMany({ where: { triggerId: { in: [matching.id, wrongKind.id, wrongEvent.id] } },
+                select: { triggerId: true, admittedPresetPlacement: true } })).resolves.toMatchObject([{
+                triggerId: matching.id,
+                admittedPresetPlacement: { kind: 'controller', controllerMachineId: matchPool.controllerId },
+            }]);
+        } finally { stop(); }
+    });
+
     it.each([0, 2, 20])('admits one Session birth Run through a delegated Team pool with %i decoys', async decoys => {
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' },
@@ -348,6 +404,40 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 await expect(db.automationRun.count({ where: { triggerId } })).resolves.toBe(1);
             }
         });
+    });
+
+    it('preflights the secondary provider-limit event and skips an unrelated pool target', async () => {
+        const current = await source();
+        const eligible = await trigger({ ...current, workflow: true, events: ['usageLimitOrAuthFailed'], policy: { kind: 'firstMatch' } });
+        const wrongEvent = await trigger({ ...current, workflow: true, events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' } });
+        const { controllerId, installationId, poolTransport, presenceReadCount } =
+            await attachAccountPoolPreset(current.accountId, eligible.automationId);
+        // Share the recipe so both targets would dispatch against the same live controller without event narrowing.
+        const { templateCiphertext } = await db.automation.findUniqueOrThrow({
+            where: { id: eligible.automationId }, select: { templateCiphertext: true },
+        });
+        await db.automation.update({ where: { id: wrongEvent.automationId }, data: { templateCiphertext } });
+        const before = presenceReadCount();
+        expect((await prepareSessionLifecyclePoolSelections({ sessionId: current.sessionId,
+            event: 'sessionArchived', transport: poolTransport })).size).toBe(0);
+        expect(presenceReadCount()).toBe(before);
+
+        const observedAt = Date.now();
+        const mutation = { v: 1, sessionId: current.sessionId, turnId: current.turnId, action: 'fail',
+            mutationId: `provider-pool-${current.suffix}`, observedAt,
+            issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'provider_rate_limit',
+                source: 'agent_session_error', occurredAt: observedAt,
+                failureCause: { phase: 'turn', failureReason: 'rate_limit' } } } as const;
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, poolTransport, mutation }))
+            .resolves.toMatchObject({ ok: true, didApply: true });
+        expect(presenceReadCount() - before).toBe(1);
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, poolTransport, mutation }))
+            .resolves.toMatchObject({ ok: true, didApply: false });
+        const runs = await db.automationRun.findMany({ where: { causeSourceSessionId: current.sessionId },
+            select: { triggerId: true, causeSessionLifecycleEvent: true, admittedPresetPlacement: true } });
+        expect(runs).toMatchObject([{ triggerId: eligible.id, causeSessionLifecycleEvent: 'usageLimitOrAuthFailed',
+            admittedPresetPlacement: { kind: 'controller', controllerMachineId: controllerId,
+                controllerInstallationId: installationId } }]);
     });
 
     it('uses pool placement for a released UI Stop that settles the current Turn', async () => {

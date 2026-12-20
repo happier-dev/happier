@@ -1,7 +1,11 @@
-import { buildLifecycleCause } from './automationSessionLifecycleCause';
+import { buildLifecycleCause, projectSessionLifecycleOccurrenceWithProfile } from './automationSessionLifecycleCause';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readAutomationSessionLifecycleCandidatesInTx, readNewbornSessionLifecyclePoolCandidates, selectsLifecycleEvent, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
+import {
+    readAutomationSessionLifecycleCandidatesInTx, readNewbornSessionLifecyclePoolCandidates,
+    readSessionLifecyclePoolCandidatesInTx, selectsLifecycleEvent,
+    type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow, type SessionLifecyclePoolDemand,
+} from './automationSessionLifecycleSubjects';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -34,17 +38,15 @@ export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<str
 /** Prepare possible existing trigger targets outside the Session write transaction. Membership stays authoritative in that transaction. */
 export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     sessionId: string;
-    event: SessionLifecycleOccurrence['event'];
     transport: SessionLifecyclePoolTransport;
-}>): Promise<SessionLifecyclePoolSelections> {
+}> & SessionLifecyclePoolDemand): Promise<SessionLifecyclePoolSelections> {
     const candidates = await inReadSnapshot(async tx => {
         const session = await tx.session.findUnique({
             where: { id: params.sessionId },
-            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
+            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
         });
         if (!session) return [];
-        const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session]);
-        return rows;
+        return readSessionLifecyclePoolCandidatesInTx(tx, session, params);
     });
     const byAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
     for (const row of candidates) {
@@ -145,10 +147,9 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     presetPoolSelections?: SessionLifecyclePoolSelections;
     providerLimited?: boolean;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
-    const launchProfileId = params.sourceSession.launchProfileDigest;
-    const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(launchProfileId
-        ? { ...params.occurrence, facts: { ...params.occurrence.facts, launchProfileId } }
-        : params.occurrence);
+    const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
+        projectSessionLifecycleOccurrenceWithProfile(params.occurrence, params.sourceSession.launchProfileDigest),
+    );
     const providerLimitOccurrence = params.providerLimited && occurrence.event === "parentTurnFailed"
         ? { ...occurrence, event: "usageLimitOrAuthFailed", signalId: occurrence.sourceTurnId } as const
         : null;

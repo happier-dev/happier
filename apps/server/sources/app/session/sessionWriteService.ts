@@ -3307,7 +3307,8 @@ export async function updateSessionAgentState(params: {
         const admittedAccess = params.poolTransport && parsedUserActionRequiredOccurrences.data.length > 0
             ? await preflightOwnerSessionLifecycleAccess(actorUserId, sessionId) : undefined;
         const presetPoolSelections = params.poolTransport && parsedUserActionRequiredOccurrences.data.length > 0 && admittedAccess
-            ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'userActionRequired', transport: params.poolTransport })
+            ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'userActionRequired',
+                requests: parsedUserActionRequiredOccurrences.data, transport: params.poolTransport })
             : undefined;
         return await inTx(async (tx): Promise<SessionWriteInTxResult<UpdateSessionAgentStateResult>> => {
             if (parsedUserActionRequiredOccurrences.data.length > 0) {
@@ -5324,9 +5325,11 @@ function validatePlainOwnerMigrationProjection(
     };
 }
 
-function sessionMetadataTuplePublishesRequestOccurrences(params: UpdateSessionMetadataEnvelopeTupleInput): boolean {
-    return (params.mode === 'owner' || params.mode === 'owner_migration')
-        && (params.activitySummaryV1?.newUserActionRequiredOccurrences?.length ?? 0) > 0;
+function sessionMetadataTupleRequestOccurrences(
+    params: UpdateSessionMetadataEnvelopeTupleInput,
+): readonly SessionUserActionRequiredOccurrenceV1[] {
+    return params.mode === 'owner' || params.mode === 'owner_migration'
+        ? params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [] : [];
 }
 
 /**
@@ -5360,7 +5363,7 @@ export async function updateSessionMetadataEnvelopeTupleInTx(
     } else {
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [params.actorUserId],
             { includeLifecyclePublications: params.mode === 'owner_team_credential_binding'
-                || sessionMetadataTuplePublishesRequestOccurrences(params) });
+                || sessionMetadataTupleRequestOccurrences(params).length > 0 });
     }
     return updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication, presetPoolSelections);
 }
@@ -5606,7 +5609,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
             sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
             agentStateVersion: nextAgentStateVersion,
-            occurrences: params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [],
+            occurrences: sessionMetadataTupleRequestOccurrences(params),
             presetPoolSelections,
         });
         const recipientCursors =
@@ -5967,7 +5970,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
         sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
         agentStateVersion: nextAgentStateVersion,
-        occurrences: params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [],
+        occurrences: sessionMetadataTupleRequestOccurrences(params),
         presetPoolSelections,
     });
     const recipientCursors = await markSessionProjectionRecipientsChanged({
@@ -6013,11 +6016,12 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
     preconditions?: SessionMetadataWritePreconditionsV1,
 ): Promise<UpdateSessionMetadataEnvelopeTupleResult> {
     try {
-        const admittedAccess = poolTransport && sessionMetadataTuplePublishesRequestOccurrences(params)
+        const requests = sessionMetadataTupleRequestOccurrences(params);
+        const admittedAccess = poolTransport && requests.length > 0
             ? await preflightOwnerSessionLifecycleAccess(params.actorUserId, params.sessionId) : undefined;
         const presetPoolSelections = poolTransport && admittedAccess
             ? await prepareSessionLifecyclePoolSelections({ sessionId: params.sessionId,
-                event: 'userActionRequired', transport: poolTransport }) : undefined;
+                event: 'userActionRequired', requests, transport: poolTransport }) : undefined;
         const consent = params.mode === "owner_team_credential_binding" ? params.teamVisibilityGrantConsent : undefined;
         return await inTx(async (tx) =>
             updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication,
@@ -6032,7 +6036,7 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
                         }), includeLifecyclePublications: true }); }
                     : () => prepareSessionAccountCursorLocks([params.sessionId], [params.actorUserId],
                         { includeLifecyclePublications: params.mode === 'owner_team_credential_binding'
-                            || sessionMetadataTuplePublishesRequestOccurrences(params) }),
+                            || requests.length > 0 }),
             });
     } catch (error) {
         if (error instanceof SessionTeamCredentialBindingMutationError) {

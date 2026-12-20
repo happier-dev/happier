@@ -7,6 +7,13 @@ import type { SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protoco
 
 type SessionLifecycleOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1;
 
+export function projectSessionLifecycleOccurrenceWithProfile(
+    occurrence: SessionLifecycleOccurrence,
+    launchProfileId: string | null | undefined,
+): SessionLifecycleOccurrence {
+    return launchProfileId ? { ...occurrence, facts: { ...occurrence.facts, launchProfileId } } : occurrence;
+}
+
 /** Project the committed request owner's delivery intent into lifecycle admission facts. */
 export function buildSessionUserActionRequiredLifecycleOccurrence(params: Readonly<{
     sessionId: string;
