@@ -22,6 +22,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   workDepth?: number;
   authorization: WorkflowAcceptedAuthorizationV1;
   origin?: WorkflowAcceptedOriginV1;
+  automationId?: string;
   automationCause?: AutomationRunCause;
   sessionStartup?: true;
   approvalProfileId?: string | null;
@@ -42,6 +43,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const newSessionApprovalProfileId = execution.origin?.newSessionApprovalProfileId;
   const outsideSourceKind = execution.origin?.outsideStartSourceKind;
   const admittedApprovalPolicy = execution.origin?.actionPolicy;
+  const automationId = execution.automationId ?? (execution.source?.kind === 'automation' ? execution.source.automationId : undefined);
   const inheritedApproval = outsideSourceKind === undefined ? undefined : resolveWorkflowApprovalProfileSelectionV1({
     workflow: execution.workflowDefaultApprovalProfileId,
     admitted: {
@@ -94,8 +96,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
     actionCaller: {
       kind: 'workflowRun' as const,
       runId: execution.runId,
-      ...(execution.source?.kind === 'automation' && execution.automationCause ? {
-        automation: { automationId: execution.source.automationId, cause: execution.automationCause },
+      ...(automationId !== undefined && execution.automationCause ? {
+        automation: { automationId, cause: execution.automationCause },
       } : {}),
       ...(execution.source && 'definitionId' in execution.source && execution.source.definitionId
         ? { workflowId: execution.source.definitionId } : {}),
@@ -185,7 +187,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     workDepth: accepted.workDepth, authorization: accepted.authorization,
     workspace: accepted.workspaceTarget.project,
     ...(admission.run.origin.kind === 'automation' && admission.run.origin.cause
-      ? { automationCause: admission.run.origin.cause } : {}),
+      ? { automationId: admission.run.origin.automationId, automationCause: admission.run.origin.cause } : {}),
     ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
     ...(selected.role ? { role: selected.role } : {}),
     ...(context.signal ? { signal: context.signal } : {}),

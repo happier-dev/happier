@@ -287,7 +287,7 @@ export async function readGithubPullRequestComparisonEndpoints(
 }
 
 /** The immutable comparison route owns the merge base and its first-page file evidence. */
-async function readGithubPullRequestComparison(
+export async function readGithubPullRequestComparison(
   input: Readonly<{ route: GithubRepositoryRouteV1; baseOid: string; headOid: string }>,
   dependencies: GithubDetailReadDependenciesV1,
 ): Promise<GithubDetailReadResultV1<Readonly<{ beforeOid: string; files: unknown }>>> {
@@ -315,6 +315,26 @@ export async function readGithubPullRequestComparisonBeforeOid(
 ): Promise<GithubDetailReadResultV1<string>> {
   const comparison = await readGithubPullRequestComparison(input, dependencies);
   return comparison.ok ? succeeded(comparison.value.beforeOid) : comparison;
+}
+
+/** Prove both pinned endpoints are in the history of the qualified PR's branches. */
+export async function verifyGithubPullRequestComparisonMembership(
+  input: Readonly<{
+    route: GithubRepositoryRouteV1;
+    pinned: { baseOid: string; headOid: string };
+    current: { baseOid: string; headOid: string };
+  }>,
+  dependencies: GithubDetailReadDependenciesV1,
+): Promise<GithubDetailReadResultV1<boolean>> {
+  const compare = (pin: string, tip: string) => pin === tip ? succeeded(pin)
+    : readGithubPullRequestComparisonBeforeOid({ route: input.route, baseOid: pin, headOid: tip }, dependencies);
+  const [base, head] = await Promise.all([
+    compare(input.pinned.baseOid, input.current.baseOid),
+    compare(input.pinned.headOid, input.current.headOid),
+  ]);
+  if (!base.ok) return base;
+  if (!head.ok) return head;
+  return succeeded(base.value === input.pinned.baseOid && head.value === input.pinned.headOid);
 }
 
 /** One SHA-bound comparison read, followed by a check that this is still the target PR. */

@@ -118,6 +118,12 @@ forge, such as "3 of 9 viewed". **Hide viewed** removes those files from the
 list and says how many it hid, with **Show** to bring them back. A file that
 changed after you viewed it loses its mark and says so.
 
+In 0.3 development builds, a queued GitHub Review captures the base and head
+from the event that started it. Happier checks the live head before posting
+to the pull request. A round that covers a selected
+revision range offers comments in the Review publication sheet. Approve and
+Request changes require a round that covers the whole pull request.
+
 A finding can retain a location, explanation, suggested fix and plugin evidence.
 Its relation to the selected changes comes from captured code evidence.
 Insufficient or conflicting evidence stays unknown. A **Seen before** link or

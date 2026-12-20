@@ -1806,6 +1806,16 @@ Other first-party sources retain their account-only admission and reject native
 bindings. Native selection does not weaken explicit-account precedence or
 retired-subject checks; see [plugin platform ownership](plugin-platform.md#machine-native-github-credentials-03-development).
 
+GitHub lifecycle events in 0.3 development carry the observed base and head in
+the existing Review target. Workflow admission retains that target for queued
+execution and replay. The Workflow host binds the accepted event to the
+running Action. Triage Prepare reads the target through that binding and
+refuses any disagreement with the Action input. After Triage qualifies the
+configured source, the GitHub provider verifies the admitted endpoints and
+captures that comparison. Retained head-only occurrences can prepare while
+their head is current. Provider publication checks the live head before
+writing.
+
 For agent-authored repository scope, use `action.invoke` with Action reference
 `{ pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-instances' }`
 and input `{ v: 1 }`. Retain

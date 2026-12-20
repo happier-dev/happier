@@ -323,7 +323,7 @@ export function buildGithubPullRequestComparisonSourceV1(input: Readonly<{
   instance: TriageConfiguredSourceInstanceV1;
   localRef: TriageSourceEntryLocalRefV1;
   routingToken: string | null | undefined;
-  revision: Readonly<{ baseSha: string; headSha: string }> | null | undefined;
+  revision: Readonly<{ baseSha: string; headSha: string; pinnedOccurrence?: true }> | null | undefined;
 }>) {
   const { instance, localRef, revision } = input;
   const route = input.routingToken == null ? null : parseGithubRoutingToken(input.routingToken);
@@ -351,7 +351,7 @@ export function buildGithubPullRequestComparisonSourceV1(input: Readonly<{
         input: Object.freeze({
           ...entry,
           limit: GITHUB_CHANGED_FILES_PAGE_SIZE_V1,
-          comparison: true,
+          comparison: revision.pinnedOccurrence === true ? { baseOid: revision.baseSha, headOid: revision.headSha } : true,
         }),
       }),
     }),

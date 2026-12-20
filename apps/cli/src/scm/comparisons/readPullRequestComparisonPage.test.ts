@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readPullRequestComparison } from './readPullRequestComparisonPage';
+import { createPullRequestComparisonPageReader, readPullRequestComparison, readPullRequestComparisonHead } from './readPullRequestComparisonPage';
 
 describe('hosted comparison unified evidence', () => {
   it('uses a fork PR source inventory and exact endpoints instead of a stale local base', async () => {
@@ -34,6 +34,30 @@ describe('hosted comparison unified evidence', () => {
       expect(refused.files).toEqual([]);
     }
   });
+  it('captures the routed occurrence and still reads the live head for publication', async () => {
+    const pinned = { baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+    const liveHead = 'd'.repeat(40);
+    const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+    const source = { kind: 'pullRequest' as const, locator: { ...locator, ...pinned, sourceAction: {
+      action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' },
+      input: { comparison: pinned },
+    } } };
+    const readPage = createPullRequestComparisonPageReader(async (_action, input) => {
+      if (input.comparison === 'head') return { kind: 'pullRequestHead', locator, headOid: liveHead };
+      const headOid = typeof input.comparison === 'object' ? pinned.headOid : liveHead;
+      return { kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+        rows: [{ path: 'admitted.ts', status: 'modified', diffAvailable: true,
+          evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new\n' } }],
+        comparison: { beforeOid: 'c'.repeat(40), baseOid: pinned.baseOid, headOid, locator, totalFileCount: 1,
+          enumeratedFileCount: 1, freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
+      };
+    });
+    expect(await readPullRequestComparison({ source, readPage })).toMatchObject({
+      after: pinned.headOid, state: 'complete', files: [{ path: 'admitted.ts' }],
+    });
+    expect(await readPullRequestComparisonHead({ source, readPage })).toMatchObject({ headOid: liveHead });
+  });
+
   it('frames renamed provider fragments with lossless Git paths', async () => {
     const path = 'new\tname\n"quoted"\\file.ts';
     const previousPath = 'old\tname\n"quoted"\\file.ts';

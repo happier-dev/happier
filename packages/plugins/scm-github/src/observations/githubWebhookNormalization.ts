@@ -233,6 +233,7 @@ export function normalizeGithubPullRequestLifecycle(
     headSha: readString(head, 'sha'),
     headRef: readString(head, 'ref'),
     baseRef: readString(base, 'ref'),
+    ...(base.sha === undefined ? {} : { baseSha: readString(base, 'sha') }),
     ...(typeof pullRequest.draft === 'boolean' ? { draft: pullRequest.draft } : {}),
     ...(typeof pullRequest.title === 'string' && pullRequest.title.trim() ? { title: pullRequest.title } : {}),
     ...readGithubWorkItemEventMetadata(pullRequest),

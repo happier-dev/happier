@@ -366,6 +366,7 @@ export type WorkflowActionExecutor = Readonly<{
     source?: WorkflowAcceptedSnapshotV1['source'];
     workDepth: number; originSessionId?: string; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
+    automationId?: string;
     automationCause?: AutomationRunCause;
     sessionStartup?: true;
     approvalProfileId?: string | null;
@@ -3235,7 +3236,7 @@ async function executeActionBlock(
       : !persisted
         ? { kind: 'unpersisted_prepare', runId: context.runId }
         : undefined;
-    const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false
+    const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false && !context.deps.resolveActionStepWitness
       ? withWorkflowStepAdmissionWitness(builtActionContext, stepAdmissionWitness!)
       : withWorkflowStepAdmissionWitness(builtActionContext, () => stepAdmissionWitness);
     const cause = context.automationCause;
@@ -3333,18 +3334,17 @@ async function executeActionBlock(
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
     assertWorkflowAbortSignal(context);
-    if (context.hasApprovedOperation !== false) {
-      stepAdmissionWitness = !context.inCancelCleanup && row.lifecycle === 'admitting'
-        ? context.deps.resolveActionStepWitness?.({ recordId: row.recordId, context: actionContext })
-        : undefined;
-    }
+    stepAdmissionWitness = (!context.inCancelCleanup && row.lifecycle === 'admitting'
+      ? context.deps.resolveActionStepWitness?.({ recordId: row.recordId, context: actionContext })
+      : undefined) ?? (context.hasApprovedOperation === false
+      ? { kind: 'absent_approved_operation', runId: context.runId } : undefined);
     const invoked = await context.holds.track(async () => {
       try { return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result; }
       catch (error) {
         return parseActionExecuteFailure(error) ?? { ok: false as const, errorCode: 'action_failed', error: 'action_failed',
           failureCause: projectActionFailureCauseV1(error, actionId) };
       } finally {
-        if (context.hasApprovedOperation !== false) stepAdmissionWitness = undefined;
+        stepAdmissionWitness = undefined;
       }
     });
     if (!invoked.ok && invoked.errorCode === 'action_failed') {

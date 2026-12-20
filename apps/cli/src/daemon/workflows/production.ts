@@ -117,7 +117,7 @@ import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationU
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { createWorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowStepAdmissionWitness, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
@@ -3145,18 +3145,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           isCurrent: isPublicationEncryptionCurrent }),
         ...(claim.signal ? { signal: claim.signal } : {}),
       }) : null;
+    const automationId = currentRun.origin.kind === 'automation' ? currentRun.origin.automationId : undefined;
+    const action = params.execution.action;
     const coordinator = createWorkflowCoordinator({
       store: durableStore,
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
-      ...(params.execution.action ? { action: params.execution.action } : {}),
-      ...(accepted.approvedOperation === undefined ? {} : {
+      ...(action ? { action: {
+        ...action,
+        buildContext: execution => action.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }),
+      } } : {}),
+      ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted) ? {
         resolveActionStepWitness: ({ recordId, context: actionContext }) => {
           if (runCancelCleanup) return undefined;
           const actionInvocation = durableStore.readCommittedBindingRow(recordId);
           if (!actionInvocation) return undefined;
           const ancestorRowsById = new Map<string, WorkflowInvocationBindingRow>();
-          let parentId = actionInvocation.index.parentRecordId;
+          let parentId = accepted.approvedOperation === undefined ? undefined : actionInvocation.index.parentRecordId;
           while (parentId && !ancestorRowsById.has(parentId)) {
             const parentRow = durableStore.readCommittedBindingRow(parentId);
             if (!parentRow) break;
@@ -3174,7 +3179,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(ancestorRowsById.size > 0 ? { ancestorRowsById } : {}),
           });
         },
-      }),
+      } : {}),
       codeModePlacement: placement?.kind === 'in_place' ? 'sandbox' : 'machine',
       ...(workspaceSource ? { codeModeWorkspaceSource: workspaceSource } : {}),
       onReviewEntered: async ({ runId }) => await onReviewEntered({ runId }),

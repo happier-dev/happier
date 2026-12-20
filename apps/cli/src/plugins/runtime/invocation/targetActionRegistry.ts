@@ -9,6 +9,7 @@ import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plug
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { projectWorkflowTriggerEventInvocationBinding } from '@/daemon/workflows/workflowActionAdmission';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -977,6 +978,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         invocationId: seed.correlationId,
                         ...(seed.requestId === undefined ? {} : { requestId: seed.requestId }),
                         ...(seed.caller ? { caller: seed.caller } : {}),
+                        ...projectWorkflowTriggerEventInvocationBinding(admittedContext, seed.caller),
                         ...(seed.admittedRequesterAccountId ? { requesterAccount: Object.freeze({ accountId: seed.admittedRequesterAccountId }) } : {}),
                         ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
                             installationId: chosenMachine.installationId }) } : {}),

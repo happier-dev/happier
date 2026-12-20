@@ -386,7 +386,12 @@ export const GithubChangedFilesInputV1Schema = defineProtocolObject({
   limit: PageLimitSchema,
   continuation: ContinuationSchema.optional(),
   /** Opt in to comparison evidence through the existing source Action. */
-  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head')]).optional(),
+  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head'),
+    defineProtocolObject({
+      baseOid: defineProtocolString({ pattern: '^[a-f0-9]{40}$' }),
+      headOid: defineProtocolString({ pattern: '^[a-f0-9]{40}$' }),
+    }, { policy: 'closed' }),
+  ]).optional(),
   /** Read only this expanded file's evidence from its already-known page. */
   filePath: PathSchema.optional(),
 }, { policy: 'closed' });

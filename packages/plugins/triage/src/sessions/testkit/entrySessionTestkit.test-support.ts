@@ -413,6 +413,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         declaredPurpose: request.instance.binding.purpose, request: { kind: 'create', draft: testkitSourceInstanceDraft() },
         nowMs: 1, mintSourceInstanceId: () => request.instance.instance.sourceInstanceId });
     let currentRevision = TESTKIT_OBSERVED_REVISION;
+    const providerRevisions = new Map([[currentRevision.headSha, currentRevision]]);
     let currentEntryRef = request.entryRef;
     let currentPullRequestNumber = 17;
     const currentLocator = () => options.manualCheckout
@@ -434,6 +435,10 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         providerId: 'example-forge', repository: 'example/repository', number: 17,
         baseOid: request.observed.baseSha, headOid: request.observed.headSha,
     } };
+    const sourceAt = (revision: TriageReviewWorkspaceObservedRevisionV1) => ({
+        ...comparisonSource, locator: { ...comparisonSource.locator, number: currentPullRequestNumber,
+            baseOid: revision.baseSha, headOid: revision.headSha },
+    });
     const preparedWorkspace = { kind: 'prepared' as const, repositoryPath: TESTKIT_SELECTED_WORKSPACE.rootPath,
         branch: 'pr-17', created: false, pullRequest: { number: 17 }, currentness: { kind: 'currentAtObservedHead' as const } };
     const signal = options.signal ?? new AbortController().signal;
@@ -496,9 +501,13 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                     const requested = input as TriagePrepareReviewWorkspaceInputV1;
                     const refused = options.rejectPreparation?.();
                     if (refused) return refused;
-                    if (requested.observed.headSha !== currentRevision.headSha) return { kind: 'refused', reason: 'observedHeadMoved' };
+                    const pinned = requested.observed.pinnedOccurrence === true;
+                    const revision = pinned ? providerRevisions.get(requested.observed.headSha) : currentRevision;
+                    if (revision?.headSha !== requested.observed.headSha || (pinned && revision.baseSha !== requested.observed.baseSha)) {
+                        return { kind: 'refused', reason: 'observedHeadMoved' };
+                    }
                     events.push('source.prepareReviewWorkspace'); prepareInputs.push(input);
-                    return preparedWorkspace;
+                    return pinned ? { ...preparedWorkspace, comparisonSource: sourceAt(revision) } : preparedWorkspace;
                 }
                 if (operation !== verifyOperation) throw new Error('Unexpected source operation');
                 events.push('source.verifyReviewWorkspace'); verifyInputs.push(input);
@@ -521,12 +530,15 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 }
                 if (actionId === 'scm.diffSummary.capture') {
                     events.push('scm.diffSummary.capture'); captureInputs.push(input);
-                    const source = { ...comparisonSource, locator: { ...comparisonSource.locator,
-                        number: currentPullRequestNumber, baseOid: currentRevision.baseSha, headOid: currentRevision.headSha } };
+                    const { source } = input as { source: typeof comparisonSource }; // SCM transport fixture.
+                    const revision = providerRevisions.get(source.locator.headOid);
+                    if (revision?.baseSha !== source.locator.baseOid || source.locator.number !== currentPullRequestNumber) {
+                        return { success: false };
+                    }
                     return { success: true, comparison: { id: 'c'.repeat(64), source,
                         repository: { rootPath: preparedWorkspace.repositoryPath },
-                        endpoints: { before: 'c'.repeat(40), after: currentRevision.headSha },
-                        pullRequest: { baseOid: currentRevision.baseSha }, inventory: { state: 'complete', files: [], reasons: [] } } };
+                        endpoints: { before: 'c'.repeat(40), after: revision.headSha },
+                        pullRequest: { baseOid: revision.baseSha }, inventory: { state: 'complete', files: [], reasons: [] } } };
                 }
                 if (actionId === 'scm.file.read') {
                     rulesReads.push(input);
@@ -541,7 +553,8 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
             },
         },
     } } as unknown as PluginInvocationContext; // Host services and external source/SCM transports.
-    const invoke = async (localId: string, input: JsonValue) => await registeredTriageActionHandler(localId)(input, context);
+    const invoke = async (localId: string, input: JsonValue, admittedContext?: Partial<PluginInvocationContext>) =>
+        await registeredTriageActionHandler(localId)(input, { ...context, ...admittedContext });
     return { context, collections, events, prepareInputs, verifyInputs, captureInputs, rulesReads, executionOptions, preparedWorkspace,
         removeReviewSource: () => administerConfiguredSourceInstance({ collections, source: request.entryRef.source,
             declaredPurpose: request.instance.binding.purpose,
@@ -550,7 +563,10 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         savedInput: { v: 1 as const, request, prepareReviewWorkspaceSelection: selected,
             sessionId: 'session-a', reviewTarget: { entryRef: request.entryRef,
                 lastKnownLocator: request.lastKnownLocator, comparisonSource } },
-        setRevision: (revision: typeof TESTKIT_OBSERVED_REVISION) => { currentRevision = revision; },
+        setRevision: (revision: typeof TESTKIT_OBSERVED_REVISION) => {
+            currentRevision = revision;
+            providerRevisions.set(revision.headSha, revision);
+        },
         setPullRequestNumber: (number: number) => {
             currentPullRequestNumber = number;
             currentEntryRef = { ...request.entryRef, entryId: String(number) };

@@ -4,7 +4,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { produceScmPullRequestReviewScope, type ScmPullRequestReviewScopeV1 } from '@happier-dev/plugin-sdk/reviews';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
-import { projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, TriagePullRequestReviewTargetV1Schema, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
@@ -216,9 +216,10 @@ async function captureTriagePullRequestReviewComparison(
     // The source result intentionally carries opaque PR metadata. Admit its
     // grammar once; its provider/head/currentness decisions already belong
     // to preparation or the final verifier, not a comparison of our own values.
+    const { pinnedOccurrence: _providerVerificationMode, ...observed } = input.review.observed;
     const scope = produceScmPullRequestReviewScope({
-        authoritative: { ...reviewAuthority, pullRequest: input.review.pullRequest, observed: input.review.observed },
-        expected: { ...reviewAuthority, baseSha: input.review.observed.baseSha, headSha: input.review.observed.headSha },
+        authoritative: { ...reviewAuthority, pullRequest: input.review.pullRequest, observed },
+        expected: { ...reviewAuthority, baseSha: observed.baseSha, headSha: observed.headSha },
     });
     if (scope.status === 'refused') {
         return { v: 1, status: 'refused', reason: 'scopeRefused' };
@@ -370,22 +371,44 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
         if (!selectedPrepareInputMatchesRequest(input.prepareReviewWorkspaceSelection, input.request)) {
             return { v: 1, status: 'refused', reason: 'sourceMismatch' };
         }
+        let target = input.reviewTarget;
+        let pinned: Omit<TriageVerifyReviewWorkspaceInputV1['observed'], 'observedAtMs'> | undefined;
+        if (context.caller?.kind === 'automationRun') {
+            const admitted = TriagePullRequestReviewTargetV1Schema.safeParse(context.readAcceptedWorkflowTriggerEventValue?.(['reviewTarget']));
+            if (!admitted.success || !pluginJsonValuesEqual(projectNativeJsonValueForTransport(admitted.data),
+                projectNativeJsonValueForTransport(input.reviewTarget))) {
+                return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+            }
+            target = admitted.data;
+            const { comparisonSource, occurrenceNativeRevision } = target;
+            if (comparisonSource.kind !== 'pullRequest') return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+            const { baseOid, headOid } = comparisonSource.locator;
+            if (headOid === undefined || headOid !== input.expectedHeadSha) return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+            if (occurrenceNativeRevision !== undefined) {
+                if (baseOid === undefined) return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+                pinned = { baseSha: baseOid, headSha: headOid, nativeRevision: occurrenceNativeRevision, pinnedOccurrence: true };
+            }
+        }
         const reread = TriageReobserveEntryResultV1Schema.parse(await context.services.actions.execute({
             pluginId: 'happier.triage', localId: TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
-        }, { v: 1, entryRef: input.reviewTarget.entryRef,
+        }, { v: 1, entryRef: target.entryRef,
             sourceInstanceId: input.request.instance.instance.sourceInstanceId,
-            lastKnownLocator: input.reviewTarget.lastKnownLocator }, { signal: context.signal }));
+            lastKnownLocator: target.lastKnownLocator, includeComparisonSource: true }, { signal: context.signal }));
         if (reread.kind !== 'observed') return { v: 1, status: 'unavailable', reason: 'sourceUnavailable',
             ...(reread.kind !== 'unavailable' || reread.failure === undefined ? {} : { failure: projectTriageNewSessionFailureV1(reread.failure) }) };
-        const preparation = observedReviewWorkspacePreparationFor(input.request.instance, input.reviewTarget.entryRef, reread.observation);
-        if (preparation === undefined) return { v: 1, status: 'unavailable', reason: 'revisionUnavailable' };
-        const request = { ...input.request, ...preparation };
-        if (request.observed.headSha !== input.expectedHeadSha) return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+        const livePreparation = observedReviewWorkspacePreparationFor(input.request.instance, target.entryRef, reread.observation);
+        if (livePreparation === undefined) return { v: 1, status: 'unavailable', reason: 'revisionUnavailable' };
+        if (pinned === undefined && livePreparation.observed.headSha !== input.expectedHeadSha) {
+            // Retained head-only occurrences can prepare while that head is still current.
+            return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+        }
+        const observed = pinned === undefined ? livePreparation.observed : { ...pinned, observedAtMs: livePreparation.observed.observedAtMs };
+        const request = { ...input.request, ...livePreparation, observed };
         const deps = await readCurrentPrepareReviewWorkspace(input.request, input.prepareReviewWorkspaceSelection, context);
         if (typeof deps === 'string') return { v: 1, status: 'unavailable', reason: deps };
         if (deps === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };
         return await settlePreparedPullRequestReview({
-            context, sessionId: input.sessionId, request, deps, targetSource: input.reviewTarget.comparisonSource,
+            context, sessionId: input.sessionId, request, deps, targetSource: reread.comparisonSource ?? target.comparisonSource,
             ruleOccurrence: input.ruleOccurrence, reviewRules: input.reviewRules,
         });
     };
@@ -426,8 +449,12 @@ async function settlePreparedPullRequestReview({
         return { v: 1 as const, status: 'skipped' as const, reason, rules };
     };
     if (resolved?.kind === 'skipped') return await skip(resolved.reason, resolved.rules);
-    const comparisonSource = targetSource.kind === 'pullRequest' ? { ...targetSource,
-        locator: { ...targetSource.locator, baseOid: request.observed.baseSha, headOid: request.observed.headSha } } : targetSource;
+    const { observed } = request;
+    const comparisonSource = preparedWorkspace.comparisonSource
+        ?? (observed.pinnedOccurrence === true ? undefined
+            : targetSource.kind === 'pullRequest' ? { ...targetSource,
+                locator: { ...targetSource.locator, baseOid: observed.baseSha, headOid: observed.headSha } } : targetSource);
+    if (comparisonSource === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };
     const verified = await captureTriagePullRequestReviewComparison({ sessionId, review, comparisonSource }, context, true);
     if (verified.status !== 'verified') return { ...verified, status: verified.reason === 'sourceUnavailable' ? 'unavailable' : 'refused' };
     if (verified.comparisonId === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };

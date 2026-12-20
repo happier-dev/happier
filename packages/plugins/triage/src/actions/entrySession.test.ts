@@ -475,6 +475,21 @@ describe('workflow selected-PR preparation without Session creation', () => {
             signal: kit.context.signal,
         })));
     });
+
+    it('requires the current selected target when Prepare is invoked directly', async () => {
+        const kit = await createTriagePullRequestReviewActionTestkit();
+        kit.setRevision({ ...TESTKIT_OBSERVED_REVISION, headSha: '3'.repeat(40), nativeRevision: 'pr-17@3' });
+
+        const result = await kit.invoke('entries/prepare-pull-request-review-v1', {
+            ...kit.savedInput,
+            expectedHeadSha: TESTKIT_OBSERVED_REVISION.headSha,
+            reviewTarget: { ...kit.savedInput.reviewTarget, occurrenceNativeRevision: TESTKIT_OBSERVED_REVISION.nativeRevision },
+        });
+
+        expect(result).toEqual({ v: 1, status: 'refused', reason: 'revisionMismatch' });
+        expect(kit.prepareInputs).toEqual([]);
+        expect(kit.captureInputs).toEqual([]);
+    });
 });
 
 describe('the Session-start Action a mounted header can actually press', () => {

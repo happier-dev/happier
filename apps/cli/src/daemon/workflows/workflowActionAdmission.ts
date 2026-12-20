@@ -1,5 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
   type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -57,6 +59,28 @@ export function readWorkflowStepAdmissionWitness(
   return typeof witness === 'function' ? witness() : witness;
 }
 
+export function projectWorkflowTriggerEventInvocationBinding(
+  context: ActionExecutorContext | undefined,
+  caller: PluginInvocationCaller | undefined,
+): Pick<PluginInvocationContext, 'readAcceptedWorkflowTriggerEventValue'> {
+  if (caller?.kind !== 'automationRun') return {};
+  const witness = readWorkflowStepAdmissionWitness(context);
+  if (witness?.kind !== 'step_witness' || witness.runId !== caller.runId
+    || witness.actionRequestId !== context?.actionRequestId) return {};
+  const origin = witness.admission.run.origin;
+  if (origin.kind !== 'automation' || origin.automationId !== caller.automationId
+    || origin.cause?.kind !== 'trigger' || origin.cause.triggerKind !== 'pluginEvent') return {};
+  const event = origin.cause.evidence.eventRef;
+  const values = witness.admission.accepted.triggerEventValues;
+  return { readAcceptedWorkflowTriggerEventValue: path => readWorkflowTriggerEventValueV1(values, { kind: 'trigger_event', event, path: [...path] }) };
+}
+
+export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
+  return accepted.approvedOperation !== undefined || (run.origin.kind === 'automation'
+    && run.origin.cause?.kind === 'trigger' && run.origin.cause.triggerKind === 'pluginEvent'
+    && (accepted.triggerEventValues?.length ?? 0) > 0);
+}
+
 function parseWorkflowActionRequestId(
   runId: string,
   requestId: string | undefined,
@@ -93,8 +117,7 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
   if (!parsed) return undefined;
   if (!(params.run.state === 'claimed' || params.run.state === 'running')
     || params.run.workflowCustodyState !== 'pending'
-    || (params.nativeAccountId !== undefined && params.run.ownerAccountId !== params.nativeAccountId)
-    || !params.accepted.approvedOperation) return undefined;
+    || (params.nativeAccountId !== undefined && params.run.ownerAccountId !== params.nativeAccountId)) return undefined;
   if (!externalRun && params.context.externalActionExecutionAuthorization
     && (!localRun || !sameStrictJsonValue(params.accepted.authorization.externalActionExecutionAuthorization,
       { v: params.context.externalActionExecutionAuthorization.v, token: params.context.externalActionExecutionAuthorization.token,

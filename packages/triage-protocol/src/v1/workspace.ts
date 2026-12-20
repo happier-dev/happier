@@ -62,12 +62,13 @@ export type TriagePullRequestReviewRevisionV1 = ReturnType<
 
 /**
  * The target-stamped provider revision this preparation was asked to match.
- * The source authoritatively rereads the pull request and requires base, head,
- * and native revision to still match before any local materialization
+ * The source verifies the exact revision before local materialization. Normal
+ * starts require the live revision. Admitted occurrences retain their revision
  * (`CONTRACT.md` §5.3, §5.4).
  */
 export const TriageReviewWorkspaceObservedRevisionV1Schema = defineProtocolObject({
     ...triagePullRequestReviewRevisionFieldsV1,
+    pinnedOccurrence: defineProtocolLiteral(true).optional(),
     observedAtMs: defineProtocolNumber({ integer: true }),
 }, { policy: 'closed' });
 export type TriageReviewWorkspaceObservedRevisionV1 = ReturnType<
@@ -107,6 +108,8 @@ export const TriagePullRequestReviewTargetV1Schema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
     lastKnownLocator: TriageEntryLocatorV1Schema,
     comparisonSource: ScmComparisonSourceProtocolSchema,
+    /** Present when the provider sealed both comparison endpoints at the Event. */
+    occurrenceNativeRevision: TriageIdentifierV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriagePullRequestReviewTargetV1 = ReturnType<typeof TriagePullRequestReviewTargetV1Schema.parse>;
 
@@ -193,6 +196,7 @@ const preparedReviewWorkspace = defineProtocolObject({
      * sources must not grow a second `ScmPullRequestReference` grammar.
      */
     pullRequest: defineProtocolJsonValue(),
+    comparisonSource: ScmComparisonSourceProtocolSchema.optional(),
 }, { policy: 'closed' });
 export interface TriagePreparedReviewWorkspaceV1 extends ProtocolSchemaOutput<typeof preparedReviewWorkspace> {}
 const preparedReviewWorkspaceSchema: ProtocolComposableSchema<TriagePreparedReviewWorkspaceV1> = preparedReviewWorkspace;

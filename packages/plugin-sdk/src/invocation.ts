@@ -7,6 +7,7 @@ import type { PresentationService } from './interactions.js';
 import type { ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type {
+    JsonValue,
     PluginIdentity,
     PluginInvocationContributionIdentity,
 } from './identity.js';
@@ -133,6 +134,8 @@ export interface PluginInvocationContext {
     /** Originating host request identity for diagnostics only; absent when none was issued. */
     readonly requestId?: string;
     readonly caller?: PluginInvocationCaller;
+    /** Read one field of the qualifying Event retained by the executing Workflow step's host admission. */
+    readonly readAcceptedWorkflowTriggerEventValue?: (path: readonly (string | number)[]) => JsonValue | undefined;
     /** Authenticated host requester, independent of Action operands. */
     readonly requesterAccount?: Readonly<{ accountId: string }>;
     /** Exact executing Machine and installation captured by the host. */

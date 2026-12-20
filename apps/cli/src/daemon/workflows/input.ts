@@ -2,7 +2,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/proto
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
-import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesUnavailableV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
@@ -259,10 +259,9 @@ export async function resolveWorkflowValueReference(
       return selectWorkflowResultPath(runtime.inputs[reference.name]!, reference.path ?? [], 'missing_reference');
     }
     case 'trigger_event': {
-      const sealed = runtime.triggerEventValues?.find(value => sameStrictJsonValue(value.event, reference.event)
-        && sameStrictJsonValue(value.path, reference.path));
-      if (!sealed) throw new WorkflowInputResolutionError('missing_reference');
-      return sealed.value;
+      const value = readWorkflowTriggerEventValueV1(runtime.triggerEventValues, reference);
+      if (value === undefined) throw new WorkflowInputResolutionError('missing_reference');
+      return value;
     }
     case 'result': {
       if (runtime.resolveResultPath) return await runtime.resolveResultPath(reference.producer, reference.path);

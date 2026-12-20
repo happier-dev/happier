@@ -49,6 +49,7 @@ import {
 import { listGithubTriageInstances } from './instances.js';
 import { buildGithubRepositoryKey, parseGithubRoutingToken } from './locator.js';
 import {
+  buildGithubPullRequestComparisonSourceV1,
   toTriageFailure,
   toTriageLocalRef,
   toTriageGetResult,
@@ -60,6 +61,7 @@ import { buildGithubCollisionScope } from './identity.js';
 import { runGithubTriageScan } from './scan/scan.js';
 import { withGithubSecurityAlertDispatchEvidence } from './securityAlerts/dispatchEvidence.js';
 import { scanGithubForgeWithAlerts } from './securityAlerts/scan.js';
+import { verifyGithubPullRequestComparisonMembership } from './detail/reads.js';
 import { GITHUB_MAX_PAGE_SIZE_V1, type GithubTriageEntryLocalRefV1 } from './types.js';
 
 /**
@@ -355,6 +357,7 @@ type GithubAuthorizedReviewWorkspaceV1 =
     kind: 'authorized';
     sourceTip: NonNullable<ReturnType<typeof toGithubReviewWorkspaceSourceTip>>;
     pullRequest: Readonly<{ number: number; title?: string }>;
+    comparisonSource?: NonNullable<ReturnType<typeof buildGithubPullRequestComparisonSourceV1>>;
   }>
   | Readonly<{ kind: 'unavailable'; reason: 'account'; failure: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'refused'; reason: 'instanceMoved' | 'pullRequestMoved' | 'observedHeadMoved' }>;
@@ -410,20 +413,39 @@ async function authorizeGithubReviewWorkspace(
     return Object.freeze({ kind: 'refused' as const, reason: 'pullRequestMoved' as const });
   }
   const revision = reread.facts.reviewRevision;
-  if (
-    revision.baseSha !== request.observed.baseSha
-    || revision.headSha !== request.observed.headSha
-    || revision.nativeRevision !== request.observed.nativeRevision
-  ) {
+  const observed = request.observed;
+  const revisionMoved = revision.baseSha !== observed.baseSha || revision.headSha !== observed.headSha
+    || revision.nativeRevision !== observed.nativeRevision;
+  if (observed.pinnedOccurrence === true) {
+    if (observed.nativeRevision !== observed.headSha || !GIT_OBJECT_ID_PATTERN.test(observed.baseSha)
+      || !GIT_OBJECT_ID_PATTERN.test(observed.headSha)) {
+      return { kind: 'refused', reason: 'observedHeadMoved' };
+    }
+    const membership = await verifyGithubPullRequestComparisonMembership({
+      route, pinned: { baseOid: observed.baseSha, headOid: observed.headSha },
+      current: { baseOid: revision.baseSha, headOid: revision.headSha },
+    }, { client: opened.client, now: dependencies.now ?? (() => context.invokedAtMs) });
+    context.signal.throwIfAborted();
+    if (!membership.ok) return { kind: 'unavailable', reason: 'account', failure: toTriageFailure(membership.failure) };
+    if (!membership.value) return { kind: 'refused', reason: 'observedHeadMoved' };
+  } else if (revisionMoved) {
     return Object.freeze({ kind: 'refused' as const, reason: 'observedHeadMoved' as const });
   }
   const sourceTip = toGithubReviewWorkspaceSourceTip(reread.facts.sourceTip);
   if (sourceTip === null) {
     return Object.freeze({ kind: 'refused' as const, reason: 'pullRequestMoved' as const });
   }
+  const comparisonSource = observed.pinnedOccurrence !== true ? null : buildGithubPullRequestComparisonSourceV1({
+    instance: request.instance, localRef, routingToken, revision: observed,
+  });
   return Object.freeze({
     kind: 'authorized' as const,
-    sourceTip,
+    sourceTip: comparisonSource === null ? sourceTip : {
+      ...sourceTip, sourceHeadSha: observed.headSha, fetchRef: observed.headSha,
+      // Different admitted heads may run concurrently on the same selected repository.
+      branch: `review/pr-${reread.facts.number}/${observed.headSha}`,
+    },
+    ...(comparisonSource === null ? {} : { comparisonSource }),
     pullRequest: Object.freeze({ number: reread.facts.number,
       ...(reread.facts.title === null ? {} : { title: reread.facts.title }) }),
   });
@@ -633,6 +655,7 @@ export async function prepareGithubTriageReviewWorkspace(
     // The source transports the exact reread reference. Generic SCM/Reviews
     // remains the one parser and validity owner for the reference grammar.
     pullRequest: authorized.pullRequest,
+    ...(authorized.comparisonSource === undefined ? {} : { comparisonSource: authorized.comparisonSource }),
   });
 }
 

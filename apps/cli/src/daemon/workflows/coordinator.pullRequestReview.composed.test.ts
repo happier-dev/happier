@@ -24,12 +24,13 @@ import { createWorkflowAccountRunActionOwner, sealWorkflowAcceptedSnapshotStored
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { projectWorkflowTriggerEventInvocationBinding } from './workflowActionAdmission';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/triage/src/manifest';
-import { TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
+import { TriagePreparePullRequestReviewInputV1Schema, TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
 import { createTriagePullRequestReviewActionTestkit, TESTKIT_OBSERVED_REVISION } from '../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import { parseGithubResourceUrl } from '../../../../../packages/plugins/scm-github/src/triage/locator';
 import { normalizeGithubRepositoryEventForAutomation } from '../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization';
@@ -45,10 +46,15 @@ import preManualPrEvent from './pullRequestReviewEvent.preManual.fixture.json';
 
 const event = { pluginId: 'example.forge', localId: 'pull-request' };
 const workspace = { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' };
+const automationId = 'scheduled-pr-review';
+const pluginEventCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'forge-1', triggerRevision: 1,
+  triggerKind: 'pluginEvent', occurredAt: 1_714_000_000_000, occurrenceKey: 'A'.repeat(43),
+  evidence: { eventRef: event, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' } });
 
 async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, unknown>; standardReview?: Record<string, unknown>;
   withoutSelectedWorkspace?: boolean; manual?: boolean; missingRepository?: boolean; repositoryConnected?: () => boolean;
   observationFailure?: NonNullable<Parameters<typeof createTriagePullRequestReviewActionTestkit>[0]>['observationFailure'];
+  replacePrepareOccurrence?: Readonly<{ baseSha: string; headSha: string }>;
   prepareApproval?: Readonly<{
     request: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
     observe: () => Promise<ActionExecuteResult>;
@@ -56,6 +62,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
 }>) {
   const reviews: unknown[] = [];
   const preparations: unknown[] = [];
+  const preparationResults: unknown[] = [];
   const source = await createTriagePullRequestReviewActionTestkit({
     baseRules: options?.baseRules,
     ...(options?.manual ? { manualCheckout: {
@@ -115,8 +122,20 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: async request => {
-      const input = projectNativeJsonValueForTransport(request.input);
+      let input = projectNativeJsonValueForTransport(request.input);
+      const workflow = request.context.actionCaller;
+      const caller = workflow?.kind === 'workflowRun' && workflow.automation
+        ? { kind: 'automationRun' as const, runId: workflow.runId, ...workflow.automation } : undefined;
       if (request.action.localId === prepareDeclaration.id) {
+        if (options?.replacePrepareOccurrence) {
+          const operand = TriagePreparePullRequestReviewInputV1Schema.parse(input);
+          if ('kind' in operand || operand.reviewTarget.comparisonSource.kind !== 'pullRequest') throw new Error('Expected lifecycle Prepare');
+          const { baseSha, headSha } = options.replacePrepareOccurrence;
+          input = projectNativeJsonValueForTransport({ ...operand, expectedHeadSha: headSha, reviewTarget: { ...operand.reviewTarget, occurrenceNativeRevision: headSha,
+            comparisonSource: { ...operand.reviewTarget.comparisonSource, locator: {
+              ...operand.reviewTarget.comparisonSource.locator, baseOid: baseSha, headOid: headSha,
+            } } } });
+        }
         const admitted = prepareInvocation.prepare(input);
         if (admitted.kind === 'settled') {
           return projectContributedActionFailure({ errorCode: admitted.result.code, error: admitted.result.message,
@@ -133,7 +152,12 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
         }
       }
       try {
-        return { ok: true, result: await source.invoke(request.action.localId, input) };
+        const result = await source.invoke(request.action.localId, input, {
+          ...(caller ? { caller } : {}),
+          ...projectWorkflowTriggerEventInvocationBinding(request.context, caller),
+        });
+        if (request.action.localId === prepareDeclaration.id) preparationResults.push(result);
+        return { ok: true, result };
       } catch (error) {
         if (!isPluginError(error)) throw error;
         return projectContributedActionFailure({
@@ -164,17 +188,17 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   }).map(([key, value]) => [key, projectNativeJsonValueForTransport(value)]));
   const address = { serverId: 'server-a', sessionId: source.savedInput.sessionId };
   const materialize = async (runId: string, admission: WorkflowMaterializationAdmissionV1, workflow = definition,
-    runInputs = inputs, originSessionId?: string, scheduled = false) => {
-    const automationId = 'scheduled-pr-review';
+    runInputs = inputs, originSessionId?: string, scheduled = false, pluginEvent = false,
+    catalogSource?: Readonly<{ kind: 'catalog'; ref: string; version: number | string }>) => {
     const scheduledFor = 1_714_000_000_000;
-    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'schedule-1', triggerKind: 'schedule',
+    const cause = pluginEvent ? pluginEventCause : AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'schedule-1', triggerKind: 'schedule',
       triggerRevision: 1, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'schedule-1',
         evidence: { v: 1, kind: 'schedule', scheduledFor } }), occurredAt: scheduledFor, evidence: { scheduledFor } });
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: workflow,
-      context: { source: scheduled ? { kind: 'automation', automationId } : { kind: 'inline' },
+      context: { source: catalogSource ?? (scheduled || pluginEvent ? { kind: 'automation', automationId } : { kind: 'inline' }),
         inputs: runInputs, machineId: workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}) },
-        ...(scheduled ? { actionCaller: { kind: 'automationRun', runId, automationId, cause } } : {}),
+        ...(scheduled || pluginEvent ? { actionCaller: { kind: 'automationRun', runId, automationId, cause } } : {}),
         authorization: { principal: { kind: 'host' } } },
       admission,
       effects: { resolveTargetAvailability: async () => true,
@@ -188,7 +212,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     return { ...accepted.snapshot, runId };
   };
   const admitted = async (runId: string, authorAssociation: string, headSha = TESTKIT_OBSERVED_REVISION.headSha, number = 17,
-    action: typeof SCM_HOSTING_PULL_REQUEST_LIFECYCLE_ACTIONS_V1[number] = 'opened', catalog = false) => {
+    action: typeof SCM_HOSTING_PULL_REQUEST_LIFECYCLE_ACTIONS_V1[number] = 'opened', catalog = false,
+    baseSha?: string, automation = false) => {
     // The provider HTTP boundary supplies native facts. Keep its real classifier
     // and normalization on the path into the workflow's author-approval branch.
     const nativeAssociation = authorAssociation === 'internal' ? 'MEMBER'
@@ -199,19 +224,29 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
         user: { id: 101, login: 'first-contributor', type: 'User' },
         ...(nativeAssociation === undefined ? {} : { author_association: nativeAssociation }),
         merged: action === 'merged',
-        head: { ...capturedRepositoryPullRequestEvent.payload.pull_request.head, sha: headSha } },
+        head: { ...capturedRepositoryPullRequestEvent.payload.pull_request.head, sha: headSha },
+        base: { ...capturedRepositoryPullRequestEvent.payload.pull_request.base, sha: baseSha } },
     } };
     const normalized = normalizeGithubRepositoryEventForAutomation(providerEvent, {
       v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets',
     }, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
     if (!normalized || !('pullRequest' in normalized.payload)) throw new Error('Provider emitted no PR lifecycle occurrence');
+    if (!('reviewTarget' in normalized.payload)) throw new Error('Provider emitted no Review target');
+    const sourceTarget = normalized.payload.reviewTarget;
+    if (sourceTarget.comparisonSource.kind !== 'pullRequest') throw new Error('Provider emitted no PR comparison');
     const catalogSource = catalog ? await resolveWorkflowDefinitionRefV1('builtin:review-pull-request', { event }) : null;
     if (catalog && !catalogSource) throw new Error('Missing built-in for the admitted Event');
     return materialize(runId, { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('No native leaf admission'); },
       eventOccurrence: { event, payload: { pullRequest: projectNativeJsonValueForTransport(normalized.payload.pullRequest), reviewTarget: {
-        ...reviewTarget, entryRef: { ...reviewTarget.entryRef, entryId: String(number) },
-        comparisonSource: { ...reviewTarget.comparisonSource, locator: { ...reviewTarget.comparisonSource.locator, number, headOid: headSha } },
-      } } } }, catalogSource?.definition ?? definition);
+        ...sourceTarget, entryRef: { ...reviewTarget.entryRef, entryId: sourceTarget.entryRef.entryId },
+        lastKnownLocator: reviewTarget.lastKnownLocator,
+        comparisonSource: { ...sourceTarget.comparisonSource, locator: {
+          ...(baseSha === undefined ? { baseOid: reviewTarget.comparisonSource.locator.baseOid } : {}),
+          ...sourceTarget.comparisonSource.locator, providerId: reviewTarget.comparisonSource.locator.providerId,
+          repository: reviewTarget.comparisonSource.locator.repository,
+        } },
+      } } } }, catalogSource?.definition ?? definition, inputs, undefined, false, automation,
+      automation && catalogSource?.kind === 'catalog' ? { kind: 'catalog', ref: catalogSource.ref, version: catalogSource.version } : undefined);
   };
   const manualPreparation = (runId: string) => {
     const [lifecycle] = definition.blocks;
@@ -220,7 +255,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     if (prepare?.kind !== 'action') throw new Error('Missing PR preparation Action');
     return materialize(runId, { kind: 'user' }, { ...definition, blocks: [prepare] });
   };
-  return { source, reviews, preparations, action, ...newRun(), newRun, admitted, inputs, manualPreparation, createPrepareTarget,
+  return { source, reviews, preparations, preparationResults, action, ...newRun(), newRun, admitted, inputs, manualPreparation, createPrepareTarget,
     manual: (runId: string, pullRequest: string, inSession: boolean, scheduled = false) =>
       materialize(runId, scheduled ? { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('No Agent step'); } }
         : { kind: 'user' }, resolveBuiltinWorkflowDefinitionV1('review-pull-request')!.definition,
@@ -232,6 +267,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
 function createDurablePrWorkflow(
   { runId, ...acceptedSnapshot }: Awaited<ReturnType<Awaited<ReturnType<typeof createPrWorkflow>>['manual']>>,
   action: Awaited<ReturnType<typeof createPrWorkflow>>['action'],
+  cause?: typeof pluginEventCause,
 ) {
   const accountId = 'account-1';
   const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
@@ -240,7 +276,7 @@ function createDurablePrWorkflow(
     mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot,
   }));
   const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId: workspace.machineId,
-    origin: { kind: 'direct' }, acceptedEnvelope, state: 'claimed' });
+    origin: cause ? { kind: 'automation', automationId, cause } : { kind: 'direct' }, acceptedEnvelope, state: 'claimed' });
   const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId: workspace.machineId, storage,
     workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     resolveAccountEncryption: resolveEncryption, isAcceptedAuthorizationCurrent: async () => true,
@@ -781,12 +817,25 @@ describe('PR review automation through the workflow coordinator', () => {
   it('prepares each admitted internal head once from unchanged saved inputs and never replaces its pinned scope', async () => {
     const h = await createPrWorkflow();
     const saved = JSON.stringify(h.inputs);
-    expect(await h.coordinator.run(await h.admitted('head-a', 'internal'))).toMatchObject({ state: 'succeeded' });
-    const next = { ...TESTKIT_OBSERVED_REVISION, headSha: 'e'.repeat(40), nativeRevision: 'head-b' };
+    const first = { ...TESTKIT_OBSERVED_REVISION, nativeRevision: TESTKIT_OBSERVED_REVISION.headSha };
+    const headA = await h.admitted('head-a', 'internal', first.headSha, 17, 'opened', true, first.baseSha, true);
+    const cancelledA = await h.admitted('cancelled-head-a', 'internal', first.headSha, 17, 'opened', false, first.baseSha);
+    const next = { ...first, baseSha: 'b'.repeat(40), headSha: 'e'.repeat(40), nativeRevision: 'e'.repeat(40) };
     h.source.setRevision(next);
-    h.source.setPullRequestNumber(18);
-    const second = h.newRun();
-    expect(await second.coordinator.run(await h.admitted('head-b', 'internal', next.headSha, 18, 'synchronize'))).toMatchObject({ state: 'succeeded' });
+    const headB = await h.admitted('head-b', 'internal', next.headSha, 17, 'synchronize', false, next.baseSha, true);
+    for (const [run, revision] of [[headA, first], [headB, next]] as const) {
+      expect(run.triggerEventValues?.find(value => value.path[0] === 'reviewTarget')?.value).toMatchObject({
+        comparisonSource: { locator: { number: 17, baseOid: revision.baseSha, headOid: revision.headSha } },
+      });
+    }
+    const cancelled = new AbortController();
+    cancelled.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    expect(await h.newRun().coordinator.run({ ...cancelledA, signal: cancelled.signal })).toMatchObject({ state: 'cancelled' });
+    expect(h.source.prepareInputs).toEqual([]);
+    expect(h.reviews).toEqual([]);
+    expect(await createDurablePrWorkflow(headA, h.action, pluginEventCause).claim(0)).toMatchObject({ state: 'succeeded' });
+    expect(h.reviews).toHaveLength(1);
+    expect(await createDurablePrWorkflow(headB, h.action, pluginEventCause).claim(0)).toMatchObject({ state: 'succeeded' });
     expect(h.preparations).toEqual([
       expect.objectContaining({ sessionId: h.inputs.sessionId }),
       expect.objectContaining({ sessionId: h.inputs.sessionId }),
@@ -794,18 +843,27 @@ describe('PR review automation through the workflow coordinator', () => {
     expect(h.source.prepareInputs).toHaveLength(2);
     expect(h.reviews).toEqual([
       expect.objectContaining({ sessionId: h.inputs.sessionId, instructions: 'Quick composition', scmPullRequestReviewScope: expect.objectContaining({ observed: expect.objectContaining({
-        baseSha: TESTKIT_OBSERVED_REVISION.baseSha, headSha: TESTKIT_OBSERVED_REVISION.headSha, nativeRevision: TESTKIT_OBSERVED_REVISION.nativeRevision,
+        baseSha: first.baseSha, headSha: first.headSha, nativeRevision: first.nativeRevision,
       }) }) }),
       expect.objectContaining({ sessionId: h.inputs.sessionId, instructions: 'Quick composition', scmPullRequestReviewScope: expect.objectContaining({ observed: expect.objectContaining({
         baseSha: next.baseSha, headSha: next.headSha, nativeRevision: next.nativeRevision,
       }) }) }),
     ]);
     expect(JSON.stringify(h.inputs)).toBe(saved);
-    const stale = h.newRun();
-    expect(await stale.coordinator.run(await h.admitted('stale-head-a', 'internal', TESTKIT_OBSERVED_REVISION.headSha, 18))).toMatchObject({ state: 'succeeded' });
-    expect(h.source.prepareInputs).toHaveLength(2);
-    expect(h.reviews).toHaveLength(2);
-    expect(stale.store.list().find(row => row.runId === 'stale-head-a' && row.blockId === 'quick-prepare'))
-      .toMatchObject({ result: { status: 'refused', reason: 'revisionMismatch' } });
+  });
+
+  it('refuses substituted Prepare endpoints from an automation Run admitted for the preceding head', async () => {
+    const first = TESTKIT_OBSERVED_REVISION;
+    const next = { ...first, baseSha: 'b'.repeat(40), headSha: 'e'.repeat(40), nativeRevision: 'e'.repeat(40) };
+    const h = await createPrWorkflow({ replacePrepareOccurrence: next });
+    const run = await h.admitted('substituted-occurrence', 'internal', first.headSha, 17, 'opened', false, first.baseSha, true);
+    h.source.setRevision(next);
+
+    await createDurablePrWorkflow(run, h.action, pluginEventCause).claim(0);
+
+    expect(h.preparations).toHaveLength(1);
+    expect(h.preparationResults).toEqual([{ v: 1, status: 'refused', reason: 'revisionMismatch' }]);
+    expect(h.source.prepareInputs).toEqual([]);
+    expect(h.reviews).toEqual([]);
   });
 });

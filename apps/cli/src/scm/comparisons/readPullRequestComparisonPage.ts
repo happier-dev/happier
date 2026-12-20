@@ -20,7 +20,7 @@ export function createPullRequestComparisonPageReader(
     const input = sourceAction.input;
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pull-request source Action requires object input');
     const selectedInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'continuation'));
-    return await execute(sourceAction.action, { ...selectedInput, comparison: projection ?? true, ...(continuation ? { continuation } : {}) });
+    return await execute(sourceAction.action, { ...selectedInput, comparison: projection ?? selectedInput.comparison ?? true, ...(continuation ? { continuation } : {}) });
   };
 }
 

@@ -31,6 +31,15 @@ export type WorkflowTriggerEventValueV1 = Readonly<{
   value: JsonValue;
 }>;
 
+/** An accepted value belongs to both its qualified Event and exact authored field. */
+export function readWorkflowTriggerEventValueV1(
+  values: readonly WorkflowTriggerEventValueV1[] | undefined,
+  reference: WorkflowTriggerEventReferenceV1,
+): JsonValue | undefined {
+  return values?.find(value => sameStrictJsonValue(value.event, reference.event)
+    && sameStrictJsonValue(value.path, reference.path))?.value;
+}
+
 /** Both Action phases expose the same canonical safe evidence fields. */
 export function createWorkflowActionTriggerEventDeclarationV1(phase: AutomationActionRunEvidenceV1['phase']): WorkflowTriggerEventDeclarationV1 {
   return { event: { kind: 'action', phase }, payloadSchema: PluginJsonSchemaV2Schema.parse(
