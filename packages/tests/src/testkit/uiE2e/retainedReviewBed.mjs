@@ -134,8 +134,19 @@ export async function replayReviewJourney(journey, run, options = {}) {
               const page = await client.contexts()[0].newPage();
               await page.setViewportSize({ width: 414, height: 900 });
               page.setDefaultTimeout(browserTimeout);
+              page.on('pageerror', error => console.error(JSON.stringify({ journey, step, browserError: error.name })));
+              page.on('requestfailed', request => {
+                const url = new URL(request.url());
+                if (url.origin !== app && url.origin !== home) return;
+                console.error(JSON.stringify({ journey, step, host: url.host,
+                  kind: request.resourceType(), failure: request.failure()?.errorText }));
+              });
               page.on('response', response => {
                 const url = new URL(response.url());
+                if (response.status() >= 400 && (url.origin === app || url.origin === home)) {
+                  console.error(JSON.stringify({ journey, step, host: url.host, status: response.status(),
+                    kind: response.request().resourceType() }));
+                }
                 if (url.origin !== app || !url.pathname.endsWith('.bundle') || !response.ok()) return;
                 const headers = response.headers();
                 console.log(JSON.stringify({ journey, step, appBundle: url.pathname,
@@ -238,6 +249,12 @@ export async function replayReviewJourney(journey, run, options = {}) {
   } catch (error) {
     failure = error;
     console.error(JSON.stringify({ journey, step, result: 'FAIL', name: error.name,
+      basis: error.message.startsWith('App did not render initial UI') ? 'app_ui_unavailable'
+        : error.message.startsWith('App crash recovery UI rendered') ? 'app_crashed'
+          : error.message.startsWith('Expected a visible create-account') ? 'signup_control_unavailable'
+            : undefined,
+      owner: error.stack?.split('\n').find(line =>
+        line.includes('/packages/tests/src/testkit/uiE2e/') && line.includes('.ts:'))?.trim(),
       code: error.code ?? null, check: error.stack?.split('\n').find(line =>
         line.includes('/packages/tests/') && line.includes('.mjs:'))?.trim() }));
   } finally {
