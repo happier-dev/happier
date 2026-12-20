@@ -8,6 +8,7 @@ import {
   type HappierIconSize,
 } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
+import { HappierText } from '../presentation/text/Text.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { usePageHeaderMarkGlyphPx } from './pageHeaderMark.js';
 
@@ -53,7 +54,11 @@ export function PluginUiIconGlyph({ name, size: pixels, tone, color: inkColor, a
       aria-label={accessibilityLabel}
       aria-hidden={accessibilityLabel ? undefined : true}
       testID={testID}
-      style={{ width: pixels, height: pixels }}
-    />
+      style={{ width: pixels, height: pixels, alignItems: 'center', justifyContent: 'center' }}
+    >
+      {name === 'close' ? (
+        <HappierText allowFontScaling={false} style={{ color, fontSize: pixels, lineHeight: pixels + 4 }}>✕</HappierText>
+      ) : null}
+    </View>
   );
 }
