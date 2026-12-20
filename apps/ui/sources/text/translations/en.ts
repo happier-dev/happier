@@ -17317,6 +17317,28 @@ const enWindowsRemoteSessionLaunchMode = {
 
 const enSettingsVoice = {
   ...voiceSettingsPagesTranslations.en,
+  visual: {
+    sharingTitle: "Sharing",
+    observationTitle: "Input and vision",
+    summonShare: "When you summon Happier",
+    defaultAccess: "Sharing starts as",
+    observationMode: "Visual observation",
+    none: "Nothing shared",
+    active_browser_tab: "Active Browser tab",
+    front_window: "Window in front",
+    whole_display: "Whole display",
+    see: "See only",
+    use: "See and use",
+    auto: "Automatic",
+    turn_snapshot: "One picture per turn",
+    live_watch: "Live Watch",
+    wholeDisplayNote: "Everything on that display, including notifications, becomes visible when you share it. Choose the display in Computer Control.",
+    frontWindowNote: "Choose the window in Computer Control.",
+    seeNote: "To click or type, Happier asks first.",
+    useNote: "Happier can also click and type. Take control back any time.",
+    autoNote: "Reads the page where it can, takes a picture when it must",
+    liveWatchNote: "Continuous visual observation is unavailable. You can still share a picture.",
+  },
   intents: {
     dictation: {
       title: 'Dictation',

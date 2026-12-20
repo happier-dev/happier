@@ -12,6 +12,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { desktopHostKind, desktopHostPlatform } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualComputerBinding, VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
@@ -110,9 +111,11 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         if (!lifetime || lifetime.signal.aborted || !sourceId || !target || !provider) return;
         setPending(true);
         try {
+            const availableAccess = resolveComputerAccess(selection?.access ?? selection?.approvalDisplay.access);
+            const defaultAccess = readVoiceVisualPreferences(accountLifetime.scope).defaultAccess;
             const review = registered.reviewComputerShare({
                 source: { machineId: scope.machineId, target, provider },
-                access: resolveComputerAccess(selection?.access ?? selection?.approvalDisplay.access),
+                access: availableAccess === 'use' ? defaultAccess : availableAccess,
                 processingDestination,
             }, { sourceId, accountLifetime, signal: lifetime.signal });
             const disclosure = review.disclosure;

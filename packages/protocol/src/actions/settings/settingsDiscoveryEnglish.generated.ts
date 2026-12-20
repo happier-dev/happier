@@ -429,6 +429,8 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsVoice.pages.privacy.permissionsDescription": "So it can read requests aloud and help you answer them.",
   "settingsVoice.pages.privacy.startTitle": "When a conversation starts",
   "settingsVoice.providerSectionTitle": "Service",
+  "settingsVoice.visual.observationTitle": "Input and vision",
+  "settingsVoice.visual.sharingTitle": "Sharing",
   "setupOnboarding.openSetupWizardSubtitle": "Use the guided setup flow to set up Happier on your machine.",
   "sideQuestion.settings.sameAsSession": "Same as this session",
   "sideQuestion.settings.title": "Side questions",

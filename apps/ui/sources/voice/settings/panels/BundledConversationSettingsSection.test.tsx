@@ -232,6 +232,133 @@ describe('BundledConversationSettingsSection', () => {
     });
   }
   function config() { return account.settings.voice.providers[providerId]?.config; }
+
+  it('persists all three visual defaults from the mounted Conversations settings', async ({ skip }) => {
+    const { VoiceConversationsSettingsScreen } = await import('@/voice/settings/screens/VoiceConversationsSettingsScreen');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+    const lookup = new AbortController();
+    const optional = await registerVoiceVisualFeature({
+      attemptId: 'visual-settings-availability', signal: lookup.signal, readAccountScope: () => account.scope,
+    });
+    lookup.abort();
+    if (!optional.available) return skip();
+    account.replaceVoice(voiceSettingsParse({}));
+    const screen = await render(account.settings.voice,
+      <InjectedAuthProvider credentials={account.credentials}><VoiceConversationsSettingsScreen /></InjectedAuthProvider>);
+    await flushHookEffects();
+    expect(screen.getTextContent()).toContain('When you summon Happier');
+    expect(screen.getTextContent()).toContain('Nothing shared');
+    expect(screen.getTextContent()).toContain('See only');
+    expect(screen.getTextContent()).toContain('Automatic');
+
+    await screen.pressByTestIdAsync('settings.voice.visual.summonShare');
+    await flushHookEffects({ frames: 1 });
+    await screen.pressByTestIdAsync('settings.voice.visual.summonShare:whole_display');
+    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.summonShare).toBe('whole_display'));
+
+    await screen.pressByTestIdAsync('settings.voice.visual.defaultAccess:use');
+    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.defaultAccess).toBe('use'));
+
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
+    await flushHookEffects({ frames: 1 });
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:turn_snapshot');
+    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual).toEqual({
+      summonShare: 'whole_display', defaultAccess: 'use', observationMode: 'turn_snapshot',
+    }));
+    await screen.unmount();
+  });
+  it('stages the Browser share at summon with the preferred access first and waits for consent', async ({ skip }) => {
+    const { VoiceBrowserControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+    const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+    const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+    const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+    const { setVoiceSessionSnapshot, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, resetVoiceSessionStoreForTests } =
+      await import('@/voice/session/voiceSessionStore');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the mounted Home');
+    account.replaceVoice(voiceSettingsParse({
+      ...account.settings.voice, visual: { summonShare: 'active_browser_tab', defaultAccess: 'use' },
+    }));
+    const browserSessionId = 'browser-summon';
+    const created = applyBrowserControlEvent(createBrowserControlState(), {
+      kind: 'sessionCreated', eventId: 'session-created', browserSessionId, profileId: 'browser-profile', occurredAt: 1,
+    });
+    const state = applyBrowserControlEvent(created, {
+      kind: 'viewOpened', eventId: 'view-opened', browserSessionId, viewId: 'browser-tab', occurredAt: 2,
+      target: { kind: 'streamedBrowser', targetId: 'page', streamId: 'stream' },
+      currentUrl: 'https://example.test/voice', platform: 'web',
+      adapterKind: 'streamedBrowserSurface', engineKind: 'streamedSurface',
+      adapterCapabilities: buildBrowserAdapterCapabilities({
+        adapterKind: 'streamedBrowserSurface', supportedTargetKinds: ['streamedBrowser'], supportedRenderEngines: ['streamedSurface'],
+      }),
+    });
+    disposals.push(registerBrowserRuntimeControlAdapter({
+      browserSessionId, managedAutomationMachineId: 'machine',
+      control: { accountLifetime: lifetime, readState: () => state, applyDispatchResult: () => {} },
+    }), resetVoiceSessionStoreForTests);
+    setVoiceSessionSnapshot({
+      adapterId: 'local_conversation', sessionId: 'browser-voice', status: 'connected', mode: 'idle', canStop: true,
+    }, null, { accountScope: account.scope, conversationScope: null });
+    const feature = await getRegisteredVoiceVisualFeature();
+    if (!feature?.available) return skip();
+    const screen = await render(account.settings.voice, <VoiceBrowserControls processor="Voice" />);
+    const useLabel = t('computerUse.picker.accessValue');
+    const seeLabel = t('computerUse.picker.accessSee');
+    await flushHookEffects();
+    const chooser = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker');
+    // React Test Renderer has no native popover measurement. Read the mounted
+    // chooser presentation at its layout boundary.
+    expect(chooser?.props).toMatchObject({
+      open: true,
+      items: [
+        { subtitle: `${useLabel} · https://example.test/voice` },
+        { subtitle: `${seeLabel} · https://example.test/voice` },
+      ],
+    });
+    const attemptId = getVoiceSessionAttemptId();
+    if (!attemptId) throw new Error('Expected the mounted Voice attempt');
+    expect(feature.readVoiceVisualSelection(attemptId)).toBeNull();
+    await screen.unmount();
+  });
+
+  it('proposes See only for a Machine that permits use and shares that access after confirmation', async ({ skip }) => {
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+    const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the mounted Home');
+    const lifetime = new AbortController();
+    disposals.push(() => lifetime.abort());
+    const feature = await registerVoiceVisualFeature({
+      attemptId: 'machine-share', signal: lifetime.signal, readAccountScope: () => account.scope,
+    });
+    if (!feature.available) return skip();
+    const input = {
+      feature,
+      accountLifetime,
+      scope: { machineId: 'machine', source: { kind: 'machine-person', personId: account.scope.accountId } },
+      selection: {
+        provider: 'cua', selectedTarget: { kind: 'display', displayId: 'display' }, sourceId: 'machine-source',
+        access: 'use', consentGranted: true, approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false },
+      },
+      execute: async () => ({ ok: false, errorCode: 'not_supported', error: 'Unused Machine transport' }),
+    } satisfies Parameters<typeof useMachineComputerVoiceShare>[0];
+    function MachineShare() {
+      return useMachineComputerVoiceShare(input).controls;
+    }
+    const screen = await render(account.settings.voice,
+      <InjectedAuthProvider credentials={account.credentials}><MachineShare /></InjectedAuthProvider>);
+    await screen.pressByTestIdAsync('computer-voice-share');
+    const confirmId = 'web-modal-confirm';
+    await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
+    expect(screen.getTextContent()).toContain('It can’t click or type.');
+    expect(feature.readComputerShare()).toBeNull();
+    await screen.pressByTestIdAsync(confirmId);
+    await vi.waitFor(() => expect(feature.readComputerShare()).toMatchObject({ access: 'see', sourceId: 'machine-source' }));
+    await screen.unmount();
+  });
+
   it('shows the configured signup offer, its disclosure and a plain link in ElevenLabs saved-key setup', async () => {
     const screen = await render();
     await vi.waitFor(() => expect(screen.findByTestId('connect-sheet:signup:disclosure')).toBeTruthy());

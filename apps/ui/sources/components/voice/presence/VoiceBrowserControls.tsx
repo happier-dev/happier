@@ -19,6 +19,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot,
 } from '@/voice/session/voiceSessionStore';
+import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
 import type { VoiceVisualWatchState } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -68,7 +69,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
         return () => selection.signal.removeEventListener('abort', clear);
     }, [selection]);
 
-    function openPicker(next: boolean) {
+    const openPicker = React.useCallback((next: boolean) => {
         setOpen(next);
         if (!next) return;
         setShareUnavailable(false);
@@ -77,6 +78,8 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             setChoices(EMPTY_CHOICES);
             return;
         }
+        const preferred = readVoiceVisualPreferences(accountLifetime.scope).defaultAccess;
+        const accessChoices = [preferred, preferred === 'see' ? 'use' : 'see'] as const;
         const nextChoices = new Map<string, Choice>();
         for (const { row, read, machineId } of listRegisteredManagedBrowserViews(accountLifetime.scope)) {
             const picker = feature.mountVoiceBrowserPicker({
@@ -85,7 +88,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             }, signal);
             if (!picker) continue;
             const title = row.title || row.url || t('computerUse.presentation.sourceBrowser');
-            for (const access of ['see', 'use'] as const) {
+            for (const access of accessChoices) {
                 const id = JSON.stringify([row.key, access]);
                 const accessLabel = browserAccessLabel(access);
                 nextChoices.set(id, {
@@ -113,7 +116,18 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             }
         }
         setChoices(nextChoices);
-    }
+    }, [attemptId, feature, processor, signal]);
+
+    const stagedSummon = React.useRef(false);
+    React.useEffect(() => {
+        if (stagedSummon.current) return;
+        stagedSummon.current = true;
+        const home = captureActiveServerAccountScopeLifetime();
+        if (!feature.readVoiceVisualSelection(attemptId) && home
+            && readVoiceVisualPreferences(home.scope).summonShare === 'active_browser_tab') {
+            openPicker(true);
+        }
+    }, [attemptId, feature, openPicker]);
 
     return <View style={styles.column}>
         <View style={styles.row}>

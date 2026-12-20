@@ -14,6 +14,7 @@ import { VoiceConversationStartSection } from '@/voice/settings/panels/VoiceConv
 import { VoiceExecutionMachineSection } from '@/voice/settings/panels/VoiceExecutionMachineSection';
 import { VoiceConversationLanguageSection } from '@/voice/settings/panels/VoiceConversationLanguageSection';
 import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
+import { VoiceVisualSettingsSection } from '@/voice/settings/panels/VoiceVisualSettingsSection';
 import { VoiceDuringConversationSection, VoiceProviderSection } from '@/voice/settings/panels/VoiceProviderSection';
 import {
   resolveVoiceSettingsRecoveryTarget,
@@ -115,6 +116,7 @@ export function VoiceConversationsSettingsScreen() {
           {/* Lab C1/C2: Language follows the service (and a realtime service's own fields), before Hear. */}
           <VoiceConversationLanguageSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           <VoiceDuringConversationSection voice={voice} setVoice={setVoice} />
+          <VoiceVisualSettingsSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
         </ItemList>
       </DaemonVoiceModelCatalogProvider>
     </View>

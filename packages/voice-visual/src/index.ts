@@ -120,6 +120,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         async executeComputerAction(actionId, operands, scope, dispatch, signal) {
             const share = selected?.kind === 'computer' ? selected.binding : null;
             if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
+            if (actionId === 'computer.input' && share.access !== 'use') return refuse('access_denied');
             const lifetime = host.mergeSignals([share.signal, signal]);
             try {
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');

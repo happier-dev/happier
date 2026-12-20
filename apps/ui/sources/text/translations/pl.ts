@@ -15374,6 +15374,28 @@ settingsSession: {
   settingsVoice: {
 
     ...voiceSettingsPagesTranslations.pl,
+    visual: {
+      sharingTitle: "Udostępnianie",
+      observationTitle: "Wprowadzanie i obraz",
+      summonShare: "Gdy wywołasz Happier",
+      defaultAccess: "Początkowy tryb udostępniania",
+      observationMode: "Obserwacja obrazu",
+      none: "Nic nie udostępniaj",
+      active_browser_tab: "Aktywna karta przeglądarki",
+      front_window: "Okno na pierwszym planie",
+      whole_display: "Cały ekran",
+      see: "Tylko podgląd",
+      use: "Podgląd i sterowanie",
+      auto: "Automatyczna",
+      turn_snapshot: "Jeden obraz na turę",
+      live_watch: "Obserwacja na żywo",
+      wholeDisplayNote: "Po udostępnieniu widać wszystko na tym ekranie, w tym powiadomienia. Wybierz ekran w panelu sterowania komputerem.",
+      frontWindowNote: "Wybierz okno w panelu sterowania komputerem.",
+      seeNote: "Happier pyta o zgodę przed kliknięciem lub wpisaniem tekstu.",
+      useNote: "Happier może również klikać i wpisywać tekst. Możesz w każdej chwili przejąć sterowanie.",
+      autoNote: "Odczytuje stronę, kiedy może, a w razie potrzeby robi zrzut ekranu",
+      liveWatchNote: "Ciągła obserwacja jest niedostępna. Nadal możesz udostępnić obraz.",
+    },
     ...voiceDiagnosticsTranslations.pl,
     intents: {
       dictation: { title: 'Dyktowanie', subtitle: 'Zamień jedną wypowiedź na tekst w polu wprowadzania.' },

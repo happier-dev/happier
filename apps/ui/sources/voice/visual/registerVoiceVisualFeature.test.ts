@@ -155,6 +155,86 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     expect(admitted.marks.read()).toBeNull();
 });
 
+it.runIf(packagePresent)('lets a See-only share observe a Machine source while refusing input on the same source', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({
+        attemptId: 'read-only', signal: attempt.signal, readAccountScope: () => scope,
+    });
+    try {
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const result = await feature.reviewComputerShare({
+            source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } },
+            access: 'see', processingDestination: 'Local conversation',
+        }, {
+            sourceId: 'machine-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }).share();
+        expect(result).toHaveProperty('marks');
+        const boundaryResult = { ok: false as const, error: 'OS unavailable', errorCode: 'driver_unavailable' };
+        const dispatch = vi.fn(async () => boundaryResult);
+        await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch))
+            .resolves.toMatchObject({ ok: false, errorCode: 'access_denied' });
+        expect(dispatch).not.toHaveBeenCalled();
+        await expect(feature.executeComputerAction('computer.query', {}, scope, dispatch)).resolves.toEqual(boundaryResult);
+    } finally {
+        attempt.abort();
+    }
+});
+
+it.runIf(packagePresent)('captures the picture for a visual turn only after the person confirms the destination', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    try {
+        const feature = await registerVoiceVisualFeature({
+            attemptId: 'picture-turn', signal: attempt.signal, readAccountScope: () => scope,
+        });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const binding = await feature.reviewComputerShare({
+            source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } },
+            access: 'see', processingDestination: 'Local conversation',
+        }, {
+            sourceId: 'picture-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }).share();
+        if (!('marks' in binding)) throw new Error('Expected the Computer selection');
+        const dispatch = vi.fn(async () => ({
+            ok: true as const, result: {
+                status: 'captured', captureId: 'new-picture', sourceId: binding.sourceId,
+                provider: binding.source.provider, target: binding.source.target,
+                geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, originX: 0, originY: 0,
+                    scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 1, height: 1 } },
+                frame: { mimeType: 'image/png', base64: 'Cg==' },
+            },
+        }));
+        const source = feature.readHeldComputerObservation('Window', async (_held, signal) =>
+            (await feature.executeComputerAction('computer.capture', {}, scope, dispatch, signal)).ok);
+        expect(source).not.toBeNull();
+        if (!source) return;
+        const turn = { turnId: 'turn', text: 'What is this?', accountScope: scope, source };
+        const prepare = vi.fn(() => 'accepted');
+        const ports = { native: 'Local conversation', prepare };
+        await expect(prepareMountedVoiceVisualTurn(feature, {
+            ...turn, confirm: async () => false,
+        }, ports)).resolves.toMatchObject({ status: 'refused', code: 'observation_not_approved' });
+        expect(dispatch).not.toHaveBeenCalled();
+        await expect(prepareMountedVoiceVisualTurn(feature, {
+            ...turn, confirm: async disclosure => {
+                expect(disclosure.destination).toBe('Local conversation');
+                expect(dispatch).not.toHaveBeenCalled();
+                return true;
+            },
+        }, ports)).resolves.toEqual({ status: 'sent', result: 'accepted' });
+        expect(prepare.mock.calls).toHaveLength(1);
+        expect(prepare).toHaveBeenCalledWith(
+            expect.objectContaining({ parts: [{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([10]) }] }),
+            expect.anything(),
+        );
+    } finally {
+        attempt.abort();
+    }
+});
+
 it.runIf(packagePresent)('leaves the shared viewer available when the desktop host has no native overlay', async () => {
     const invoke = vi.fn(async () => undefined);
     vi.stubGlobal('navigator', { userAgent: 'Electron/42.0.0' });

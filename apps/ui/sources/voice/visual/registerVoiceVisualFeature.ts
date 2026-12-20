@@ -70,7 +70,10 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
         stop(runKey: string): void;
     }>;
-    readHeldComputerObservation(label: string): VoiceVisualMediaSource | null;
+    readHeldComputerObservation(
+        label: string,
+        capture?: (selection: VoiceVisualComputerBinding, signal: AbortSignal) => Promise<boolean>,
+    ): VoiceVisualMediaSource | null;
     showDesktopGuidance(source: VoiceVisualGuidancePresentationSource, presentation: VoiceVisualOverlayPresentation):
         Promise<VoiceVisualGuidancePresentationResult>;
     showComputerDesktopGuidance(binding: VoiceVisualComputerBinding, picture: ComputerGuidancePicturePort, signal: AbortSignal):
@@ -128,6 +131,10 @@ async function loadVoiceVisualFeature(): Promise<OptionalVoiceVisualModule | nul
     } catch {
         return null;
     }
+}
+
+export async function isVoiceVisualFeatureAvailable(): Promise<boolean> {
+    return (await loadVoiceVisualFeature()) !== null;
 }
 
 export async function connectRegisteredDesktopGuidancePresenter(
@@ -250,16 +257,25 @@ export async function registerVoiceVisualFeature(
         ...registered,
         executeOrderedWorkflow,
         bindMountedBrowserTools,
-        readHeldComputerObservation(label) {
+        readHeldComputerObservation(label, capture) {
             const selection = registered.readComputerShare();
-            const held = selection?.marks.read();
-            const uri = held?.picture.uri;
-            if (!selection || !held || !uri || selection.signal.aborted) return null;
+            if (!selection || selection.signal.aborted) return null;
+            const initial = selection.marks.read();
+            if (!capture && !initial?.picture.uri) return null;
             return {
                 label,
                 signal: selection.signal,
                 async readImage(signal) {
-                    const isCurrent = () => !signal.aborted && selection.marks.read()?.person === held.person;
+                    if (signal.aborted || selection.signal.aborted) return null;
+                    let held = initial;
+                    if (capture) {
+                        if (!await capture(selection, signal)) return null;
+                        held = selection.marks.read();
+                    }
+                    const uri = held?.picture.uri;
+                    if (!held || !uri) return null;
+                    const isCurrent = () => !signal.aborted && !selection.signal.aborted
+                        && selection.marks.read()?.person === held.person;
                     if (!isCurrent()) return null;
                     if (held.person.marks.length || held.person.crop) {
                         const { flattenAnnotatedImage } = await import('@/components/ui/media/annotation/flattenImage');
