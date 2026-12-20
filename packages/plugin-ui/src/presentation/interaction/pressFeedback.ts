@@ -100,9 +100,10 @@ function buildInteractionTransition(
   const hoverFade = !reducedMotion && !press.includes('background-color');
   if (press.length === 0 && !hoverFade) return undefined;
   const properties = hoverFade ? [...press, 'background-color'] : press;
-  const durations = properties.map((property, index) => (hoverFade && index === press.length
-    ? `${state.hovered || state.pressed ? 0 : HAPPIER_MOTION_V1.hoverMs}ms`
-    : `${pressMs}ms`));
+  const durations: string[] = press.map(() => `${pressMs}ms`);
+  if (hoverFade) {
+    durations.push(state.hovered || state.pressed ? '0ms' : `var(--happier-hover-fade-duration, ${HAPPIER_MOTION_V1.hoverMs}ms)`);
+  }
   const transition: WebTransitionStyle = {
     transitionProperty: properties.join(', '),
     transitionDuration: durations.join(', '),
