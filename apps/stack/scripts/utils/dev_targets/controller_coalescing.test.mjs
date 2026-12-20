@@ -292,7 +292,7 @@ test('a live worker trace exposes only complete records and rejects malformed li
   await assert.rejects(readWireRecords(path), SyntaxError);
 });
 
-async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = false, mixedOffersOnly = false } = {}) {
+async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = false, mixedOffersOnly = false, lostGrantOnly = false } = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
   const { brokerAddress } = await import('../proc/admission_socket.mjs');
@@ -333,6 +333,7 @@ async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = fa
   const partiallyRecoveredHostKiB = workerHostHeadroomKiB + 1792 * 1024;
   const fallingHostKiB = [1536, 1280].map(mib => workerHostHeadroomKiB + mib * 1024);
   const count = 100;
+  let grantReplyLost = false;
   const arrival = Date.now() - 3_600_000;
 
   const git = (cwd, ...args) => {
@@ -614,7 +615,8 @@ export const createAdmissionBroker = options => {
             return;
           }
         }
-        const loseGrant = name === 'nl3' && arrivedAt === arrival + count + 5 && result.kind === 'admitted';
+        const loseGrant = !grantReplyLost && name === 'nl3' && arrivedAt === arrival + count + 5 && result.kind === 'admitted';
+        grantReplyLost ||= loseGrant;
         if (result.kind === 'admitted') {
           appendWire({ kind: loseGrant ? 'broker-grant-lost' : 'broker-grant', worker: name, arrivedAt, slotId: result.slotId });
         }
@@ -1068,6 +1070,33 @@ ${diagnostics.join('\n')}`);
     socket.end();
     assert.deepEqual(await larger.closed, [0, null], larger.output.join(''));
     await waitForWire(rows => rows.filter(row => row.kind === 'scope-closed').length === workers.length);
+    return;
+  }
+
+  if (lostGrantOnly) {
+    await setAvailable(workers[0], 8 * gib);
+    // Keep the nl3 carrier active while its broker's one grant reply is lost.
+    const opened = payloadFor(count + 4);
+    const holder = await startClient([publicRunner, ...inputArgs(count + 4, 'focused-validation')], {
+      ...callerEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
+      HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival + count + 4),
+    }, { signal: t.signal });
+    const { socket: holderSocket } = await holder.beforeExit(opened, 'initial carrier grant');
+    t.after(() => holderSocket.destroy());
+    const retryPayload = payloadFor(count + 5);
+    const lost = await submit(count + 5, { config: lossExecutorConfig });
+    const { socket } = await lost.beforeExit(retryPayload, 'retry after a lost grant');
+    t.after(() => socket.destroy());
+    socket.end();
+    assert.deepEqual(await lost.closed, [0, null], lost.output.join(''));
+    const rows = await readWire();
+    const retryArrival = arrival + count + 5;
+    const offers = rows.filter(row => row.kind === 'offer' && row.arrivedAt === retryArrival);
+    assert.deepEqual(offers.map(row => row.worker), ['nl3', 'nl1'], 'retry preserves the original arrival on the eligible peer');
+    assert.equal(rows.filter(row => row.kind === 'broker-grant-lost' && row.arrivedAt === retryArrival).length, 1);
+    assert.equal(rows.filter(row => row.kind === 'payload' && offers.some(offer => offer.attemptId === row.attemptId)).length, 1);
+    holderSocket.end();
+    assert.deepEqual(await holder.closed, [0, null], holder.output.join(''));
     return;
   }
 
@@ -1962,33 +1991,6 @@ await Promise.all(lifetimes);
     await waitForWorkerSlotCount(diskWorker, 0, t.signal);
   }
 
-  const beforeLossRows = await readWire();
-  const activeCarrier = beforeLossRows.find(row => row.kind === 'scope-start' && row.worker === 'nl3');
-  assert.ok(activeCarrier);
-  const beforeLoss = beforeLossRows.length;
-  const runsBeforeLoss = await readFile(payloadRuns, 'utf8');
-  const lost = await submit(count + 5, { config: lossExecutorConfig });
-  assert.deepEqual(await lost.closed, [1, null], lost.output.join(''));
-  assert.match(lost.output.join(''), /HSTACK_ADMISSION_OUTCOME_UNKNOWN/u);
-  const loss = (await readWire()).slice(beforeLoss);
-  const isLossRequest = row => row.arrivedAt === arrival + count + 5;
-  const lossOffers = loss.filter(row => row.kind === 'offer' && isLossRequest(row));
-  assert.deepEqual(lossOffers.map(row => row.worker), ['nl3'], 'an ambiguous grant never retries');
-  assert.equal(lossOffers[0].pid, activeCarrier.pid);
-  const lostId = lossOffers[0].attemptId;
-  assert.deepEqual(loss.filter(row => isLossRequest(row) && row.worker === 'nl3' && row.kind.startsWith('broker-'))
-    .map(row => row.kind), ['broker-acquire', 'broker-ready', 'broker-grant-lost']);
-  const lostGrant = loss.findIndex(row => row.kind === 'broker-grant-lost');
-  assert.equal(loss.slice(lostGrant + 1).filter(row => row.kind === 'offer' && isLossRequest(row)).length, 0,
-    'an ambiguous grant never tries an alternate');
-  assert.deepEqual(loss.filter(row => row.attemptId === lostId && row.kind !== 'worker-child')
-    .map(({ kind, code, preGrant }) => [kind, code, preGrant]), [
-    ['offer', undefined, undefined], ['settled', 'HSTACK_ADMISSION_OUTCOME_UNKNOWN', undefined],
-  ]);
-  assert.equal(loss.filter(row => ['git-push', 'payload', 'scope-start', 'scope-closed'].includes(row.kind)).length, 0);
-  assert.equal(await readFile(payloadRuns, 'utf8'), runsBeforeLoss);
-  assert.equal((await workers[1].native.brokerStatus()).activeCount, 0);
-
   assert.equal(await readFile(dockerTrace, 'utf8'), '', 'offers without Docker requirements do not probe the daemon');
   const toolStart = (await readWire()).length;
   const queryCountBeforeTool = (await endpointQueries()).length;
@@ -2043,6 +2045,9 @@ await Promise.all(lifetimes);
 const exactWorkerPoolOptions = { skip: process.platform !== 'linux' };
 test('100 exact submitters share worker scopes and transfer only after a real grant',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t));
+
+test('a lost native grant retries an eligible peer at the original arrival',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { lostGrantOnly: true }));
 
 test('a mixed exact capacity wake retries only fitting arrivals while an old worker stays broad',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { mixedOffersOnly: true }));

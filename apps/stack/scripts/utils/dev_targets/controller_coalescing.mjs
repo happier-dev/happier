@@ -300,6 +300,16 @@ function createExactPendingQueue(onIdle) {
       }
       if (call.closed) return;
       call.attempt = undefined;
+      if (!attempt.granted && result.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN') {
+        // No grant reached the controller, so it could not have sent a payload.
+        // Keep this arrival attached and wait for a fresh watch before trying
+        // the failed carrier again. Other eligible workers can offer it now.
+        if (call.capacityHead?.worker === worker) dropCapacityHead(call);
+        if (watchId === worker.watchId) call.declines.set(worker, { result, wait: { watchId } });
+        publish({ state: 'retired' });
+        for (const candidate of call.workers.keys()) wake(candidate);
+        return;
+      }
       const detachedBeforeOffer = result.code === 'worker-admission-broker-disconnected';
       if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer)) {
         const armed = result.preGrant && result.capacityWatchArmed;
