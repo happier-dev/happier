@@ -161,6 +161,15 @@ When a human has already authorized or named a stack, use that exact stack for t
 
 Each QA stack owns all of its fixture daemons, including a recipient Account's Machine daemon. One stack reload refreshes every fixture identity and its daemon against that stack's current endpoints before QA resumes, so QA never depends on another lane's stack lifecycle.
 
+After signing a disposable identity in to the seat's Home, run
+`hstack stack daemon app-seat-<label> start --identity=<identity>` on the
+selected worker with the seat's Stack storage. This uses the managed source
+runtime, which prepares bundled Plugin UI manifests at the daemon's plugin
+roots. A raw `apps/cli/src/index.ts` daemon bypasses that preparation and can
+declare `generated_react_native_artifact_missing` for Session surfaces even
+when the App seat's Metro bundle contains the corresponding artifacts. Stop
+the fixture through the same Stack command with `stop` when QA is done.
+
 Prefer stack env files and `hstack stack env ...` over hand-editing `env.local`.
 
 Keep the default `main` stack stable and do not commandeer a human-owned development stack or another agent's mutable QA stack.
