@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
@@ -15,10 +15,10 @@ import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/ut
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import {
   CLI_SOURCE_INTEGRATION_VITEST_CONFIG, CLI_UNIT_VITEST_CONFIG,
-  exactTestFilesAreRegular, exactTreeLayoutChanged, exactTreeLayoutDiff, exactTreePhases, prepareExactTreeRequest, readExactTreeCommand,
+  exactBaselineRequest, exactTestFilesAreRegular, exactTreeLayoutChanged, exactTreeLayoutDiff, exactTreePhases, prepareExactTreeRequest, readExactTreeCommand,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
-import { executedCount, reportPairVerdict } from './lib/exactTreeVerdict.mjs';
+import { exactTestFailureKey, executedCount, judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict, writeExactPhaseResult } from './lib/exactTreeVerdict.mjs';
 import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -53,11 +53,16 @@ function vitestCommands(component, tests, command, explicitCliUnitConfig) {
   });
 }
 
-async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount }) {
+async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures }) {
   const reporter = fileURLToPath(new URL('./lib/exactVitestReporter.mjs', import.meta.url));
   const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
   let count = 0;
+  let baselineUnverified = false;
+  let allFailuresNamed = true;
+  const failures = [];
+  const baselineProbe = phase === 'BASELINE';
+  const compare = deferRedFailures || baselineProbe;
   try {
     for (const group of groups) {
       const { integration, files, args } = group;
@@ -66,6 +71,7 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount }) 
       const argv = [...args, ...reporters, '--reporter=' + reporter];
       const exit = await run(argv[0], argv.slice(1), {
         cwd, env: { ...env, HAPPIER_EXACT_VITEST_REPORT: output,
+          HAPPIER_EXACT_VITEST_IDENTIFY_FAILURES: compare ? '1' : undefined,
           // An integration group can still have its own heavy global setup.
           HAPPIER_ADMISSION_PROGRESS_ADDRESS: group === groups.at(-1) ? env.HAPPIER_ADMISSION_PROGRESS_ADDRESS : undefined }, signal,
       }).catch(cause => {
@@ -84,36 +90,68 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount }) 
       if (result?.interrupted || !executed.length || untested.length) {
         throw testVerdictError(phase, 'not-run', `did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
       }
-      const assertionFailed = executed.some(file => file.assertionFailures > 0);
-      if (result.otherFailure || executed.some(file => file.failed !== file.assertionFailures)
-        || exit !== Number(assertionFailed)) {
+      const failed = executed.some(file => file.failed > 0);
+      const unrelated = executed.some(file => file.failed !== file.assertionFailures);
+      if (compare) {
+        for (const file of executed) {
+          if (!file.failed) continue;
+          const identified = file.namedFailures;
+          if (identified?.length !== file.failed || identified.some(failure => typeof failure.name !== 'string'
+            || !failure.name || typeof failure.assertion !== 'boolean')
+            || identified.filter(failure => failure.assertion).length !== file.assertionFailures) {
+            allFailuresNamed = false;
+            continue;
+          }
+          const name = relative(cwd, resolve(cwd, file.name));
+          for (const failure of identified) failures.push({
+            key: exactTestFailureKey(name, file.project ?? '', failure.name), assertion: failure.assertion,
+          });
+        }
+      }
+      if (result.otherFailure || (unrelated && !compare) || exit !== Number(failed)) {
         throw testVerdictError(phase, 'unrelated-failure', `Vitest exited ${exit} with a failure outside the expected assertions`);
       }
+      baselineUnverified ||= unrelated;
       status = Math.max(status, exit);
     }
-    return status;
+    if (baselineUnverified || baselineProbe) {
+      if (!allFailuresNamed || new Set(failures.map(failure => failure.key)).size !== failures.length) {
+        throw testVerdictError(phase, 'unrelated-failure', `Vitest exited ${status} with a failure outside the expected assertions`);
+      }
+      return { status, failures };
+    }
+    return { status };
   } finally {
     removeOwnedDirectorySync(directory);
   }
 }
 
 export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal,
-  groups = vitestCommands(component, tests, command), onCount = () => {} }) {
+  groups = vitestCommands(component, tests, command), onCount = () => {}, deferRedFailures = false }) {
   const started = performance.now();
   let status;
+  let failures;
   let verdict = '';
   try {
     const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
     if (!vitest) onCount(null);
-    status = vitest
-      ? await runVitest({ phase, cwd, scratch, groups, env, signal, onCount })
-      : await run(command[0], command.slice(1), { cwd, env, signal });
+    if (vitest) {
+      ({ status, failures } = await runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures }));
+    } else {
+      status = await run(command[0], command.slice(1), { cwd, env, signal });
+    }
+    if (phase === 'BASELINE') {
+      if (!failures) throw testVerdictError(phase, 'not-run', 'no Vitest failure evidence was produced');
+      verdict = ' verdict=baseline-observed';
+      return failures;
+    }
     if (status !== expected) {
       const detail = `expected exit ${expected}, received ${status}`;
       if (vitest) throw testVerdictError(phase, status === 0 ? 'unexpected-pass' : 'assertion-failure', detail);
       throw new Error(`${phase} ${detail}`);
     }
-    if (vitest) verdict = ` verdict=${status === 1 ? 'valid-red' : 'green'}`;
+    if (vitest) verdict = ` verdict=${failures ? 'baseline-unverified' : status === 1 ? 'valid-red' : 'green'}`;
+    return failures;
   } finally {
     const exit = status === undefined ? '' : ` exit=${status}`;
     console.log(`[exact-tree] ${phase}${exit} tests=${seconds(performance.now() - started)}s${verdict}`);
@@ -181,17 +219,20 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
   if (waitingPhase) await unlink(waitingPhase);
   delete process.env.HAPPIER_EXACT_WAIT;
   const scoped = isolatedPhaseRequest !== undefined;
-  const request = isolatedPhaseRequest ?? await readWorkerRequest();
-  const name = args[0];
+  const original = isolatedPhaseRequest ?? await readWorkerRequest();
+  const name = original.baselineProbe ? 'BASELINE' : args[0];
+  const request = !scoped && name === 'BASELINE' ? exactBaselineRequest(original) : original;
   let count = 0;
   let validated = false;
+  let failures;
   try {
-    await executeAdmittedPhase(args, signal, request, { scoped, onCount: executed => { count = executed; } });
+    failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, onCount: executed => { count = executed; } });
     validated = true;
   } finally {
-    if (request.red) {
-      if (scoped) console.log(`[exact-tree] phase-result ${name}=${count ?? 'opaque'}`);
-      else await writeFile(countFile(name), `${count ?? 'opaque'}\n`).catch(error => {
+    if (original.red || request.baselineProbe) {
+      const result = writeExactPhaseResult(count, failures);
+      if (scoped) console.log(`[exact-tree] phase-result ${name}=${result}`);
+      else await writeFile(countFile(name), `${result}\n`).catch(error => {
         if (validated) throw error;
         console.error(`[exact-tree] ${name} could not publish the executed test count: ${error.message}`);
       });
@@ -218,7 +259,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
     const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
       ? tests : undefined;
-    await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
+    return await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
@@ -273,14 +314,16 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         // and compute grant while letting another rotational checkout start.
         await setCommitAdmissionDiskIdle(process.env, true);
         const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
-          tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount });
+          tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount,
+          deferRedFailures: name === 'RED' && request.base !== undefined && request.red !== request.base });
         if (workspaceCustody) {
           // The phase already holds capacity and the dependency view. Its
           // private checkout is the namespace the nested CLI will consume.
           const { withWorkspaceBuildResources } = await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
           const locks = resolveCommandWorkspaceLocks(workspaceCustody, source, env);
-          await withWorkspaceBuildResources({ locks, env, signal }, runPayload);
-        } else await runPayload(env);
+          return await withWorkspaceBuildResources({ locks, env, signal }, runPayload);
+        }
+        return await runPayload(env);
       } catch (error) {
         if (preparationComponent === 'packages/tests') {
           const { environment } = readExactTreeCommand(command);
@@ -325,22 +368,32 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
-  const { component, resourceClass, requiredTools, red, green, command, tests, queueFirst, validationKind,
+  const { component, resourceClass, requiredTools, red, green, tests, queueFirst, validationKind,
     measureCliCompilerMemory, cliTestPreparations, uiPairLayoutChanged } = request;
   const phases = exactTreePhases(request);
+  if (phase === undefined && request.baseline) phases.push({ name: 'BASELINE', tree: request.baseline.tree, expected: 0 });
   const selectedPhases = phase === undefined ? phases : phases.filter(({ name }) => name === phase);
   if (!selectedPhases.length) throw new Error(`Unknown exact phase ${phase}`);
-  const [resumePhase, resumeCount] = (process.env.HAPPIER_EXACT_RESUME ?? '').split(':');
-  if (resumePhase === 'GREEN') counts.RED = resumeCount === undefined ? null : executedCount(resumeCount);
-  delete process.env.HAPPIER_EXACT_RESUME;
+  const recovery = waitingPhase ? await readFile(join(dirname(waitingPhase), 'recovery-phase'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  }) : '';
+  const [resumePhase, ...resumeEvidence] = recovery.trimEnd().split(':');
+  let redFailures;
+  if (resumePhase === 'BASELINE') counts.GREEN = executedCount(resumeEvidence.shift());
+  if (resumePhase === 'GREEN' || resumePhase === 'BASELINE') {
+    const result = readExactPhaseResult(resumeEvidence.join(':') || 'opaque');
+    counts.RED = result.count;
+    redFailures = result.failures;
+  }
   if (phase === undefined) await assertWorkerDisk(scratch);
-  const commits = new Map(git(repository, ['log', '-3', '--format=%T %H', `refs/heads/${ref}`, '--'])
+  const commits = new Map(git(repository, ['log', `-${selectedPhases.length + 1}`, '--format=%T %H', `refs/heads/${ref}`, '--'])
     .split('\n').map(line => line.split(' ')));
   // Only the admitted phase was transferred. The original paired worker
   // still verifies both dependency inputs before either phase waits.
   let checkedDependencyTree;
   const regularTestTrees = new Set();
-  for (const tree of new Set(selectedPhases.map(({ tree }) => tree))) {
+  const preflight = (tree, tests) => {
     signal.throwIfAborted();
     if (!commits.has(tree)) throw new Error(`Tree ${tree} is absent from the transferred Git ref`);
     if (tests.length && (cliTestPreparations?.[tree]?.regularFiles
@@ -351,14 +404,22 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
       if (findings.length) throw new Error(`Exact tree ${tree} dependency inputs failed: ${findings.join('; ')}`);
       checkedDependencyTree = tree;
     }
+  };
+  for (const tree of new Set(selectedPhases.filter(({ name }) => name !== 'BASELINE').map(({ tree }) => tree))) {
+    preflight(tree, tests);
   }
   // Older requests leave the layout comparison to the paired worker.
   const reuseUiAssets = phase === undefined && red && validationKind !== 'typecheck'
     && !(uiPairLayoutChanged ?? exactTreeLayoutChanged(await run('git', exactTreeLayoutDiff(red, green), {
       cwd: repository, signal,
     })));
-  for (const { name, tree, expected } of selectedPhases) {
-    if (phase === undefined && name === 'RED' && resumePhase === 'GREEN') continue;
+  const resumeIndex = selectedPhases.findIndex(({ name }) => name === resumePhase);
+  let baselineFailures;
+  for (const [index, { name, tree, expected }] of selectedPhases.entries()) {
+    if (phase === undefined && index < resumeIndex) continue;
+    if (name === 'BASELINE' && !redFailures) continue;
+    const payload = name === 'BASELINE' ? exactBaselineRequest(request) : request;
+    if (name === 'BASELINE') preflight(tree, payload.tests);
     signal.throwIfAborted();
     const flags = regularTestTrees.has(tree) ? ['--regular-tests'] : [];
     if (phase !== undefined) {
@@ -366,7 +427,9 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
       return;
     }
     if (waitingPhase) {
-      const marker = name === 'GREEN' && red && counts.RED !== null ? `${name}:${counts.RED}` : name;
+      let marker = name;
+      if (name === 'GREEN' && red && counts.RED !== null) marker += `:${writeExactPhaseResult(counts.RED, redFailures)}`;
+      if (name === 'BASELINE') marker += `:${counts.GREEN}:${writeExactPhaseResult(counts.RED, redFailures)}`;
       await writeFile(waitingPhase, marker + '\n');
     }
     const preparationScope = cliTestPreparations?.[tree]?.scope;
@@ -376,21 +439,28 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
       ...(queueFirst ? ['--queue-first'] : []),
       ...(measureCliCompilerMemory ? ['--measure-cli-compiler-memory'] : []),
       ...(preparationScope ? [`--preparation-scope=${preparationScope}`] : []),
-      `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
-      `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
+      `--identity-cwd=${component}`, '--projects=.', ...payload.command.map(arg => `--identity-arg=${arg}`),
+      `--judged-trees=${tree}`, ...payload.tests.map(file => `--judged-file=${join(component, file)}`), '--',
       process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),
       ...flags,
-      ...(reuseUiAssets ? ['--paired-ui-assets'] : []),
+      ...(reuseUiAssets && name !== 'BASELINE' ? ['--paired-ui-assets'] : []),
     ], { cwd: toolingRoot, signal });
     if (red) {
       try {
-        counts[name] = executedCount((await readFile(countFile(name), 'utf8')).trim());
+        const result = readExactPhaseResult((await readFile(countFile(name), 'utf8')).trim());
+        counts[name] = result.count;
+        if (name === 'RED') redFailures = result.failures;
+        if (name === 'BASELINE') baselineFailures = result.failures;
       } catch (error) {
         counts[name] = null;
         if (status === 0) throw error;
       }
     }
     if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
+  }
+  if (redFailures) {
+    const code = judgeExactRedBaseline(redFailures, request.green === request.base ? [] : baselineFailures);
+    if (code) throw Object.assign(new Error(`RED verdict=${code}`), { code });
   }
 }
 

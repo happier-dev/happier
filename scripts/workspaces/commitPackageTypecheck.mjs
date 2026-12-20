@@ -2264,7 +2264,11 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
         `exec 9> ${waiting}; flock -x 9; echo "$runner" >&9`,
         'export HAPPIER_EXACT_WAIT=1',
         'case "$worker_request" in',
-        '  "GREEN "*|"RED "*|GREEN:[0-9]*" "*) export HAPPIER_EXACT_RESUME="${worker_request%% *}"; worker_request=${worker_request#* } ;;',
+        '  "GREEN "*|"RED "*|GREEN:[0-9]*" "*|BASELINE:[0-9]*" "*)',
+        // Split the trusted frame once. Bash suffix glob removal rescans long evidence.
+        '    IFS=" " read -r recovered_phase worker_request <<< "$worker_request"',
+        '    printf "%s\\n" "$recovered_phase" > "$runner/recovery-phase"',
+        '    unset recovered_phase ;;',
         'esac',
       ] : []),
       'printf "%s\\n" "$worker_request" > "$runner/worker-request.json"', 'unset worker_request',
@@ -2306,7 +2310,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       'fi',
       'if [[ $action == recover ]] && flock -x 9 &&',
       `   [[ $(git --git-dir "$repository" rev-parse ${posixQuote(name)}) == ${posixQuote(exactWait.expected)} ]] &&`,
-      `   IFS= read -r phase <&9 && [[ $phase == RED || $phase == GREEN || $phase =~ ^GREEN:[0-9]+$ ]] && rm -- ${waiting}; then`,
+      `   IFS= read -r phase <&9 && [[ $phase == RED || $phase == GREEN || $phase =~ ^GREEN:[0-9]+(:[A-Za-z0-9_-]+)?$ || $phase =~ ^BASELINE:[0-9]+:[0-9]+:[A-Za-z0-9_-]+$ ]] && rm -- ${waiting}; then`,
       '  echo "$phase"',
       'else',
       `  rm -f -- ${waiting}`,
@@ -2713,7 +2717,7 @@ export async function runExactTreeValidation({ repo, toolingTree, request, signa
   const dispatch = gitTreeWorker({ repo, state, env, transport, log: console.error, lane: EXACT_TESTS_LANE, workers: workers ?? (transport ? LINUX_EXACT_GIT_WORKERS : undefined),
     resourceClass: request.resourceClass, rankingScope: EXACT_TESTS_LANE, replaceExactClient,
     entry: 'scripts/testing/runExactTree.mjs' });
-  return await dispatch([...new Set([request.red, request.green].filter(Boolean))], {
+  return await dispatch([...new Set([request.red, request.green, request.baseline?.tree].filter(Boolean))], {
     label: 'exact tests', toolingTree, request, signal, args: ['--worker'],
     // A failed push has not run any tests. Once the remote command starts,
     // a dropped connection can hide a result, so keep that single dispatch.

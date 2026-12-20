@@ -4,25 +4,28 @@ import { readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
-import { executedCount, reportPairVerdict } from './exactTreeVerdict.mjs';
+import { projectExactAdmission } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
+import { exactBaselineRequest } from './exactTreeInput.mjs';
+import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 
 // Scoped phases already stream stdout through their controller attempt. Observe
-// only the runner's count record; payload logs keep their existing delivery.
-function observePhaseCount(phase, onCount) {
+// only the runner's result record; payload logs keep their existing delivery.
+function observePhaseResult(phase, onResult) {
   const prefix = `[exact-tree] phase-result ${phase}=`;
-  const recordLength = prefix.length + String(Number.MAX_SAFE_INTEGER).length;
   let tail = '';
   return async ({ stream, data }) => {
     if (stream === 'stdout') {
       const lines = (tail + data.toString('latin1')).split('\n');
       const partial = lines.pop();
-      // Once a line outgrows a count record, keep a nonmatching marker until its newline.
-      tail = partial.length <= recordLength ? partial : ' ';
+      // Retain a fractured result record while dropping unrelated long lines.
+      tail = partial.startsWith(prefix) || prefix.startsWith(partial) ? partial : ' ';
       for (const line of lines) {
         const value = line.startsWith(prefix) ? line.slice(prefix.length) : '';
-        if (value === 'opaque' || /^\d+$/u.test(value) && Number.isSafeInteger(Number(value))) onCount(executedCount(value));
+        const count = value.split(':', 1)[0];
+        if (/^(?:opaque|\d+)(?::[A-Za-z0-9_-]+)?$/u.test(value)
+          && (count === 'opaque' || Number.isSafeInteger(Number(count)))) onResult(readExactPhaseResult(value));
       }
     }
     await new Promise((resolve, reject) => process[stream].write(data, error => error ? reject(error) : resolve()));
@@ -30,13 +33,15 @@ function observePhaseCount(phase, onCount) {
 }
 
 export async function runExactSubmission(submission, { signal, counts }) {
-  const { request, id, submittedAt, arrivedAt, selection, phaseRequests } = submission;
-  let result;
-  for (const phase of request.red ? ['RED', 'GREEN'] : ['GREEN']) {
+  const { request, id, submittedAt, arrivedAt, selection } = submission;
+  let redFailures;
+  let baselineFailures;
+  async function runPhase(phase, phaseSubmission = submission, offeredPhase = phase) {
     const phaseRequestedAt = Date.now();
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
-    result = await runScheduledExactPhase({ repo: selection.repo, signal,
-      request: { id, phase, arrivedAt, queueFirst: request.queueFirst, workers: selection.workers, admission: phaseRequests[phase] },
+    const result = await runScheduledExactPhase({ repo: selection.repo, signal,
+      request: { id, phase: offeredPhase, arrivedAt, queueFirst: request.queueFirst, workers: selection.workers,
+        admission: phaseSubmission.phaseRequests[offeredPhase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
       onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision }) => {
         // The configured pool is not a claim that every broker could grant.
@@ -49,18 +54,38 @@ export async function runExactSubmission(submission, { signal, counts }) {
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}`);
       },
-      onOutput: counts && observePhaseCount(phase, count => { counts[phase] = count; }),
+      onOutput: counts && observePhaseResult(phase, ({ count, failures }) => {
+        counts[phase] = count;
+        if (phase === 'RED') redFailures = failures;
+        if (phase === 'BASELINE') baselineFailures = failures;
+      }),
       onCleanupError: error => console.error(`[exact-tree] request=${id} phase=${phase} failed to release staging: ${error.message}`),
-      preparePayload: ({ worker, signal: lifetime }) => runActiveStage(submission, {
-        phase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
+      preparePayload: ({ worker, signal: lifetime }) => runActiveStage(phaseSubmission, {
+        phase: offeredPhase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
       }),
     });
-    if (result.status !== 0) break;
-    if (counts && counts[phase] === undefined) {
+    if (result.status === 0 && counts && counts[phase] === undefined) {
       return { ...result, status: 1, code: 'exact-tree-phase-result-missing' };
     }
+    return result;
   }
-  return result;
+  if (request.red) {
+    const red = await runPhase('RED');
+    if (red.status !== 0) return red;
+  }
+  const green = await runPhase('GREEN');
+  if (green.status !== 0 || !redFailures) return green;
+  if (request.baseline) {
+    // The base is a single-tree observation carried by the existing GREEN offer.
+    const baseline = exactBaselineRequest(request);
+    const admission = await projectExactAdmission({ repoDir: submission.repo, request: baseline, phase: 'GREEN' });
+    if (admission) {
+      const observed = await runPhase('BASELINE', { ...submission, request: baseline, phaseRequests: { GREEN: admission } }, 'GREEN');
+      if (observed.status !== 0) return observed;
+    }
+  }
+  const code = judgeExactRedBaseline(redFailures, request.green === request.base ? [] : baselineFailures);
+  return code ? { ...green, status: 1, code } : green;
 }
 
 export async function reportExactResult({ id, submittedAt, request }, run, signal) {

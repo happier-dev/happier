@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
-import { largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
+import { isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
   resolvePackageCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './testFileNames.mjs';
 
@@ -52,10 +52,18 @@ function assertServerUnitTestSelection(git, tree, tests) {
   }
 }
 
+function exactTestFileRows(git, tree, paths) {
+  return git(['--literal-pathspecs', 'ls-tree', '-r', '-z', tree, '--', ...paths]).split('\0');
+}
+
+function exactTestFilePaths(rows) {
+  return new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
+}
+
 export function exactTestFilesAreRegular(git, { tree, component, tests }) {
   const paths = tests.map(file => posix.join(component, file));
-  const rows = git(['--literal-pathspecs', 'ls-tree', '-r', '-z', tree, '--', ...paths]).split('\0');
-  const files = new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
+  const rows = exactTestFileRows(git, tree, paths);
+  const files = exactTestFilePaths(rows);
   const missing = paths.find(path => !files.has(path));
   if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
   // Git also stores symlinks as blobs. Their names need not identify the test Vitest loads.
@@ -215,6 +223,20 @@ export function prepareExactTreeInput(cwd, argv) {
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
+  const testCommand = command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests];
+  let baseline;
+  if (red && red !== base && green !== base && (tests.length
+    || isDirectVitestCommand(readExactTreeCommand(command).argv, resolve(repo, component)))) {
+    let baseTests = tests;
+    if (tests.length) {
+      const files = exactTestFilePaths(exactTestFileRows(git, base, tests.map(file => posix.join(component, file))));
+      baseTests = tests.filter(file => files.has(posix.join(component, file)));
+    }
+    if (!tests.length || baseTests.length) {
+      baseline = { tree: base, tests: baseTests,
+        command: tests.length ? [...testCommand.slice(0, -tests.length), ...baseTests] : testCommand };
+    }
+  }
   return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests,
     ...(uiPairLayoutChanged !== undefined ? { uiPairLayoutChanged } : {}),
     ...(cliTestPreparations ? { cliTestPreparations } : {}),
@@ -224,11 +246,17 @@ export function prepareExactTreeInput(cwd, argv) {
     ...(values['server-source'] ? { serverSource: true } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
     ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
-    command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };
+    ...(baseline ? { baseline } : {}),
+    command: testCommand };
 }
 
 export function exactTreePhases({ red, green }) {
   return [...(red ? [{ name: 'RED', tree: red, expected: 1 }] : []), { name: 'GREEN', tree: green, expected: 0 }];
+}
+
+export function exactBaselineRequest(request) {
+  const { tree, tests, command } = request.baseline;
+  return { ...request, red: undefined, green: tree, baseline: undefined, baselineProbe: true, tests, command };
 }
 
 export async function prepareExactTreeRequest(cwd, argv) {

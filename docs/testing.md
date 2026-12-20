@@ -2592,8 +2592,9 @@ Linux exact invocations using the older worker path, including UI pairs that
 keep both phases in one command, can recover once from SSH loss while waiting
 for admission. It spreads reconnects over one minute, keeping the
 original arrival, priority, worker and transferred trees. Recovery needs the
-worker's unconsumed waiting phase after the old job exits. A waiting GREEN
-resumes without repeating RED. Cancellation, missing evidence, a lost result
+worker's unconsumed waiting phase after the old job exits. Recovery preserves
+the results from phases that already finished, so a waiting GREEN or baseline
+probe resumes at that phase. Cancellation, missing evidence, a lost result
 after a phase starts and a second disconnect never trigger another dispatch.
 Check the terminal log before considering a manual replacement.
 
@@ -2609,7 +2610,16 @@ Omit the RED options for a single GREEN run. You can also use `-- command args`
 in place of `--test`. Named Vitest files and direct Vitest commands share the
 same execution check. Every named file must run a test. A Vitest RED requires
 exit 1 and assertion errors from the test body after Vitest finishes fixture
-setup. A passing RED reports `unexpected-pass`. A GREEN that fails only on test-body
+setup. When an executed case in a patched RED fails with an exception,
+timeout, or teardown error, GREEN can run while RED is unresolved. After a
+passing GREEN, the runner compares the RED failures with the same selection
+on the named base. Matching uses the Vitest project, file, and full test name.
+Every RED failure other than a pure test-body assertion must match a base
+failure, and at least one RED assertion must be new. A passing GREEN on the
+base already supplies the baseline result. An ordinary assertion-only RED
+and `--red` use the two-phase check.
+
+A passing RED reports `unexpected-pass`. A GREEN that fails only on test-body
 assertions reports `assertion-failure`. Both invalidate the pair. The runner
 reports setup or collection errors, missing execution, and unrelated failures
 as separate verdicts. Browser projects and custom Vitest runners keep their

@@ -19,10 +19,13 @@ export default class ExactVitestReporter {
 
   async onTestRunEnd(modules, unhandledErrors, reason) {
     let suiteFailure = false;
+    const identifyFailures = process.env.HAPPIER_EXACT_VITEST_IDENTIFY_FAILURES === '1';
     const testResults = modules.map(file => {
       suiteFailure ||= file.errors().length > 0
         || Array.from(file.children.allSuites()).some(suite => suite.errors().length > 0);
       let passed = 0, failed = 0, assertionFailures = 0, executed = 0;
+      const namedFailures = [];
+      const byName = identifyFailures ? Map.groupBy(file.children.allTests(), test => test.fullName) : undefined;
       for (const test of file.children.allTests()) {
         const result = test.result();
         if (result.state === 'passed') {
@@ -35,15 +38,18 @@ export default class ExactVitestReporter {
           if (execution && !execution.entered) suiteFailure = true;
           else {
             executed++;
-            if (result.errors.length > 0
-              && execution?.callbackErrors === result.errors.length
-              && result.errors.every(error => error.name === 'AssertionError' || error.code === 'ERR_ASSERTION')) {
-              assertionFailures++;
+            const assertion = result.errors.length > 0 && execution?.callbackErrors === result.errors.length
+              && result.errors.every(error => error.name === 'AssertionError' || error.code === 'ERR_ASSERTION');
+            if (assertion) assertionFailures++;
+            // Vitest associates its own timeout and post-body teardown errors
+            // with the executed case. They can match the base, but cannot prove RED.
+            if (execution?.entered && result.errors.length && byName?.get(test.fullName).length === 1) {
+              namedFailures.push({ name: test.fullName, assertion });
             }
           }
         }
       }
-      return { name: file.moduleId, passed, failed, assertionFailures, executed };
+      return { name: file.moduleId, project: file.project.name, passed, failed, assertionFailures, executed, namedFailures };
     });
     const executed = testResults.some(file => file.passed || file.failed);
     await writeFile(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({

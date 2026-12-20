@@ -32,21 +32,23 @@ while (( !cancelled )) && IFS= read -r request < "$frame"; do
   # Only the worker can distinguish a queued phase from a lost result.
   exec 4< <(exec ssh "$@" <<<recover 2>/dev/null)
   probe=$!
+  # Drain the marker while SSH is running. Named failure evidence can exceed
+  # the pipe capacity, and the marker is useful only after SSH confirms it.
+  if (( !cancelled )); then IFS= read -r phase <&4 || phase=; fi
+  exec 4<&-
   if (( !cancelled )); then wait "$probe"; probe_status=$?; fi
   if (( cancelled )); then
     kill "$probe" 2>/dev/null
     wait "$probe" 2>/dev/null
     break
   fi
-  IFS= read -r phase <&4
-  exec 4<&-
   if (( probe_status == 255 )); then break; fi
   retire=0
   if (( probe_status != 0 )); then
     echo "[exact-tree] could not retire isolated turn on $worker" >&2
     break
   fi
-  [[ $phase == RED || $phase == GREEN || $phase =~ ^GREEN:[0-9]+$ ]] || break
+  [[ $phase == RED || $phase == GREEN || $phase =~ ^GREEN:[0-9]+(:[A-Za-z0-9_-]+)?$ || $phase =~ ^BASELINE:[0-9]+:[0-9]+:[A-Za-z0-9_-]+$ ]] || break
   retire=1
   echo "[exact-tree] resuming waiting ${phase%%:*} on $worker at original arrival" >&2
 done

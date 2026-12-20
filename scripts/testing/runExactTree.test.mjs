@@ -287,9 +287,12 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
       afterEach(() => {
         if (process.env.BUILD_FAILS === 'mixed-teardown') throw new Error('an unrelated teardown exception');
       });
-      test("assertion RED", () => {
+      test("assertion RED", ({ onTestFinished }) => {
         if (['before-each', 'around-setup'].includes(process.env.BUILD_FAILS)) throw new Error('the test body should not run');
         if (process.env.BUILD_FAILS === 'unrelated') throw new Error('an unrelated exception');
+        if (process.env.BUILD_FAILS === 'test-finished') {
+          onTestFinished(() => { throw new Error('case-owned cleanup failed'); });
+        }
         expect(1).toBe(['green', 'cleanup'].includes(process.env.BUILD_FAILS) ? 1 : 2);
       });
       const withSetup = test.extend({
@@ -307,6 +310,7 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
         }
         await expect(Promise.resolve(resource)).resolves.toBe('different value');
       });
+      test('body timeout', { timeout: 20 }, () => new Promise(() => {}));
       test.skip("zero executed cases", () => expect(1).toBe(2));
     `);
   } });
@@ -314,26 +318,26 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
   const { fileURLToPath } = await import('node:url');
   const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url);
   const command = [process.execPath, fileURLToPath(vitest), 'run', file];
-  const check = ({ named, fails, filter = file, args = ['-t', '^assertion RED$'], bodyCount = 1 }) => {
+  const check = ({ named, fails, filter = file, args = ['-t', '^assertion RED$'], bodyCount = 1, deferRedFailures }) => {
     const counts = [];
     return runTest({
       component, cwd, phase: fails === 'green' ? 'GREEN' : 'RED', expected: fails === 'green' ? 0 : 1,
       tests: named ? [filter] : [],
       command: ['env', ...command.slice(0, -1), ...args, filter], env: { ...process.env, BUILD_FAILS: fails ?? '0' },
-      onCount: count => counts.push(count),
+      onCount: count => counts.push(count), deferRedFailures,
     }).finally(() => assert.deepEqual(counts, [bodyCount]));
   };
   for (const [mode, named] of [['explicit command', false], ['named tests', true]]) {
     await t.test(mode, async () => {
-      await assert.rejects(check({ named, fails: '1', bodyCount: 0 }), {
+      await assert.rejects(check({ named, fails: '1', bodyCount: 0, deferRedFailures: true }), {
         code: 'exact-tree-test-setup-failed',
       });
     });
     await t.test(`assertion in beforeEach (${mode})`, async () => {
-      await assert.rejects(check({ named, fails: 'before-each', bodyCount: 0 }), { code: 'exact-tree-test-setup-failed' });
+      await assert.rejects(check({ named, fails: 'before-each', bodyCount: 0, deferRedFailures: true }), { code: 'exact-tree-test-setup-failed' });
     });
     await t.test(`assertion before aroundEach enters the test (${mode})`, async () => {
-      await assert.rejects(check({ named, fails: 'around-setup', bodyCount: 0 }), { code: 'exact-tree-test-setup-failed' });
+      await assert.rejects(check({ named, fails: 'around-setup', bodyCount: 0, deferRedFailures: true }), { code: 'exact-tree-test-setup-failed' });
     });
     await t.test(`assertion in beforeEach cleanup after a passing test body (${mode})`, async () => {
       await assert.rejects(check({ named, fails: 'cleanup' }), { code: 'exact-tree-test-unrelated-failure' });
@@ -343,7 +347,8 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
       await check({ named, fails: 'resource-ready', args: ['-t', '^fixture setup failure$'] });
     });
     await t.test(`body assertion and teardown exception (${mode})`, async () => {
-      await assert.rejects(check({ named, fails: 'mixed-teardown' }), { code: 'exact-tree-test-unrelated-failure' });
+      const [failure] = await check({ named, fails: 'mixed-teardown', deferRedFailures: true });
+      assert.equal(failure.assertion, false);
     });
   }
   await check({});
@@ -352,6 +357,10 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
   await assert.rejects(check({ fails: 'resource-ready-unawaited', args: ['-t', '^fixture setup failure$'] }),
     { code: 'exact-tree-test-unrelated-failure' });
   await assert.rejects(check({ fails: 'unrelated' }), { code: 'exact-tree-test-unrelated-failure' });
+  for (const [fails, title] of [['unrelated', 'assertion RED'], ['test-finished', 'assertion RED'], ['timeout', 'body timeout']]) {
+    const failures = await check({ fails, args: ['-t', `^${title}$`], deferRedFailures: true });
+    assert.deepEqual(failures.map(failure => [JSON.parse(failure.key).at(-1), failure.assertion]), [[title, false]]);
+  }
   await assert.rejects(check({ filter: 'missing.test.mjs', bodyCount: 0 }), { code: 'exact-tree-test-not-run' });
   await assert.rejects(check({ args: ['-t', 'zero executed cases'], bodyCount: 0 }), { code: 'exact-tree-test-not-run' });
 });
@@ -608,7 +617,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
   const remote = scoped ? join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git') : join(repo, 'worker.git');
   git('init', '--bare', '--quiet', remote);
   const gitIdentity = ['-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid'];
-  const red = git(...gitIdentity, 'commit-tree', request.red, '-m', 'RED');
+  const red = git(...gitIdentity, 'commit-tree', request.red, '-p', 'HEAD', '-m', 'RED');
   const green = git(...gitIdentity, 'commit-tree', request.green, '-p', red, '-m', 'GREEN');
   const ref = 'rolling-exact-tests-turn/a7ce26a8-88eb-4875-90e8-615b90ba54b5';
   if (!scoped) git('push', '--quiet', remote, `${green}:refs/heads/${ref}`);
@@ -720,10 +729,16 @@ workerTest('exact runner help prints usage without submitting a systemd unit', t
 });
 
 workerTest('exact worker reports executed counts and fails an invalid Vitest pair', async t => {
-  for (const [redFailure, verdict, redCount, greenCount] of [
-    ['assertion', 'valid', 5, 5],
-    ['execution', 'invalid', 5, 0],
-    ['execution with unwritable count', 'invalid', 'unknown', 0],
+  for (const [redFailure, verdict, redCount, greenCount, baselineRan] of [
+    ['assertion', 'valid', 5, 5, false],
+    ['execution', 'invalid', 5, 0, false],
+    ['matched baseline and new assertion', 'valid', 5, 5, true],
+    ['mismatched baseline body failure', 'invalid', 5, 5, true],
+    ['baseline assertions supply no new RED', 'invalid', 5, 5, true],
+    ['baseline setup failure', 'invalid', 5, 5, true],
+    ['GREEN still fails', 'invalid', 5, 5, false],
+    ['body and teardown failures', 'invalid', 5, 0, false],
+    ['execution with unwritable count', 'invalid', 'unknown', 0, false],
   ]) {
     await t.test(redFailure, async t => {
       const payload = [process.execPath, 'vitest.mjs', 'run', 'pending.test.mjs'];
@@ -732,23 +747,42 @@ workerTest('exact worker reports executed counts and fails an invalid Vitest pai
         setupSource(repo) {
           writeFileSync(join(repo, 'component', 'vitest.mjs'), `
             import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-            const red = readFileSync('value', 'utf8') === 'red\\n';
-            const failed = red ? 2 : 0;
-            if (red && ${JSON.stringify(redFailure === 'execution with unwritable count')}) {
-              mkdirSync(process.env.HAPPIER_GIT_WORKER_REQUEST + '.RED-count');
+            const value = readFileSync('value', 'utf8');
+            const red = value === 'red\\n';
+            const base = value === 'old\\n';
+            const scenario = ${JSON.stringify(redFailure)};
+            const existing = { name: 'existing provider case', assertion: false };
+            const assertion = { name: 'candidate case', assertion: true };
+            const ambiguous = !['assertion', 'execution', 'execution with unwritable count'].includes(scenario);
+            let failed = 0;
+            let assertionFailures = 0;
+            let namedFailures;
+            if (red) {
+              failed = 2;
+              assertionFailures = scenario === 'assertion' ? 2 : Number(ambiguous);
+              if (ambiguous) namedFailures = scenario === 'body and teardown failures' ? [assertion] : [assertion, existing];
+              if (scenario === 'execution with unwritable count') mkdirSync(process.env.HAPPIER_GIT_WORKER_REQUEST + '.RED-count');
+            } else if (base || scenario === 'GREEN still fails') {
+              console.log(base ? 'BASE_FIXTURE_RAN' : 'GREEN_FIXTURE_FAILED');
+              namedFailures = [scenario === 'mismatched baseline body failure' ? { ...existing, name: 'other provider case' } : existing];
+              if (scenario === 'baseline assertions supply no new RED') namedFailures.push(assertion);
+              failed = namedFailures.length;
+              assertionFailures = failed - 1;
             }
             writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
               testResults: [{ name: 'pending.test.mjs', passed: 5 - failed, failed, executed: 5,
-                assertionFailures: red && ${JSON.stringify(redFailure)} === 'assertion' ? failed : 0 }],
-              setupFailure: false, otherFailure: false, interrupted: false,
+                assertionFailures, namedFailures }],
+              setupFailure: base && scenario === 'baseline setup failure', otherFailure: false, interrupted: false,
             }));
-            process.exitCode = Number(red);
+            process.exitCode = Number(failed > 0);
           `);
         },
       });
       let output = '';
       const result = await start(payload, t.signal, data => { output += data; });
       assert.equal(result.status, verdict === 'valid' ? 0 : 1, output);
+      assert.equal(output.includes('BASE_FIXTURE_RAN'), baselineRan, output);
+      if (redFailure === 'baseline setup failure') assert.match(output, /BASELINE verdict=setup-failure/u);
       if (redFailure === 'execution with unwritable count') {
         assert.match(output, /RED verdict=unrelated-failure: Vitest exited 1 with a failure outside the expected assertions/u);
         assert.match(output, /RED could not publish the executed test count: EISDIR/u);
@@ -1009,27 +1043,45 @@ workerTest('reconnects a waiting exact phase and never replays running or cancel
   const { readdirSync } = await import('node:fs');
   for (const [mode, expectedStatus, expectedPhases, queuedDisconnects] of [
     ['waiting GREEN', 0, 'RED\nGREEN\n', 1],
+    ['waiting BASELINE', 0, 'RED\nGREEN\nBASELINE\n', 1],
     ['waiting GREEN loses both connections', 1, 'RED\n', 2],
     ['running RED', 1, 'RED\n', 0],
     ['cancelled waiting RED', 130, '', 0],
   ]) await t.test(mode, { timeout: 60_000 }, async t => {
     const keepLifeline = queuedDisconnects > 0;
-    const counted = mode === 'waiting GREEN';
+    const waitingBaseline = mode === 'waiting BASELINE';
+    const counted = mode === 'waiting GREEN' || waitingBaseline;
+    // Exercise both the SSH pipe and Linux's per-environment-entry limit.
+    const baselineCases = 2_200;
+    const redExecuted = waitingBaseline ? baselineCases + 4 : 4;
+    const vitest = [process.execPath, 'vitest.mjs', 'run'];
     const losses = queuedDisconnects || 1;
     const { workerOptions, green, ref, repo, remote, git } = await workerFixture(t, {
+      ...(counted ? { inputCommand: ['--', ...vitest] } : {}),
       setupSource(repo) {
         writeFileSync(join(repo, 'component', 'vitest.mjs'), `
           import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-          const red = readFileSync('value', 'utf8') === 'red\\n';
-          appendFileSync(${JSON.stringify(join(repo, 'phases'))}, red ? 'RED\\n' : 'GREEN\\n');
-          if (red && !existsSync(${JSON.stringify(join(repo, 'dropped'))})) {
+          const value = readFileSync('value', 'utf8');
+          const red = value === 'red\\n';
+          const base = value === 'old\\n';
+          appendFileSync(${JSON.stringify(join(repo, 'phases'))}, red ? 'RED\\n' : base ? 'BASELINE\\n' : 'GREEN\\n');
+          const blocking = ${waitingBaseline} ? !red && !base : red;
+          if (blocking && !existsSync(${JSON.stringify(join(repo, 'dropped'))})) {
             writeFileSync(${JSON.stringify(join(repo, 'held'))}, '');
           }
+          const matched = ${waitingBaseline} && (red || base)
+            ? Array.from({ length: ${baselineCases} }, (_, caseIndex) => ({
+              name: 'Settings discovery admits a cold external Action projection when Machine is reachable - ' + caseIndex,
+              assertion: false,
+            })) : [];
+          const assertion = { name: 'current assertion', assertion: true };
+          const namedFailures = red ? [...matched, assertion] : matched;
+          const executed = red ? ${redExecuted} : base ? ${baselineCases} : 6;
           writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
-            testResults: [{ name: 'pending.test.mjs', passed: red ? 3 : 6, failed: Number(red), assertionFailures: Number(red),
-              executed: red ? 4 : 6 }],
+            testResults: [{ name: 'pending.test.mjs', passed: executed - namedFailures.length, failed: namedFailures.length,
+              assertionFailures: Number(red), executed, namedFailures }],
           }));
-          process.exitCode = Number(red);
+          process.exitCode = Number(namedFailures.length > 0);
         `);
       },
     });
@@ -1130,7 +1182,7 @@ require('node:readline').createInterface({ input: socket }).on('line', line => {
 });
 `, { mode: 0o700 });
     writeFileSync(join(repo, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o700 });
-    const options = workerOptions(counted ? [process.execPath, 'vitest.mjs', 'run'] : [process.execPath, '-e', `
+    const options = workerOptions(counted ? vitest : [process.execPath, '-e', `
       const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
       const red = readFileSync('value', 'utf8') === 'red\\n';
       appendFileSync(${JSON.stringify(phases)}, red ? 'RED\\n' : 'GREEN\\n');
@@ -1171,8 +1223,16 @@ require('node:readline').createInterface({ input: socket }).on('line', line => {
     assert.equal(interruptions, losses, output);
     assert.equal(transfers.length, keepLifeline ? 2 : 1, output);
     if (keepLifeline) {
-      assert.equal(transfers[1], `${counted ? 'GREEN:4' : 'GREEN'} ${transfers[0]}`, output);
-      if (counted) assert.match(output, /\[exact-tree\] pair verdict=valid RED=4 GREEN=6/u);
+      if (waitingBaseline) {
+        const [marker] = transfers[1].split(' ', 1);
+        assert.deepEqual(marker.split(':', 3), ['BASELINE', '6', String(redExecuted)]);
+        assert.ok(Buffer.byteLength(marker) > 128 * 1024, 'recovery must carry more than one Linux environment entry');
+        assert.equal(transfers[1].slice(marker.length + 1), transfers[0], output);
+      } else {
+        assert.equal(transfers[1], `${counted ? 'GREEN:4' : 'GREEN'} ${transfers[0]}`, output);
+      }
+      if (counted) assert.ok(output.includes(`[exact-tree] pair verdict=valid RED=${redExecuted} GREEN=6`), output);
+      if (waitingBaseline) assert.ok(output.includes(`baselineFailures=${baselineCases} newAssertions=1`), output);
       assert.equal(disconnected.length, losses, output);
       for (const { worker, closed } of disconnected) {
         assert.equal(await closed, 130, output);
