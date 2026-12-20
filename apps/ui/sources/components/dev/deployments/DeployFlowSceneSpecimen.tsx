@@ -61,6 +61,7 @@ import type { DeploymentReadLogs } from '@/components/projects/deployments/useDe
 import type { DeploymentRailpackPreparation } from '@/components/projects/deployments/DeploymentRailpackFields';
 import { DEPLOYMENT_TARGET_PLAN_FIXTURES } from '@/dev/testkit/fixtures/deploymentTargetPlanFixtures';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { NewAppDeployResultFooter } from '@/components/projects/starters/NewAppDeployResultFooter';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -781,7 +782,13 @@ function FirstDeploySceneModal(
           }
         : {}),
       footer: (
-        <HappierNodeOutletView outlet={footerLogOutlet} render={lead => (
+        <HappierNodeOutletView outlet={footerLogOutlet} render={lead => props.scene === 'f-e15' ? (
+          <NewAppDeployResultFooter
+            lead={lead}
+            openEnvironment={{ testID: 'deploy-scene.secondary', onPress: onClose }}
+            done={{ testID: 'deploy-scene.primary', onPress: onClose }}
+          />
+        ) : (
           <ModalCardFooterActions lead={lead} note={config.note}>
             {config.secondaryLabel ? (
               <RoundButton

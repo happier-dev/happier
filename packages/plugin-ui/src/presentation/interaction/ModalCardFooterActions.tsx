@@ -6,6 +6,7 @@ export type HappierModalCardFooterActionsProps = Readonly<{
   cancel?: React.ReactNode;
   note?: React.ReactNode;
   phoneSheet?: boolean;
+  preservePhoneActionOrder?: boolean;
   gap: number;
   children?: React.ReactNode;
 }>;
@@ -49,9 +50,9 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
   const surfaceBinding = useThemeSurfaceBinding({ surface: 'dialog', part: 'footer' });
   const actions = flattenHappierModalCardFooterActions(props.children);
   if (props.phoneSheet) {
-    // Callers declare the primary last for wide footers; a phone pair stacks primary first.
+    // Phone pairs normally put the primary first. A result sheet can keep its declared reading order.
     const stacked = actions.length > 1;
-    const ordered = actions.length === 2 ? [...actions].reverse() : actions;
+    const ordered = actions.length === 2 && !props.preservePhoneActionOrder ? [...actions].reverse() : actions;
     return <View {...{ dataSet: surfaceBinding.dataSet }} style={[stacked ? styles.phoneStack : styles.phoneRow, { gap: props.gap }, surfaceBinding.style]}>
       {ordered.map(({ key, action }) => <View key={key}
         style={stacked ? null : styles.phoneAction}>{action}</View>)}

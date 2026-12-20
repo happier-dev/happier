@@ -45,6 +45,8 @@ export function ModalCardFooterActions(props: Readonly<{
    */
   status?: string | null;
   statusTestID?: string;
+  /** Keep a phone pair in the declared order, with the primary at the bottom. */
+  preservePhoneActionOrder?: boolean;
   children?: React.ReactNode;
 }>): React.ReactElement {
   const { theme } = useUnistyles();
@@ -92,6 +94,7 @@ export function ModalCardFooterActions(props: Readonly<{
   if (leadOnRow) return <HappierModalCardFooterActions phoneSheet={false} gap={theme.space.s8} note={props.lead}>
     {actions}
   </HappierModalCardFooterActions>;
+  const order = props.preservePhoneActionOrder ? { preservePhoneActionOrder: true } : {};
   const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
     : phoneSheet && props.lead ? <View style={{ alignSelf: 'center', maxWidth: '100%' }}>{props.lead}</View>
     : wideLead && leadFit.stacked ? <View testID="modal-card-footer:lead-line" style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>{wideLead}</View>
@@ -104,13 +107,13 @@ export function ModalCardFooterActions(props: Readonly<{
       </View>;
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
-    <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
+    <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8} {...order}
       cancel={cancel}
       {...(wideLead && leadFit.stacked ? { note: leadSlot } : {})}>
       {actions}
     </HappierModalCardFooterActions>
   </View>;
-  return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
+  return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8} {...order}
     cancel={cancel}
     note={leadSlot ?? status ?? noteAction ?? note}>
     {actions}

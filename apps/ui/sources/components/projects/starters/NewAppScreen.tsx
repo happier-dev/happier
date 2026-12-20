@@ -30,6 +30,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { keepNewAppFactsTogether } from './keepNewAppFactsTogether';
+import { NewAppDeployResultFooter } from './NewAppDeployResultFooter';
 import {
   readNewAppSessionDraft,
   resetNewAppSessionDraft,
@@ -967,6 +968,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       ]
     : null;
   const deploySecondary = step === 'deploy' ? deployFrame?.secondary ?? null : null;
+  const ownServerLive = step === 'deploy' && deployFrame?.runsOn?.kind === 'machine' && deployFrame.handoff?.phase === 'live';
   // The deploy ask is revealed by the footer that answers it, once that footer is drawn: Discard makes it taller, so an
   // earlier reveal left the ask's last lines under it (UI-FIDELITY-R5 D1).
   const revealDeployAsk = step === 'deploy' ? deployFrame?.revealAsk ?? null : null;
@@ -1482,7 +1484,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               />
             ),
             footer: <>
-              <HappierNodeOutletView outlet={footerLogOutlet} render={lead => (
+              <HappierNodeOutletView outlet={footerLogOutlet} render={lead => ownServerLive && deploySecondary && primary ? (
+                <NewAppDeployResultFooter
+                  lead={lead}
+                  openEnvironment={{ testID: deploySecondary.testID, onPress: () => deploySecondaryRef.current?.press() }}
+                  done={{ testID: primary.testID, onPress: () => primaryRef.current?.onPress() }}
+                />
+              ) : (
                 <ModalCardFooterActions
                   lead={lead}
                   note={footerNoteForDialog}
@@ -1517,6 +1525,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       dialog,
       deploySecondary?.title,
       deploySecondary?.testID,
+      ownServerLive,
       revealDeployAsk,
       phone,
       deployStep,
