@@ -623,7 +623,10 @@ refusal while a later synced correction can install. Cold trees retain explicit
 bootstrap, and refresh-disable flags remain effective.
 On Linux workers, dependency installation and UI repairs that may restore
 package bytes acquire `dependency-install` admission before taking the writer.
-Work with an existing grant reuses it. Healthy dependency readiness takes no
+If another validation took the command replica while a cold basis install was
+queued for capacity, the install releases its grant before waiting for that
+replica writer. It can reuse a newly prepared basis or readmit at its original
+arrival. Work with an existing grant reuses it. Healthy dependency readiness takes no
 installer admission.
 Command admission and long-lived source CLI execution hold
 no dependency reader lease. Each entry-load graph takes the owner's shared reader

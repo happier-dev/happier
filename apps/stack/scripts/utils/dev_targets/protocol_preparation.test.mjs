@@ -8,17 +8,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
-import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
-import { runHostAdmittedTask } from '../proc/admission_client.mjs';
+import { runAdmittedTask, runHostAdmittedTask } from '../proc/admission_client.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
 
-test('a cold validation basis waits without a writer and releases its installer grant before the payload',
+test('a cold validation basis gives up the disk turn while waiting for a replica writer',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const root = await mkdtemp('/var/tmp/hstack-');
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -40,6 +40,8 @@ test('a cold validation basis waits without a writer and releases its installer 
       sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB }),
       readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
       readCpuCapacity: () => 16,
+      readRotationalDisk: () => true,
+      readIoFullPressure: () => 0,
       admitDisk: request => {
         requestedClasses.push(request.resourceClass);
         return disk(request);
@@ -49,6 +51,7 @@ test('a cold validation basis waits without a writer and releases its installer 
     await broker.start();
     t.after(() => broker.close());
     const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+    const { renderCommandReplicaOwner } = await import('./remote_commands.mjs');
     const repoDir = join(root, 'basis');
     const workerRepoDir = join(root, 'incompatible-lender');
     const installLog = join(root, 'install-log');
@@ -99,7 +102,8 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
       HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'), HAPPIER_STACK_ENV_FILE: '',
       HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
       HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
-      HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+      HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0',
+      npm_execpath: '', npm_node_execpath: '',
     };
     baseInstallEnv.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(repoDir, baseInstallEnv);
     for (const checkout of [repoDir, workerRepoDir]) {
@@ -108,6 +112,8 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
       await writeFile(join(checkout, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
       await writeFile(join(checkout, 'pnpm-lock.yaml'), `# ${checkout}\n`);
     }
+    await mkdir(join(repoDir, '.happier'));
+    await writeFile(join(repoDir, '.happier/command-replica.json'), renderCommandReplicaOwner({ repoDir, executorRepoDir: workerRepoDir }));
     const uiDir = join(repoDir, 'apps/ui');
     await mkdir(uiDir, { recursive: true });
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({
@@ -140,7 +146,18 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
     requestedClasses.length = 0;
     let settled = false;
     const cold = invoke().then(value => ({ value }), error => ({ error })).finally(() => { settled = true; });
-    let warm;
+    const replicaHeld = Promise.withResolvers();
+    const releaseReplica = Promise.withResolvers();
+    const coldWaitingForReplica = Promise.withResolvers();
+    const write = process.stderr.write;
+    t.mock.method(process.stderr, 'write', function (chunk, ...args) {
+      const message = String(chunk);
+      if (message.includes(baseInstallEnv.FIXTURE_DEPENDENCY_WRITER) && message.includes('waiting for dependency refresh lock')) {
+        coldWaitingForReplica.resolve();
+      }
+      return write.call(this, chunk, ...args);
+    });
+    let warm, precedingValidation;
     try {
       while (!settled && broker.status().waitingCount === 0) await delay(10, undefined, { signal: t.signal });
       if (settled) {
@@ -155,7 +172,27 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
       assert.equal(broker.status().waitingCount, 1, 'a mismatched lender must send the real basis install to admission');
       assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env: baseInstallEnv }), false);
       await assert.rejects(access(installLog), { code: 'ENOENT' });
+      // Another replica validation can acquire the view while the cold run is
+      // queued for capacity. It retains the writer through its read payload.
+      precedingValidation = withDependencyRefreshLock({ installDir: repoDir, env: baseInstallEnv, signal: t.signal }, async () => {
+        replicaHeld.resolve();
+        await releaseReplica.promise;
+      });
+      await replicaHeld.promise;
       availableMemoryKiB = totalMemoryKiB;
+      await Promise.race([
+        coldWaitingForReplica.promise,
+        cold.then(() => assert.fail('the cold run must wait for the replica writer')),
+      ]);
+      await assert.rejects(access(installLog), { code: 'ENOENT' });
+      const unrelatedResult = await runAdmittedTask({
+        root: native.admissionRoot, machine: 'fixture', className: 'source-replica', floorKiB: 1024,
+        repoDir: workerRepoDir, env: baseInstallEnv, signal: t.signal, noWait: true,
+        cacheBaseDir: baseInstallEnv.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes: 4096,
+      }, async () => 'independent writer admitted');
+      assert.equal(unrelatedResult, 'independent writer admitted');
+      releaseReplica.resolve();
+      await precedingValidation;
       const { value, error } = await cold;
       if (error) throw error;
       assert.equal(value, 'basis dependency');
@@ -169,16 +206,18 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
         'the evaluator must drain its UI package manager in the same process group');
       assert.equal(postinstall.slot, launch.slot, 'UI postinstall inherits the basis installer grant');
       assert.equal(postinstall.writer, true);
-      assert.deepEqual(requestedClasses, ['dependency-install']);
+      assert.ok(requestedClasses.includes('dependency-install'));
+      const completedRequestCount = requestedClasses.length;
       while (broker.status().activeCount > 0) await delay(10, undefined, { signal: t.signal });
       availableMemoryKiB = 1;
       warm = invoke();
       assert.equal(await warm, 'basis dependency');
       assert.equal(await readFile(installLog, 'utf8'), installed);
-      assert.deepEqual(requestedClasses, ['dependency-install']);
+      assert.equal(requestedClasses.length, completedRequestCount, 'warm reuse requires no installer admission');
     } finally {
       cancellation.abort();
-      await Promise.allSettled([cold, warm]);
+      releaseReplica.resolve();
+      await Promise.allSettled([cold, warm, precedingValidation]);
     }
   });
 
