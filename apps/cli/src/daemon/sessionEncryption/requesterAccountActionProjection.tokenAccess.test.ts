@@ -15,6 +15,8 @@ import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionF
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { AUTHORING_MEMORY_ROUTE_V1, buildProjectLastOpenedMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
+import { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
@@ -223,6 +225,33 @@ describe('v2 PAT content custody', () => {
         expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(accepted);
       } finally { custody?.dispose(); release(); }
     });
+});
+
+it('reads the original Plain MCP requester’s Project recency through its signed Account transport', async () => {
+  const { authorization: root, release } = createTokenRoot({ actionId: 'projects.list' });
+  const key = buildProjectLastOpenedMemoryKeyV1({ serverId: 'srv_home', projectKey: 'requester-project' });
+  const createRequestHeaders = vi.fn(async () => ({ 'x-test-root': 'signed' }));
+  const authorization: ExternalActionExecutionAuthorizationV1 = {
+    ...root,
+    binding: { ...root.binding, accountEncryptionMode: 'plain', homeMcp: true },
+    requesterHttpProjection: { ...root.requesterHttpProjection!, accountEncryptionMode: 'plain', createRequestHeaders },
+  };
+  vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+    expect(url).toBe(`https://token.test${AUTHORING_MEMORY_ROUTE_V1}`);
+    expect(options?.headers).toMatchObject({ 'x-test-root': 'signed' });
+    expect(options?.headers).not.toHaveProperty('Authorization');
+    return { status: 200, data: { rows: [{ key, revision: 1, content: { t: 'plain', v: 42 } }] } };
+  });
+  const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+  const read = () => readProjectLastOpenedMemoryMap({ authorization, effectActionId: 'projects.list' });
+  try {
+    expect(custody).not.toBeNull();
+    await expect(read()).resolves.toEqual(new Map([[key, 42]]));
+    expect(createRequestHeaders).toHaveBeenCalledWith({
+      effectActionId: 'projects.list', method: 'GET', path: AUTHORING_MEMORY_ROUTE_V1,
+    });
+  } finally { custody?.dispose(); release(); }
+  await expect(read()).rejects.toMatchObject({ code: 'authoring_memory_unavailable' });
 });
 
 it('keeps metadata-only MCP custody out of credential-backed content callers', async () => {

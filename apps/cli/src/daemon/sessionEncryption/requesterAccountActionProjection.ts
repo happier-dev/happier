@@ -369,6 +369,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       } });
     const projection: TokenProjection = {
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
+      authoringMemoryRowCipher: mode === 'plain'
+        ? (await import('@/settings/authoringMemory/createAuthoringMemoryClient')).createAuthoringMemoryRowCipher({ accountMode: 'plain', material: null })
+        : undefined,
       projectAccountRowCipher: mode === 'e2ee' && !material ? {
         open: (rowKey, content) => {
           if (contentRefusal) throw createActionExecuteFailureError(contentRefusal);
