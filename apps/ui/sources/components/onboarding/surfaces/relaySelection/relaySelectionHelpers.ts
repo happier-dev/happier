@@ -1,6 +1,3 @@
-import { Platform } from 'react-native';
-
-import { classifyAccessEndpointHostedHttpsCompatibility } from '@/sync/domains/accessEndpoints/classify';
 import { isSameServerUrl, normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { HAPPIER_CLOUD_SERVER_URL, getOrCreateHappierCloudServerProfile, listServerProfiles } from '@/sync/domains/server/serverProfiles';
@@ -31,15 +28,6 @@ export function resolveTrueLocalRelayRuntimeBindUrl(params: Readonly<{
     if (serverCandidate && isExplicitLoopbackServerUrl(serverCandidate)) return serverCandidate;
 
     return null;
-}
-
-export function isWebMixedContentBlockedEndpoint(serverUrl: string): boolean {
-    if (Platform.OS !== 'web') return false;
-    const pageProtocol = (globalThis as unknown as { location?: { protocol?: string } }).location?.protocol;
-    return classifyAccessEndpointHostedHttpsCompatibility({
-        httpBaseUrl: serverUrl,
-        clientContext: pageProtocol === 'https:' ? 'hosted-https-web' : 'web',
-    }) === 'mixed-content-blocked';
 }
 
 type CanonicalCloudRelayProfile = Readonly<{ serverId: string | null; serverUrl: string }>;

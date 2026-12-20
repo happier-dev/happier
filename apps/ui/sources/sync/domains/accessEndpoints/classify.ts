@@ -1,3 +1,5 @@
+import { isLoopbackHostname as isPotentiallyTrustworthyLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+
 import {
     isLocalishHostname,
     isLoopbackHostname,
@@ -58,7 +60,10 @@ export function classifyAccessEndpointHostedHttpsCompatibility(params: Readonly<
     try {
         const url = new URL(params.httpBaseUrl);
         if (url.protocol === 'https:') return 'compatible';
-        if (url.protocol === 'http:') return 'mixed-content-blocked';
+        // Browsers treat loopback hosts as potentially trustworthy, so an HTTPS page may call them over HTTP.
+        if (url.protocol === 'http:') {
+            return isPotentiallyTrustworthyLoopbackHostname(url.hostname) ? 'compatible' : 'mixed-content-blocked';
+        }
         return 'requires-configuration';
     } catch {
         return 'unknown';

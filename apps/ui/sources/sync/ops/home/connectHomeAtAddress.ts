@@ -138,10 +138,13 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     const previousSelection = existing ? readHomeAddressSelection(existing) : undefined;
     let useCanonical = true;
     if (advertisedUrl && advertisedUrl !== enteredUrl) {
-        if (advisoryDescriptor) {
-            // A cross-device link cannot use another device's loopback address.
-            // A different public origin in the link never makes the same address choice.
-            useCanonical = !isLoopbackServerUrl(advertisedUrl) || isLoopbackServerUrl(enteredUrl);
+        if (isLoopbackServerUrl(advertisedUrl) && !isLoopbackServerUrl(enteredUrl)) {
+            // A Home reached at another address cannot be reached at a loopback address,
+            // which names the device itself rather than the Home.
+            useCanonical = false;
+        } else if (advisoryDescriptor) {
+            // A different public origin in a cross-device link never makes the same address choice.
+            useCanonical = true;
         } else if (isWebMixedContentBlocked(advertisedUrl)) {
             if (!learnedIdentity) return { kind: 'mixed_content' };
             useCanonical = false;

@@ -70,11 +70,11 @@ import {
 import { renderOnboardingWizardStepBody } from './OnboardingWizardSurface.renderWizardStepBody';
 import { onboardingWizardSurfaceStylesheet } from './OnboardingWizardSurface.styles';
 import { WideStepColumn } from '../unauthShell/stepBack';
+import { isWebMixedContentBlocked } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import {
     buildDefaultRelaySelection,
     ensureCanonicalCloudRelayProfile,
-    isWebMixedContentBlockedEndpoint,
     resolveCanonicalCloudRelayProfile,
     resolveRelaySwitchUrl,
     resolveTrueLocalRelayRuntimeBindUrl,
@@ -1013,7 +1013,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 && (
                     relayReadinessByEndpoint.get(selectedRelayEndpointForReadiness)?.status === 'unavailable'
                     || relayReadinessByEndpoint.get(selectedRelayEndpointForReadiness)?.status === 'blocked'
-                    || isWebMixedContentBlockedEndpoint(selectedRelayEndpointForReadiness)
+                    || isWebMixedContentBlocked(selectedRelayEndpointForReadiness)
                 )
             )
         ))

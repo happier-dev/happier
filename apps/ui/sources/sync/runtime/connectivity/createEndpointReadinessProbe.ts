@@ -2,6 +2,7 @@ import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/
 
 import { Platform } from 'react-native';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { classifyAccessEndpointHostedHttpsCompatibility } from '@/sync/domains/accessEndpoints/classify';
 import { sanitizeEndpointErrorMessage } from './sanitizeEndpointErrorMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
@@ -36,15 +37,11 @@ function normalizeAbsoluteHttpBaseUrl(raw: string): string | null {
 
 export function isWebMixedContentBlocked(baseUrl: string): boolean {
     if (Platform.OS !== 'web') return false;
-    let endpointProtocol: string | null = null;
-    try {
-        endpointProtocol = new URL(baseUrl).protocol;
-    } catch {
-        return false;
-    }
-    const globalWithLocation = globalThis as unknown as { location?: { protocol?: string } };
-    const pageProtocol = globalWithLocation.location?.protocol;
-    return pageProtocol === 'https:' && endpointProtocol === 'http:';
+    const pageProtocol = (globalThis as unknown as { location?: { protocol?: string } }).location?.protocol;
+    return classifyAccessEndpointHostedHttpsCompatibility({
+        httpBaseUrl: baseUrl,
+        clientContext: pageProtocol === 'https:' ? 'hosted-https-web' : 'web',
+    }) === 'mixed-content-blocked';
 }
 
 export function readEndpointReadinessResultFromState(state: ManagedConnectionState): EndpointReadinessProbeResult | null {

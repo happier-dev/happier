@@ -113,10 +113,19 @@ describe('AccessEndpoint projection', () => {
         expect(classifier.classifyAccessEndpointReachability('https://team.tailnet.ts.net')).toBe('private-network');
         expect(classifier.classifyAccessEndpointReachability('https://api.example.test')).toBe('public');
 
-        expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
-            httpBaseUrl: 'http://127.0.0.1:3005',
-            clientContext: 'hosted-https-web',
-        })).toBe('mixed-content-blocked');
+        // Browsers treat loopback as potentially trustworthy, so an HTTPS page may call it over HTTP.
+        for (const httpBaseUrl of ['http://127.0.0.1:3005', 'http://localhost:3005', 'http://[::1]:3005']) {
+            expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
+                httpBaseUrl,
+                clientContext: 'hosted-https-web',
+            })).toBe('compatible');
+        }
+        for (const httpBaseUrl of ['http://192.168.1.42:3005', 'http://0.0.0.0:3005', 'http://100.84.12.8:3005']) {
+            expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
+                httpBaseUrl,
+                clientContext: 'hosted-https-web',
+            })).toBe('mixed-content-blocked');
+        }
         expect(classifier.classifyAccessEndpointHostedHttpsCompatibility({
             httpBaseUrl: 'http://127.0.0.1:3005',
             clientContext: 'desktop',
@@ -159,7 +168,7 @@ describe('AccessEndpoint projection', () => {
         expect(projection.endpoints[1]).toMatchObject({
             source: 'server-profile',
             reachability: 'loopback',
-            hostedHttpsCompatibility: 'mixed-content-blocked',
+            hostedHttpsCompatibility: 'compatible',
             status: 'available',
             httpBaseUrl: 'http://127.0.0.1:3005',
             wsBaseUrl: 'ws://127.0.0.1:3005',
