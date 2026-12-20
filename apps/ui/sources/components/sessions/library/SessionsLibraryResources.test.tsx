@@ -406,3 +406,89 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off'] 
         expect(snapshots).toHaveLength(readsBeforeSort);
     } finally { await screen.unmount(); }
 });
+
+it('evaluates summary snapshots only for changed sessions and skips viewport/cell rerenders on unrelated parent updates', async () => {
+    const serverId = await homes.addHome({ name: 'Scoped Fanout', serverUrl: 'https://scoped-fanout.test',
+        serverIdentityId: 'srv_scoped_fanout', accountId: 'owner', currentAccount: true });
+    await setActiveServer({ serverId, scope: 'tab' });
+    storage.setState({ profileScope: { serverId, accountId: 'owner' } });
+    storage.getState().setSocketStatus('connected');
+    const scope = { serverId, accountId: 'owner' };
+    const machine = createHydratedPlainMachineFixture({ id: 'm1', accountId: scope.accountId,
+        machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+    await publishMachineInventoryForTest(scope, [machine]);
+    const sessionIds = Array.from({ length: 12 }, (_, index) => `s-${String(index).padStart(2, '0')}`);
+    storage.getState().applySessions(sessionIds.map(id => createSessionFixture({ id, serverId, active: true,
+        metadata: { machineId: machine.id, path: '/repo', host: 'build-box' } })));
+
+    const summary = (sessionId: string, cpu: number, at: number) => ({ sessionId,
+        result: { state: 'live' as const, observedAtMs: at, total: { state: 'measured' as const, processCount: 1,
+            cpuPercent: { state: 'known' as const, value: cpu, warmingCount: 0, missingCount: 0 },
+            memoryBytes: { state: 'known' as const, value: 64 * MB, missingCount: 0 } } } });
+    const nextTick = createDeferred<{ changed: true; cursor: string; answer: { kind: 'summary'; sessions: ReturnType<typeof summary>[] } }>();
+    network.execute.mockImplementation(async (input: { method: string;
+        payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
+        expect(input.method).toBe(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1);
+        if (!input.payload.cursor) {
+            return { changed: true, cursor: 'initial', answer: { kind: 'summary',
+                sessions: input.payload.sessionIds.map(id => summary(id, 5, 1000)) } };
+        }
+        if (input.payload.cursor === 'initial') return nextTick.promise;
+        return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+    });
+
+    const accounts = new Map([[serverId, 'owner']]);
+    const sortOwner = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst));
+    const readings = sortOwner.getCurrent().readings;
+    const { syncPerformanceTelemetry } = await import('@/sync/runtime/syncPerformanceTelemetry');
+    const previousTelemetry = syncPerformanceTelemetry.isEnabled();
+    syncPerformanceTelemetry.configure({ enabled: true });
+    const socketSelectorRuns = () => syncPerformanceTelemetry.snapshot().events
+        .find(event => event.name === 'sync.store.storage.selector.selectSessionResourcesHomeSocketStatus')?.count ?? 0;
+
+    let cellCommits = 0;
+    const renderTree = (unrelatedTick: number) => (
+        <React.Fragment key="root">
+            <SessionsLibraryResourceViewport sessions={sessionIds.map(sessionId => ({ rowKey: sessionId, serverId, sessionId }))} />
+            {sessionIds.flatMap(sessionId => (['cpu', 'memory'] as const).map(metric => (
+                <React.Profiler key={`${sessionId}:${metric}`} id={`${sessionId}:${metric}`} onRender={() => { cellCommits += 1; }}>
+                    <SessionsLibraryResource rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric={metric} readings={readings} />
+                </React.Profiler>
+            )))}
+            {unrelatedTick > 0 ? null : null}
+        </React.Fragment>
+    );
+
+    const screen = await renderScreenWithHappierUi(renderTree(0));
+    const summarySpy = vi.spyOn(scopedMachineProcessesStore, 'getSessionSummary');
+    try {
+        await vi.waitFor(() => expect(readings.delivered.get('s-11')?.cpu?.value).toBe(5));
+
+        // 1. Live daemon tick where only s-00 changes: only s-00's cells evaluate snapshots (24 -> <=4; 0 for s-01..s-11).
+        summarySpy.mockClear();
+        cellCommits = 0;
+        await act(async () => {
+            nextTick.resolve({ changed: true, cursor: 'tick-2', answer: { kind: 'summary',
+                sessions: sessionIds.map(id => summary(id, id === 's-00' ? 48 : 5, 2000)) } });
+        });
+        expect(readings.delivered.get('s-00')?.cpu?.value).toBe(48);
+        expect(cellCommits).toBe(1);
+        const readSessionIds = summarySpy.mock.calls.map(([, sessionId]) => sessionId);
+        expect(new Set(readSessionIds)).toEqual(new Set(['s-00']));
+        expect(readSessionIds.filter(id => id !== 's-00')).toHaveLength(0);
+
+        // 2. Unrelated parent rerender with equal viewport session tuples: 0 viewport demand and 0 cell rerenders.
+        summarySpy.mockClear();
+        const socketRunsBefore = socketSelectorRuns();
+        await screen.update(renderTree(1));
+        expect(summarySpy).not.toHaveBeenCalled();
+        expect(socketSelectorRuns() - socketRunsBefore).toBe(0);
+    } finally {
+        summarySpy.mockRestore();
+        nextTick.resolve({ changed: true, cursor: 'tick-2', answer: { kind: 'summary', sessions: [] } });
+        await screen.unmount();
+        await sortOwner.unmount();
+        syncPerformanceTelemetry.configure({ enabled: previousTelemetry });
+        syncPerformanceTelemetry.reset();
+    }
+});

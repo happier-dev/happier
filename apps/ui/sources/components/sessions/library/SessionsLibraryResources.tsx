@@ -170,8 +170,23 @@ const compareSessionResourceMetric = {
 
 type ResourceViewportSession = Readonly<{ rowKey: string; serverId: string; sessionId: string }>;
 
+function sameResourceViewportSessions(
+    previous: Readonly<{ sessions: readonly ResourceViewportSession[] }>,
+    next: Readonly<{ sessions: readonly ResourceViewportSession[] }>,
+): boolean {
+    return previous.sessions.length === next.sessions.length
+        && previous.sessions.every((session, index) => {
+            const candidate = next.sessions[index]!;
+            return session.rowKey === candidate.rowKey
+                && session.serverId === candidate.serverId
+                && session.sessionId === candidate.sessionId;
+        });
+}
+
 /** The host supplies its fitted, physically visible Session set in one commit. Recycled cells have no demand. */
-export function SessionsLibraryResourceViewport({ sessions }: Readonly<{ sessions: readonly ResourceViewportSession[] }>) {
+export const SessionsLibraryResourceViewport = React.memo(function SessionsLibraryResourceViewport(
+    { sessions }: Readonly<{ sessions: readonly ResourceViewportSession[] }>,
+) {
     const homes = React.useMemo(() => {
         const groups = new Map<string, ResourceViewportSession[]>();
         for (const session of sessions) {
@@ -181,7 +196,8 @@ export function SessionsLibraryResourceViewport({ sessions }: Readonly<{ session
         }
         return groups;
     }, [sessions]);
-    const scopes = useServerCredentialAccountScopeStates([...homes.keys()]);
+    const homeServerIds = React.useMemo(() => [...homes.keys()], [homes]);
+    const scopes = useServerCredentialAccountScopeStates(homeServerIds);
     return <>{[...homes].map(([serverId, group]) => {
         const scope = scopes.get(normalizeCredentialScopeServerId(serverId));
         if (!scope) return null;
@@ -190,30 +206,35 @@ export function SessionsLibraryResourceViewport({ sessions }: Readonly<{ session
             {group.map(session => <SessionResourceDemand key={session.rowKey} {...session} />)}
         </ServerCredentialAccountScopeBindingProvider>;
     })}</>;
-}
+}, sameResourceViewportSessions);
 
-function SessionResourceDemand({ serverId, sessionId }: ResourceViewportSession) {
+const SessionResourceDemand = React.memo(function SessionResourceDemand({ serverId, sessionId }: ResourceViewportSession) {
     const target = useSessionMachineControlTargetState(sessionId, serverId);
     return target.status === 'ready' ? <MachineSessionResourceDemand serverId={serverId} sessionId={sessionId} machineId={target.machineId} /> : null;
-}
+});
 
-function MachineSessionResourceDemand({ serverId, sessionId, machineId }: Omit<ResourceViewportSession, 'rowKey'> & Readonly<{ machineId: string }>) {
+const MachineSessionResourceDemand = React.memo(function MachineSessionResourceDemand(
+    { serverId, sessionId, machineId }: Omit<ResourceViewportSession, 'rowKey'> & Readonly<{ machineId: string }>,
+) {
     useMachineSessionSummaryDemand({ serverId, sessionId, machineId });
     return null;
-}
+});
+
+type SessionsLibraryResourceProps = Readonly<{
+    rowKey: string; serverId: string; sessionId: string; metric: SessionsLibraryResourceMetric; readings: SortReadings;
+}>;
 
 /** One fitted Session cell reads the same summary as About. Held values stay in About. */
-export function SessionsLibraryResource(props: Readonly<{
-    rowKey: string; serverId: string; sessionId: string; metric: SessionsLibraryResourceMetric; readings: SortReadings;
-}>) {
+export const SessionsLibraryResource = React.memo(function SessionsLibraryResource(props: SessionsLibraryResourceProps) {
     const target = useSessionMachineControlTargetState(props.sessionId, props.serverId);
     if (target.status === 'ready') return <MachineSessionResource {...props} machineId={target.machineId} />;
     return <CollectionCellText tabular testID={`sessions-library:${props.metric}`}
         accessibilityLabel={target.status === 'unavailable' ? t('session.rightPanel.resources.notApplicable') : undefined}>—</CollectionCellText>;
-}
+});
 
-function MachineSessionResource({ rowKey, serverId, sessionId, metric, readings, machineId }: Parameters<typeof SessionsLibraryResource>[0] &
-    Readonly<{ machineId: string }>) {
+const MachineSessionResource = React.memo(function MachineSessionResource(
+    { rowKey, serverId, sessionId, metric, readings, machineId }: SessionsLibraryResourceProps & Readonly<{ machineId: string }>,
+) {
     const resources = useMachineSessionSummary({ serverId, sessionId, machineId }, {
         demand: false, sameLiveTotal: compareSessionResourceMetric[metric],
     });
@@ -239,4 +260,4 @@ function MachineSessionResource({ rowKey, serverId, sessionId, metric, readings,
     const reason = value === null ? (metric === 'cpu' ? figures.cpu.unavailableReason : undefined) ?? figures.reason : undefined;
     return <CollectionCellText tabular testID={`sessions-library:${metric}`}
         accessibilityLabel={[text, reason].filter(Boolean).join(', ')}>{text}</CollectionCellText>;
-}
+});

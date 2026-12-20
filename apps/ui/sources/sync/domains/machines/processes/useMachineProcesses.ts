@@ -173,11 +173,12 @@ export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryIn
         initiallyKnown: captured.some(input => input.machineIsKnown), machineIsKnown: presence.machineIsKnown === true,
         offline: isMachineDaemonReadUnreachable(presence.reachability),
     });
+    const capturedIds = React.useMemo(() => [...new Set(captured.map(item => item.sessionId))], [captured]);
     const subscribe = React.useCallback((listener: () => void) => {
-        const release = scopedMachineProcessesStore.observeSessionSummary(key, listener);
+        const release = scopedMachineProcessesStore.observeSessionSummary(key, listener, capturedIds);
         const retirement = binding.onRetire(listener);
         return () => { retirement.dispose(); release(); };
-    }, [binding, key]);
+    }, [binding, capturedIds, key]);
     const snapshot = React.useMemo(() => {
         let retired: readonly T[] = [];
         return () => {
@@ -225,10 +226,10 @@ export function useMachineSessionSummary(
     const subscribe = React.useCallback((listener: () => void) => {
         if (!active || !binding) return () => {};
         const release = demand ? scopedMachineProcessesStore.subscribe(key, listener)
-            : scopedMachineProcessesStore.observeSessionSummary(key, listener);
+            : scopedMachineProcessesStore.observeSessionSummary(key, listener, input.sessionId);
         const retirement = binding.onRetire(release);
         return () => { retirement.dispose(); release(); };
-    }, [active, binding, demand, key]);
+    }, [active, binding, demand, input.sessionId, key]);
     const connectionHeld = target.offline || reconnecting;
     const snapshot = React.useMemo(() => {
         let value: Readonly<{
@@ -285,7 +286,7 @@ export function useMachineSessionSummaryDemand(input: SessionSummaryReadInput): 
     const { active, available, binding, key } = useSessionSummaryTarget(input);
     React.useLayoutEffect(() => {
         if (!active || !available || !binding) return;
-        const release = scopedMachineProcessesStore.subscribe(key, () => {});
+        const release = scopedMachineProcessesStore.subscribe(key);
         const retirement = binding.onRetire(release);
         return () => { retirement.dispose(); release(); };
     }, [active, available, binding, key]);

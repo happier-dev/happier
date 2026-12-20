@@ -457,4 +457,90 @@ describe('machine process subscription and cleanup selection', () => {
         expect(store.getState({ ...key, accountId: 'second' }).answer).toBeNull();
         store.reset();
     });
+
+    it('notifies only changed summary session subscribers on live ticks while broadcasting machine-wide transitions', async () => {
+        const sessionIds = Array.from({ length: 20 }, (_, index) => `s${index}`);
+        const summaryOf = (sessionId: string, cpu: number, observedAtMs: number) => ({
+            sessionId,
+            result: {
+                state: 'live' as const,
+                observedAtMs,
+                total: {
+                    state: 'measured' as const,
+                    processCount: 1,
+                    cpuPercent: { state: 'known' as const, value: cpu, warmingCount: 0, missingCount: 0 },
+                    memoryBytes: { state: 'known' as const, value: 64 * 1024 * 1024, missingCount: 0 },
+                },
+            },
+        });
+        const watches: Array<ReturnType<typeof createDeferred<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>>> = [];
+        const store = createScopedMachineProcessesStore(input => {
+            if (input.selector.kind !== 'summary') throw new Error('Expected summary selector');
+            if (!input.cursor) {
+                return Promise.resolve({
+                    ok: true,
+                    value: {
+                        changed: true,
+                        cursor: 'initial',
+                        answer: { kind: 'summary', sessions: input.selector.sessionIds.map(id => summaryOf(id, 10, 1000)) },
+                    },
+                });
+            }
+            const next = createDeferred<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>();
+            watches.push(next);
+            input.signal?.addEventListener('abort', () => next.resolve({ ok: true, value: { changed: false } }), { once: true });
+            return next.promise;
+        });
+
+        const baseKey = { machineId: 'm1', serverId: 'h1', accountId: 'owner' };
+        const wakes = new Map<string, number>(sessionIds.map(id => [id, 0]));
+        const stops = sessionIds.map(id => store.subscribe(
+            { ...baseKey, selector: { kind: 'summary', sessionIds: [id] } },
+            () => { wakes.set(id, (wakes.get(id) ?? 0) + 1); },
+        ));
+        try {
+            await settle();
+            expect(watches).toHaveLength(1);
+            for (const id of sessionIds) wakes.set(id, 0);
+
+            // Live tick: only s0 changes CPU; s1..s19 have identical readings with a newer observedAtMs clock.
+            watches[0]!.resolve({
+                ok: true,
+                value: {
+                    changed: true,
+                    cursor: 'tick-2',
+                    answer: {
+                        kind: 'summary',
+                        sessions: sessionIds.map(id => summaryOf(id, id === 's0' ? 42 : 10, 2000)),
+                    },
+                },
+            });
+            await settle();
+            expect(wakes.get('s0')).toBe(1);
+            const unchangedWakes = sessionIds.slice(1).reduce((total, id) => total + (wakes.get(id) ?? 0), 0);
+            expect(unchangedWakes).toBe(0);
+            // Unchanged sessions still record the newer observedAtMs for held-connection presentation.
+            expect(store.getSessionSummary({ ...baseKey, selector: { kind: 'summary', sessionIds: ['s1'] } }, 's1')?.observedAtMs).toBe(2000);
+
+            // Machine-wide transition (monitoring_off) broadcasts to every subscriber.
+            for (const id of sessionIds) wakes.set(id, 0);
+            watches[1]!.resolve({
+                ok: true,
+                value: {
+                    changed: true,
+                    cursor: 'tick-off',
+                    answer: {
+                        kind: 'summary',
+                        sessions: [{ sessionId: 's0', result: { state: 'unavailable', reason: 'monitoring_off' } }],
+                    },
+                },
+            });
+            await settle();
+            expect(sessionIds.every(id => (wakes.get(id) ?? 0) >= 1)).toBe(true);
+        } finally {
+            for (const stop of stops) stop();
+            for (const pending of watches) pending.resolve({ ok: true, value: { changed: false } });
+            store.reset();
+        }
+    });
 });

@@ -273,13 +273,16 @@ export function SessionsLibrary() {
     const columnsFit = useCollectionColumnsFit();
     const resourceColumnsFitted = active && !phone && RESOURCE_FIELDS.some(metric => columnsFit.fit?.fittedIds?.includes(metric));
     const rowsByKey = projection.rowsByKey;
+    const rowsByKeyRef = React.useRef(rowsByKey);
+    rowsByKeyRef.current = rowsByKey;
     const renderResourceViewport = React.useCallback((keys: readonly HappierCollectionKey[]) => {
+        const currentRows = rowsByKeyRef.current;
         const sessions = keys.flatMap(rowKey => {
-            const item = rowsByKey.get(rowKey)?.item;
+            const item = currentRows.get(rowKey)?.item;
             return item?.type === 'session' && item.serverId ? [{ rowKey, serverId: item.serverId, sessionId: item.sessionId }] : [];
         });
         return <SessionsLibraryResourceViewport sessions={sessions} />;
-    }, [rowsByKey]);
+    }, []);
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
         { id: 'title', title: anatomy.columnTitles.title }, anatomy.fields ?? [],
     ), [anatomy]);
