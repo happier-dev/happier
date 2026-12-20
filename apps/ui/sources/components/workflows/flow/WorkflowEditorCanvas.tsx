@@ -25,6 +25,7 @@ import {
 
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import {
@@ -56,10 +57,11 @@ import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
+import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
-import { useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
+import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
@@ -378,6 +380,13 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
+  const defaults = props.definition.defaults;
+  const agentMarkForNode = React.useCallback((node: WorkflowFlowNode, size: number) => {
+    const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
+    if (block?.kind !== 'step') return null;
+    const agentId = resolveWorkflowStepAgentId(defaults, block, authoringFacts);
+    return <ExecutionRunAgentMark agentId={agentId} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={size} />;
+  }, [authoringFacts, blocksById, defaults]);
   const stepsMissingDefaultAgent = props.stepsMissingDefaultAgent;
   const renderSubtitle = React.useCallback(
     (node: WorkflowFlowNode) => {
@@ -494,11 +503,13 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         onSelectNode={handleSelectNode}
         onEditStep={props.onEditStep}
         {...(runStates === undefined ? {} : { runStates })}
+        agentMarkForNode={agentMarkForNode}
         canvasEdit={canvasEdit}
         testIDPrefix={testIDPrefix}
       />
     ),
     [
+      agentMarkForNode,
       canvasEdit,
       handleSelectNode,
       projection,

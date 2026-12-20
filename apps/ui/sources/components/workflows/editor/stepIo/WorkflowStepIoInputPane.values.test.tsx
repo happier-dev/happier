@@ -311,6 +311,12 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
 
       // Switch to Values mode: must hydrate unpinned producer-1, captured input, and loop item 1.
       await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+      const { t } = await import('@/text');
+      const workspace = screen.findAll(node => node.props.accessibilityLabel === t('workflows.workspace.title')
+        && typeof node.props.testID === 'string' && typeof node.props.expanded === 'boolean').at(-1);
+      expect(workspace?.props.expanded).toBe(false);
+      expect(screen.getTextContent()).not.toContain('/worktrees/producer-1/src');
+      await screen.pressByTestIdAsync(workspace!.props.testID);
       await waitForHomeGovernance(() => {
         const text = screen.getTextContent();
         expect(text).toContain('Producer output 1');

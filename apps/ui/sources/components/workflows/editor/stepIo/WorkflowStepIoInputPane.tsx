@@ -214,7 +214,7 @@ export function WorkflowStepIoInputPane(
     producerPaths,
   });
   const [folded, setFolded] = React.useState<ReadonlySet<string>>(
-    () => new Set(),
+    () => new Set([t('workflows.workspace.title')]),
   );
   const [filterOpen, setFilterOpen] = React.useState(false);
   const filterAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(

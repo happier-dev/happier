@@ -1003,6 +1003,7 @@ export const en = {
             noOutput: "No output yet. Test this step to see what it returns.",
             outputLoading: "Loading output…",
             useAsReport: "Use as workflow report…",
+            reply: "Reply",
             repliesAsText: "Replies as text",
             prompt: "Prompt",
             whenAndFailure: "When & failure",

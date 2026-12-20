@@ -138,7 +138,9 @@ function factsForField(
 
 function factsForWholeResult(
   result: ReturnType<typeof projectWorkflowBlockResultFields>,
+  blockKind: WorkflowBlock['kind'] | undefined,
 ): WorkflowConditionValueFacts {
+  if (blockKind === 'loop' || blockKind === 'parallel') return { type: 'list' };
   if (result?.kind === 'text') return TEXT;
   if (result?.kind === 'decision') return { type: 'choice', choices: result.decisions };
   return UNKNOWN;
@@ -176,9 +178,10 @@ export function resolveWorkflowConditionValueFacts(
       return input === undefined ? UNKNOWN : factsForInput(input);
     }
     case 'result': {
-      const projection = resultFieldsOf(draft, reference.producer.blockId);
+      const block = findWorkflowBlock(draft, reference.producer.blockId);
+      const projection = block === null ? null : projectWorkflowBlockResultFields(block);
+      if (reference.path.length === 0) return factsForWholeResult(projection, block?.kind);
       if (projection === null) return UNKNOWN;
-      if (reference.path.length === 0) return factsForWholeResult(projection);
       const field =
         reference.path.length === 1 && projection.kind === 'fields'
           ? projection.fields.find(
@@ -355,7 +358,7 @@ export function listWorkflowConditionValueOptions(
       }
     }
     const whole: WorkflowValueReference = { kind: 'result', producer: source, path: [] };
-    const wholeFacts = factsForWholeResult(projection);
+    const wholeFacts = factsForWholeResult(projection, block?.kind);
     pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts);
     // A step's text has no inside; anything structured or untyped can be read into.
     if (projection?.kind !== 'text' && projection?.kind !== 'decision') {

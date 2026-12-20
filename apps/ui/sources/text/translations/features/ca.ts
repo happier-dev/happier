@@ -24143,6 +24143,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             noOutput: "Encara no hi ha sortida. Prova aquest pas per veure què retorna.",
             outputLoading: "Carregant la sortida…",
             useAsReport: "Fes-lo servir com a informe del flux…",
+            reply: "Resposta",
             repliesAsText: "Respon en text",
             prompt: "Indicació",
             whenAndFailure: "Quan i errors",

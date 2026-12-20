@@ -176,7 +176,7 @@ type FlowNodeInputs = Readonly<{
     hasRunStates: boolean;
     onSelectOccurrence: ((invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void) | undefined;
     selectsOccurrence: boolean;
-    agentMarkForNode: ((node: WorkflowFlowNode) => React.ReactNode | null) | undefined;
+    agentMarkForNode: ((node: WorkflowFlowNode, markSize: number) => React.ReactNode | null) | undefined;
     compact: boolean;
     /** False when the enclosing card's header already states the Run's state: a step shows its mark alone. */
     stateWordShown: boolean;
@@ -249,7 +249,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 <Icon name={glyph} size={compact ? ICON_SIZE.xs : ICON_SIZE.sm} color={theme.colors.text.secondary} />
                             </View>
                             : node.kind === 'wait' ? null
-                                : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
+                                : props.agentMarkForNode?.(node, markSize) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
                     </View>
                 );
             }

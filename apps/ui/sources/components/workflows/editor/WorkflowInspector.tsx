@@ -33,6 +33,7 @@ export type WorkflowInspectorProps = Readonly<{
     subject: WorkflowInspectorSubject;
     presentation: WorkflowInspectorPresentation;
     draft: WorkflowEditorDraft;
+    readDraft?: () => WorkflowEditorDraft;
     onChange: (next: WorkflowEditorDraft) => void;
     /** Definition access is independent of the active Account's personal triggers. */
     documentEditable?: boolean;

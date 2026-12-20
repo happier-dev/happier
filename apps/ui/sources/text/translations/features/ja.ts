@@ -24061,6 +24061,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             noOutput: "まだ出力はありません。このステップをテストすると返す内容がわかります。",
             outputLoading: "出力を読み込み中…",
             useAsReport: "ワークフローのレポートとして使う…",
+            reply: "返答",
             repliesAsText: "テキストで返答",
             prompt: "プロンプト",
             whenAndFailure: "実行条件と失敗時",

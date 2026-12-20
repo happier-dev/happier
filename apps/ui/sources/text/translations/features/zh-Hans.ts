@@ -24001,6 +24001,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             noOutput: "暂无输出。测试此步骤即可查看其返回内容。",
             outputLoading: "正在加载输出…",
             useAsReport: "用作工作流报告…",
+            reply: "回复",
             repliesAsText: "以文本回复",
             prompt: "提示词",
             whenAndFailure: "运行条件与失败",

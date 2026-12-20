@@ -1,6 +1,6 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
-import { useWorkflowPageNavigationShown, WorkflowPageNavigation, WorkflowCompanionNavigation } from '../navigation/WorkflowNavigationViews';
+import { openWorkflowNavigationCustomizer, useWorkflowPageNavigationShown, WorkflowPageNavigation, WorkflowCompanionNavigation } from '../navigation/WorkflowNavigationViews';
 import { WorkflowLiveEventsPane, type WorkflowCompanionAddTrigger, type WorkflowCompanionUndoTrigger } from '../events/WorkflowLiveEventsPane';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -754,7 +754,7 @@ function WorkflowEditorBlockList(props: Omit<React.ComponentProps<typeof Workflo
     );
 }
 
-type WorkflowEditorInspectorProps = Omit<React.ComponentProps<typeof WorkflowInspector>, 'draft' | 'validation'> & Readonly<{
+type WorkflowEditorInspectorProps = Omit<React.ComponentProps<typeof WorkflowInspector>, 'draft' | 'readDraft' | 'validation'> & Readonly<{
     draftStore: WorkflowEditorDraftStore;
     readValidation: ReadWorkflowEditorValidation;
     /** Issues keep a group open only once the page reveals them. */
@@ -765,7 +765,7 @@ type WorkflowEditorInspectorProps = Omit<React.ComponentProps<typeof WorkflowIns
 function WorkflowEditorInspector(props: WorkflowEditorInspectorProps) {
     const { draftStore, readValidation, revealValidation, ...inspector } = props;
     const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
-    return <WorkflowInspector {...inspector} draft={draft} {...(revealValidation ? { validation: readValidation(draft) } : {})} />;
+    return <WorkflowInspector {...inspector} draft={draft} readDraft={draftStore.get} {...(revealValidation ? { validation: readValidation(draft) } : {})} />;
 }
 
 /** The page's identity: the editable name and the header around it. Only it reads the name. */
@@ -1412,9 +1412,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         else pane.closeRight();
     }, [shownCompanion, closeSettings, pane.closeRight]);
     const activeCompanions = React.useMemo(() => [...(shownCompanion !== null ? [shownCompanion] : []), ...(flowOpen ? ['flow'] : [])], [shownCompanion, flowOpen]);
+    const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
+        : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
+    const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
+    const phoneStepOpen = phoneNavigation && compactLayout && settingsPopoverShown;
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
         activeId: shownView,
-        phone: phoneNavigation, presented: hasPageCommands,
+        phone: phoneNavigation, presented: hasPageCommands, phoneStepOpen,
         selectPage, companion: { activeId: activeCompanions[0] ?? null, activeIds: activeCompanions, select: selectCompanion, close: closeCompanion } });
     const executeNavigation = useMountedScopeActionCommand(navigationScope);
     const selectNavigation = React.useCallback((id: string) => selectWorkflowNavigationItem(executeNavigation, navigation.model, id),
@@ -1516,10 +1520,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         openedDebugRun.current = debugRunId;
         openInspector(debugBlockId, canvasStepAnchorRef, 'output');
     }, [debugRunId, debugBlockId, openInspector]);
-    // The overlay stays open while its block exists; the page reads that block's kind only.
-    const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
-        : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
-    const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
     // A whole step opened (a phone's step card, a Canvas card, the overlay's previous and next) starts where it is written.
     const openStep = React.useCallback((blockId: string, anchorRef: React.RefObject<View | null>) => {
         const kind = findWorkflowBlock(readDraft(), blockId)?.kind;
@@ -1602,7 +1602,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             editable={documentEditable}
             compact={compactLayout}
             anchorRef={settingsPopover.anchorRef}
-            renderStepTab={settingsBlockKind === 'step' ? ({ onShowResult }) => (
+            renderStepTab={settingsBlockKind === 'step' ? () => (
                 <WorkflowStepIoStepTab
                     draftStore={draftStore}
                     blockId={settingsPopover.blockId}
@@ -1614,7 +1614,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     composerScope={props.composerScope}
                     inspector={buildSettingsProps(settingsPopover.blockId)}
                     editable={documentEditable}
-                    onShowResult={onShowResult}
                     testIDPrefix={`${testIDPrefix}-step-io`}
                 />
             ) : settingsBlockKind === 'code' ? () => (
@@ -1878,6 +1877,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 setSettingsReveal(null);
                 setDetailsCompanion((current) => current === 'settings' ? null : 'settings');
             } },
+        ...(toolBand ? [
+            ...navigation.placements.overflow.map(item => ({
+                id: `view:${item.id}`, title: item.title, disabled: Boolean(item.disabledReason),
+                checked: navigation.model.activeId === item.id, onSelect: () => selectNavigation(item.id),
+            })),
+            { id: 'customize-views', title: t('navigationPlacement.customizeTabs'),
+                onSelect: () => openWorkflowNavigationCustomizer(navigation.model) },
+        ] : []),
         ...(props.menuActions ?? []),
     ];
     const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined || testRunBeside ? (
@@ -2147,7 +2154,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             </WorkflowDocumentGridContext.Provider>
         </View>
     );
-    const pageTabsNode = (
+    const pageTabsNode = phoneStepOpen ? null : (
         <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
             history={props.history} onTitleEdge={!compactLayout} testIDPrefix={testIDPrefix} />
     );

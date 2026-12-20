@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderScreen } from '@/dev/testkit';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { Icon } from '@/components/ui/icons/Icon';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -51,11 +53,13 @@ async function renderCanvas(
   inspectedRun?: NonNullable<React.ComponentProps<typeof WorkflowEditorCanvas>['runId']>,
   highlightedBlockIds?: readonly string[],
   runTitle?: string,
+  authoredDefinition = definition,
+  projectionOptions?: Parameters<typeof projectWorkflowFlow>[3],
 ) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
-    buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition }),
+    buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition: authoredDefinition }),
   );
-  const draftDefinition = inspectedRun ? { ...definition, blocks: [...definition.blocks].reverse() } : definition;
+  const draftDefinition = inspectedRun ? { ...authoredDefinition, blocks: [...authoredDefinition.blocks].reverse() } : authoredDefinition;
   const changes: {
     draft: WorkflowEditorDraft;
     label?: string;
@@ -70,7 +74,7 @@ async function renderCanvas(
     <WorkflowEditorCanvas
       highlightedBlockIds={highlightedBlockIds}
       draftStore={store}
-      projection={projectWorkflowFlow(draftDefinition)}
+      projection={projectWorkflowFlow(draftDefinition, {}, {}, projectionOptions)}
       definition={draftDefinition}
       onChange={(next, label, committed) => {
         store.set(next);
@@ -114,6 +118,38 @@ async function renderCanvas(
 }
 
 describe('workflow canvas authoring', () => {
+  it('shows the configured Agent mark on the authored Canvas step', async () => {
+    const configured = { ...definition, defaults: { agentTarget: {
+      kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+    } } } as const;
+    const { screen } = await renderCanvas(null, undefined, undefined, undefined, configured);
+    const marks = screen.findAllByType(AgentIcon);
+    const agentCard = screen.findByTestId('canvas-node-fetch');
+    expect(agentCard?.findAll(node => marks.includes(node)).map(mark => mark.props.agentId)).toEqual(['claude']);
+    expect(screen.findByTestId('canvas-node-post')?.findAll(node => marks.includes(node))).toHaveLength(0);
+  });
+
+  it('shows the Repeat source and concurrency on the authored Canvas', async () => {
+    const configured = createWorkflowDefinitionFixture({
+      blocks: [
+        { kind: 'step', id: 'fetch', name: 'Fetch open PRs', document: { text: 'Fetch PRs', references: [], attachments: [] },
+          input: [], result: buildWorkflowResultFieldsContract([
+            { name: 'web', required: true, type: 'list', itemType: 'text' },
+          ]) },
+        { kind: 'loop', id: 'repeat', name: 'For each web PR', body: [wait('review')],
+          repetition: {
+            kind: 'items', items: { kind: 'result', producer: { blockId: 'fetch', scope: { kind: 'current' } }, path: ['web'] },
+            execution: 'parallel', failurePolicy: 'fail_stop', maxConcurrent: 2,
+          } },
+      ],
+    });
+    const { screen } = await renderCanvas(null, undefined, undefined, undefined, configured, { cardNames: true });
+    const card = screen.findByTestId('canvas-node-repeat');
+    expect(card?.props.accessibilityLabel).toContain('For each web PR');
+    expect(screen.getTextContent()).toContain('workflows.page.inspector.forEachIn');
+    expect(screen.getTextContent()).toContain('workflows.page.inspector.atATime');
+  });
+
   it('marks only the Canvas card changed by the Agent', async () => {
     const { screen } = await renderCanvas(null, undefined, ['fetch']);
     const changed = screen.findHostByTestId('canvas-node-fetch');

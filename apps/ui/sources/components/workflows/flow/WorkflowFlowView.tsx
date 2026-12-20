@@ -129,7 +129,7 @@ export function WorkflowFlowView(props: Readonly<{
     /** The Run succeeded: its map folds the failure-only work it never needed. */
     runSucceeded?: boolean;
     /** The Agent mark of a step's accepted selection, when the caller knows it; else a neutral mark. */
-    agentMarkForNode?: (node: WorkflowFlowNode) => React.ReactNode | null;
+    agentMarkForNode?: (node: WorkflowFlowNode, markSize: number) => React.ReactNode | null;
     /** Canvas authoring; its owner opens the selected step itself, so the map draws no Edit action. */
     canvasEdit?: WorkflowFlowCanvasEdit;
 }>): React.ReactElement {

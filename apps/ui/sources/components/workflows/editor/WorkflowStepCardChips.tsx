@@ -78,6 +78,7 @@ export function WorkflowStepEngineChip(
     ) => void;
     onChangeEngine?: (engine: WorkflowAuthoringEngineChoice) => void;
     onResetEngine?: () => void;
+    presentation?: 'chips' | 'selects';
     authoringFacts?: SessionAuthoringControlFacts;
     testIDPrefix: string;
   }>,
@@ -126,7 +127,7 @@ export function WorkflowStepEngineChip(
   }), []);
   return (
     <SessionAuthoringControls
-      presentation="chips"
+      presentation={props.presentation ?? 'chips'}
       fields={ENGINE_FIELDS}
       values={props.effective}
       {...(engine === undefined ? {} : { engine })}

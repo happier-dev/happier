@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { t } from '@/text';
 import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
+import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
 
@@ -67,10 +68,12 @@ export function projectWorkflowFlow(
     & Readonly<{ cardNames?: boolean }> = {},
 ): WorkflowFlowProjection {
   const promptNamed = new Set<string>();
+  const repeatDetails = new Map<string, string>();
   const labels: WorkMapProjectionLabelsV1 = {
     block: (block, fallbackLabel, nodeId) => {
       const reference = workflowBlockReferenceLabel(block, fallbackLabel);
       if (cardNames !== true) return reference;
+      if (block.kind === 'loop' && nodeId === block.id) repeatDetails.set(nodeId, formatWorkflowLoopSentence(definition, block));
       const name = workflowBlockCardName(block, fallbackLabel);
       if (name !== reference) promptNamed.add(nodeId);
       return name;
@@ -99,9 +102,12 @@ export function projectWorkflowFlow(
     alwaysAtEnd: t('workflows.map.alwaysAtEndSub'),
   } : {};
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
-    .map(node => declareFlowNode({ ...node, observed: false,
+    .map(node => {
+      const detail = repeatDetails.get(node.nodeId) ?? closingLists[node.kind];
+      return declareFlowNode({ ...node, observed: false,
       ...(promptNamed.has(node.nodeId) ? { labelLines: 1 as const } : {}),
-      ...(closingLists[node.kind] === undefined ? {} : { labelDetail: closingLists[node.kind] }) }));
+        ...(detail === undefined ? {} : { labelDetail: detail }) });
+    });
   return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes }) };
 }
 

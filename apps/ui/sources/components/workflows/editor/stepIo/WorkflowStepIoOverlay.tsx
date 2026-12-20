@@ -20,6 +20,7 @@ import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/wor
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
+import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -39,6 +40,7 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowRunOccurrenceSelector } from '@/components/workflows/run/WorkflowRunSteps';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { formatWorkflowLoopSentence } from '../../presentation/workflowContainerSentences';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -52,7 +54,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
-import { useWorkflowStepEngineSummary } from '../WorkflowBlockSummary';
+import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary } from '../WorkflowBlockSummary';
 import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
 import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
@@ -97,6 +99,7 @@ const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
 function readBlockFacts(
   draft: WorkflowEditorDraft,
   blockId: string,
+  authoringFacts: SessionAuthoringControlFacts | undefined,
 ): string | null {
   const block = findWorkflowBlock(draft, blockId);
   // One string, so the header re-renders only when the kind, name or label changes.
@@ -106,8 +109,9 @@ function readBlockFacts(
         block.kind,
         block.name ?? '',
         workflowBlockReferenceLabel(block),
-        // What a named block runs; an unnamed one is already called that.
-        workflowBlockReferenceLabel({ ...block, name: undefined }),
+        block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block)
+          : workflowBlockReferenceLabel({ ...block, name: undefined }),
+        block.kind === 'step' ? resolveWorkflowStepAgentId(draft.defaults, block, authoringFacts) : null,
       ]);
 }
 
@@ -180,7 +184,7 @@ export function WorkflowStepIoOverlay(
   const id = `${testIDPrefix}-step-io`;
   const position = useWorkflowEditorSelector(draftStore, (draft) => readStepPosition(draft, blockId));
   const facts = useWorkflowEditorSelector(draftStore, (draft) =>
-    readBlockFacts(draft, blockId),
+    readBlockFacts(draft, blockId, props.authoringFacts),
   );
   const occurrencePath = useWorkflowEditorSelector(draftStore, (draft) =>
     JSON.stringify(resolveWorkflowStepOccurrencePath(draft, blockId)),
@@ -213,8 +217,8 @@ export function WorkflowStepIoOverlay(
     props.pinScope?.workflowId ?? null,
   );
   const pins = props.pinScope === null ? NO_PINS : livePins;
-  const [kind, name, label, runs] =
-    facts === null ? [null, '', '', ''] : (JSON.parse(facts) as [string, string, string, string]);
+  const [kind, name, label, runs, agentId] =
+    facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [string, string, string, string, string | null]);
   const renderStepTab = props.renderStepTab;
 
   if (facts === null) return null;
@@ -296,7 +300,7 @@ export function WorkflowStepIoOverlay(
   );
   // Lab wc `io-*` head: the step's mark, its name over its kind, then its place among the numbered steps.
   const kindLabel = kind === null ? null : workflowBlockKindLabel(kind as WorkflowBlock['kind']);
-  const kindLine = kindLabel === null || (name.trim() === '' && label === kindLabel) ? null
+  const kindLine = kindLabel === null || (kind !== 'loop' && name.trim() === '' && label === kindLabel) ? null
     : runs === kindLabel || runs === label ? kindLabel : `${kindLabel} \u00b7 ${runs}`;
   const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']];
   // The step's number leads its name (lab `io-*` "2 Extract cards"), from the one ordinal owner.
@@ -305,7 +309,9 @@ export function WorkflowStepIoOverlay(
     ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
   const header = (
     <>
-      {glyph === null || glyph === undefined ? null : (
+      {kind === 'step' ? (
+        <ExecutionRunAgentMark agentId={agentId} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={32} testID={`${id}-mark`} />
+      ) : glyph === null || glyph === undefined ? null : (
         <StepIoMark name={glyph} testID={`${id}-mark`} />
       )}
       <View style={styles.title}>

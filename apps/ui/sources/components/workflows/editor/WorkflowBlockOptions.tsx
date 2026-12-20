@@ -9,7 +9,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -61,6 +60,7 @@ import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { WorkflowLoopOptions } from './WorkflowLoopEditor';
+import { WorkflowResultFieldsEditor } from './WorkflowResultFieldsEditor';
 import { formatWorkflowTimeLimit } from './WorkflowNumberField';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
@@ -103,7 +103,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
  * copy of the draft.
  */
 
-type OptionsPage = 'main' | 'condition';
+type OptionsPage = 'main' | 'condition' | 'reply';
 
 const BOTTOM_EDGE = { bottom: true } as const;
 
@@ -178,7 +178,7 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: '100%',
     },
     pushValueText: {
-        ...Typography.variant('label'),
+        ...Typography.variant('body', 'medium'),
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
@@ -209,6 +209,7 @@ function blockTitle(block: WorkflowBlock): string {
 
 function subPageTitle(page: OptionsPage): string | null {
     if (page === 'condition') return t('workflows.condition.whenTitle');
+    if (page === 'reply') return t('workflows.run.stepIo.reply');
     return null;
 }
 
@@ -330,7 +331,11 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
                     </SectionContentRow>
                 </ItemGroup>
             ) : (
-                <MainPage {...props} onOpenPage={setPage} />
+                page === 'reply' && block.kind === 'step' ? (
+                    <WorkflowResultFieldsEditor draft={draft} block={block} onChange={onChange}
+                        {...(props.readDraft === undefined ? {} : { readDraft: props.readDraft })}
+                        editable={props.documentEditable !== false} testIDPrefix={testIDPrefix} />
+                ) : <MainPage {...props} onOpenPage={setPage} />
             )}
         </WorkflowSettingsFrame>
     );
@@ -834,10 +839,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
                         testIDPrefix={testIDPrefix}
                     />
-                    {/* Adding an input lives with Result (named results), not on the step's footer, so selecting a step never
-                        reveals a row (DESIGN-7 N27): the editor's "+" action on the label edge, its own line under Returns
-                        (WF-ACCEPT-1119B fix 2). The new input is edited in the document, where bound inputs read. */}
-                    <View style={workflowEditorStyles.actionFieldRow}>
+                    {settingsTab ? null : <View style={workflowEditorStyles.actionFieldRow}>
                         <WorkflowQuietAction
                             testID={`${testIDPrefix}-add-input`}
                             leadingPlus
@@ -846,18 +848,17 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                                 current.kind === 'step' ? { ...current, input: [...current.input, { kind: 'literal', value: '' }] } : current
                             )))}
                         />
-                    </View>
+                    </View>}
                     </View>
                 </BareSectionContent>
             </ItemGroup>
-            {settingsTab && props.onShowResult !== undefined ? (
+            {settingsTab ? (
                 <ItemGroup>
                     <BareSectionContent>
-                        {/* On the same inset as the rows above it, so its label sits on their column. */}
                         <View style={styles.fieldStackPane}>
-                            <StepOptionRow trackKey="reply" label={t('workflows.page.inspector.resultTitle')}>
-                                <TextLinkButton label={formatWorkflowStepReplySummary(step)} tone="quiet"
-                                    onPress={props.onShowResult} testID={`${testIDPrefix}-replies`} />
+                            <StepOptionRow trackKey="reply" label={t('workflows.run.stepIo.reply')}>
+                                <StepOptionPushValue label={t('workflows.run.stepIo.reply')} value={formatWorkflowStepReplySummary(step)}
+                                    onPress={() => props.onOpenPage('reply')} testID={`${testIDPrefix}-replies`} />
                             </StepOptionRow>
                         </View>
                     </BareSectionContent>

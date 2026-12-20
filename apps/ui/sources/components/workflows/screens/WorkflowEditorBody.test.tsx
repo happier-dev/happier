@@ -1612,6 +1612,7 @@ describe('workflow editor body', () => {
         expect(within('workflow-editor-save-status')).not.toBeNull();
         // The views are a switch among the band's actions; no row of page tabs pushes the canvas down.
         expect(within('workflow-editor-view:flow')).not.toBeNull();
+        expect(within('workflow-editor-view:more')).toBeNull();
         expect(screen.findHostByTestId('workflow-editor-page-tabs')).toBeNull();
         // Test run is the bordered secondary beside the one primary, not a `⋯` entry.
         expect(within('workflow-editor-run-now')).not.toBeNull();
@@ -1619,7 +1620,9 @@ describe('workflow editor body', () => {
         await screen.pressByTestIdAsync('workflow-editor-test-run');
         expect(testRun).toHaveBeenCalledTimes(1);
         const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
-        expect((menu.props.actions as ReadonlyArray<{ id: string }>).map((action) => action.id)).not.toContain('test-run');
+        const actions = (menu.props.actions as ReadonlyArray<{ id: string }>).map((action) => action.id);
+        expect(actions).not.toContain('test-run');
+        expect(actions).toContain('customize-views');
     });
 
     it('wc-eh: in a pane narrower than a page toolbar row the band keeps Edit with an agent as its icon and Test run in ⋯', async () => {
@@ -2306,7 +2309,9 @@ describe('workflow editor body', () => {
         const screen = await renderBody(harness, { onChange: changed, selectedBlockId: 'analyze' });
 
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
-        await screen.pressByTestIdAsync('workflow-editor-inspector-add-input');
+        expect(screen.findHostByTestId('workflow-editor-inspector-add-input')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-step-add-input');
         const next = changed.mock.calls[0]?.[0];
         expect(next.blocks[0].input).toEqual([{ kind: 'literal', value: '' }]);
         expect(next.blocks[0].document.text).toBe('Analyze the repository');
@@ -2696,7 +2701,7 @@ describe('workflow editor body', () => {
         // Nothing joins the bar beside Run now, so it keeps its place.
         expect(bar()?.primary.testID).toBe('workflow-editor-run-now');
         expect(bar()?.trailing ?? null).toBeNull();
-        expect(screen.findHostByTestId('workflow-editor-page-tabs')).toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-page-tabs')).not.toBeNull();
         expect(row('undo')?.disabled).toBe(false);
         expect(row('redo')?.disabled).toBe(true);
         await act(async () => row('undo')!.onSelect());
@@ -3237,13 +3242,14 @@ describe('workflow editor body', () => {
         await act(async () => { screen.findByTestId('workflow-editor-inspector-review-switch')?.props.onValueChange(false); });
         expect(draft.blocks[0]).not.toHaveProperty('pauseForReview');
 
-        // The Result is the Step I/O overlay's Output column (Plan D UD4), beside Settings rather than a row in it.
-        expect(screen.findByTestId('workflow-editor-inspector-result')).toBeNull();
-        await screen.pressByTestIdAsync('workflow-editor-step-io-output-result-kind:fields');
+        await screen.pressByTestIdAsync('workflow-editor-inspector-replies');
+        expect(screen.findByTestId('workflow-editor-inspector-result-kind:fields')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-inspector-result-kind:fields');
         expect(draft.blocks[0]).toMatchObject({ result: { kind: 'json', schema: {
             type: 'object', properties: { field: { type: 'string' } }, required: ['field'], additionalProperties: false,
         } } });
 
+        await screen.pressByTestIdAsync('workflow-editor-inspector-back');
         await screen.pressByTestIdAsync('workflow-editor-inspector-only-when');
         await screen.pressByTestIdAsync('workflow-editor-inspector-condition-add-condition');
         expect(draft.blocks[0]).toHaveProperty('onlyWhen');
@@ -3351,12 +3357,14 @@ describe('workflow editor body', () => {
         }
         const screen = await renderScreen(React.createElement(Controlled));
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
-        const add = screen.findHostByTestId('workflow-editor-inspector-add-input');
+        expect(screen.findHostByTestId('workflow-editor-inspector-add-input')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+        const add = screen.findHostByTestId('workflow-editor-step-io-step-add-input');
         expect(add).not.toBeNull();
         // A + glyph leads its words, as every other add in the editor.
         expect(add!.findAll((node) => node.props?.name === 'plus').length).toBeGreaterThan(0);
         const before = (draft.blocks[0] as { input: readonly unknown[] }).input.length;
-        await screen.pressByTestIdAsync('workflow-editor-inspector-add-input');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-step-add-input');
         expect((draft.blocks[0] as { input: readonly unknown[] }).input).toHaveLength(before + 1);
     });
 
@@ -5000,11 +5008,11 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             expect(readValidation?.().normalizedDefinition?.blocks.find(block => block.id === 'analyze'))
                 .toMatchObject({ document: { text: prompt + typed } });
 
-            // An action in the retained Output editor must keep the latest native prompt edit.
-            if (screen.findByTestId(`${outputPane}-format:result`) !== null) {
-                await screen.pressByTestIdAsync(`${outputPane}-format:result`);
-            }
-            await screen.pressByTestIdAsync(`${outputPane}-result-kind:fields`);
+            // Writing the reply after a prompt edit keeps the native prompt in the same draft.
+            await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:settings');
+            await screen.pressByTestIdAsync('workflow-editor-inspector-replies');
+            expect(screen.findByTestId('workflow-editor-inspector-result-kind:fields')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-editor-inspector-result-kind:fields');
             expect(harness.findWorkflowBlock(store.get(), 'analyze')).toMatchObject({
                 document: { text: prompt + typed },
                 result: result('field'),
@@ -5019,7 +5027,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             });
             expect(option('report1')).toBe(false);
             expect(option('publishedReport')).toBe(true);
-            expect(screen.findByTestId(`${outputPane}-result-field-verdict-header`)).not.toBeNull();
+            expect(screen.findByTestId('workflow-editor-inspector-result-field-verdict-header')).not.toBeNull();
             await screen.pressByTestIdAsync('workflow-editor-step-io-close');
             expect(screen.findHostByTestId(canvasCard)?.props.accessibilityLabel).toContain('Check the release');
             expect(zoom()).toEqual(zoomed);
@@ -5061,13 +5069,18 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             return (screens.at(-1)?.props.options as { headerShown?: boolean } | undefined)?.headerShown;
         };
         expect(headerShown()).not.toBe(false);
+        expect(screen.findByTestId('workflow-editor-view:steps')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-view:sentence')).not.toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
+        expect(screen.findByTestId('workflow-editor-view:steps')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-view:sentence')).toBeNull();
         // One Back line on the page, naming the workflow, beside the step's pager and Test (lab io-agent 390).
         expect(headerShown()).toBe(false);
         // With the route header gone, the Back line itself clears the status bar.
         expect(StyleSheet.flatten(screen.findHostByTestId('workflow-editor-step-io-back-line')?.props.style)).toMatchObject({ marginTop: 47 });
         await screen.pressByTestIdAsync('workflow-editor-step-io-close');
         expect(headerShown()).not.toBe(false);
+        expect(screen.findByTestId('workflow-editor-view:steps')).not.toBeNull();
     });
 
     it('renames the step in its header, writing the draft through the block-name edit', async () => {
@@ -5119,7 +5132,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(screen.findByTestId('workflow-editor-inspector-group-where')).not.toBeNull();
     });
 
-    it('renames a Result field in Output, and a later step reading it follows', async () => {
+    it('renames a Reply field in Settings, and a later step reading it follows', async () => {
         const harness = await loadHarness();
         const { buildWorkflowResultFieldsContract } = await import('@happier-dev/protocol/workflows/workflowResultFieldsV1');
         const { Modal } = await import('@/modal');
@@ -5144,10 +5157,10 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         try {
             const screen = await renderScreen(<Host />);
             await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
-            await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
-            await screen.pressByTestIdAsync('workflow-editor-step-io-step-replies');
-            await screen.pressByTestIdAsync('workflow-editor-step-io-output-result-field-fixed-header');
-            const name = () => screen.findAll((node) => node.props?.testID === 'workflow-editor-step-io-output-result-field-fixed-name'
+            await screen.pressByTestIdAsync('workflow-editor-inspector-replies');
+            expect(screen.findByTestId('workflow-editor-inspector-result-field-fixed-header')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-editor-inspector-result-field-fixed-header');
+            const name = () => screen.findAll((node) => node.props?.testID === 'workflow-editor-inspector-result-field-fixed-name'
                 && typeof node.props?.onChangeText === 'function')[0]!;
             await act(async () => { name().props.onChangeText('passed'); });
             await act(async () => { name().props.onBlur(); });

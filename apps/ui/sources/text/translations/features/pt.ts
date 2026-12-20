@@ -24111,6 +24111,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             noOutput: "Ainda sem saída. Teste esta etapa para ver o que ela retorna.",
             outputLoading: "Carregando a saída…",
             useAsReport: "Usar como relatório do fluxo…",
+            reply: "Resposta",
             repliesAsText: "Responde em texto",
             prompt: "Instrução",
             whenAndFailure: "Quando e falhas",

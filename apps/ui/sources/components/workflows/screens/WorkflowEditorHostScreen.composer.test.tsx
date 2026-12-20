@@ -1486,7 +1486,7 @@ describe('editor workflow composer', () => {
         await phone.unmount();
     });
 
-    it('opens the same Result from the Agent Step and its editable Settings', async () => {
+    it('offers the Agent Reply only in Settings on a phone', async () => {
         viewport.width = 390;
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
         await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({
@@ -1502,17 +1502,15 @@ describe('editor workflow composer', () => {
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
         await screen.pressByTestIdAsync('workflow-editor-step-prompt-open');
         const tabs = 'workflow-editor-step-io-tabs';
-        const result = 'workflow-editor-step-io-output-result-field-reportTitle';
+        const result = 'workflow-editor-inspector-result-field-reportTitle';
         await screen.pressByTestIdAsync(`${tabs}:step`);
-        const stepReply = screen.findHostByTestId('workflow-editor-step-io-step-replies')?.props.accessibilityLabel;
-        expect(stepReply).toBe('workflows.run.stepIo.repliesAsJson');
-        await screen.pressByTestIdAsync('workflow-editor-step-io-step-replies');
-        expect(screen.findByTestId(result)).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-step-io-step-replies')).toBeNull();
+        await screen.pressByTestIdAsync(`${tabs}:output`);
+        expect(screen.findByTestId('workflow-editor-step-io-output')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-io-output-result-kind:fields')).toBeNull();
 
         await screen.pressByTestIdAsync(`${tabs}:settings`);
         expect(screen.findByTestId(result)).toBeNull();
-        const settingsReply = screen.findHostByTestId('workflow-editor-inspector-replies');
-        expect(settingsReply?.props.accessibilityLabel).toBe(stepReply);
         await screen.pressByTestIdAsync('workflow-editor-inspector-replies');
         expect(screen.findByTestId(result)).not.toBeNull();
         expect(definitionWrites()).toHaveLength(0);

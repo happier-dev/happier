@@ -12,6 +12,20 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id, name: id,
     document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 
 describe('workflow prompt reference scope', () => {
+    it('types the whole completed Repeat result as a list', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'repeat-values', name: 'Report', blocks: [
+            { kind: 'loop', id: 'repeat', name: 'Repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+                body: [step('collect')] },
+            step('report'),
+        ] });
+        const reference = { kind: 'result', producer: { blockId: 'repeat', scope: { kind: 'current' } }, path: [] } as const;
+        const option = listWorkflowConditionValueOptions(draft, 'report')
+            .find(candidate => candidate.id === JSON.stringify(reference));
+        expect(option?.facts).toEqual({ type: 'list' });
+        expect(option?.typeLabel).toBe('workflows.page.inspector.resultFields.typeList');
+        expect(resolveWorkflowConditionValueFacts(draft, reference)).toEqual({ type: 'list' });
+    });
+
     it('offers the failed step cause within its nested handler and nowhere outside', () => {
         const draft = { ...createWorkflowEditorDraft({ draftId: 'failure-values', name: 'Respond', blocks: [
             { ...step('update'), onFailure: { then: 'continue', steps: [

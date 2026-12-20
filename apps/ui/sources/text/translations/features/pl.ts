@@ -24153,6 +24153,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             noOutput: "Brak wyniku. Przetestuj ten krok, aby zobaczyć, co zwraca.",
             outputLoading: "Wczytywanie wyniku…",
             useAsReport: "Użyj jako raportu przepływu…",
+            reply: "Odpowiedź",
             repliesAsText: "Odpowiada tekstem",
             prompt: "Polecenie",
             whenAndFailure: "Kiedy i błędy",

@@ -24164,6 +24164,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             noOutput: "Выхода пока нет. Проверьте шаг, чтобы увидеть, что он возвращает.",
             outputLoading: "Загрузка выхода…",
             useAsReport: "Сделать отчётом процесса…",
+            reply: "Ответ",
             repliesAsText: "Отвечает текстом",
             prompt: "Промпт",
             whenAndFailure: "Когда и ошибки",

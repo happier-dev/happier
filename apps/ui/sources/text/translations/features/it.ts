@@ -24125,6 +24125,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             noOutput: "Ancora nessun output. Prova questo passaggio per vedere cosa restituisce.",
             outputLoading: "Caricamento dell'output…",
             useAsReport: "Usa come report del workflow…",
+            reply: "Risposta",
             repliesAsText: "Risponde in testo",
             prompt: "Prompt",
             whenAndFailure: "Quando e errori",

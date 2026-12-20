@@ -23,7 +23,7 @@ export type WorkflowNavigationModel = Readonly<{
 /** Adapts the existing controlled page and pane owners; it owns no draft, run, or selection state. */
 export function useWorkflowNavigation(input: Readonly<{
     pageKind: WorkflowPageKind; identity: string; scope: ServerAccountScope | null;
-    activeId: string; phone: boolean; presented: boolean;
+    activeId: string; phone: boolean; presented: boolean; phoneStepOpen?: boolean;
     selectPage: (id: string) => void;
     companion?: Readonly<{ activeId: string | null; activeIds?: readonly string[]; select: (id: string) => void; close: () => void }>;
 }>) {
@@ -33,11 +33,13 @@ export function useWorkflowNavigation(input: Readonly<{
     const items = React.useMemo(() => resolveDetailNavigationItems({ scope: input.pageKind }), [input.pageKind, locale]);
     const mainControls = React.useRef<PaneMainColumnState | null>(null);
     const onMainColumnControlsChange = React.useCallback((controls: PaneMainColumnState | null) => { mainControls.current = controls; }, []);
+    const chromeRevision = React.useMemo(() => ({ sideIds, phoneStepOpen: input.phoneStepOpen }), [sideIds, input.phoneStepOpen]);
     const navigation = usePresentedDetailNavigation({ pageKind: input.pageKind, identity: input.identity,
         scope: input.scope, items, activeId: input.activeId, phone: input.phone, presented: input.presented,
         title: t('workflows.title'), selectPage: input.selectPage, companion: input.companion, mainControls,
-        chromeRevision: sideIds,
+        chromeRevision,
         phoneChrome: execute => {
+            if (input.phoneStepOpen) return null;
             const props = { model, onSelect: (id: string) => selectPresentedDetailNavigationItem(execute, model, id) };
             return { node: <WorkflowCockpitTabBar {...props} />, systemModel: { kind: 'workflowCockpit', props } };
         },

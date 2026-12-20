@@ -24021,6 +24021,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             noOutput: "尚無輸出。測試此步驟即可查看其傳回內容。",
             outputLoading: "正在載入輸出…",
             useAsReport: "用作工作流程報告…",
+            reply: "回覆",
             repliesAsText: "以文字回覆",
             prompt: "提示詞",
             whenAndFailure: "執行條件與失敗",

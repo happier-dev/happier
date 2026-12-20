@@ -11,7 +11,6 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -33,12 +32,13 @@ import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/co
 import { WorkflowStepWhoChips } from '../WorkflowBlockOptions';
 import {
   WORKFLOW_STEP_MORE_FIELD_IDS,
+  WorkflowQuietAction,
   WORKFLOW_STEP_POLICY_FIELD_IDS,
   withoutWorkflowStepEngine,
 } from '../WorkflowStepInspector';
 import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
-import { formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack, WorkflowStepDataEditor } from '../WorkflowStepDataEditor';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack, WorkflowStepDataEditor } from '../WorkflowStepDataEditor';
 import { WorkflowStepPrompt } from '../WorkflowStepEditor';
 import { formatWorkflowIssueText } from '../workflowIssueText';
 import { workflowEditorStyles } from '../workflowEditorStyles';
@@ -54,8 +54,7 @@ const readDraft = (draft: WorkflowEditorDraft) => draft;
 
 /**
  * The Step I/O overlay's Step tab (Plan D `OD-D3`): who runs the step (its Agent on one Option A row, then the
- * Session settings it changed), the prompt in the real composer, and the Result's shape as one line that leads
- * to Output › Result. The rest of its Session settings close the tab as two quiet disclosures (lab round 7b):
+ * Session settings it changed), and the prompt and its inputs. Session settings close the tab as two quiet disclosures:
  * "Inherited from workflow" and "More options". The prompt edits the same custody entry as the step's card; while the overlay is open the card
  * shows its picture, so one composer is live.
  */
@@ -76,8 +75,6 @@ export function WorkflowStepIoStepTab(
     /** The Settings tab's own inspector props: the chip set reads the same facts and writes the same draft. */
     inspector: Omit<WorkflowInspectorProps, 'draft' | 'subject'>;
     editable: boolean;
-    /** Shows Output › Result; absent where it is already beside the tab. */
-    onShowResult?: () => void;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
@@ -123,7 +120,6 @@ function StepTabBody(
     ? workflowIssuesForBlock(props.readValidation(draft), step.id, draft)
     : [];
   const referenceStates = resolveWorkflowPromptReferenceStates(step, issues);
-  const replies = formatWorkflowStepReplySummary(step);
   const readCurrentDraft = React.useCallback(
     () => draftStore.get(),
     [draftStore],
@@ -173,6 +169,10 @@ function StepTabBody(
           }
           testIDPrefix={testIDPrefix}
         />
+        {!props.editable ? null : (
+          <WorkflowQuietAction testID={`${testIDPrefix}-step-add-input`} leadingPlus label={t('workflows.inputs.addInput')}
+            onPress={() => writeStep(current => ({ ...current, input: [...current.input, { kind: 'literal', value: '' }] }))} />
+        )}
         {!props.editable || issues.length === 0 ? null : (
           <View style={workflowEditorStyles.stepIssues}>
             {issues.map((issue) => (
@@ -194,8 +194,8 @@ function StepTabBody(
             trackKey="agent"
             labelAlign="control"
           >
-            <View style={workflowEditorStyles.chipFieldValue}>
             <WorkflowStepEngineChip
+              presentation="selects"
               draft={draft}
               workflowRoles={draft.roles}
               step={step}
@@ -231,29 +231,6 @@ function StepTabBody(
                 : { authoringFacts: props.inspector.authoringFacts })}
               testIDPrefix={`${testIDPrefix}-step-engine`}
             />
-            </View>
-          </WorkflowFieldPair>
-        </View>
-        <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
-          <WorkflowFieldPair
-            label={t('workflows.page.inspector.resultTitle')}
-            trackKey="reply"
-            labelAlign="control"
-          >
-            <View style={styles.replyValue}>
-              {props.onShowResult === undefined ? (
-                <Text style={styles.meta} testID={`${testIDPrefix}-step-replies`}>
-                  {replies}
-                </Text>
-              ) : (
-                <TextLinkButton
-                  label={replies}
-                  tone="quiet"
-                  onPress={props.onShowResult}
-                  testID={`${testIDPrefix}-step-replies`}
-                />
-              )}
-            </View>
           </WorkflowFieldPair>
         </View>
       </View>
@@ -369,11 +346,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s16,
     gap: theme.space.s16,
   },
-  replyValue: {
-    minHeight: 32,
-    justifyContent: 'center',
-    alignItems: 'flex-start',
-  },
   chipsSection: {
     paddingTop: theme.space.s16,
   },
@@ -383,5 +355,4 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: RNStyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
   },
-  meta: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));

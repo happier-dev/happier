@@ -68,7 +68,7 @@ function WorkflowStepIoResultEditor(props: Readonly<{
 }>): React.ReactElement | null {
   const draft = useWorkflowReferenceDraft(props.draftStore);
   const block = getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId);
-  if (block?.kind !== 'step' && block?.kind !== 'wait' && block?.kind !== 'code') return null;
+  if (block?.kind !== 'wait' && block?.kind !== 'code') return null;
   return (
     <ItemGroup title={t('workflows.run.stepIo.result')}>
       <WorkflowResultFieldsEditor draft={draft} readDraft={props.draftStore.get} block={block}
@@ -166,8 +166,8 @@ function renderOutputTable(value: JsonValue, testID: string): React.ReactElement
 }
 
 /**
- * The Step I/O Output pane (Plan D `OD-D3`): the step's Result (its fields, renamed in place with every later
- * reference following), the workflow-report choice, and the inspected occurrence's output. A pin on this device
+ * The Step I/O Output pane shows the workflow-report choice and the inspected occurrence's output.
+ * The Wait and Code result editors also live here. A pin on this device
  * stands in for that occurrence and says so.
  */
 export function WorkflowStepIoOutputPane(
