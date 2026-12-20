@@ -1020,6 +1020,12 @@ exit 97
       changes.close();
     }
   }
+  // The submitter can exit before its worker watch. Keep the fixture broker
+  // and proxy alive until the real scope has closed, including on reconnect.
+  const waitForScopesToClose = (from = 0) => waitForWire(rows => {
+    const trace = rows.slice(from);
+    return trace.filter(row => row.kind === 'scope-start').length === trace.filter(row => row.kind === 'scope-closed').length;
+  });
   const getStatus = () => {
     const result = spawnSync(process.execPath, [owner, '--status', fixture.root, '--exact'], { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
@@ -1219,7 +1225,7 @@ ${diagnostics.join('\n')}`);
     socket.end();
     assert.deepEqual(await older.closed, [0, null], older.output.join(''));
 
-    const trace = await readWire();
+    const trace = await waitForScopesToClose();
     const arrivals = new Map(trace.filter(row => row.kind === 'offer').map(row => [row.attemptId, row.arrivedAt]));
     assert.deepEqual(trace.filter(row => row.kind === 'grant').map(row => [row.worker, arrivals.get(row.attemptId)]),
       [['nl3', arrival], ['nl3', arrival + 1]]);
@@ -1251,6 +1257,7 @@ ${diagnostics.join('\n')}`);
     assert.equal(rows.filter(row => row.kind === 'payload' && offers.some(offer => offer.attemptId === row.attemptId)).length, 1);
     holderSocket.end();
     assert.deepEqual(await holder.closed, [0, null], holder.output.join(''));
+    await waitForScopesToClose();
     return;
   }
 
@@ -1309,6 +1316,7 @@ ${diagnostics.join('\n')}`);
     assert.equal(idle.child.exitCode, null, 'the original low-stall grant stays active');
     await finish(busy);
     await finish(idle);
+    await waitForScopesToClose();
     return;
   }
 
@@ -1479,10 +1487,7 @@ ${diagnostics.join('\n')}`);
       t.diagnostic(JSON.stringify({ kind: 'exact-independent-worker-offers', ...workCounts(finished) }));
     } finally {
       await closeClients(clients.slice(firstClient));
-      await waitForWire(rows => {
-        const trace = rows.slice(from);
-        return trace.filter(row => row.kind === 'scope-start').length === trace.filter(row => row.kind === 'scope-closed').length;
-      });
+      await waitForScopesToClose(from);
     }
     assert.deepEqual(await sentinel.closed, [130, null], sentinel.output.join(''));
   });
