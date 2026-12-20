@@ -6,7 +6,7 @@ import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMateriali
 import { ExternalSessionOperationProgressV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, createDeferred, createModalModuleMock, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -14,8 +14,12 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-const modal = createModalModuleMock({ confirmResult: true });
-vi.mock('@/modal', () => modal.module);
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ confirmResult: true }).module;
+});
+const { Modal } = await import('@/modal');
+const modal = { alert: vi.mocked(Modal.alert), confirm: vi.mocked(Modal.confirm) };
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 let answerRpc: Parameters<typeof installSessionActionRpcBoundary>[0];
@@ -68,8 +72,8 @@ function mount(refreshNow = vi.fn(async () => onlineStatus)) {
 beforeEach(async () => {
     await homes.reset();
     requests.length = 0;
-    modal.spies.alert.mockClear();
-    modal.spies.confirm.mockReset().mockResolvedValue(true);
+    modal.alert.mockClear();
+    modal.confirm.mockReset().mockResolvedValue(true);
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
     serverId = await homes.addHome({ name: 'Materialize Action Home', serverUrl, serverIdentityId, accountId, credentials });
     const machine = createPlainMachineRowFixture({ id: machineId, accountId });
@@ -101,12 +105,12 @@ describe('footer materialization through the Action front door', () => {
         try {
             await act(async () => expect(await hook.getCurrent().requestMaterialize()).toEqual(progress));
             expect(requests).toHaveLength(1);
-            expect(modal.spies.confirm).not.toHaveBeenCalled();
+            expect(modal.confirm).not.toHaveBeenCalled();
 
             installActionSetting(false);
             await act(async () => expect(await hook.getCurrent().requestMaterialize()).toBeNull());
             expect(requests).toHaveLength(1);
-            expect(modal.spies.alert).toHaveBeenCalled();
+            expect(modal.alert).toHaveBeenCalled();
         } finally {
             await hook.unmount();
         }
@@ -128,7 +132,7 @@ describe('footer materialization through the Action front door', () => {
         await hook.unmount();
         response.resolve({ ok: true, progress });
         expect(await pending).toBeNull();
-        expect(modal.spies.alert).not.toHaveBeenCalled();
+        expect(modal.alert).not.toHaveBeenCalled();
     });
 
     it('lets Start settle even when a separate status refresh could not read the source', async () => {
@@ -169,7 +173,7 @@ describe('footer materialization through the Action front door', () => {
             await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, openSession }); });
             expect(idempotencyKeys).toHaveLength(1);
             expect(requests).toHaveLength(0);
-            expect(modal.spies.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationErrorInternal'));
+            expect(modal.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationErrorInternal'));
             expect(openSession).not.toHaveBeenCalled();
         } finally {
             await first.unmount();
@@ -209,7 +213,7 @@ describe('footer materialization through the Action front door', () => {
 
         expect(openSession.mock.calls).toEqual([['conversion-1'], ['conversion-2']]);
         expect(requests).toHaveLength(0);
-        expect(modal.spies.confirm).not.toHaveBeenCalled();
+        expect(modal.confirm).not.toHaveBeenCalled();
     });
 
     it('reports the confirmed Codex no-op without opening a new Session', async () => {
@@ -228,14 +232,38 @@ describe('footer materialization through the Action front door', () => {
         const hook = await mount();
         try {
             await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, openSession }); });
-            expect(modal.spies.alert).toHaveBeenCalledWith(
+            expect(modal.alert).toHaveBeenCalledWith(
                 t('common.error'), expect.stringContaining('did not create a new Session'),
             );
             expect(openSession).not.toHaveBeenCalled();
 
             await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, openSession }); });
             expect(new Set(idempotencyKeys).size).toBe(2);
-            expect(modal.spies.confirm).not.toHaveBeenCalled();
+            expect(modal.confirm).not.toHaveBeenCalled();
+            expect(openSession).not.toHaveBeenCalled();
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('keeps the typed native Import refusal and names the missing destination on the source Machine', async () => {
+        const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
+        const openSession = vi.fn();
+        await answerExternalActionAccountForHome(homes, serverId, {
+            actionId, machineId, tokenEpoch: 0,
+            execute(input) {
+                expect(ExternalSessionMaterializeActionInputV1Schema.parse(input).request.targetAgent).toEqual(targetAgent);
+                return { errorCode: 'agent_cli_missing', error: 'agent_cli_missing' };
+            },
+            failure: () => ({ errorCode: 'agent_cli_missing', error: 'agent_cli_missing' }),
+        });
+        const hook = await mount();
+        try {
+            await act(async () => { await hook.getCurrent().requestMaterialize({
+                targetAgent, targetAgentLabel: 'Oh My Pi', sourceMachineLabel: 'Workshop', openSession,
+            }); });
+            const calls = modal.alert.mock.calls;
+            expect(calls.at(-1)?.[1]).toMatch(/Oh My Pi.*Workshop/u);
             expect(openSession).not.toHaveBeenCalled();
         } finally {
             await hook.unmount();
@@ -265,13 +293,13 @@ describe('footer materialization through the Action front door', () => {
 
         const remounted = await mount();
         try {
-            modal.spies.confirm.mockResolvedValueOnce(false);
+            modal.confirm.mockResolvedValueOnce(false);
             await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
-            expect(modal.spies.confirm).toHaveBeenCalledOnce();
+            expect(modal.confirm).toHaveBeenCalledOnce();
             expect(idempotencyKeys).toHaveLength(1);
             expect(openSession).not.toHaveBeenCalled();
 
-            modal.spies.confirm.mockResolvedValueOnce(true);
+            modal.confirm.mockResolvedValueOnce(true);
             await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
             expect(idempotencyKeys).toHaveLength(2);
             expect(idempotencyKeys[1]).not.toBe(idempotencyKeys[0]);
@@ -288,7 +316,7 @@ describe('footer materialization through the Action front door', () => {
         const hook = await mount();
         try {
             await act(async () => expect(await hook.getCurrent().requestMaterialize()).toBeNull());
-            expect(modal.spies.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationActionErrorConflict'));
+            expect(modal.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationActionErrorConflict'));
             answerRpc = success;
             await act(async () => expect(await hook.getCurrent().requestMaterialize()).toEqual(progress));
             const first = ExternalSessionMaterializeStartInputV1Schema.parse(requests[0]?.params);

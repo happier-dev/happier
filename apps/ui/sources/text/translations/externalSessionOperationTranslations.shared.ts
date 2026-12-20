@@ -82,6 +82,8 @@ export const en = {
     operationActionErrorInvalidState: 'This action is not available for the operation’s current state.',
     operationActionErrorNotAllowed: 'You do not have permission to control this operation.',
     operationActionErrorUnavailable: 'The operation action could not be completed. Try again from its latest progress.',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${agent} isn’t installed on ${machine}. Install it there, then try again, or choose another Agent.`,
     operationImportProgress: 'Import progress',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `${imported} messages imported`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} of ~${total} messages`,

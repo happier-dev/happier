@@ -19,7 +19,7 @@ vi.mock('@/modal', () => ({
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => params ? `${key} ${JSON.stringify(params)}` : key });
 });
 
 const target = {
@@ -75,15 +75,34 @@ describe('External session takeover sheet', () => {
         expect(onResolve).toHaveBeenCalledWith({ action: 'import' });
     });
 
-    it('submits the chosen engine through the existing Import choice', async () => {
+    it('offers the destination under take over and keeps Import only a separate answer', async () => {
         const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
         const { screen, onResolve } = await renderSheet({
             canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true,
             nativeImportTargets: [{ agent, title: 'Codex' }],
         });
-        await screen.pressByTestIdAsync('external-session-import-target:happier.agent.codex/codex');
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:persisted')).not.toBeNull();
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:import');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactNoAgentStarts');
+        expect(screen.findByTestId('external-session-import-target-trigger')).toBeNull();
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
-        expect(onResolve).toHaveBeenCalledWith({ action: 'import', targetAgent: agent });
+        expect(onResolve).toHaveBeenLastCalledWith({ action: 'import' });
+
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:persisted');
+        await screen.pressByTestIdAsync('external-session-import-target-trigger');
+        await screen.pressByTestIdAsync('external-session-import-target:happier.agent.codex/codex');
+        expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactNoAgentStarts');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenLastCalledWith({ action: 'import', targetAgent: agent });
+    });
+
+    it('names the source Session and Agent in the question subtitle', async () => {
+        const setChrome = vi.fn();
+        await renderSheet({ setChrome, sourceIdentity: { sessionTitle: 'Playback transcript', agentLabel: 'Claude', machineLabel: 'Workshop' } });
+        const subtitle = setChrome.mock.lastCall?.[0]?.subtitle;
+        expect(subtitle).toContain('Playback transcript');
+        expect(subtitle).toContain('Claude');
+        expect(subtitle).toContain('Workshop');
     });
 
     it('preserves a selected absolute POSIX target directory byte-for-byte', async () => {

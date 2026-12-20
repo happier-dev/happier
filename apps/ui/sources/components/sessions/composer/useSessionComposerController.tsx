@@ -4993,11 +4993,22 @@ export function useSessionComposerController({
     const targetMachinePlatform = typeof ownerMetadata?.platform === 'string'
         ? ownerMetadata.platform
         : null;
+    const takeoverSourceSessionTitle = externalSessionRuntime.externalSessionLink
+        ? sessionDisplayTitle(session, sessionRouteServerId) : null;
+    const takeoverSourceAgentLabel = externalSessionIdentityPresentation.agentLabel;
+    const takeoverSourceCheckout = typeof ownerMetadata?.path === 'string' ? ownerMetadata.path : null;
+    const takeoverSourceIdentity = React.useMemo(() => ({
+        sessionTitle: takeoverSourceSessionTitle,
+        agentLabel: takeoverSourceAgentLabel,
+        machineLabel: machineName,
+        checkout: takeoverSourceCheckout,
+    }), [machineName, takeoverSourceAgentLabel, takeoverSourceCheckout, takeoverSourceSessionTitle]);
     const externalSessionTakeover = useExternalSessionTakeover({
         sessionId,
         accountLifetime: sessionAccountLifetime,
         hasWriteAccess,
         externalSessionRuntime,
+        sourceIdentity: takeoverSourceIdentity,
         targetMachineHomeDir,
         // The linked session path may describe provider/remote source context.
         // Takeover always starts from a user-confirmed local target on this
@@ -5017,6 +5028,7 @@ export function useSessionComposerController({
         externalSessionOperationPresentation,
         externalSessionOperationShell,
         externalSessionTakeover,
+        takeoverSourceIdentity,
         isHiddenSystemSessionSession,
         sessionRouteServerId,
         machineId,

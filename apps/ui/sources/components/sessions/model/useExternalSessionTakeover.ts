@@ -4,7 +4,10 @@ import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/
 import { captureExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-import { showExternalSessionTakeoverDialog } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
+import {
+    showExternalSessionTakeoverDialog,
+    type ExternalSessionTakeoverSourceIdentity,
+} from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { Modal } from '@/modal';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
@@ -33,6 +36,7 @@ type UseExternalSessionTakeoverParams = Readonly<{
     hasWriteAccess: boolean;
     externalSessionRuntime:
         Pick<UseExternalSessionRuntimeResult, 'externalSessionLink' | 'sessionServerId' | 'status' | 'refreshNow'>;
+    sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     targetMachineHomeDir?: string | null;
     targetDirectorySuggestion?: string | null;
     targetMachinePlatform?: string | null;
@@ -75,6 +79,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     }, [normalizedSessionId, params.externalSessionRuntime.externalSessionLink]);
     const currentTakeoverScopeKeyRef = React.useRef(takeoverScopeKey);
     currentTakeoverScopeKeyRef.current = takeoverScopeKey;
+    const sourceIdentity = params.sourceIdentity;
     const takeoverDialogTarget = React.useMemo(() => {
         const link = params.externalSessionRuntime.externalSessionLink;
         if (!link) return null;
@@ -306,6 +311,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             canTakeOverDirect: latestStatus.canTakeOverDirect,
             canTakeOverPersist: latestStatus.canTakeOverPersist,
             ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
+            sourceIdentity,
         });
         if (!isRequestCurrent()) {
             return false;
@@ -325,7 +331,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         // spawn require an explicit operation Resume, so this send attempt
         // must not emit output against the still-linked external authority.
         return false;
-    }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
+    }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     const requestTakeoverPreflight = React.useCallback((options?: TakeoverPreflightOptions): Promise<boolean> => {
         if (preflightPromiseRef.current) {
@@ -381,6 +387,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                             canTakeOverDirect: false,
                             canTakeOverPersist: false,
                             runningProcessPid: latestStatus.trustedPid ?? null,
+                            sourceIdentity,
                     });
                     if (
                         !isRequestCurrent()
@@ -401,6 +408,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     ...(options?.importOnly ? { canImportOnly: true } : {}),
                     ...(options?.nativeImportTargets?.length ? { nativeImportTargets: options.nativeImportTargets } : {}),
                     ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
+                    sourceIdentity,
                 });
                 if (
                     !isRequestCurrent()
@@ -429,7 +437,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         preflightPromiseRef.current = preflightPromise;
         return preflightPromise;
-    }, [readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
+    }, [readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     return React.useMemo(() => ({
         takeoverInFlight,

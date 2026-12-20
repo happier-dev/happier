@@ -1,6 +1,9 @@
 import * as React from 'react';
-import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { showExternalSessionTakeoverDialog } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import {
+  showExternalSessionTakeoverDialog,
+  type ExternalSessionTakeoverSourceIdentity,
+} from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 import { useExternalSessionAgentCapabilities } from '@/components/sessions/model/useExternalSessionAgentCapabilities';
@@ -58,6 +61,7 @@ export function useSessionViewExternalControlFooter(
       | 'takeoverPreflightInFlight'
       | 'requestTakeoverPreflight'
     >;
+    takeoverSourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     isHiddenSystemSessionSession: boolean;
     sessionRouteServerId: string | null | undefined;
     machineId: string | null | undefined;
@@ -89,6 +93,9 @@ export function useSessionViewExternalControlFooter(
   const requestImport = useEventCallback((targetAgent?: PluginContributionIdentityV1) =>
     externalSessionMaterialize.requestMaterialize(targetAgent ? {
       targetAgent,
+      targetAgentLabel: nativeImportTargets.find(({ agent }) =>
+        buildQualifiedPluginContributionKey(agent) === buildQualifiedPluginContributionKey(targetAgent))?.title,
+      sourceMachineLabel: params.takeoverSourceIdentity?.machineLabel ?? undefined,
       openSession: convertedSessionId => params.router.push(buildScopedSessionRouteHref({
         sessionId: convertedSessionId, serverId: externalSessionRuntime.sessionServerId ?? sessionRouteServerId ?? null,
       }) as never),
@@ -106,6 +113,7 @@ export function useSessionViewExternalControlFooter(
     if (nativeImportTargets.length === 0) return await requestImport();
     const selection = await showExternalSessionTakeoverDialog({
       canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true, nativeImportTargets,
+      sourceIdentity: params.takeoverSourceIdentity,
     });
     if (selection.action === 'import') return await requestImport(selection.targetAgent);
     return null;

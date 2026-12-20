@@ -30,6 +30,8 @@ type UseExternalSessionMaterializeParams = Readonly<{
 
 type NativeImportSelection = Readonly<{
     targetAgent: PluginContributionIdentityV1;
+    targetAgentLabel?: string;
+    sourceMachineLabel?: string;
     openSession(sessionId: string): void;
 }>;
 
@@ -197,7 +199,7 @@ export function useExternalSessionMaterialize(
                 }
                 return receipt.progress;
             } catch (error) {
-                if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
+                if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error, nativeImport)) {
                     Modal.alert(
                         t('common.error'),
                         t('externalSessions.operationActionErrorUnavailable'),
