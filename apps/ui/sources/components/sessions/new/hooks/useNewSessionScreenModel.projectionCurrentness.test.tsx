@@ -13,6 +13,8 @@ import {
     renderHook,
     createMachineFixture,
 } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -243,9 +245,7 @@ installNewSessionScreenModelCommonModuleMocks({
             TextInput: 'TextInput',
             View: 'View',
             Pressable: 'Pressable',
-            Dimensions: {
-                get: () => ({ width: 900, height: 800 }),
-            },
+            useWindowDimensions: () => ({ width: 900, height: 800 }),
             InteractionManager: {
                 runAfterInteractions: () => ({ cancel: () => {} }),
             },
@@ -313,10 +313,6 @@ vi.mock('react-native-safe-area-context', () => ({
 
 vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
     useChromeSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
-
-vi.mock('@/utils/platform/responsive', () => ({
-    useHeaderHeight: () => 0,
 }));
 
 vi.mock('@expo/vector-icons', () => ({
@@ -637,6 +633,68 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
             machineId: 'machine-2',
             descriptorsByAgentId: {},
         });
+    });
+
+    it('suspends hidden New Session folder history and reopens with the latest folder', async () => {
+        const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
+        const state = getStorage();
+        const { sessions: previousSessions, isDataReady: previousReady, profile: previousProfile, profileScope: previousScope } = state.getState();
+        const otherHome = await network.addHome('https://new-session-history-secondary.example.test', 'secondary-account');
+        const firstSession = createSessionFixture({ serverId: serverState.id });
+        const otherHomePath = '/Users/tester/other-home-project';
+        const otherHomeRow = createSessionListRenderableSessionFixture({
+            id: firstSession.id,
+            metadata: { ...firstSession.metadata!, path: otherHomePath },
+        });
+        const movedSession = {
+            ...firstSession,
+            updatedAt: firstSession.updatedAt + 1,
+            metadata: { ...firstSession.metadata!, path: '/Users/tester/moved-project' },
+        };
+        let presented = true;
+        await act(async () => {
+            state.getState().activateProfileScope({ serverId: serverState.id, accountId: 'currentness-account' });
+            state.getState().applyServerScopedSessionListRows(otherHome.id, [otherHomeRow], { source: 'ordinary', mode: 'append' });
+            state.setState({ sessions: { [firstSession.id]: firstSession }, isDataReady: true });
+        });
+        const hook = await renderHook(() => useNewSessionScreenModel(), {
+            wrapper: ({ children }) => (
+                <PluginSurfaceFocusEligibilityProvider active={presented}>{children}</PluginSurfaceFocusEligibilityProvider>
+            ),
+            flushOptions: initialHookFlushOptions,
+        });
+        try {
+            expect(wizard(hook.getCurrent()).machine.recentPaths).toContain(firstSession.metadata!.path);
+            expect(wizard(hook.getCurrent()).machine.recentPaths).not.toContain(otherHomePath);
+            presented = false;
+            await hook.rerender();
+            const updatedSessions = { [movedSession.id]: movedSession };
+            const enumerate = Object.values;
+            let scans = 0;
+            const spy = vi.spyOn(Object, 'values').mockImplementation(value => {
+                if (value === updatedSessions) scans += 1;
+                return enumerate(value);
+            });
+            try {
+                await act(async () => { state.setState({ sessions: updatedSessions }); });
+                expect.soft(scans, 'whole Session map scans while the composer is retained and hidden').toBe(0);
+            } finally {
+                spy.mockRestore();
+            }
+
+            presented = true;
+            await hook.rerender();
+            const recentPaths = wizard(hook.getCurrent()).machine.recentPaths;
+            expect(recentPaths).toContain('/Users/tester/moved-project');
+            expect(recentPaths).not.toContain(firstSession.metadata!.path);
+            expect(recentPaths).not.toContain(otherHomePath);
+        } finally {
+            await hook.unmount();
+            await act(async () => {
+                state.getState().clearSessionListRowsForServerScope(otherHome.id);
+                state.setState({ sessions: previousSessions, isDataReady: previousReady, profile: previousProfile, profileScope: previousScope });
+            });
+        }
     });
 
     it('sends the starred Machine id to the settings owner', async () => {
