@@ -35,6 +35,22 @@ export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes 
   return requiredAdditionalBytes;
 }
 
+export function hasWorkerRotationalDisk(sysBlock = '/sys/block') {
+  try {
+    return readdirSync(sysBlock).some(name => {
+      const disk = join(sysBlock, name);
+      // Physical backing queues have a device link. The virtual loop, RAM
+      // and device-mapper queues can also report a rotational flag.
+      if (!lstatSync(join(disk, 'device'), { throwIfNoEntry: false })) return false;
+      try { return readFileSync(join(disk, 'queue', 'rotational'), 'utf8').trim() === '1'; }
+      catch (error) { if (['ENODEV', 'ENOENT'].includes(error.code)) return false; throw error; }
+    });
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 function directory(path) {
   try { return lstatSync(path).isDirectory(); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }

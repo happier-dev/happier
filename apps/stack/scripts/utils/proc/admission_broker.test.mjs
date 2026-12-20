@@ -2349,14 +2349,14 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
-    readCpuCapacity: () => cpuCores, readCpuPressure, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
+    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
@@ -6032,6 +6032,47 @@ for (const stage of ['rejoining', 'offered', 'ready']) {
   });
 }
 
+const inspectIoTestDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+  observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 120_000_000_000, availableBytes: 90_000_000_000 }),
+});
+
+test('full I/O pressure gates checkout, materialization and install while compute can start', linux, async t => {
+  let pressure = 52.11;
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => pressure, readRotationalDisk: () => false });
+  for (const className of ['validation', 'source-replica', 'dependency-install']) {
+    const write = await acquire(root, 10, t, { className, noWait: true });
+    const refusal = await write.next();
+    assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+    assert.match(refusal.cause, /full I\/O pressure/u);
+  }
+  const compute = await (await acquire(root, 10, t, { className: 'compilation' })).admit();
+  await compute.release();
+  pressure = 49.41;
+  await (await acquire(root, 10, t)).admit();
+});
+
+for (const rotational of [true, false]) {
+  test(`disk writer admission on a ${rotational ? 'rotational' : 'nonrotational'} host`, linux, async t => {
+    const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+      readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => rotational });
+    const checkout = await (await acquire(root, 10, t)).admit();
+    const install = () => acquire(root, 10, t, { className: 'dependency-install', commandClass: 'native-source-test',
+      noWait: true });
+    if (rotational) {
+      const refusal = await (await install()).next();
+      assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+      assert.match(refusal.cause, /rotational disk/u);
+    } else await (await install()).admit();
+    await checkout.release();
+    await (await install()).admit();
+    if (rotational) {
+      const secondCheckout = await acquire(root, 10, t, { noWait: true });
+      assert.match((await secondCheckout.next()).cause, /rotational disk/u);
+    }
+  });
+}
+
 test('an overdue physical disk waiter lets an independent write device start', { ...linux, timeout: 5000 }, async t => {
   const clock = captureRecoveryClock(t);
   const minimumFreeBytes = 20_000_000_000;
@@ -6566,7 +6607,7 @@ test('a no-wait request refuses if its write filesystem becomes exhausted at rea
 test('arrival samples memory once after canonical disk reclamation settles', linux, async t => {
   // The recovered fixture filesystem must satisfy validation scratch demand
   // before this case can exercise the following memory admission decision.
-  const capacityBytes = 2 * 1024 * 1024 * 1024;
+  const capacityBytes = workerDiskAdditionalBytes('validation');
   let availableMemoryKiB = 100;
   let inspections = 0;
   const { root, broker } = await fixture(t, {

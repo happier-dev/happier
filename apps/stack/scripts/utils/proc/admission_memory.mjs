@@ -205,7 +205,7 @@ export function readLinuxFullPressureAvg10(resource) {
     const average = /^full avg10=(\d+(?:\.\d+)?)\s/m.exec(pressure);
     return average ? Number(average[1]) : undefined;
   } catch (error) {
-    // I/O is only an optional placement hint. Memory admission retains its error policy.
+    // Some workers lack I/O PSI. Memory admission retains its error policy.
     if (resource === 'io') return undefined;
     if (['ENOENT', 'ENOTDIR', 'EOPNOTSUPP'].includes(error.code)) return undefined;
     throw error;
