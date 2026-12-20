@@ -3068,6 +3068,8 @@
 | `./protocol` | `GrowthPlacementRecord` | type | any |
 | `./protocol` | `GrowthPlacementResult` | type | any |
 | `./protocol` | `GrowthRow` | type | any |
+| `./protocol` | `GrowthSpeedInput` | type | any |
+| `./protocol` | `GrowthSpeedResult` | type | any |
 | `./protocol` | `HAPPIER_CLOUD_TERMS_VERSION` | value | any |
 | `./protocol` | `HostedDataViewDeliveryBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `HostedDataViewPublishInputV1ProtocolSchema` | value | any |
