@@ -74,7 +74,7 @@ export async function prepareSourceTelemetryCollectorGrantV1(
   const artifact = await ports.createArtifact({
     header: { kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, title: 'Telemetry collector pins' },
     body: JSON.stringify({ projectSourceId: sourceId, pins }),
-    signal: context.signal,
+    ...(context.signal ? { signal: context.signal } : {}),
   });
   if (!await ports.prepareRecipients(artifact.artifactId, { owner: patch.owner, audience: patch.audience })) throw unavailable();
   return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
