@@ -17,7 +17,7 @@ const { values } = parseArgs({ options: {
   stack: { type: 'string' }, 'cli-entry': { type: 'string' }, 'cli-home': { type: 'string' },
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
-  resume: { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
+  resume: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
   'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
 
@@ -52,11 +52,13 @@ async function runJourney() {
   const { homeServerIdentityId: serverId } = (await features.json()).homeConnectionDescriptor;
   assert.match(serverId, /^srv_[\w-]+$/u);
   const resume = values.resume === true;
+  const mountedFirst = values['mounted-first'] === true;
   const agentMcp = values['agent-mcp'] === true;
   const effort = values.effort === true;
   const mountedActionCount = [resume, agentMcp, effort, cursorBilling].filter(Boolean).length;
   assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
-  if (mountedActionCount) assert.match(values.account, /^[\w-]+$/u);
+  assert.ok(!mountedFirst || (!agentMcp && !effort && !cursorBilling), 'Mounted First runs with retained reply or Resume');
+  if (mountedActionCount || mountedFirst) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
     const canonicalFeatures = await fetch(new URL('/v1/features', confirmedAlias), { redirect: 'error' });
@@ -214,24 +216,29 @@ async function runJourney() {
     return;
   }
 
-  stage = 'signed-saved-reply';
+  stage = mountedFirst ? 'mounted-first-reply' : 'signed-saved-reply';
   const marker = `QARETAINED${randomUUID().slice(0, 8).toUpperCase()}`;
   const resumedMarker = resume ? `QARESSECOND${randomUUID().slice(0, 8).toUpperCase()}` : undefined;
   const resumedInput = resumedMarker ? `Reply with the single word ${resumedMarker}. Use no tools.` : undefined;
-  const send = await action('session.message.send', { ...session, localId: randomUUID(),
-    message: `Reply with the single word ${marker}. Use no tools.`, reply: 'wait', timeoutSeconds: 90 });
-  assert.equal((await status()).data.observedControls?.model?.id, modelId);
-  const initial = await history();
-  const joined = row => row.semanticRole === 'assistant' && row.text?.trim() === marker;
-  const reply = initial.data.items.find(joined);
-  assert.ok(reply?.id, 'Expected one saved exact reply');
-  assert.equal(reply.id, send.data.outcome?.messageRef?.messageId, 'Signed Send receipt and saved reply must agree');
-  stage = 'signed-stop';
-  const stop = await action('session.stop', session);
-  assert.equal((await status()).data.session?.active, false);
-  const before = await history();
-
+  const firstInput = `Reply with the single word ${marker}. Use no tools.`;
+  let signedSend;
+  let settled;
+  if (mountedFirst) {
+    const empty = await history();
+    assert.equal(empty.data.items.length, 0, 'Mounted First requires an unused Session');
+  } else {
+    signedSend = await action('session.message.send', { ...session, localId: randomUUID(),
+      message: firstInput, reply: 'wait', timeoutSeconds: 90 });
+    settled = await stopAfterFirstReply();
+  }
   await withMountedSession(async page => {
+    if (mountedFirst) {
+      stage = 'mounted-first-input';
+      await sendMountedInput(page, firstInput);
+      await readMountedMarker(page, marker);
+      settled = await stopAfterFirstReply();
+      await page.reload({ waitUntil: 'commit' });
+    }
     stage = 'mounted-saved-reply';
     await readMountedMarker(page, marker);
     if (resumedInput) {
@@ -240,6 +247,27 @@ async function runJourney() {
       await readMountedMarker(page, resumedMarker);
     }
   });
+  const { initial, reply, stop, before } = settled;
+  function joined(row) {
+    return row.semanticRole === 'assistant' && row.text?.trim() === marker;
+  }
+  async function stopAfterFirstReply() {
+    stage = 'signed-first-reply-readback';
+    assert.equal((await status()).data.observedControls?.model?.id, modelId);
+    const initial = await history();
+    const reply = initial.data.items.find(joined);
+    assert.ok(reply?.id, 'Expected one saved exact reply');
+    if (signedSend) {
+      assert.equal(reply.id, signedSend.data.outcome?.messageRef?.messageId, 'Signed Send receipt and saved reply must agree');
+    } else {
+      assert.ok(initial.data.items.some(row => row.semanticRole === 'user' && row.text?.trim() === firstInput),
+        'Expected the exact mounted input and its saved reply');
+    }
+    stage = 'signed-stop';
+    const stop = await action('session.stop', session);
+    assert.equal((await status()).data.session?.active, false);
+    return { initial, reply, stop, before: await history() };
+  }
   stage = 'signed-retained-readback';
   const after = await history();
   assert.ok(after.data.items.some(row => row.id === reply.id && joined(row)));
@@ -259,8 +287,9 @@ async function runJourney() {
     assert.equal(current.data.session?.active, false);
   }
   console.log(JSON.stringify({ journey: resume ? 'providers-managed-resume' : 'providers-managed-retained-reply',
-    appRevision: values['app-revision'], serverId, machineId, sessionId, modelId, replyId: reply.id, resumedReplyId, requestIds: {
-      send: send.requestId, stop: stop.requestId, before: before.requestId, after: after.requestId,
+    appRevision: values['app-revision'], serverId, machineId, sessionId, modelId, replyId: reply.id, resumedReplyId,
+    mountedFirst, requestIds: {
+      send: signedSend?.requestId, initial: initial.requestId, stop: stop.requestId, before: before.requestId, after: after.requestId,
     } }));
 
   async function withMountedSession(exercise) {
@@ -303,8 +332,8 @@ async function runJourney() {
           rootDir: resolve('.'), uiUrl: app.origin, homeUrl: home.origin, cdpHttpUrl: seat.cdpHttpUrl,
           targetId: pairingTarget.id, confirmHomeAliasUrl: confirmedAlias, input: process.stdin });
         assert.equal(login.ok, true, 'Pair the browser with the signed fixture Account');
-        if (mountedActionCount) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
-        const page = mountedActionCount ? pairingPage : await context.newPage();
+        if (mountedActionCount || mountedFirst) assert.equal(login.accountIdPrefix, values.account.slice(0, 8), 'The browser must pair with the exact requester');
+        const page = mountedActionCount || mountedFirst ? pairingPage : await context.newPage();
         await page.goto(route.href, { waitUntil: 'commit' });
         await exercise(page);
         assert.equal(new URL(page.url()).pathname, route.pathname);
