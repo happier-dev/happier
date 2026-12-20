@@ -536,6 +536,7 @@ describe('W102-1 session list scope leaks on real split view', () => {
                     shellTitleS2: countTitleCalls('S2'),
                     shellTitleProbe: countTitleCalls('S_titled_probe'),
                     shellRowLookupProbe: countDirectRowLookupCalls('S_titled_probe'),
+                    sideChatRowLookups: countRowLookupCalls('S_sidechat'),
                     s1Renders: observed.s1ShellRenders - s1RendersBeforeSameHome,
                     s2Renders: observed.s2ShellRenders - s2RendersBeforeSameHome,
                 };
@@ -872,6 +873,7 @@ describe('W102-1 session list scope leaks on real split view', () => {
                 expect(sameHomeMetrics.shellTitleS2).toBe(0);
                 expect(sameHomeMetrics.shellTitleProbe).toBe(0);
                 expect(sameHomeMetrics.shellRowLookupProbe).toBe(0);
+                expect(sameHomeMetrics.sideChatRowLookups).toBe(0);
 
                 // Other-Home unrelated S9 ticks: ALL 4 owners (including untitled & unloaded fallbacks) = 0!
                 expect(otherHomeMetrics.destBodyS1).toBe(0);

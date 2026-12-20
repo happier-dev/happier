@@ -2,6 +2,7 @@ import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
@@ -191,7 +192,6 @@ import {
   areServerProfileIdentifiersEquivalent,
   captureServerProfileScopeResolver,
   getServerProfileById,
-  getServerProfileLegacyServerIds,
   getServerProfilesGeneration,
   resolveServerProfileScopeIdForIdentifier,
 } from '../domains/server/serverProfiles';
@@ -959,17 +959,49 @@ export function useSessionListRowSelector<T>(
   sessionId: string,
   select: (row: SessionListRenderableSession | null) => T,
 ): T {
-  const profilesGeneration = useServerProfilesGeneration();
-  const resolveScopeId = captureServerProfileScopeResolver();
-  const scope = React.useMemo<StorageSubscriptionScope>(
-    () => (normalizeSessionId(sessionId)
-      ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId, resolveScopeId) }
-      : EMPTY_STORAGE_SCOPE),
-    [profilesGeneration, serverId, sessionId],
-  );
-  return useStorage((state) => select(
+  return useSessionListRowStorageSelector(serverId, sessionId, (state, resolveScopeId) => select(
     readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId, resolveScopeId),
-  ), scope);
+  ), false);
+}
+
+/** Projects the direct Session and its Home-qualified list row under the same store revision. */
+export function useSessionListRowAndDetailSelector<T>(
+  serverId: string,
+  sessionId: string,
+  select: (state: StorageState) => T,
+  equal: (previous: T, next: T) => boolean,
+): T {
+  return useSessionListRowStorageSelector(serverId, sessionId, select, true, equal);
+}
+
+function useSessionListRowStorageSelector<T>(
+  serverId: string | null | undefined,
+  sessionId: string,
+  select: (state: StorageState, resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>) => T,
+  includeDetail: boolean,
+  equal?: (previous: T, next: T) => boolean,
+): T {
+  const profileGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+  const source = React.useMemo(() => {
+    const store = getStorage();
+    const home = normalizeTrimmedString(serverId);
+    const id = normalizeSessionId(sessionId);
+    const paths = home && id ? buildSessionListRowLeafSubscriptionPaths([{ serverId: home, sessionId: id }], resolveScopeId, false) : [];
+    // Legacy callers without a Home still project the result of local address lookup.
+    const subscriptionPaths = includeDetail && id
+      ? home ? [...paths, ['state', 'sessions', id]] : [['state']]
+      : paths;
+    return {
+      getState: store.getState,
+      getInitialState: store.getInitialState,
+      subscribe: (listener: () => void) => subscribeStoragePaths(subscriptionPaths, event => {
+        if (event.kind === 'state') listener();
+      }),
+    };
+  }, [includeDetail, resolveScopeId, serverId, sessionId]);
+  const read = React.useCallback((state: StorageState) => select(state, resolveScopeId), [resolveScopeId, select]);
+  return useStoreWithEqualityFn(source, read, equal);
 }
 
 const EMPTY_SESSION_LIST_RENDERABLES_BY_ID: Record<string, SessionListRenderableSession> = {};
@@ -1292,8 +1324,9 @@ const emptySessionListRowRenderablesByKey =
   new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 
 function buildSessionListRowLeafSubscriptionPaths(
-  itemKeys: readonly SessionListReachabilityItemKey[],
+  itemKeys: readonly Readonly<{ serverId: string; sessionId: string }>[],
   resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+  includeArchiveOperations = true,
 ): readonly (readonly PropertyKey[])[] {
   if (itemKeys.length === 0) return emptyArray as readonly (readonly PropertyKey[])[];
   const homeKeysByServerId = new Map<string, readonly string[]>();
@@ -1301,16 +1334,12 @@ function buildSessionListRowLeafSubscriptionPaths(
   for (const itemKey of itemKeys) {
     let homeKeys = homeKeysByServerId.get(itemKey.serverId);
     if (!homeKeys) {
-      homeKeys = [...new Set([
-        itemKey.serverId,
-        resolveScopeId(itemKey.serverId),
-        ...getServerProfileLegacyServerIds(itemKey.serverId),
-      ])];
+      homeKeys = resolveSessionListHomeSubscriptionKeys(itemKey.serverId, resolveScopeId);
       homeKeysByServerId.set(itemKey.serverId, homeKeys);
     }
     for (const homeKey of homeKeys) {
       paths.push(['state', 'sessionListRowsByServerId', homeKey, itemKey.sessionId]);
-      paths.push(['state', 'sessionArchiveOperations', homeKey, itemKey.sessionId]);
+      if (includeArchiveOperations) paths.push(['state', 'sessionArchiveOperations', homeKey, itemKey.sessionId]);
     }
   }
   return paths;

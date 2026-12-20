@@ -33,7 +33,7 @@ import { desktopHostKind, getDesktopHostWindowLabel } from '@/utils/platform/des
 import { useMountedClientActionMethods } from './mountedClientActionAddresses';
 
 function useMachineClientActionBindings({
-    serverId, generation, accountId, machineIds, methods, sessionId, readCurrentSessionId,
+    serverId, generation, accountId, machineIds, methods, readCurrentSessionId,
     readBrowserCaptureSessionId, contributedMachineIds,
 }: Readonly<{
     serverId: string | null;
@@ -41,7 +41,6 @@ function useMachineClientActionBindings({
     accountId: string | null;
     machineIds: readonly string[];
     methods: readonly string[];
-    sessionId: string | null;
     readCurrentSessionId?: () => string | null;
     readBrowserCaptureSessionId: () => string | null;
     contributedMachineIds: ReadonlySet<string>;
@@ -131,6 +130,10 @@ const CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE: StorageSubscriptionScope = Object.
     profile: Object.freeze(['id']),
 });
 const selectClientActionReverseProfileId = (state: StorageState) => state.profile?.id ?? null;
+const EMPTY_MACHINE_IDS: ReadonlySet<string> = new Set();
+const EMPTY_WINDOW_SURFACES = Object.freeze([]);
+const readNoWindowSurfaces = () => EMPTY_WINDOW_SURFACES;
+const subscribeToNoWindowSurfaces = () => () => {};
 
 /** Currently reachable Machines share the existing reconnect-safe reverse-RPC channel. */
 export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ sideChatOnly?: boolean }>): null {
@@ -138,26 +141,30 @@ export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ 
     const accountId = useStorage(selectClientActionReverseProfileId, CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
     const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
-    const actions = sideChatOnly ? [] : Object.values(pluginUiProjection?.actionsById ?? {});
-    const receivesAccountActions = actions.some(action => {
-        const { execution, surfaces } = action;
-        if (execution.target === 'account') return execution.invokingUi && execution.agentInvokingUi;
-        if (execution.target !== 'client'
-            || !surfaces.some(surface => surface === 'agent' || surface === 'mcp' || surface === 'cli')) return false;
-        const origin = readPluginUiAccountExecutableOrigin(action);
-        return origin !== null && origin.accountId === accountId
-            && areServerProfileIdentifiersEquivalent(origin.serverId, serverId);
-    });
-    const contributedMachineIds = new Set(receivesAccountActions ? selectableMachineIds : actions.flatMap(action => {
-        const origin = readPluginUiContributionOrigin(action);
-        return action.execution.target === 'client' && origin?.phase === 'current' && origin.interactionEnabled
-            && origin.serverId === serverId ? [origin.machineId] : [];
-    }));
-    const localMethods = useMountedClientActionMethods(serverId, accountId);
-    const windowSurfaces = React.useSyncExternalStore(subscribeDesktopAppWindowMountedSurfaces,
-        getDesktopAppWindowMountedSurfaces, getDesktopAppWindowMountedSurfaces);
+    const actionsById = sideChatOnly ? undefined : pluginUiProjection?.actionsById;
+    const contributedMachineIds = React.useMemo(() => {
+        if (!actionsById) return EMPTY_MACHINE_IDS;
+        const actions = Object.values(actionsById);
+        const receivesAccountActions = actions.some(action => {
+            const { execution, surfaces } = action;
+            if (execution.target === 'account') return execution.invokingUi && execution.agentInvokingUi;
+            if (execution.target !== 'client'
+                || !surfaces.some(surface => surface === 'agent' || surface === 'mcp' || surface === 'cli')) return false;
+            const origin = readPluginUiAccountExecutableOrigin(action);
+            return origin !== null && origin.accountId === accountId
+                && areServerProfileIdentifiersEquivalent(origin.serverId, serverId);
+        });
+        return new Set(receivesAccountActions ? selectableMachineIds : actions.flatMap(action => {
+            const origin = readPluginUiContributionOrigin(action);
+            return action.execution.target === 'client' && origin?.phase === 'current' && origin.interactionEnabled
+                && origin.serverId === serverId ? [origin.machineId] : [];
+        }));
+    }, [accountId, actionsById, selectableMachineIds, serverId]);
+    const localMethods = useMountedClientActionMethods(serverId, accountId, sideChatOnly ? 'sideChat' : 'socket');
+    const readWindowSurfaces = sideChatOnly ? readNoWindowSurfaces : getDesktopAppWindowMountedSurfaces;
+    const windowSurfaces = React.useSyncExternalStore(sideChatOnly ? subscribeToNoWindowSurfaces : subscribeDesktopAppWindowMountedSurfaces,
+        readWindowSurfaces, readWindowSurfaces);
     const currentUiReader = useOptionalCurrentUiContextReader();
-    const currentSessionId = sideChatOnly ? null : currentUiReader?.readCurrentSessionId?.() ?? null;
     // A native capture starts on another browser tab. The App's committed route still owns the draft destination.
     const readBrowserCaptureSessionId = React.useCallback(() => {
         const address = getRouteAnchorSessionAddress();
@@ -183,7 +190,7 @@ export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ 
     }, [serverId, accountId, desktopMethod, localMethods, windowSurfaces, sideChatOnly]);
     // Registration belongs to the runtime, without one React mount per Machine or method.
     useMachineClientActionBindings({ serverId, generation, accountId, machineIds: selectableMachineIds, methods,
-        sessionId: currentSessionId, readCurrentSessionId: currentUiReader?.readCurrentSessionId,
+        readCurrentSessionId: currentUiReader?.readCurrentSessionId,
         readBrowserCaptureSessionId, contributedMachineIds });
     return null;
 }

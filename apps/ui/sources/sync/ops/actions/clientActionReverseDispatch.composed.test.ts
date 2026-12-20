@@ -1399,15 +1399,25 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     });
     let invoked = 0;
     let updateHomeResponder: ((value: boolean) => void) | undefined;
+    let updateCommandTitle: ((value: string) => void) | undefined;
+    let reverseCommits = 0;
+    function CommandOwner(): null {
+      const [title, setTitle] = React.useState('Choose Studio Home');
+      React.useEffect(() => { updateCommandTitle = setTitle; return () => { updateCommandTitle = undefined; }; }, []);
+      const enrichment = React.useMemo(() => ({ recordRef: { kind: 'studio', id: 'a' }, commands: [{ title, command: {
+        kind: 'hostLocal' as const,
+        invoke: () => { invoked++; return { ok: true as const }; },
+      } }] }), [title]);
+      usePublishCurrentUiContext(enrichment);
+      return null;
+    }
     function CurrentContextOwner(): React.ReactElement {
       const [homeResponder, setHomeResponder] = React.useState(true);
       React.useEffect(() => { updateHomeResponder = setHomeResponder; return () => { updateHomeResponder = undefined; }; }, []);
-      const enrichment = React.useMemo(() => ({ recordRef: { kind: 'studio', id: 'a' }, commands: [{ title: 'Choose Studio Home', command: {
-        kind: 'hostLocal' as const,
-        invoke: () => { invoked++; return { ok: true as const }; },
-      } }] }), []);
-      usePublishCurrentUiContext(enrichment);
-      return React.createElement(ClientActionReverseRuntime, { sideChatOnly: !homeResponder });
+      return React.createElement(React.Fragment, null,
+        React.createElement(CommandOwner),
+        React.createElement(React.Profiler, { id: 'reverse-rooms', onRender: () => { reverseCommits += 1; } },
+          React.createElement(ClientActionReverseRuntime, { sideChatOnly: !homeResponder })));
     }
     // The generic response models the earlier-sorting background App socket from
     // QA. Only the mounted provider registers the capability-specific methods.
@@ -1460,6 +1470,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       const reclaimed = { ...sideChat, sideChatUiRouteV1: { ...sideChat.sideChatUiRouteV1, rendererId: socket.id } };
       await expect(caller.execute('ui.current_context.command.invoke', { commandId }, reclaimed)).resolves.toMatchObject({ ok: true });
       expect(invoked).toBe(2);
+      reverseCommits = 0;
+      await act(async () => { updateCommandTitle?.('Choose a different target'); });
+      const latest = await caller.execute('ui.current_context.read', {}, reclaimed);
+      expect(latest).toMatchObject({ ok: true, result: { commands: [{ title: 'Choose a different target' }] } });
+      expect(registered.has(`${machine.id}:${SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD}`)).toBe(true);
+      expect(reverseCommits).toBe(0);
     } finally {
       await runtime.unmount();
       emit.mockRestore();
