@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { MessageActionReferenceV1ProtocolSchema } from '../sessions/messages/messageActionReferenceV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { defineProtocolJsonValue, defineProtocolObject, defineProtocolString, type ProtocolSchemaInput, type ProtocolSchemaOutput } from '../plugins/actions/protocolComposableSchema.js';
+import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, type ProtocolSchemaInput, type ProtocolSchemaOutput } from '../plugins/actions/protocolComposableSchema.js';
 
 /** Selection and policy remain with the canonical dynamic Action executor. */
 export const ActionInvokeInputProtocolSchema = lazyDefinition(() => defineProtocolObject({
@@ -12,6 +12,8 @@ export const ActionInvokeInputProtocolSchema = lazyDefinition(() => defineProtoc
   expectedContributorOccurrenceId: defineProtocolString({ minLength: 1 }).optional(),
   clientId: defineProtocolString({ minLength: 1 }).optional(),
   messageActionReference: MessageActionReferenceV1ProtocolSchema.optional(),
+  /** The caller admitted only a declared read; the receiving host refuses any other operand. */
+  requiredReadOnly: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' }));
 export type ActionInvokeInput = ProtocolSchemaOutput<typeof ActionInvokeInputProtocolSchema>;
 // Dynamic invocation admits untrusted author input at the existing host boundary;

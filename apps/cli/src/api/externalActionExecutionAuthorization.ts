@@ -113,7 +113,7 @@ import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSo
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, readForeignSessionCollectorRelaySourceV1, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, readForeignSessionCollectorRelaySourceV1, isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -2420,9 +2420,7 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   const collectorOrigin = admittedCollector && source?.installationId === admittedCollector.installationId
     ? root.sessionActionOrigin : undefined;
   if (admittedCollector && !collectorOrigin) return fail('approval_context_unavailable');
-  if (root.sessionActionOrigin && root.custodianAccountId !== root.accountId && !telemetryRead) {
-    return fail('target_unavailable');
-  }
+  if (!isExternalActionHomeRelayAccountEligible(root)) return fail('target_unavailable');
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
   const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
     [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
@@ -2432,9 +2430,9 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   const material = telemetryMaterial ?? (accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : undefined);
   const actionInput = input.actionInput !== undefined
     ? input.actionInput : input.envelope.v === 1 ? input.envelope.input : undefined;
-  const consumesRequesterAccountContent = !telemetryRead && doesExternalActionConsumeRequesterAccountContentV1({
-    actionId: root.actionId, input: actionInput, target: root.target,
-  });
+  // A Session's plugin child runs under the requester's own Account selection on the receiving Machine.
+  const consumesRequesterAccountContent = !telemetryRead && (root.sessionPluginChild !== undefined
+    || doesExternalActionConsumeRequesterAccountContentV1({ actionId: root.actionId, input: actionInput, target: root.target }));
   const existingRequesterAccountContext = consumesRequesterAccountContent
     ? input.authorization.requesterAccountContext : undefined;
   if (existingRequesterAccountContext && existingRequesterAccountContext.installationId !== root.installationId) {
@@ -3086,6 +3084,8 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   token: string;
   /** Only the incumbent authenticated Session host supplies this origin. */
   sessionActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin'];
+  /** A Session child's immediate Account plugin caller; Home binds it into the Session proof. */
+  pluginInvocation?: Extract<NonNullable<ExternalActionRequestEnvelope['pluginInvocation']>, { kind: 'clientPluginAction' }>;
   workflowActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['workflowActionOrigin'];
   executionAuthorization?: ExternalActionExecutionAuthorizationV1;
   /** Per-invocation envelope codec, never Account material. */
@@ -3198,6 +3198,10 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
         v: 1, requestId: input.requestId, target: input.target, input: input.input,
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       });
+    }
+    if (input.pluginInvocation) {
+      if (!sessionActionOrigin || telemetryRead || actionId !== ACTION_INVOKE_ACTION_ID_V1) return refused('preparation', 'session_plugin_child');
+      envelope = ExternalActionRequestEnvelopeSchema.parse({ ...envelope, pluginInvocation: input.pluginInvocation });
     }
   } catch (error) { refuseExternalActionPhase('original_request_projection', input.machineId, error); return refused('preparation', 'original_request_envelope'); }
   if (!await isCurrent()) return refused('preparation', 'active_session_action');

@@ -4,7 +4,7 @@
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_2468b9bf58223a79, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_26dd4f27ec8a32b7, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_56665c050edd69d4, ActionDtoShape_59203e6d1aa7ebf6, ActionDtoShape_77633ed47a8d59aa, ActionDtoShape_864722e2392066e5, ActionDtoShape_93f289539f64fac2, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_cc15fc287481a101, ActionDtoShape_cfac68324f9038e7, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d634296942fd1e91, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_e680026a73aa4535, ActionDtoShape_ed34ace4718cecfe, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_26dd4f27ec8a32b7, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_56665c050edd69d4, ActionDtoShape_59203e6d1aa7ebf6, ActionDtoShape_864722e2392066e5, ActionDtoShape_93f289539f64fac2, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_bbc17b0cafb32f5c, ActionDtoShape_c045ad98f3dc0ef7, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d0aaa33473d73b44, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d333ab6f9fb054c9, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_e680026a73aa4535, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca, ActionDtoShape_fcd27cd10179d82d } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmDiffSummaryActionInputById = {
@@ -25,19 +25,19 @@ export type ScmDiffSummaryActionInputById = {
             kind: 'pullRequestHead';
         };
         backendPreference?: ActionDtoShape_35743730220635d7;
-        source?: ActionDtoShape_cfac68324f9038e7;
+        source?: ActionDtoShape_fcd27cd10179d82d;
         turnId?: string | undefined;
         checkpointReceiptId?: string | undefined;
         turnEvidenceMode?: 'agent_reported' | 'checkpoint' | 'reconciled' | undefined;
     };
-    readonly "scm.diffSummary.draftPullRequest": ActionDtoShape_77633ed47a8d59aa;
-    readonly "scm.diffSummary.generate": ActionDtoShape_77633ed47a8d59aa;
+    readonly "scm.diffSummary.draftPullRequest": ActionDtoShape_d333ab6f9fb054c9;
+    readonly "scm.diffSummary.generate": ActionDtoShape_d333ab6f9fb054c9;
     readonly "scm.diffSummary.result.list": {
         query?: undefined | {
             cwd: string;
             sessionId?: null | string | undefined;
             comparisons?: undefined | {
-                source: ActionDtoShape_ed34ace4718cecfe;
+                source: ActionDtoShape_bbc17b0cafb32f5c;
                 outputs: ('commitPlan' | 'summary' | 'walkthrough')[];
                 comparisonId?: string | undefined;
             }[];
@@ -70,11 +70,11 @@ export type ScmDiffSummaryActionInputById = {
     };
     readonly "scm.diffSummary.commitPlan.cancel": ActionDtoShape_233fcff0dc6bab25;
     readonly "scm.diffSummary.commitPlan.recover": ActionDtoShape_233fcff0dc6bab25;
-    readonly "scm.diffSummary.reviewed.mark": ActionDtoShape_df23cc8b30e6de20 | ActionDtoShape_2468b9bf58223a79 | ActionDtoShape_d634296942fd1e91;
-    readonly "scm.diffSummary.reviewed.unmark": ActionDtoShape_df23cc8b30e6de20 | ActionDtoShape_2468b9bf58223a79 | ActionDtoShape_d634296942fd1e91 | {
+    readonly "scm.diffSummary.reviewed.mark": ActionDtoShape_df23cc8b30e6de20 | ActionDtoShape_d0aaa33473d73b44 | ActionDtoShape_c045ad98f3dc0ef7;
+    readonly "scm.diffSummary.reviewed.unmark": ActionDtoShape_df23cc8b30e6de20 | ActionDtoShape_d0aaa33473d73b44 | ActionDtoShape_c045ad98f3dc0ef7 | {
         v: 2;
         cwd: string;
-        source: ActionDtoShape_ed34ace4718cecfe;
+        source: ActionDtoShape_bbc17b0cafb32f5c;
         reset: true;
         comparisonId?: string | undefined;
         sessionId?: string | undefined;

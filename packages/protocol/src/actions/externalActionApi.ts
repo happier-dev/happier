@@ -130,7 +130,7 @@ import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machi
 import { RunnerClaimV1Schema } from '../ephemeralRunner/endpoint.js';
 import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.js';
 import { PendingResetStartSetInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
-import { DaemonPluginMountedInvocationV1Schema } from '../plugins/actions/daemonInvocationV1.js';
+import { DaemonPluginMountedInvocationV1Schema, DaemonPluginStructuredMessageActionMountedBindingSchema } from '../plugins/actions/daemonInvocationV1.js';
 import { WorkflowAcceptedAuthorizationV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { ManagedMachineActionIdV1Schema } from '../machines/managed/actionsV1.js';
@@ -1834,6 +1834,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
     contributedActionId: z.optional(QualifiedPluginActionIdSchema),
+    /** Home-bound immediate Account plugin caller of a Session-origin contributed child (its envelope's clientPluginAction). */
+    sessionPluginChild: z.optional(DaemonPluginStructuredMessageActionMountedBindingSchema),
     /** Stamped by the authenticated Home MCP front door, outside the Action envelope. */
     homeMcp: z.optional(z.literal(true)),
     /** Original runtime demand, authenticated with the exact request digest and target. */
@@ -2102,6 +2104,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       : value.deploymentReadAdmission !== undefined) {
     context.addIssue({ code: 'custom', path: ['deploymentReadAdmission'], message: 'Deployment reads bind their exact authenticated receiver and operation.' });
   }
+  if (value.sessionPluginChild && (!value.sessionActionOrigin || value.contributedActionId === undefined
+    || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    || value.workflowActionOrigin || value.telemetryCollectorCodec)) {
+    context.addIssue({ code: 'custom', path: ['sessionPluginChild'], message: 'A Session plugin child binds one contributed Action on its exact Machine.' });
+  }
   if (value.contributedActionId !== undefined) {
     if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
       context.addIssue({ code: 'custom', path: ['contributedActionId'], message: 'Only action.invoke binds a contributed Action identity.' });
@@ -2242,11 +2249,25 @@ export function isForeignProviderDescribeBindingV1(binding: ExternalActionExecut
     && 'authentication' in binding && !binding.workflowActionOrigin && !binding.restrictedTarget;
 }
 
-/** A collector read crosses Accounts with only its one-request codec, never the Session requester's credentials. */
+/**
+ * A signed Session crosses to another Account's Machine only as a collector read with its one-request
+ * codec, or as the contributed child its Account plugin caller invoked (Home binds that caller at issuance).
+ */
 export function isExternalActionHomeRelayAccountEligible(
-    binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin' | 'telemetryCollectorCodec'>,
+    binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin'
+      | 'telemetryCollectorCodec' | 'sessionPluginChild'>,
 ): boolean {
-    return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true;
+    return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true
+      || binding.sessionPluginChild !== undefined;
+}
+
+/** The Session-origin child's immediate Account plugin caller, as Home binds it at issuance. */
+export function projectExternalActionSessionPluginChildV1(input: Readonly<{
+    actionId: string; envelope: ExternalActionRequestEnvelope | undefined; sessionActionOrigin: unknown;
+}>): ExternalActionExecutionAuthorizationBindingV1['sessionPluginChild'] {
+    const invocation = input.envelope?.pluginInvocation;
+    return input.sessionActionOrigin !== undefined && input.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && invocation?.kind === 'clientPluginAction' ? invocation.clientActionBinding : undefined;
 }
 
 /** The foreign Session collector corridor carries only an admitted read and its source. */

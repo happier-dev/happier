@@ -1,5 +1,5 @@
 import type { FastifyRequest } from 'fastify';
-import { readExternalActionPatAdmissionSurfaceV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionSessionPluginChildV1, readExternalActionPatAdmissionSurfaceV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { findActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSignedRootActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -14,7 +14,10 @@ export function readExternalActionRequestPrincipal(
     const pluginInvocation = origin?.envelope?.pluginInvocation;
     // This claim only narrows an original Account root. The signed envelope
     // digest retains it; the exact receiving daemon derives plugin authority.
-    if ((pluginInvocation || isPluginProvenanceOnlyActionId(actionId))
+    // A Session's own plugin child (bound below by Home at issuance) proposes through the Session proof.
+    const sessionPluginChild = !origin?.workflowActionOrigin && projectExternalActionSessionPluginChildV1({
+        actionId, envelope: origin?.envelope, sessionActionOrigin: origin?.sessionActionOrigin }) !== undefined;
+    if ((pluginInvocation || isPluginProvenanceOnlyActionId(actionId)) && !sessionPluginChild
         && (request.authTokenKind !== 'account' || origin?.sessionActionOrigin || origin?.workflowActionOrigin)) return null;
     if (isPluginProvenanceOnlyActionId(actionId)
         && (!pluginInvocation || origin?.envelope?.target?.kind !== 'machine')) return null;

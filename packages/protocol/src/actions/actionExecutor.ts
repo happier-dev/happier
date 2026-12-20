@@ -7963,6 +7963,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             ctx = { ...ctx, expectedContributedActionOccurrenceId: invocation.expectedContributorOccurrenceId };
           }
+          if (invocation.requiredReadOnly) ctx = { ...ctx, admittedReadOnlyContributedAction: true };
           const qualifiedActionId = formatQualifiedPluginActionId(invocation.action);
           // Sign the subject the target Ask records and its replay verifies: the
           // contributed Action and its input. The contributor occurrence and

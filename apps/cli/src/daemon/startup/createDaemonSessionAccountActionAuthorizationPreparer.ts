@@ -93,7 +93,8 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
   params: SessionAccountActionAuthorizationParams,
 ): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
   const { credentials, requesterRuntime, serverHttpBaseUrl } = params;
-  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, targetMachineId, workflowTarget }) => {
+  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, targetMachineId, workflowTarget,
+    pluginInvocation }) => {
     const refused = (phase: ExternalActionIssuerRefusal['phase'], requiredFact: string) =>
       projectSessionActionIssuerRefusal({ ok: false, phase, requiredFact }, params.machineId, authority.signal);
     // Private/client-only Actions retain their existing Session channel;
@@ -265,6 +266,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         installationId: installation.installationId,
         privateKey: installation.privateKey,
         sessionActionOrigin,
+        ...(pluginInvocation ? { pluginInvocation } : {}),
         isCurrent,
         ...(managedContinuation && accountSettings && acceptedCurrentness ? {
           isContinuationCurrent: async (acceptedAuthorization: ExternalActionExecutionAuthorizationV1) => {

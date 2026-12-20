@@ -125,6 +125,40 @@ describe('Account Machine Action failure cause', () => {
     }
   });
 
+  it.each([undefined, true] as const)('carries a Session caller’s child (requiredReadOnly=%s) under the Session witness, never the installed bearer', async requiredReadOnly => {
+    httpGet.mockReset();
+    const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
+    const sourceCustody = createManagedPluginSourceCustody('transport-fixture', 'archive');
+    const children: Array<Readonly<{ actionId: string; input: unknown; options: unknown }>> = [];
+    const result = await invokeAccountMachineSourceAction({
+      credentials: { token: 'installed-account', encryption: null }, serverUrl: 'https://transport.example.test', machineId: 'owner-machine',
+      callerManifest: manifest, callerSourceCustody: sourceCustody,
+      source: { manifest, occurrenceId: 'source-occurrence', sourceCustody },
+      request: { action: { pluginId: manifest.id, localId: 'fixture' }, input: { path: 'work.json' }, surface: 'plugin',
+        ...(requiredReadOnly ? { requiredReadOnly } : {}),
+        caller: { kind: 'plugin', pluginId: manifest.id, occurrenceId: 'caller-occurrence',
+          contribution: { id: 'fixture', qualifiedId: `${manifest.id}/actions/fixture` }, sourceCustody, originSurface: 'agent' },
+        originSurface: 'agent', requestId: 'session-child', signal: new AbortController().signal,
+        approvalContext: {
+          actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+          // The Session's own executor port: it mints at Home with the Session witness.
+          executeOrdinaryChildAction: async (actionId, input, options) => {
+            children.push({ actionId, input, options });
+            return { ok: true, result: { title: 'Requester’s checkout' } };
+          },
+        } },
+    });
+    expect(result).toEqual({ status: 'executed', value: { title: 'Requester’s checkout' } });
+    expect(httpGet).not.toHaveBeenCalled();
+    expect(children).toEqual([{ actionId: 'action.invoke', input: { action: { pluginId: manifest.id, localId: 'fixture' },
+      input: { path: 'work.json' }, expectedContributorOccurrenceId: 'source-occurrence',
+      ...(requiredReadOnly ? { requiredReadOnly: true } : {}) },
+      options: expect.objectContaining({ actionRequestId: 'session-child',
+        externalActionTarget: { kind: 'machine', machineId: 'owner-machine' },
+        pluginInvocation: { kind: 'clientPluginAction', clientActionBinding: expect.objectContaining({
+          pluginId: manifest.id, contributionLocalId: 'fixture', occurrenceId: 'caller-occurrence' }) } }) }]);
+  });
+
   it('retains a typed pre-dispatch transport failure as a not-started result', async () => {
     httpGet.mockRejectedValue(Object.assign(new Error('private connection detail'), { code: 'ECONNRESET' }));
     const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);

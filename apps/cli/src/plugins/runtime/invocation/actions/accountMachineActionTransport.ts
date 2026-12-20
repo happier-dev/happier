@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -18,7 +19,7 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import type { StoredCredentials } from '@/persistence';
-import type { InvokeContributedAction } from '../services/actions';
+import { projectContributedActionExecuteResult, type InvokeContributedAction } from '../services/actions';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { PluginSourceCustody } from '../../sourceAuthority';
 import { observeAccountMachineActionRead } from './accountMachineReadObservation';
@@ -95,6 +96,21 @@ export async function invokeAccountMachineSourceAction(input: AccountMachineTran
             contributionLocalId, occurrenceId: caller.occurrenceId, sourceCustody: input.callerSourceCustody,
         } },
     });
+    // A Session's child crosses Machines through its own Session executor: Home mints the child
+    // with the Session witness and binds this immediate plugin caller, then relays the signed root.
+    // A child already admitted under its own signed root stays on that root's transport.
+    const sessionChild = input.request.approvalContext?.actionCaller?.kind === 'session'
+        && !input.request.approvalContext.externalActionExecutionAuthorization
+        ? input.request.approvalContext.executeOrdinaryChildAction : undefined;
+    if (sessionChild && !input.request.readObservation && request.invocation?.kind === 'clientPluginAction') {
+        return projectContributedActionExecuteResult(await sessionChild('action.invoke', {
+            action: input.request.action, ...(input.request.input === undefined ? {} : { input: input.request.input }),
+            expectedContributorOccurrenceId: input.source.occurrenceId,
+            ...(request.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
+        }, { actionRequestId: request.requestId ?? randomUUID(), ...(input.request.signal ? { signal: input.request.signal } : {}),
+            externalActionTarget: { kind: 'machine', machineId: input.machineId },
+            pluginInvocation: request.invocation }));
+    }
     if (input.request.readObservation) return await observeAccountMachineActionRead({ credentials: input.credentials,
         serverUrl: input.serverUrl, machineId: input.machineId, targetPluginId: input.request.action.pluginId,
         request, signal: input.request.signal, observation: input.request.readObservation });

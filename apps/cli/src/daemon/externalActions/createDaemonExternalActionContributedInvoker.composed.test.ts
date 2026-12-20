@@ -2340,6 +2340,21 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     }
   });
 
+  it('refuses a caller’s read-only child when the receiving host’s contribution is not a declared read', async () => {
+    let invoked = 0;
+    const runtime = createExternalActionRuntime('global', 'acme.external', () => { invoked += 1; },
+      undefined, undefined, undefined, undefined, 'writesRemote');
+    const lease = { registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {} } satisfies PluginRuntimeRegistryLease;
+    const executor = createExternalActionExecutor(createDaemonExternalActionContributedInvoker({
+      acquireRuntimeRegistryLease: async () => lease,
+    }));
+    // The relayed input alone carries the caller's read-only demand; the receiver enforces it before the handler.
+    await expect(executor.execute('action.invoke', {
+      action: { pluginId: 'acme.external', localId: 'inspect' }, input: {}, requiredReadOnly: true,
+    }, { surface: 'api' })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_read_only_required' });
+    expect(invoked).toBe(0);
+  });
+
   it('keeps read-only source invocation subject to the exact contributed Action API grant', async () => {
     let invoked = false;
     const runtime = createExternalActionRuntime('global', 'acme.external', () => { invoked = true; });

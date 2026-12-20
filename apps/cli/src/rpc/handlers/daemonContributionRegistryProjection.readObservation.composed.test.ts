@@ -16,6 +16,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { invokeAccountMachineSourceAction } from '@/plugins/runtime/invocation/actions/accountMachineActionTransport';
 import type { Disposable } from '@happier-dev/plugin-sdk';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { registerDaemonContributionRegistryProjectionHandler } from './daemonContributionRegistryProjection';
 
 describe('Account Action read observation through the daemon watch ingress', () => {
@@ -74,10 +75,12 @@ describe('Account Action read observation through the daemon watch ingress', () 
                 resolveAccountPluginExecutionSelection: pluginId => readCurrentAccountPluginExecutionSelection({ pluginId,
                     credentials: { token: 'fixture', encryption: null }, serverUrl: 'http://account-observer.test' }),
             });
-            const invoke = async (method: string, request: unknown, signal?: AbortSignal) => {
+            const invoke = async (method: string, request: unknown, signal?: AbortSignal,
+                machineAdmission?: SocketRpcMachineAdmissionContextV1) => {
                 const handler = handlers.get(method);
                 if (!handler) throw new Error('Missing registered daemon handler');
-                return handler(request, signal ? { signal } : undefined);
+                return handler(request, signal || machineAdmission
+                    ? { ...(signal ? { signal } : {}), ...(machineAdmission ? { machineAdmission } : {}) } : undefined);
             };
             const occurrenceId = fixture.registry.readPluginOccurrenceId?.(target.manifest.id);
             const actionRead = { machineId: 'reading-machine', qualifiedActionId: `${target.manifest.id}/state`,
@@ -175,6 +178,61 @@ describe('Account Action read observation through the daemon watch ingress', () 
                     expect(observers.size).toBe(0);
                     expect(reads).toBe(1);
                 } finally { controller.abort(); await subscription?.dispose(); transport.mockRestore(); }
+
+                // A requester's Session observes the owner's Machine through its own Account runtime.
+                // Home admits each Machine RPC for the bearer's Account; only the owner and the requester
+                // they granted reach this Machine. The fixture bearer names its Account.
+                const admissions: string[] = [];
+                const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async params => {
+                    const actorAccountId = params.credentials.token;
+                    if (actorAccountId !== 'owner' && actorAccountId !== 'requester') {
+                        throw Object.assign(new Error('Machine access denied'), { code: 'forbidden' });
+                    }
+                    admissions.push(`${params.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN ? 'open' : 'rpc'}:${actorAccountId}`);
+                    return invoke(params.method, params.request, params.signal, { actorAccountId, custodianAccountId: 'owner',
+                        machineId: 'reading-machine', installationId: 'reading-installation', role: 'use', encryptionMode: 'plain' });
+                });
+                const sessionObserve = async (accountToken: string) => {
+                    const observation = new AbortController();
+                    let accepted: Disposable | undefined;
+                    const childActions: string[] = [];
+                    let invalidated = () => {};
+                    const changed = new Promise<void>(resolve => { invalidated = resolve; });
+                    const result = await invokeAccountMachineSourceAction({ credentials: { token: accountToken, encryption: null },
+                        serverUrl: 'http://account-observer.test', machineId: 'reading-machine', callerManifest: manifest,
+                        callerSourceCustody: { kind: 'account_release', pluginId: accountPluginId, version: manifest.version,
+                            archiveDigestSha256: digest },
+                        source: { manifest: normalizePluginManifestV2(target.manifest), occurrenceId, sourceCustody },
+                        request: { action: { pluginId: target.manifest.id, localId: 'state' }, input: {}, requiredReadOnly: true,
+                            surface: 'plugin', originSurface: 'agent', caller: { kind: 'plugin', pluginId: accountPluginId,
+                                contribution: { id: 'aggregate', qualifiedId: `${accountPluginId}/aggregate` },
+                                occurrenceId: 'account-occurrence', originSurface: 'agent' }, signal: observation.signal,
+                            approvalContext: { actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+                                executeOrdinaryChildAction: async actionId => { childActions.push(actionId); return { ok: true, result: null }; } },
+                            readObservation: { invalidate: () => invalidated(), accept: value => { accepted = value; } } } });
+                    return { result, childActions, changed, close: async () => { observation.abort(); await accepted?.dispose(); } };
+                };
+                try {
+                    const requester = await sessionObserve('requester');
+                    expect(requester.result).toMatchObject({ status: 'executed' });
+                    // The watch reached the owner's Machine as the requester, never as its installed Account.
+                    expect(admissions).toContain('open:requester');
+                    expect(admissions.every(entry => entry.endsWith(':requester'))).toBe(true);
+                    expect(requester.childActions).toEqual([]);
+                    expect(observers.size).toBe(1);
+                    // The requester's own next and close find the watch Home admitted for them.
+                    [...observers][0]!();
+                    await requester.changed;
+                    await requester.close();
+                    expect(observers.size).toBe(0);
+                    // A person without access to the owner's Machine is refused before any observation attaches.
+                    admissions.length = 0;
+                    const outsider = await sessionObserve('outsider');
+                    expect(outsider.result).toMatchObject({ status: 'unavailable', actionHandlerInvocation: 'notStarted' });
+                    expect(admissions).toEqual([]);
+                    expect(observers.size).toBe(0);
+                    expect(reads).toBe(1);
+                } finally { home.mockRestore(); }
             }
         } finally { restore(); await app.close(); await fixture.dispose(); }
     });

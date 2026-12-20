@@ -677,6 +677,52 @@ describe('external Action mounted plugin admission', () => {
     } } });
   });
 
+  it('derives a Session plugin child’s caller only from the Home-bound child of its signed root', async () => {
+    const { fixture, invocation } = await mountedFixture();
+    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(45));
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
+    const sessionActionOrigin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'requester-session',
+      starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'session-child' };
+    const envelope = { v: 1 as const, requestId: 'session-child', target,
+      input: { action: { pluginId: 'acme.mounted', localId: 'client-select' } }, pluginInvocation: invocation };
+    let invoked = 0;
+    // The contributed handler is the host boundary; admission and caller derivation stay real.
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { [ACTION_INVOKE_ACTION_ID_V1]: Object.keys(ActionSurfaceSchema.shape) } }),
+      invokeContributedAction: async () => { invoked += 1; return { ok: true, result: {} }; } } as unknown as ActionExecutorDeps);
+    const run = (sessionPluginChild?: typeof invocation.clientActionBinding) => executeExternalAction({ actionId: ACTION_INVOKE_ACTION_ID_V1, envelope,
+      principal: { accountId: 'requester', authentication, authority: 'account_automation', sessionActionOrigin },
+      currentMachineId: 'machine-1', currentServerId: 'server-1', currentInstallationId: 'installation-1',
+      executionAuthorization: { v: 1, token: 'session-root', binding: {
+        serverIdentityId: 'srv_home-1', accountId: 'requester', custodianAccountId: 'owner', authentication,
+        machineId: 'machine-1', installationId: 'installation-1', actionId: ACTION_INVOKE_ACTION_ID_V1, target,
+        contributedActionId: 'acme.mounted/actions/client-select',
+        sessionActionOrigin, sessionActionSource: { machineId: 'requester-machine', installationId: 'requester-installation' },
+        ...(sessionPluginChild === undefined ? {} : { sessionPluginChild }),
+        requestId: 'session-child', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } }, externalActionMachineRequestPrivateKey: key.secretKey, verifyExecutionAuthorization: async () => true,
+      resolveTarget: async () => target, executor,
+      acquirePluginRuntimeRegistryLease: async () => {
+        const lease = fixture.controller.tryAcquireRuntimeRegistry();
+        if (!lease) throw new Error('Runtime unavailable');
+        return lease;
+      },
+      resolvePluginExecutionOriginContext: () => ({ serverIdentityId: 'srv_home-1', machineId: 'machine-1' }),
+    });
+    const callerRefused = { kind: 'response', response: { execution: { ok: false, errorCode: 'plugin_mounted_caller_unavailable' } } };
+    // Home bound this exact immediate plugin caller into the Session proof.
+    const bound = await run(invocation.clientActionBinding);
+    expect(bound, JSON.stringify(bound)).toMatchObject({ kind: 'response', response: { execution: { ok: true } } });
+    expect(invoked).toBe(1);
+    // An unbound claim, or a bound claim for another occurrence, never yields a caller.
+    const unbound = await run();
+    expect(unbound, JSON.stringify(unbound)).toMatchObject(callerRefused);
+    expect(await run({ ...invocation.clientActionBinding, occurrenceId: 'other-occurrence' })).toMatchObject(callerRefused);
+    expect(invoked).toBe(1);
+  });
+
   it('uses admitted plugin policy and refuses a retired occurrence through the real registry', async () => {
     const { fixture, invocation } = await mountedFixture();
     let effects = 0;

@@ -120,7 +120,10 @@ export type SessionAccountActionAuthorizationPreparation = Readonly<{
   targetMachineId?: string;
   /** Caller workspace resolved under authenticated Session custody, before Home minting. */
   workflowTarget?: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
+  /** A contributed child's immediate Account plugin caller; Home binds it into the Session proof. */
+  pluginInvocation?: ChildPluginInvocation;
 }>;
+type ChildPluginInvocation = NonNullable<NonNullable<Parameters<NonNullable<ActionExecutorContext['executeOrdinaryChildAction']>>[2]>['pluginInvocation']>;
 
 export type SessionAccountCatalogPreparation = Pick<SessionAccountActionAuthorizationPreparation,
   'authority' | 'isCallerCurrent' | 'admittedSessionOwnerRead'> & Readonly<{
@@ -171,14 +174,16 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     : runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createActionSettingsProvider({
         scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
       }));
-  const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
-    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId);
+  const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
+    pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {
+    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId, pluginInvocation);
     return operation.actionId === ACTION_INVOKE_ACTION_ID_V1
       ? withSessionActionConsentRead({ token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl,
         sessionId: authority.sessionId, requestId: operation.requestId }, run)
       : run();
   };
-  const executeOperation = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
+  const executeOperation = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
+    pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {
     const elapsedSubphasesMs: Partial<Record<ActionStartPhaseV1, number>> = {};
     const recordPhase = params.machineId
       ? createExternalActionStartDiagnosticRecorder(operation.actionId, operation.requestId, params.machineId)
@@ -622,6 +627,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             : await prepare({ operation, authority, isCallerCurrent, sessionActionOrigin,
               admittedSessionOwnerRead: admitted.sessionOwnerRead,
               ...(targetMachineId ? { targetMachineId } : {}),
+              ...(pluginInvocation ? { pluginInvocation } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
     } catch (error) {
       logRefusal('external_authorization_preparation_failed');
@@ -772,7 +778,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           }
           return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
             witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) }, authority, undefined, target.machineId);
+            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) }, authority, undefined, target.machineId,
+          options.pluginInvocation);
         },
       } : {}),
       ...(operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 ? {

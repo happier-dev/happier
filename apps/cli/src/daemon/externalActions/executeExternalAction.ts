@@ -1122,9 +1122,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const invocation = envelope.data.pluginInvocation;
     const binding = invocation.kind === 'mountedPluginSurface' ? invocation.mountedBinding : invocation.clientActionBinding;
     try {
+      // A Session origin carries a plugin caller only as Home's bound Session plugin child.
+      const sessionPluginChild = sessionActionOrigin && executionAuthorization?.success
+        && sameStrictJsonValue(executionAuthorization.data.binding.sessionPluginChild, binding);
       if (binding.sourceCustody && input.acquirePluginRuntimeRegistryLease && input.resolvePluginExecutionOriginContext
-        && !apiTokenPrincipal && accountPrincipal?.authentication.kind !== 'terminal'
-        && !sessionActionOrigin && !input.signal?.aborted) {
+        && !apiTokenPrincipal && !input.signal?.aborted
+        && (sessionPluginChild || !sessionActionOrigin && accountPrincipal?.authentication.kind !== 'terminal')) {
         trace('mounted_runtime_lease.begin');
         pluginRuntimeLease = await timeApprovalPhase('approval.external.plugin_lease_acquire', () => input.acquirePluginRuntimeRegistryLease!());
         trace('mounted_runtime_lease.end');

@@ -50,6 +50,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionEnvelopeV1,
+  projectExternalActionSessionPluginChildV1,
   ExternalActionExecutionAuthorizationV1Schema,
   externalActionTargetsEqualV1,
   type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1,
@@ -104,6 +105,8 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
     const expectedContributedActionId = contributedAction ? formatQualifiedPluginActionId(contributedAction) : undefined;
     return binding.actionId === input.actionId && binding.machineId === input.machineId
       && binding.contributedActionId === expectedContributedActionId
+      && sameStrictJsonValue(binding.sessionPluginChild, projectExternalActionSessionPluginChildV1({
+        actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: binding.sessionActionOrigin }))
       && (terminalSession !== undefined || binding.requestId === input.envelope.requestId)
       && binding.requesterOperationRead === (input.envelope.v === 2 ? input.envelope.requesterOperationRead : undefined)
       && binding.idempotencyKey === input.envelope.idempotencyKey

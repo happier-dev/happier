@@ -728,6 +728,9 @@ export type ActionExecutorContext = Readonly<{
     options?: Pick<ActionExecutorContext, 'signal' | 'externalActionTarget' | 'serverId' | 'expectedAccountId' | 'actionRequestId'> & Readonly<{
       /** Keep a mounted engine's private delivery ports; the parent executor still derives ordinary child admission. */
       execute?: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+      /** The child's immediate Account plugin caller, carried in its envelope for Home to bind at issuance. */
+      pluginInvocation?: Extract<import('../../plugins/actions/daemonInvocationV1.js').DaemonPluginMountedInvocationV1,
+        { kind: 'clientPluginAction' }>;
     }>) => Promise<ActionExecuteResult>;
   /** Re-enters the owning executor from an already issued reviewed child. Host-only; never Action/RPC input. */
   executeHostReviewedChildAction?: (actionId: ActionId, input: unknown,

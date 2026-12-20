@@ -9,7 +9,7 @@ import { encodeReviewedActionChildHttpProofV1, decodeReviewedActionChildHttpProo
 import { isExternalActionAuthorizationBoundToEnvelope } from './externalActionExecutionAuthorization.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionTargetV1 } from './externalActionApi.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from './externalActionApi.js';
-import { projectExternalActionTerminalSessionBindingV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionSessionBatchBodyBoundV1 } from './externalActionApi.js';
+import { isExternalActionHomeRelayAccountEligible, projectExternalActionSessionPluginChildV1, projectExternalActionTerminalSessionBindingV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionSessionBatchBodyBoundV1 } from './externalActionApi.js';
 import { WorkspaceSyncSourceContextV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema } from '../rpc/socket.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { sealExternalActionRequestV2 } from './externalActionEncryption.js';
@@ -1074,4 +1074,57 @@ it.each(['plain', 'e2ee'] as const)('binds a Session-list Action to its exact so
   expect(isExternalActionSessionBatchBodyBoundV1(binding, { sessionIds: ['session-b', 'session-a'], op: { kind: 'pin', request: { pinned: true } } })).toBe(true);
   expect(isExternalActionSessionBatchBodyBoundV1(binding, { sessionIds: ['session-a', 'session-c'], op: { kind: 'pin', request: { pinned: true } } })).toBe(false);
   expect(isExternalActionSessionBatchBodyBoundV1(binding, { sessionIds: ['session-a'], op: { kind: 'pin', request: { pinned: true } } })).toBe(false);
+});
+
+it('relays a Session to another Account’s Machine only as its Home-bound plugin child', () => {
+  const actionId = 'action.invoke';
+  const target = { kind: 'machine', machineId: 'owner-machine' } as const;
+  const input = { action: { pluginId: 'com.acme.design', localId: 'repo-read' }, input: { path: 'work.json' } };
+  const clientActionBinding = { pluginId: 'com.acme.design', pluginVersion: '1.2.3', contributionLocalId: 'read',
+    occurrenceId: 'requester-account', sourceCustody: { kind: 'account_release', pluginId: 'com.acme.design', version: '1.2.3',
+      archiveDigestSha256: `sha256:${'a'.repeat(64)}` } };
+  const envelopeFor = (pluginInvocation?: unknown) => ({ v: 1 as const, requestId: 'session-child', target, input,
+    ...(pluginInvocation === undefined ? {} : { pluginInvocation }) });
+  const childEnvelope = envelopeFor({ kind: 'clientPluginAction', clientActionBinding });
+  const sessionActionOrigin = { v: 1, caller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+    sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'session-child' };
+  const rootFor = (custodianAccountId: string, envelope: ReturnType<typeof envelopeFor>, sessionPluginChild?: unknown) => {
+    const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse({ v: 1, token: 'proof', binding: {
+      serverIdentityId: 'srv_home', accountId: 'requester', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 1 },
+      machineId: target.machineId, installationId: 'installation', actionId, requestId: 'session-child', target,
+      contributedActionId: 'com.acme.design/actions/repo-read',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      sessionActionOrigin, sessionActionSource: { machineId: 'requester-machine', installationId: 'requester-installation' },
+      ...(sessionPluginChild === undefined ? {} : { sessionPluginChild }),
+    } });
+    expect(parsed.success, 'Home binds the Session plugin child into the signed root').toBe(true);
+    return parsed.data!.binding;
+  };
+  const bound = (root: ExternalActionExecutionAuthorizationBindingV1, envelope: ReturnType<typeof envelopeFor>) =>
+    isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: target.machineId, envelope });
+
+  // The requester owns the Machine: the existing same-custodian relay.
+  const own = rootFor('requester', envelopeFor());
+  expect(isExternalActionHomeRelayAccountEligible(own)).toBe(true);
+  expect(bound(own, envelopeFor())).toBe(true);
+
+  // Another person's Machine: only the child whose plugin caller Home bound into the Session proof crosses.
+  const child = rootFor('owner', childEnvelope, clientActionBinding);
+  expect(isExternalActionHomeRelayAccountEligible(child)).toBe(true);
+  expect(bound(child, childEnvelope)).toBe(true);
+  expect(projectExternalActionSessionPluginChildV1({ actionId, envelope: childEnvelope, sessionActionOrigin }))
+    .toEqual(clientActionBinding);
+
+  // Another person's Machine without that bound caller stays refused, and the claim cannot drift from its envelope.
+  const foreign = rootFor('owner', envelopeFor());
+  expect(isExternalActionHomeRelayAccountEligible(foreign)).toBe(false);
+  expect(bound(foreign, envelopeFor())).toBe(true);
+  expect(bound(rootFor('owner', envelopeFor(), clientActionBinding), envelopeFor())).toBe(false);
+  expect(bound(foreign, childEnvelope)).toBe(false);
+  const otherCaller = envelopeFor({ kind: 'clientPluginAction', clientActionBinding: { ...clientActionBinding, occurrenceId: 'other' } });
+  expect(bound(rootFor('owner', otherCaller, clientActionBinding), otherCaller)).toBe(false);
+  expect(projectExternalActionSessionPluginChildV1({ actionId, envelope: childEnvelope, sessionActionOrigin: undefined })).toBeUndefined();
+  expect(ExternalActionExecutionAuthorizationV1Schema.safeParse({ v: 1, token: 'proof', binding: {
+    ...rootFor('owner', childEnvelope, clientActionBinding), sessionActionOrigin: undefined, sessionActionSource: undefined,
+  } }).success).toBe(false);
 });
