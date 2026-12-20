@@ -1808,6 +1808,7 @@ export default {
           title: 'One list for your work, one page for every session',
           text: 'My work keeps your sessions, Workflow runs, discussions and reviews in one list, and you choose which kinds it shows. The Sessions page holds every session you can open, on every machine, under Active, All and Archived.',
           points: [
+            '<b>Reuse a launch setup.</b> In the 0.3 development app, choose your saved setup from Start as and review the session choices before sending.',
             '<b>Lay out the Sessions page.</b> Add columns such as Branch, Pull request or Usage, and group by Sections and folders.',
             '<b>File work in folders.</b> Nest folders under a Section or a Project and drag sessions in. Remove a folder and its contents move up a level.',
             '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine.',

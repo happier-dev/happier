@@ -187,7 +187,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Start from a saved launch profile',
-                detail: 'Open New Session and pick the profile you saved for feature work. It fills in the machine, the repository, a new worktree, the agent and model, and the session role, so every change starts the same way.',
+                detail: 'Open New Session and choose your saved setup for feature work. Review the agent and model, choose the repository, then create a worktree for this change.',
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
