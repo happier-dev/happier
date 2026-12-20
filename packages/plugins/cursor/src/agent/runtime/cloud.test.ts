@@ -336,7 +336,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       cloudProviderConformance.ambiguousSubmit(events, submissions, 'first', 'Start here');
       if (outcome === 'upstream unavailable') {
         expect(events).toContainEqual(expect.objectContaining({
-          kind: 'input-custody-unknown', diagnostic: expect.objectContaining({
+          kind: 'input-custody-unknown', issue: expect.objectContaining({
             code: 'cursor_cloud_http_failed',
             details: { httpStatus: 503, requestId: 'req-cloud-503', vendorCode: 'service_unavailable' },
           }),
