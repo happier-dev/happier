@@ -175,7 +175,14 @@ async function probeControlledPlacement({ config, env, targetName, observeMemory
     return await runCaptureResultImpl(join(TOOLING_REPO_DIR, 'apps/stack/bin/hstack-exec'), [
       ...(targetName ? ['--allow-target', `--target=${targetName}`] : []), '--', 'node', '-e',
       HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
-    ], { cwd: TOOLING_REPO_DIR, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_DEV_TARGET_EXECUTION: '' } });
+    ], { cwd: TOOLING_REPO_DIR, env: {
+      ...env,
+      HAPPIER_EXEC_CONFIG_PATH: path,
+      HAPPIER_DEV_TARGET_EXECUTION: '',
+      // A controller-local QA job can request this independently admitted
+      // host observation. An admitted worker keeps its redispatch guard.
+      HAPPIER_HSTACK_EXECUTION: env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? '1' : '',
+    } });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
