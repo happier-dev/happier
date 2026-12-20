@@ -167,14 +167,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 .toEqual({ evidenceRows: 1, bodyRows: eventCount + 2, bodyMetadataRows: eventCount + 2 });
 
             const narrow = await capture(160);
-            expect(narrow.cost, 'a changed window keeps complete coverage evidence without hydrating unrelated bodies')
-                .toEqual({ evidenceRows: 4, bodyRows: 0, bodyMetadataRows: 0 });
             const narrowResult = narrow.result.results[0]!;
             if (!('value' in narrowResult)) throw new Error('Narrow Usage query failed');
             // No event falls inside the narrow window. An empty measured sum
             // is zero; only an event with an unknown measurement contributes null.
             expect(narrowResult.value.totals.tokens.total).toBe(0);
-            expect(narrowResult.value.coverage?.sources.some(source => source.source === 'historical')).toBe(true);
+            expect(narrowResult.value.coverage?.sources).toHaveLength(3);
+            expect(narrowResult.value.coverage?.sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ source: 'runtime', eventCount }),
+                expect.objectContaining({ source: 'historical', eventCount: 1 }),
+                expect.objectContaining({ source: 'native', eventCount: 2 }),
+            ]));
+            expect(narrow.cost, 'the narrow window transfers one coverage row per source and no bodies')
+                .toEqual({ evidenceRows: 3, bodyRows: 0, bodyMetadataRows: 0 });
         } finally {
             await db.account.delete({ where: { id: account.id } });
         }
