@@ -4454,12 +4454,15 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
         if (funnelSet) {
             if (admission.telemetryCollector.environmentIds.length !== 1) return false;
             const environmentId = admission.telemetryCollector.environmentIds[0]!;
-            if ((verified.effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+            const serverId = admission.telemetryCollector.serverId;
+            // The reviewed writer signs its preparation GET with the admitted parent purpose.
+            const isParentRead = verified.effectActionId === verified.binding.actionId;
+            if ((isParentRead || verified.effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
                 || verified.effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)
-                && isAccountActionHttpOperation('deployments.environments.get', proof)) {
+                && isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof)) {
                 const input = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
-                return input.success && input.data.serverId === admission.telemetryCollector.serverId
-                    && input.data.environmentId === environmentId ? {} : false;
+                return input.success && input.data.serverId === serverId && input.data.environmentId === environmentId
+                    && (!isParentRead || sameManagedInput(input.data, { serverId, environmentId })) ? {} : false;
             }
             if (verified.effectActionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return false;
             const candidateId = createDeploymentEnvironmentContentArtifactIdV1({

@@ -2394,12 +2394,14 @@ describe('current Source deployment authority', () => {
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
         if (!artifact.ok) throw new Error(artifact.error);
-        const environment = await db.deploymentEnvironment.create({ data: {
+        const createFunnelEnvironment = () => db.deploymentEnvironment.create({ data: {
             projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: collector.id,
             telemetryMachineId: collector.id, protection: 'nonProduction', purpose: 'standard', dataAgentAccess: 'read',
             deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
             contentHeaderVersion: 1, contentBodyVersion: 1,
         } });
+        const environment = await createFunnelEnvironment();
+        const otherEnvironment = await createFunnelEnvironment();
         const admission = {
             actionId: ACTION_INVOKE_ACTION_ID_V1,
             action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_SET_ACTION_ID_V1)!,
@@ -2434,9 +2436,12 @@ describe('current Source deployment authority', () => {
             binding: { accountId: owner.id, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, target,
                 requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: 0 } },
         });
-        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
-            dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }),
-        }), async app => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerExternalActionRoutes(app, {
+                dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }),
+            });
+        }, async app => {
             const minted = await app.inject({
                 method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
                 headers: { authorization: `Bearer ${ownerToken}` },
@@ -2444,17 +2449,40 @@ describe('current Source deployment authority', () => {
             });
             expect(minted.statusCode, minted.body).toBe(200);
             const funnelSetRoot = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            const verifyFunnelHttp = (effectActionId: string, method: string, path: string, body?: unknown, routeInput?: unknown) => {
-                const signature = signExternalActionMachineRequestV1({ authorizationToken: funnelSetRoot.token, effectActionId, target,
+            const signFunnelHttp = (effectActionId: string, method: string, path: string, body?: unknown) =>
+                signExternalActionMachineRequestV1({ authorizationToken: funnelSetRoot.token, effectActionId, target,
                     installationId: funnelSetRoot.binding.installationId, requestId: funnelSetRoot.binding.requestId,
                     method, path, ...(body === undefined ? {} : { body }), privateKey: collectorSigning.secretKey });
-                return verifyExternalActionDomainExecutionRequest({ authorizationToken: funnelSetRoot.token, effectActionId,
-                    encodedTarget: encodeExternalActionResolvedTargetV1(target), machineSignature: signature,
+            const verifyFunnelHttp = (effectActionId: string, method: string, path: string, body?: unknown, routeInput?: unknown) =>
+                verifyExternalActionDomainExecutionRequest({ authorizationToken: funnelSetRoot.token, effectActionId,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(target), machineSignature: signFunnelHttp(effectActionId, method, path, body),
                     method, path, body, routeInput });
-            };
+            const requestEnvironment = (effectActionId: string, url: string) => app.inject({
+                method: 'GET', url,
+                headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: funnelSetRoot.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signFunnelHttp(effectActionId, 'GET', url),
+                },
+            });
             const envGetPath = `/v1/deployments/environments/${encodeURIComponent(environment.id)}?serverId=${encodeURIComponent(serverId)}`;
-            expect(await verifyFunnelHttp('deployments.environments.get', 'GET', envGetPath, undefined,
-                { serverId, environmentId: environment.id })).not.toBeNull();
+            const directGet = await requestEnvironment('deployments.environments.get', envGetPath);
+            expect(directGet.statusCode, directGet.body).toBe(200);
+            const parentGet = await requestEnvironment(ACTION_INVOKE_ACTION_ID_V1, envGetPath);
+            expect(parentGet.statusCode, parentGet.body).toBe(200);
+            expect(DeploymentEnvironmentGetResultV1Schema.parse(parentGet.json())).toMatchObject({
+                ok: true, environment: { id: environment.id, revision: environment.revision },
+            });
+            const otherEnvironmentPath = `/v1/deployments/environments/${encodeURIComponent(otherEnvironment.id)}?serverId=${encodeURIComponent(serverId)}`;
+            const ownerGet = await app.inject({ method: 'GET', url: otherEnvironmentPath, headers: { authorization: `Bearer ${ownerToken}` } });
+            expect(ownerGet.statusCode, ownerGet.body).toBe(200);
+            const wrongEnvironment = await requestEnvironment(ACTION_INVOKE_ACTION_ID_V1, otherEnvironmentPath);
+            expect(wrongEnvironment.statusCode, wrongEnvironment.body).toBe(401);
+            expect(wrongEnvironment.json()).toMatchObject({ authorizationRefusal: 'deployment_native_read_purpose' });
+            const widenedGet = await requestEnvironment(ACTION_INVOKE_ACTION_ID_V1, `${envGetPath}&includeRetainedTargetLinkCleanup=true`);
+            expect(widenedGet.statusCode, widenedGet.body).toBe(401);
+            expect(widenedGet.json()).toMatchObject({ authorizationRefusal: 'deployment_native_read_purpose' });
             expect(await verifyFunnelHttp('deployments.environments.update', 'GET', envGetPath, undefined,
                 { serverId, environmentId: environment.id })).not.toBeNull();
             expect(await verifyFunnelHttp('deployments.environments.update', 'GET', `/v1/artifacts/${artifact.artifact.id}`)).not.toBeNull();
