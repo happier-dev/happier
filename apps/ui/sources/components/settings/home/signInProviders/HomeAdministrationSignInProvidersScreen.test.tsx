@@ -385,6 +385,16 @@ describe('Sign-in providers page', () => {
         expect(harness.requestsFor(REMOTE_HOST_ROWS_ROUTE_V1)).toHaveLength(0);
         expect(screen.findByTestId('home-sign-in-platform-setting:WORKOS_API_KEY-save')).toBeNull();
 
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const leave = vi.fn();
+        const alert = vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenCalled();
+
         await act(async () => { screen.pressByTestId('home-sign-in-platform:workos.save'); });
 
         await waitForHomeGovernance(() => {
@@ -397,6 +407,58 @@ describe('Sign-in providers page', () => {
             expect(screen.findByTestId('home-runtime-pending-restart')).not.toBeNull();
         });
         await waitForHomeGovernance(() => expect(harness.requestsFor(REMOTE_HOST_ROWS_ROUTE_V1)).toHaveLength(1));
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).toHaveBeenCalledOnce();
+    });
+
+    it('discards all unsaved edits on the page with one decision and no writes', async () => {
+        const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme-draft.example', accountId: 'owner-1' });
+        const projection = homeGovernanceProjectionFixture({
+            identityServices: {
+                workos: 'configured', privateIdentityNetworkAllowed: true, teamProviderKinds: ['github_app_identity'],
+            },
+        });
+        projection.policy = {
+            ...projection.policy,
+            teamProviders: {
+                status: 'narrowed',
+                policy: { v: 1, allowedTeamProviderKinds: ['github_app_identity'], teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] },
+            },
+        };
+        harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+        harness.answer(serverId, '/v1/home/settings/get', {
+            body: homeSettingsProjectionFixture({ entries: [...githubEntries(), workosApiKey(), workosClientId()] }),
+        });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-sign-in-platform:workos.header')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-sign-in-platform:github.header');
+        await screen.pressByTestIdAsync('home-sign-in-platform:workos.header');
+        await screen.pressByTestIdAsync('home-policy-identity-network-mode:private_allowlist');
+        const fields = {
+            'home-sign-in-platform-setting:GITHUB_CLIENT_ID.input': 'changed-github-id',
+            'home-sign-in-platform-setting:WORKOS_CLIENT_ID.input': 'changed-workos-id',
+            'home-policy-identity-network-hostnames': 'idp.corp.example',
+            'home-policy-team-provider-origins': 'https://github.corp.example',
+        };
+        await act(async () => {
+            for (const [id, value] of Object.entries(fields)) screen.changeTextByTestId(id, value);
+        });
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const alert = vi.mocked(Modal.alert);
+        alert.mockClear();
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'destructive')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(alert).toHaveBeenCalledOnce();
+        expect(leave).toHaveBeenCalledOnce();
+        for (const [id, value] of Object.entries(fields)) {
+            expect(screen.findByTestId(id)?.props.value).not.toBe(value);
+        }
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+        expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(0);
     });
 
     it('says at the top of the page that the last start ignored a sign-in setting, and leads to its row', async () => {

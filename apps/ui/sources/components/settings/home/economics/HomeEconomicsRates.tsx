@@ -6,6 +6,8 @@ import {
     type HomeEconomicsRatesV1,
 } from '@happier-dev/protocol/home/economics';
 
+import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -119,6 +121,13 @@ function RateEditor({ context, history, onReload, onSave }: Readonly<{
     const enabled = !selected && context.mutationsAvailable && !context.approvalPending && !state.busy && !state.conflict;
     const changed = fields.some(({ key }) => draft[key] !== undefined && draft[key] !== rateFieldValue(current, key));
 
+    const navigation = useNavigation();
+    const discard = React.useCallback(() => {
+        setDraft({});
+        setState({});
+    }, []);
+    useUnsavedDraftNavigationGuard({ navigation, isDirty: changed, onDiscard: discard, tag: 'HomeEconomicsRates.beforeRemove' });
+
     async function save() {
         if (!enabled || !changed || !parsed.success || inFlight.current) return;
         const lifetime = context.credentialLifetime;
@@ -188,7 +197,7 @@ function RateEditor({ context, history, onReload, onSave }: Readonly<{
                                 disabled: !enabled || !changed || !parsed.success, invitation: true, onPress: () => save() }}
                         secondaryAction={changedCount > 0 && !state.busy ? {
                             label: t('homeGovernance.economics.costRatesDiscard'), testID: 'home-economics-rates-discard',
-                            onPress: () => { setDraft({}); setState({}); },
+                            onPress: discard,
                         } : undefined} />
                 </ItemGroup>
             ) : null}

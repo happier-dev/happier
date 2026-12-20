@@ -452,6 +452,14 @@ describe('Home console Overview (A)', () => {
         await act(async () => screen.pressByTestId('home-overview-name.rename'));
         expect(harness.requestsFor(SETTINGS_SET_PATH)).toHaveLength(0);
         await act(async () => screen.changeTextByTestId('home-overview-name.input', 'Studio'));
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('home-overview-name.save');
 
         await waitForHomeGovernance(() => {

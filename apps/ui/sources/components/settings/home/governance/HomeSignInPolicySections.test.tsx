@@ -141,10 +141,17 @@ describe('SignInPolicyEditor', () => {
         harness.answer(serverId, POLICY_PATH, { body: HomeGovernancePolicyProjectionV1Schema.parse({ ...projection.policy, revision: 7 }) });
 
         // No idle Save row: it appears with the first edit.
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
         expect(screen.findByTestId('home-policy-auth-save')).toBeNull();
         expect(screen.findByTestId('home-policy-auth-cancel')).toBeNull();
         await screen.pressByTestIdAsync('home-policy-auth-admission:closed');
         expect(renderedTabIsSelected(screen.findByTestId('home-policy-auth-admission:closed'))).toBe(true);
+        vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('home-policy-auth-save');
 
         await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1));

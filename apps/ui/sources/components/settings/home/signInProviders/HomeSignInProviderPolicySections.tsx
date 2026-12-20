@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useHomeSettingsDraft } from '../governance/HomeSettingsDraftBoundary';
 import {
     HomeTeamProviderPolicyV1Schema,
     MANAGED_IDENTITY_PROVIDER_KIND_LABELS,
@@ -122,7 +123,6 @@ export const HomePrivateEndpointsSection = React.memo(function HomePrivateEndpoi
         setInvalid(false);
     }, [context.scope.serverId, context.scope.accountId]);
 
-    if (!services) return null;
     const editable = context.projection.capabilities.manageAuthentication && context.mutationsAvailable;
     const current = draft ?? identityNetworkDraftFromPolicy(committed);
     const patch = (values: Partial<IdentityNetworkDraft>) => {
@@ -132,11 +132,14 @@ export const HomePrivateEndpointsSection = React.memo(function HomePrivateEndpoi
         setDraft(next);
     };
 
-    const discard = () => {
+    const discard = React.useCallback(() => {
         draftRef.current = null;
         setInvalid(false);
         setDraft(null);
-    };
+    }, []);
+    useHomeSettingsDraft(services?.privateIdentityNetworkAllowed === true && draft !== null, discard);
+
+    if (!services) return null;
 
     const save = async () => {
         if (operationInFlightRef.current !== null) return;
@@ -485,6 +488,8 @@ export const HomeTeamSignInRulesSection = React.memo(function HomeTeamSignInRule
         })
         : null;
     const originsValid = originsCandidate?.success === true;
+    const discardOrigins = React.useCallback(() => setOriginsDraft(null), []);
+    useHomeSettingsDraft(originsDraft !== null, discardOrigins);
     const saveOrigins = React.useCallback(() => {
         if (!originsCandidate?.success || originsDraft === null || pending !== null) return;
         void save(originsCandidate.data, 'origins');

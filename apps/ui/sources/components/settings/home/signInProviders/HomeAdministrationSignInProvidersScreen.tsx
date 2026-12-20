@@ -14,6 +14,7 @@ import { useHomeSettings, type HomeSettingsRead } from '@/hooks/home/useHomeSett
 import { t } from '@/text';
 
 import { HomeAdministrationSection } from '../governance/HomeAdministrationSection';
+import { HomeSettingsDraftBoundary } from '../governance/HomeSettingsDraftBoundary';
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
 import {
     homeManagedGitHubAppCreatePath,
@@ -198,7 +199,11 @@ export const HomeAdministrationSignInProvidersScreen = React.memo(function HomeA
             title={t('homeGovernance.signInProviders.title')}
             description={t('homeGovernance.signInProviders.description')}
         >
-            {(context) => <SignInProvidersContent context={context} />}
+            {(context) => (
+                <HomeSettingsDraftBoundary tag="HomeAdministrationSignInProvidersScreen.beforeRemove">
+                    <SignInProvidersContent context={context} />
+                </HomeSettingsDraftBoundary>
+            )}
         </HomeAdministrationSection>
     );
 });

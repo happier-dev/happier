@@ -33,6 +33,7 @@ import {
   fetchHomeEconomicsOverview,
 } from '@/sync/api/home/apiHomeEconomics';
 import { t } from '@/text';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
@@ -91,9 +92,18 @@ export const HomeAdministrationEconomicsScreen = React.memo(
       [currentMonth.key, month.key, months, refresh],
     );
     const navigate = React.useCallback((next: Partial<EconomicsPlace>) => {
-      refresh();
-      setPlace(previous => ({ ...previous, ...next }));
-    }, [refresh]);
+      const update = () => {
+        refresh();
+        setPlace(previous => ({ ...previous, ...next }));
+      };
+      const leavingRates = place.tab === 'costs' && place.costs === 'rates'
+        && ((next.tab ?? place.tab) !== 'costs' || (next.costs ?? place.costs) !== 'rates');
+      if (leavingRates) {
+        void runGuardedNavigation(update);
+        return;
+      }
+      update();
+    }, [place.costs, place.tab, refresh]);
     const accountId = place.tab === 'accounts' ? place.accountId : null;
     return (
       <HomeAdministrationSection

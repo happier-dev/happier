@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import type {
     HomeAccountRowV1,
     HomeGovernanceProjectionV1,
@@ -513,6 +514,17 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
     }, []);
     const { writing, write } = useHomeSettingsWrite({ context, home: reads, onFieldError, onFailure: setError });
     const current = typeof entry?.value === 'string' && entry.value.trim() ? entry.value : context.homeName;
+    const navigation = useNavigation();
+    const discard = React.useCallback(() => {
+        setDraft(null);
+        setError(null);
+    }, []);
+    useUnsavedDraftNavigationGuard({
+        navigation,
+        isDirty: entry !== undefined && draft !== null && draft.trim() !== current,
+        onDiscard: discard,
+        tag: 'HomeOverviewNameRow.beforeRemove',
+    });
     const rename = React.useCallback(async () => {
         const trimmed = draft?.trim();
         if (!trimmed || trimmed === current || writing) return;
@@ -548,7 +560,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
                             error={error}
                             style={SCHEMA_FIELD_INPUT_STYLE}
                         />
-                        <RoundButton testID="home-overview-name.cancel" size="small" display="inverted" title={t('common.cancel')} disabled={writing} onPress={() => { setDraft(null); setError(null); }} />
+                        <RoundButton testID="home-overview-name.cancel" size="small" display="inverted" title={t('common.cancel')} disabled={writing} onPress={discard} />
                         <RoundButton testID="home-overview-name.save" size="small" title={t('common.save')} loading={writing} disabled={!context.mutationsAvailable || !draft.trim() || draft.trim() === current} onPress={() => void rename()} />
                     </SectionButtonRow>
                 ) : canRename ? (

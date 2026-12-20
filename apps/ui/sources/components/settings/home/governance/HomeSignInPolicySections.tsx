@@ -7,7 +7,8 @@ import type {
     HomeAuthenticationPolicyV1,
 } from '@happier-dev/protocol/home/governance';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -311,6 +312,11 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
         setDraft((current) => (current && JSON.stringify(current) === committedKey ? null : current));
     }, [committedKey]);
 
+    const navigation = useNavigation();
+    const dirty = committed !== null && draft !== null && !sameDraft(draft, committed);
+    const discard = React.useCallback(() => setDraft(null), []);
+    useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onDiscard: discard, tag: 'SignInPolicyEditor.beforeRemove' });
+
     if (!committed || !selected) {
         return (
             <ItemGroup title={t('homeGovernance.signInTitle')} description={t('homeGovernance.authUnreadableDescription')}>
@@ -324,7 +330,6 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const methodRows = methodRowsFor(options, selected);
     const onIds = onMethodIds(methodRows, selected, offered);
     const modes = accountModesView(selected, options);
-    const dirty = draft !== null && !sameDraft(draft, committed);
     const valid = (selected.enabledMethodIds === null || selected.enabledMethodIds.length > 0)
         && modes.length > 0
         && (selected.recommendedProvisioningMode === null || modes.includes(selected.recommendedProvisioningMode));
@@ -669,7 +674,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             display="inverted"
                             title={t('common.discard')}
                             disabled={!dirty || saving}
-                            onPress={() => setDraft(null)}
+                            onPress={discard}
                         />
                         <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.saveAuthentication}><RoundButton
                             testID="home-policy-auth-save"

@@ -41,6 +41,7 @@ import { t } from '@/text';
 
 import { HomeRelayManageSection } from './HomeRelayManageSection';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
+import { HomeSettingsDraftBoundary, useHomeSettingsDraft } from './HomeSettingsDraftBoundary';
 import { HomeSettingFieldRow, type HomeSettingStage } from './HomeSettingFieldRow';
 import { buildHomeSettingWrite, type HomeSettingDraftValue } from './homeSettingDraft';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -196,11 +197,14 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
     const { entry, onSave } = props;
     const editable = props.canEdit && entry !== undefined && !entry.fixed && entry.editable === 'home';
 
+    const currentText = typeof entry?.value === 'string' ? entry.value : '';
+    const discard = React.useCallback(() => setEditing(false), []);
+    useHomeSettingsDraft(editing && entry !== undefined && text.trim() !== currentText, discard);
     const open = React.useCallback(() => {
-        setText(typeof entry?.value === 'string' ? entry.value : '');
+        setText(currentText);
         setError(null);
         setEditing(true);
-    }, [entry]);
+    }, [currentText]);
     const save = React.useCallback(async () => {
         if (!entry) return;
         setSaving(true);
@@ -240,7 +244,7 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
                                 onSubmitEditing={() => { void save(); }}
                                 style={styles.grow}
                             />
-                            <RoundButton testID={`${props.testID}-cancel`} size="small" display="inverted" title={t('common.cancel')} disabled={saving} onPress={() => setEditing(false)} />
+                            <RoundButton testID={`${props.testID}-cancel`} size="small" display="inverted" title={t('common.cancel')} disabled={saving} onPress={discard} />
                             <RoundButton testID={`${props.testID}-save`} size="small" title={t('common.save')} loading={saving} disabled={props.disabled} onPress={() => { void save(); }} />
                         </View>
                     )}
@@ -653,7 +657,11 @@ export const HomeAdministrationReachScreen = React.memo(function HomeAdministrat
             title={t('homeGovernance.reach.title')}
             description={t('homeGovernance.pages.reach')}
         >
-            {(context) => <ReachPage context={context} />}
+            {(context) => (
+                <HomeSettingsDraftBoundary tag="HomeAdministrationReachScreen.beforeRemove">
+                    <ReachPage context={context} />
+                </HomeSettingsDraftBoundary>
+            )}
         </HomeAdministrationSection>
     );
 });

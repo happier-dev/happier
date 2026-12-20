@@ -27,6 +27,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
+import { useHomeSettingsDraft } from '../governance/HomeSettingsDraftBoundary';
 
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
 import {
@@ -392,6 +393,7 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
     setSecretDrafts(NO_DRAFTS);
     setErrors(NO_DRAFTS);
   }, []);
+  useHomeSettingsDraft(!readOnly && dirty, cancel);
   const save = React.useCallback(async () => {
     const entries = home.settings?.entries ?? [];
     let refused = false;

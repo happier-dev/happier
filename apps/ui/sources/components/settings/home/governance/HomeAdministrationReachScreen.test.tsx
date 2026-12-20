@@ -442,6 +442,14 @@ describe('HomeAdministrationReachScreen', () => {
         await act(async () => {
             screen.changeTextByTestId('home-reach-public-address-input', 'http://home.example.com');
         });
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).not.toHaveBeenCalled();
         await act(async () => {
             await screen.pressByTestIdAsync('home-reach-public-address-save');
         });

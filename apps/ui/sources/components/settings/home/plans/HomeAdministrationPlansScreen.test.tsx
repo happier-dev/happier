@@ -391,7 +391,14 @@ describe('HomeAdministrationPlansScreen', () => {
     const screen = await renderLoaded(home);
 
     await type(screen, PRO_MONITORS, '20');
-    await screen.pressByTestIdAsync('home-plans-discard');
+    const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+      buttons?.find((button) => button.style === 'destructive')?.onPress?.();
+    });
+    const leave = vi.fn();
+    await act(async () => { await runGuardedNavigation(leave); });
+    expect(leave).toHaveBeenCalledOnce();
 
     expect(field(screen, PRO_MONITORS)).toMatchObject({
       value: '',
