@@ -149,6 +149,8 @@ export type SharedSubscriptionStore<
     /** Change a demanded facet at the same resource key, retiring its old transport but keeping content. */
     reconfigure(input: TInput, options?: Readonly<{ refresh: false }>): void;
     publish(input: TInput, snapshot: TSnapshot, options?: Readonly<{ resumeWatch?: boolean }>): void;
+    /** Settle known facts within a scope without superseding the entry's snapshot. */
+    publishUpdate(input: TInput, update: (state: TState, entry: TInput) => TState): void;
     reset(): void;
 }>;
 
@@ -214,6 +216,18 @@ export function createSharedSubscriptionStore<
         entry.state = next;
         notify(entry);
     };
+
+    function* publishTargets(input: TInput): Iterable<Entry> {
+        const matchesPublish = config.matchesPublish;
+        if (!matchesPublish) {
+            const entry = entries.get(config.storeKey(config.normalizeInput(input)));
+            if (entry) yield entry;
+            return;
+        }
+        for (const entry of entries.values()) {
+            if (matchesPublish(entry.input, input)) yield entry;
+        }
+    }
 
     const ensureEntry = (
         key: string,
@@ -639,17 +653,8 @@ export function createSharedSubscriptionStore<
             }
         },
         publish(input, snapshot, options) {
-            const normalized = config.normalizeInput(input);
-            const matchesPublish = config.matchesPublish;
             const snapshotCoversEntry = config.snapshotCoversEntry;
-            // Entries are keyed by `storeKey` of their input (reconfigure keeps the key), so a keyed
-            // publication reaches its one entry directly; only a broader matcher scans the entries.
-            const keyed = matchesPublish ? undefined : entries.get(config.storeKey(normalized));
-            const targets = matchesPublish ? entries.values() : keyed ? [keyed] : [];
-            for (const entry of targets) {
-                if (matchesPublish && !matchesPublish(entry.input, input)) {
-                    continue;
-                }
+            for (const entry of publishTargets(input)) {
                 if (snapshotCoversEntry && !snapshotCoversEntry(entry.input, snapshot, input)) {
                     if (config.applyPartialSnapshot) {
                         setState(entry, config.applyPartialSnapshot(entry.state, entry.input, snapshot, input));
@@ -667,6 +672,11 @@ export function createSharedSubscriptionStore<
                 if (entry.watching) entry.watchRecoveryRequested = true;
                 entry.watchRetired = false;
                 runWatchLoop(entry);
+            }
+        },
+        publishUpdate(input, update) {
+            for (const entry of publishTargets(input)) {
+                setState(entry, update(entry.state, entry.input));
             }
         },
         reset() {

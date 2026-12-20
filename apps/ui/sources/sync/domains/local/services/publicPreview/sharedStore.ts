@@ -1,4 +1,4 @@
-import type { LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
+import type { LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -13,7 +13,7 @@ import { fetchLocalServicePublicPreviewStatusViaMachineRpc } from './machineRpc'
 import {
     applyLocalServicePublicPreviewRefreshFailed,
     applyLocalServicePublicPreviewRefreshStarted,
-    applyLocalServicePublicPreviewRevocation,
+    applyLocalServicePublicPreviewExposureReceipt,
     applyLocalServicePublicPreviewSnapshot,
     createLocalServicePublicPreviewState,
     type LocalServicePublicPreviewState,
@@ -65,6 +65,13 @@ function sameServerAndMachine(
     return entry.machineId === input.machineId
         && (entry.accountId ?? null) === (input.accountId ?? null)
         && (entry.serverId ?? null) === (input.serverId ?? null);
+}
+
+function exposureCoversScope(exposure: LocalServicePublicExposureV1, entry: LocalServicePublicPreviewStoreKeyInput): boolean {
+    return exposure.machineId === entry.machineId
+        && (!entry.sessionId || exposure.sessionId === entry.sessionId)
+        && (!entry.previewId || exposure.previewId === entry.previewId)
+        && (!entry.exposureId || exposure.exposureId === entry.exposureId);
 }
 
 const store = createSharedSubscriptionStore<
@@ -144,11 +151,8 @@ const store = createSharedSubscriptionStore<
     applyPartialSnapshot: (state, entry, snapshot, published) => {
         if (!published.exposureId) return state;
         const revoked = snapshot.exposures.find(row => row.state === 'revoked'
-            && row.exposureId === published.exposureId && row.machineId === entry.machineId
-            && (!entry.sessionId || row.sessionId === entry.sessionId)
-            && (!entry.previewId || row.previewId === entry.previewId)
-            && (!entry.exposureId || row.exposureId === entry.exposureId));
-        return revoked ? applyLocalServicePublicPreviewRevocation(state, revoked) : state;
+            && row.exposureId === published.exposureId && exposureCoversScope(row, entry));
+        return revoked ? applyLocalServicePublicPreviewExposureReceipt(state, revoked) : state;
     },
 });
 
@@ -185,6 +189,23 @@ export function publishLocalServicePublicPreviewSnapshot(
     snapshot: LocalServicePublicPreviewSnapshotV1,
 ): void {
     store.publish(input, snapshot);
+}
+
+export function publishLocalServicePublicPreviewCreation(
+    scope: Pick<LocalServicePublicPreviewStoreKeyInput, 'serverId' | 'accountId' | 'credentialKey'>,
+    exposure: LocalServicePublicExposureV1,
+): void {
+    store.publishUpdate({
+        ...scope,
+        machineId: exposure.machineId,
+        sessionId: exposure.sessionId,
+        previewId: exposure.previewId,
+        exposureId: exposure.exposureId,
+    }, (state, entry) => {
+        // A later lifecycle update may already have reached this scope.
+        if (state.exposuresById.has(exposure.exposureId) || !exposureCoversScope(exposure, entry)) return state;
+        return applyLocalServicePublicPreviewExposureReceipt(state, exposure);
+    });
 }
 
 export function resetLocalServicePublicPreviewStoreForTests(): void {

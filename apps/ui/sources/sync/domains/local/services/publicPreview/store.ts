@@ -91,19 +91,19 @@ function exposureBindingKey(row: LocalServicePublicExposureV1): string {
     return createCanonicalJsonSigningInput(row.serviceTarget ?? [row.sessionId ?? null, row.previewId]);
 }
 
-export function applyLocalServicePublicPreviewRevocation(
+export function applyLocalServicePublicPreviewExposureReceipt(
     state: LocalServicePublicPreviewState,
-    revocation: LocalServicePublicExposureV1,
+    exposure: LocalServicePublicExposureV1,
 ): LocalServicePublicPreviewState {
-    const current = state.exposuresById.get(revocation.exposureId);
-    if (areExposuresEquivalent(current, revocation)) return state;
+    const current = state.exposuresById.get(exposure.exposureId);
+    if (areExposuresEquivalent(current, exposure)) return state;
     const exposuresById = new Map(state.exposuresById);
-    exposuresById.set(revocation.exposureId, revocation);
+    exposuresById.set(exposure.exposureId, exposure);
     reconcileRevokedExposures(state.exposuresById, exposuresById);
-    if (!current && !exposuresById.has(revocation.exposureId)) return state;
+    if (!current && !exposuresById.has(exposure.exposureId)) return state;
     return {
         ...state,
-        machineId: revocation.machineId,
+        machineId: exposure.machineId,
         exposureIds: [...exposuresById.keys()],
         exposuresById,
     };
