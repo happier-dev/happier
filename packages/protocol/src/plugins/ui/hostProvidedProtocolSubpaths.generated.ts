@@ -2430,6 +2430,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/providers/outputFailure',
     '@happier-dev/protocol/providers/ownRecordValue',
     '@happier-dev/protocol/providers/providerActionIdsV1',
+    '@happier-dev/protocol/providers/providerActionOwnershipV1',
     '@happier-dev/protocol/providers/providerActionsV1',
     '@happier-dev/protocol/providers/public-headers',
     '@happier-dev/protocol/providers/publicHeadersSchema',

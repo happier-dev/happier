@@ -2432,6 +2432,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/providers/outputFailure': () => import('../../providers/outputFailure.js'),
     '@happier-dev/protocol/providers/ownRecordValue': () => import('../../providers/ownRecordValue.js'),
     '@happier-dev/protocol/providers/providerActionIdsV1': () => import('../../providers/providerActionIdsV1.js'),
+    '@happier-dev/protocol/providers/providerActionOwnershipV1': () => import('../../providers/providerActionOwnershipV1.js'),
     '@happier-dev/protocol/providers/providerActionsV1': () => import('../../providers/providerActionsV1.js'),
     '@happier-dev/protocol/providers/public-headers': () => import('../../providers/publicHeadersSchema.js'),
     '@happier-dev/protocol/providers/publicHeadersSchema': () => import('../../providers/publicHeadersSchema.js'),
