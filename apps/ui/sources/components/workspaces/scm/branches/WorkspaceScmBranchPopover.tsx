@@ -59,7 +59,7 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
     // Git lab BR: one list read top to bottom (current, branches, kept aside, worktrees, start something new).
     const items = React.useMemo(() => [...props.branchItems, ...props.worktreeItems], [props.branchItems, props.worktreeItems]);
     const allowCreateBranch = props.onCreateBranch ?? null;
-    const { searchQuery, selectedIndex, filteredCategories, allItems, inputRef, handleSearchChange, handleKeyPress, setSelectedIndex } = useSelectableMenu({
+    const { searchQuery, selectedIndex, filteredCategories, scrollTargetId, inputRef, handleSearchChange, handleKeyPress, setSelectedIndex } = useSelectableMenu({
         items,
         onRequestClose: () => props.onOpenChange(false),
         open: props.open,
@@ -81,7 +81,7 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
     // The results follow this scroller, so a repository with thousands of branches mounts only the rows in view, and
     // the highlighted branch (the current one on open, then wherever the keys move) is revealed once.
     const resultScroll = useScrollRectIntoViewRegistry({
-        activeKey: allItems[selectedIndex]?.id ?? null,
+        activeKey: scrollTargetId,
         padding: theme.space.s8,
         once: true,
     });

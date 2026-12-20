@@ -94,7 +94,7 @@ describe('WorkspaceScmBranchPopover', () => {
         expect(onCreateBranch).toHaveBeenCalledWith('feature/new');
         expect(onSelectItem).not.toHaveBeenCalled();
     });
-    it('scrolls a long branch list to the branch the keyboard moves to', async () => {
+    it('keeps the user’s scroll when a branch is hovered and brings the keyboard choice into view', async () => {
         const { WorkspaceScmBranchPopover } = await import('./WorkspaceScmBranchPopover');
         const scrollTo = vi.fn();
         const branchItems = Array.from({ length: 300 }, (_, index) => ({ id: `branch:feature-${index}`, title: `feature-${index}` }));
@@ -107,11 +107,21 @@ describe('WorkspaceScmBranchPopover', () => {
             scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 360 } } });
             scroller.props.onContentSizeChange(320, 300 * 36);
         });
+        const hovered = screen.findByTestId('dropdown-option-branch_feature-1:scroll-frame')!;
+        await act(async () => {
+            hovered.props.onLayout({ nativeEvent: { layout: { y: 36, height: 36 } } });
+            scroller.props.onScroll({ nativeEvent: {
+                contentOffset: { y: 50 }, layoutMeasurement: { height: 360 }, contentSize: { height: 300 * 36 },
+            } });
+        });
+        await act(async () => { hovered.props.onPointerEnter({ pointerType: 'mouse' }); });
+        expect(scrollTo, 'hovering the partly visible branch must not scroll the list').not.toHaveBeenCalled();
+
         const search = screen.findHostByTestId('workspace-scm-branch-popover-search')!;
         await act(async () => { search.props.onKeyPress({ nativeEvent: { key: 'End' } }); });
         // The last branch is mounted wherever the window is; once it reports where it sits, the list scrolls to it.
         const last = screen.tree.findByProps({ testID: 'dropdown-option-branch_feature-299:scroll-frame' } as never);
         await act(async () => { last.props.onLayout({ nativeEvent: { layout: { y: 299 * 36, height: 36 } } }); });
-        expect(scrollTo).toHaveBeenCalled();
+        expect(scrollTo).toHaveBeenCalledWith({ y: 300 * 36 - 360, animated: true });
     });
 });

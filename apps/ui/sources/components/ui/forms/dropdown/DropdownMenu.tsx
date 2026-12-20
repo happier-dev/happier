@@ -857,9 +857,6 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         [backFromContent, contentTitle],
     );
     const outerPushedView = React.useContext(PhonePushedViewContext);
-    // The highlighted row scrolls into view only when the keyboard moves it (or on opening its current choice):
-    // a menu that opens on its first row stays at its top, so its first heading is never scrolled under the fade.
-    const [highlightOrigin, setHighlightOrigin] = React.useState<'opening' | 'keyboard' | 'pointer'>('opening');
     const searchable = props.search === true;
     // A searched menu keeps the height it opened at: narrowing to a few rows (or none) never shrinks the
     // overlay, so it neither jumps away from its trigger nor re-places itself while the person types.
@@ -869,12 +866,12 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         setResultsMinHeight((current) => (height > current ? height : current));
     }, []);
     const followKeyboardSelection = React.useCallback((index: number) => {
-        setHighlightOrigin('keyboard');
         if (!searchable) resultsRef.current?.focusItem(index);
     }, [searchable]);
     const {
         searchQuery,
         selectedIndex,
+        scrollTargetId,
         filteredCategories,
         allItems: filteredItems,
         inputRef,
@@ -922,7 +919,6 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         () => untitleSheetCategories(filteredCategories, props.popoverAccessibilityLabel),
         [filteredCategories, props.popoverAccessibilityLabel],
     );
-    const highlightedId = filteredItems[selectedIndex]?.id ?? null;
     const openingChoiceIndexRef = React.useRef(focusOpeningChoice && !searchable ? selectedIndex : -1);
     const bindResults = React.useCallback((results: SelectableMenuResultsHandle | null) => {
         resultsRef.current = results;
@@ -945,12 +941,11 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     }, []);
     const handleResultsSelectionChange = React.useCallback((index: number) => {
         setHighlightVisible(true);
-        setHighlightOrigin('pointer');
         setSelectedIndex(index);
     }, [setSelectedIndex]);
 
     const resultScroll = useScrollRectIntoViewRegistry({
-        activeKey: highlightOrigin === 'keyboard' || (highlightOrigin === 'opening' && highlightedId !== null && highlightedId === props.selectedId) ? highlightedId : null,
+        activeKey: scrollTargetId,
         padding: theme.space.s8,
         animated: !reducedMotion,
         // Revealed once per highlighted row: a long menu mounts rows as the person scrolls, and those layouts must

@@ -57,11 +57,15 @@ export function useSelectableMenu(params: {
     searchControl?: Readonly<{ value: string; onValueChange(value: string): void }>;
 }) {
     const [localSearchQuery, setLocalSearchQuery] = useState('');
+    const [highlightOrigin, setHighlightOrigin] = useState<'opening' | 'keyboard' | 'pointer'>('opening');
     const searchQuery = params.searchControl?.value ?? localSearchQuery;
     const onSearchChange = params.searchControl?.onValueChange;
     // A closed menu forgets its own query, so it reopens on the whole list (a caller-owned query stays the caller's).
     useEffect(() => {
-        if (params.open === false) setLocalSearchQuery('');
+        if (params.open === false) {
+            setLocalSearchQuery('');
+            setHighlightOrigin('opening');
+        }
     }, [params.open]);
     const inputRef = useRef<TextInput>(null);
 
@@ -113,6 +117,11 @@ export function useSelectableMenu(params: {
     const getItemLabel = useCallback((item: SelectableMenuItem) => item.title, []);
     // A run of swatches is one keyboard row: Left/Right move along it, Up/Down step past it.
     const getItemRowGroup = useCallback((item: SelectableMenuItem) => (item.swatch ? `swatch:${item.swatch.group ?? ''}` : null), []);
+    const onKeyboardSelectionChange = params.onKeyboardSelectionChange;
+    const selectFromKeyboard = useCallback((index: number) => {
+        setHighlightOrigin('keyboard');
+        onKeyboardSelectionChange?.(index);
+    }, [onKeyboardSelectionChange]);
     const {
         selectedIndex,
         setSelectedIndex,
@@ -124,7 +133,7 @@ export function useSelectableMenu(params: {
         initialSelectedId: params.initialSelectedId,
         allowEmptySelection: params.allowEmptySelection,
         enableTypeahead: params.enableTypeahead,
-        onKeyboardSelectionChange: params.onKeyboardSelectionChange,
+        onKeyboardSelectionChange: selectFromKeyboard,
         // Filtering is this adapter's concern; the portable owner performs the reset. Only a new query resets the
         // highlight: rows that arrive or change while the menu is open (discovered models, a spinner) keep the
         // highlighted row, so the list never jumps back to the selection under the pointer.
@@ -139,15 +148,27 @@ export function useSelectableMenu(params: {
         else setLocalSearchQuery(text);
     }, [onSearchChange]);
 
+    const selectFromPointer = useCallback((index: number) => {
+        setHighlightOrigin('pointer');
+        setSelectedIndex(index);
+    }, [setSelectedIndex]);
+    // Opening reveals the current choice. Keyboard navigation follows the highlight,
+    // while pointer hover can highlight a passing row without moving the viewport.
+    const highlightedId = allItems[selectedIndex]?.id ?? null;
+    const scrollTargetId = params.open !== false && (highlightOrigin === 'keyboard'
+        || (highlightOrigin === 'opening' && highlightedId === params.initialSelectedId))
+        ? highlightedId : null;
+
     return {
         searchQuery,
         selectedIndex,
+        scrollTargetId,
         filteredCategories,
         allItems,
         inputRef,
         handleSearchChange,
         handleKeyPress,
-        setSelectedIndex,
+        setSelectedIndex: selectFromPointer,
         itemSource: params.itemSource,
     };
 }
