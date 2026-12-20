@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -138,6 +139,86 @@ func TestHeldLaunchInsideANoBreakawayJobStillOwnsItsAgentTree(t *testing.T) {
 	procTerminateProcess.Call(uintptr(held), 1)
 	if result, _, _ := procWaitForSingleObject.Call(uintptr(agent), 5000); result != waitObject0 {
 		t.Fatal("the Agent outlived its holder")
+	}
+}
+
+func TestHeldRunLaunchRetainsNativeParentUntilHolderExit(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(t.TempDir(), "held.pids")
+	jobName := fmt.Sprintf("Local\\happier-svc09-held-run-test-%d", os.Getpid())
+	launch := exec.Command(executable, "-test.run=^TestOwnerHeldJobSubprocess$", "--", "native", "held-launch",
+		"--job="+jobName, "--wait-for-holder", "--", executable, "-test.run=^TestHeldLaunchSubprocess$", "--", "held", pidFile)
+	stderr, err := launch.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = launch.Process.Kill(); _ = launch.Wait() }()
+	var ack struct {
+		V   int
+		Pid int
+		Job string
+	}
+	var diagnostics []string
+	scan := bufio.NewScanner(stderr)
+	for scan.Scan() {
+		if json.Unmarshal(scan.Bytes(), &ack) == nil {
+			break
+		}
+		diagnostics = append(diagnostics, scan.Text())
+	}
+	if ack.V != 1 || ack.Pid <= 0 || ack.Job != jobName {
+		t.Fatalf("no matching custody acknowledgement: %+v, diagnostics: %v, error: %v", ack, diagnostics, scan.Err())
+	}
+	held := openProcessForTest(t, ack.Pid)
+	defer syscall.CloseHandle(held)
+	defer procTerminateProcess.Call(uintptr(held), 1)
+	var heldPID, agentPID int
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && agentPID == 0; time.Sleep(100 * time.Millisecond) {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			_, _ = fmt.Sscanf(string(data), "%d %d", &heldPID, &agentPID)
+		}
+	}
+	if heldPID != ack.Pid || agentPID == 0 {
+		t.Fatalf("holder and Agent pids = %d, %d, acknowledgement pid = %d", heldPID, agentPID, ack.Pid)
+	}
+	agent := openProcessForTest(t, agentPID)
+	defer syscall.CloseHandle(agent)
+	defer procTerminateProcess.Call(uintptr(agent), 1)
+	opts, err := parseCensusOptions([]string{"--pids=" + strconv.Itoa(agentPID), "--include-ancestors=true", "--identity-only=true"}, os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := readNativeProcessCensus(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parents := make(map[int]int)
+	for _, row := range snapshot.Rows {
+		if row.Ppid != nil {
+			parents[row.Pid] = *row.Ppid
+		}
+	}
+	if parents[agentPID] != heldPID || parents[heldPID] != launch.Process.Pid || parents[launch.Process.Pid] != os.Getpid() {
+		t.Fatalf("Run -> launcher -> holder -> Agent ancestry is incomplete: %v", parents)
+	}
+
+	launcher := openProcessForTest(t, launch.Process.Pid)
+	defer syscall.CloseHandle(launcher)
+
+	// Kill-on-close still belongs to the holder. A launcher retaining the Job handle
+	// can keep the Agent alive after the holder dies.
+	procTerminateProcess.Call(uintptr(held), 1)
+	if result, _, _ := procWaitForSingleObject.Call(uintptr(agent), 5000); result != waitObject0 {
+		t.Fatal("the Agent outlived its holder")
+	}
+	if result, _, _ := procWaitForSingleObject.Call(uintptr(launcher), 5000); result != waitObject0 {
+		t.Fatal("the launcher outlived its holder")
 	}
 }
 

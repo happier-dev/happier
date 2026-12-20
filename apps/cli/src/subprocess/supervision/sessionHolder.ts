@@ -26,7 +26,8 @@ import { connectSessionTarget, createTargetHolderSocketPath, readSessionTargetPl
 import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
-import { createWindowsJobCustodyName, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
+import { PROCESS_OWNER_ENV_KEY, parseProcessOwnerTag } from '@/processes/ownerTag';
+import { createWindowsJobCustodyName, parseProcessCustodyHandshakeLine, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
 import { setHolderReplayRange, type HolderReplayRange } from './sessionHolderReplayPosition';
 
 /**
@@ -797,8 +798,7 @@ export class SessionHolderChild extends HolderProcess {
      */
     async terminateGroup(options: Readonly<{ graceMs: number; firstSignal?: 'SIGHUP' | 'SIGINT' | 'SIGTERM' | 'SIGKILL' }>): Promise<void> {
         if (this.windowsJob) {
-            // The launcher confirms ownership before exiting successfully. The
-            // holder's control channel may not have attached yet.
+            // The launcher confirms ownership before the holder's control channel attaches.
             if (!await this.windowsJob.launched) throw new Error('Held Agent Job ownership could not be verified');
             const outcome = await terminateProcessCustodyByJob(this.windowsJob);
             if (outcome !== 'absent') throw new Error('Held Agent Job termination could not be verified');
@@ -1339,7 +1339,8 @@ export function spawnSessionHolderChild(
         ...(launch.windowsVerbatimArguments ? ['--windows-verbatim'] : []), ...holderTerminalArgs(launch), '--', launch.command, ...launch.args];
     // Windows: the holder outlives its runner as on Linux and macOS. The custody helper starts it
     // outside the runner's owner Job (whose cleanup terminates that Job), in a kill-on-close Job of
-    // its own, and exits; the holder's readiness line still arrives on this stdout.
+    // its own. Hosted Runs keep the launcher as the native ancestry witness for the
+    // held provider. The holder's readiness line still arrives on stdout.
     const heldLaunchHelper = process.platform === 'win32' ? resolveProcessCustodySupportExecutable('win32') : null;
     if (process.platform === 'win32' && !heldLaunchHelper) {
         throw new PluginError({ code: 'session_holder_unavailable', retryable: false,
@@ -1348,8 +1349,11 @@ export function spawnSessionHolderChild(
     const windowsJob = heldLaunchHelper && launch.role !== 'primary' ? {
         executablePath: heldLaunchHelper, jobName: createWindowsJobCustodyName(randomBytes(16).toString('hex')),
     } : undefined;
+    const retainRunLauncher = windowsJob !== undefined
+        && parseProcessOwnerTag(launch.env?.[PROCESS_OWNER_ENV_KEY])?.kind === 'run';
     const holder = heldLaunchHelper
-        ? spawn(heldLaunchHelper, ['held-launch', ...(windowsJob ? [`--job=${windowsJob.jobName}`] : []), '--', launch.executablePath, ...holderArgs], {
+        ? spawn(heldLaunchHelper, ['held-launch', ...(windowsJob ? [`--job=${windowsJob.jobName}`] : []),
+            ...(retainRunLauncher ? ['--wait-for-holder'] : []), '--', launch.executablePath, ...holderArgs], {
             ...spawnOptions,
             ...(launch.cwd ? { cwd: launch.cwd } : {}),
             ...(launch.env ? { env: launch.env } : {}),
@@ -1366,10 +1370,12 @@ export function spawnSessionHolderChild(
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
     });
+    let confirmJobLaunch: ((launched: boolean) => void) | undefined;
     const child = new SessionHolderChild(launch.socketPath, launch.role, undefined, windowsJob && {
         ...windowsJob,
         launched: new Promise<boolean>(resolve => {
-            holder.once('exit', code => resolve(code === 0));
+            if (retainRunLauncher) confirmJobLaunch = resolve;
+            else holder.once('exit', code => resolve(code === 0));
             holder.once('error', () => resolve(false));
         }),
     });
@@ -1386,12 +1392,20 @@ export function spawnSessionHolderChild(
     };
     holder.once('error', fail);
     let launcherError = '';
-    holder.stderr?.setEncoding('utf8');
-    holder.stderr?.on('data', (chunk: string) => { if (launcherError.length < 4096) launcherError += chunk; });
+    if (holder.stderr) {
+        const diagnostics = createInterface({ input: holder.stderr });
+        diagnostics.on('line', line => {
+            if (retainRunLauncher && parseProcessCustodyHandshakeLine(line, windowsJob.jobName)) {
+                confirmJobLaunch?.(true);
+                return;
+            }
+            if (launcherError.length < 4096) launcherError += line + '\n';
+        });
+        diagnostics.once('close', () => confirmJobLaunch?.(false));
+    }
     const ended = () => fail(Object.assign(new Error(`Session holder ended before the Agent started${launcherError ? `: ${launcherError.trim()}` : ''}`), { code: 'session_holder_failed' }));
-    // The Windows launcher exits as soon as the holder runs; only its failure ends the start. The
-    // holder's own end shows as its stdout closing without a readiness line.
-    holder.once('exit', (code: number | null) => { if (!heldLaunchHelper || code !== 0) ended(); });
+    // Only the short-lived Windows launcher can exit successfully with the holder still starting.
+    holder.once('exit', (code: number | null) => { if (!heldLaunchHelper || retainRunLauncher || code !== 0) ended(); });
     // The holder closes its stdout after the readiness line; only an end without one is a failure.
     let readinessReceived = false;
     holder.stdout.once('end', () => { if (!readinessReceived) ended(); });
@@ -1416,7 +1430,9 @@ export function spawnSessionHolderChild(
             holder.removeAllListeners('exit');
             holder.stdout.removeAllListeners('end');
             holder.stdout.destroy();
-            holder.stderr?.destroy();
+            // The retained launcher closes stderr after publishing custody. The
+            // holder can report readiness before that independent acknowledgement.
+            if (!retainRunLauncher) holder.stderr?.destroy();
             // The Windows launcher could not take the holder out of an enclosing Job: the Agent
             // runs and is held, but ends with that Job (not observable anywhere else).
             if (launcherError.includes('held-launch:')) logger.warn('[SessionHolder] Held Agent stays in an enclosing Job', { detail: launcherError.trim() });

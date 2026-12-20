@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -23,11 +24,13 @@ const (
 // breaks away from the runner's owner Job (whose cleanup terminates that Job) and is placed in a
 // new kill-on-close Job whose only handle the holder itself owns: the holder's Agent tree ends
 // with the holder, never with the runner or the daemon. The holder inherits this helper's stdio,
-// environment and working directory; this helper writes nothing to stdout and exits once the
-// holder runs, so the caller reads the holder's own readiness line.
+// environment and working directory. This helper normally exits once the holder runs. A hosted
+// Run keeps the launcher as its native ancestry witness until the holder exits, with the same
+// kill-on-close Job. The holder alone sends its own readiness line on stdout.
 func heldLaunch(args []string) error {
 	verbatim := false
-	var jobName *uint16
+	waitForHolder := false
+	var jobName string
 	target := []string(nil)
 	for index, arg := range args {
 		if arg == "--" {
@@ -38,12 +41,12 @@ func heldLaunch(args []string) error {
 			verbatim = true
 			continue
 		}
-		if name, ok := strings.CutPrefix(arg, "--job="); ok && name != "" && jobName == nil {
-			var err error
-			jobName, err = syscall.UTF16PtrFromString(name)
-			if err != nil {
-				return err
-			}
+		if arg == "--wait-for-holder" {
+			waitForHolder = true
+			continue
+		}
+		if name, ok := strings.CutPrefix(arg, "--job="); ok && name != "" && jobName == "" {
+			jobName = name
 			continue
 		}
 		return fmt.Errorf("held-launch: unknown option %q", arg)
@@ -51,11 +54,26 @@ func heldLaunch(args []string) error {
 	if len(target) == 0 {
 		return fmt.Errorf("held-launch requires -- <command> [args...]")
 	}
-	job, _, callErr := procCreateJobObjectW.Call(0, uintptr(unsafe.Pointer(jobName)))
+	if waitForHolder && jobName == "" {
+		return fmt.Errorf("held-launch requires --job when waiting for the holder")
+	}
+	var wideJobName *uint16
+	if jobName != "" {
+		var err error
+		wideJobName, err = syscall.UTF16PtrFromString(jobName)
+		if err != nil {
+			return err
+		}
+	}
+	job, _, callErr := procCreateJobObjectW.Call(0, uintptr(unsafe.Pointer(wideJobName)))
 	if job == 0 {
 		return fmt.Errorf("CreateJobObjectW failed: %v", callErr)
 	}
-	defer procCloseHandle.Call(job)
+	defer func() {
+		if job != 0 {
+			procCloseHandle.Call(job)
+		}
+	}()
 	if errnoOf(callErr) == syscall.ERROR_ALREADY_EXISTS {
 		return fmt.Errorf("held-launch Job already exists")
 	}
@@ -94,6 +112,7 @@ func heldLaunch(args []string) error {
 		return fmt.Errorf("open NUL: %v", err)
 	}
 	defer windows.CloseHandle(nul)
+	launcherStdio := si
 	si.HStdError = uintptr(nul)
 	commandLine, err := syscall.UTF16PtrFromString(windowsCommandLine(target, verbatim))
 	if err != nil {
@@ -134,8 +153,25 @@ func heldLaunch(args []string) error {
 		0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
 		return fail("DuplicateHandle (Job into holder) failed: %v", err)
 	}
+	if err := windows.CloseHandle(windows.Handle(job)); err != nil {
+		return fail("close launcher Job handle: %v", err)
+	}
+	job = 0
 	if result, _, callErr := procResumeThread.Call(pi.HThread); result == waitFailed {
 		return fail("ResumeThread failed: %v", callErr)
+	}
+	if waitForHolder {
+		// Confirm custody independently of the holder's readiness, so a stop can
+		// terminate the assigned Job even while the Agent is starting.
+		if err := json.NewEncoder(os.Stderr).Encode(processCustodyHandshake{Version: 1, Pid: int(pi.DwProcessId), Job: jobName}); err != nil {
+			return fail("held-launch custody acknowledgement: %v", err)
+		}
+		if err := releaseInheritedStandardHandles(launcherStdio); err != nil {
+			return fail("held-launch release inherited standard handles: %v", err)
+		}
+		if result, _, callErr := procWaitForSingleObject.Call(pi.HProcess, waitInfinite); result != waitObject0 {
+			return fail("WaitForSingleObject: %v", callErr)
+		}
 	}
 	return nil
 }
