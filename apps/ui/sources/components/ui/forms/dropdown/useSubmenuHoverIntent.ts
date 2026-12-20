@@ -59,6 +59,10 @@ export function useSubmenuHoverIntent(
   activeItemIdRef.current = params.activeItemId;
   const closeSubmenuRef = React.useRef(params.closeSubmenu);
   closeSubmenuRef.current = params.closeSubmenu;
+  // A menu can open under a resting pointer (one slid over its trigger): the row under it is not a choice,
+  // so on the web no submenu opens until the pointer moves. Native pointers report only real movement.
+  const pointerMovedRef = React.useRef(!watchesPointerMovement());
+  const waitingHoverRef = React.useRef<Readonly<{ itemId: string; open: () => void }> | null>(null);
 
   const clear = React.useCallback(() => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
@@ -69,6 +73,26 @@ export function useSubmenuHoverIntent(
   React.useEffect(() => {
     if (!params.enabled) clear();
   }, [clear, params.enabled]);
+  const hoverItemRef = React.useRef<SubmenuHoverIntent['hoverItem']>(() => {});
+  React.useEffect(() => {
+    if (!params.enabled || !watchesPointerMovement()) return;
+    pointerMovedRef.current = false;
+    waitingHoverRef.current = null;
+    let origin: Readonly<{ x: number; y: number }> | null = null;
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      // The first event only says where the pointer rests (browsers also send one when content moves under it).
+      if (!origin) { origin = { x: event.clientX, y: event.clientY }; return; }
+      if (event.clientX === origin.x && event.clientY === origin.y) return;
+      window.removeEventListener('pointermove', move, true);
+      pointerMovedRef.current = true;
+      const waiting = waitingHoverRef.current;
+      waitingHoverRef.current = null;
+      if (waiting) hoverItemRef.current(waiting.itemId, waiting.open);
+    };
+    window.addEventListener('pointermove', move, true);
+    return () => window.removeEventListener('pointermove', move, true);
+  }, [params.enabled]);
 
   const scheduleClose = React.useCallback(
     (event?: unknown) => {
@@ -85,6 +109,10 @@ export function useSubmenuHoverIntent(
 
   const hoverItem = React.useCallback(
     (itemId: string, open: (() => void) | null) => {
+      if (!pointerMovedRef.current) {
+        waitingHoverRef.current = open ? { itemId, open } : null;
+        return;
+      }
       if (pendingHoverIdRef.current === itemId) return;
       if (activeItemIdRef.current === itemId) {
         clear();
@@ -110,6 +138,8 @@ export function useSubmenuHoverIntent(
     [clear],
   );
 
+  hoverItemRef.current = hoverItem;
+
   const surfacePointerChange = React.useCallback(
     (inside: boolean, event: unknown) => {
       if (isTouchPointerEvent(event)) return;
@@ -123,6 +153,10 @@ export function useSubmenuHoverIntent(
     () => ({ hoverItem, scheduleClose, surfacePointerChange, clear }),
     [clear, hoverItem, scheduleClose, surfacePointerChange],
   );
+}
+
+function watchesPointerMovement(): boolean {
+  return typeof window !== 'undefined' && typeof window.addEventListener === 'function';
 }
 
 /**
