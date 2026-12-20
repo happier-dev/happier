@@ -6,6 +6,7 @@ export const GSC_OAUTH_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/
 export const GSC_OAUTH_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly';
 export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
+export const SEO_SITES_RESOURCE_ID = 'site-list';
 export const SEO_ACTION_IDS = {
     sitesList: 'sites/list', siteSave: 'sites/save', siteMove: 'sites/move', sitePlacement: 'sites/placement', siteRemove: 'sites/remove',
     historyExport: 'sites/history-export', historyImportBegin: 'sites/history-import-begin',

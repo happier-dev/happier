@@ -12,6 +12,8 @@ import {
   SeoSiteSurface,
 } from './SeoSurface.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
+import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
+import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
 import { activateAccount } from '../accountRuntime.js';
@@ -103,6 +105,45 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
+  it('uses one Account Site read when the desktop rail directly opens the selected site', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(boundary.executeAction);
+    const inventory = vi.fn(async () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: SITES }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    });
+    const store = createPluginUiResourceStore({ client: { readResource: inventory } });
+    const sitesRef = { pluginId: 'happier.seo', localId: 'site-list' } as const;
+    const readSitesResource = async () => {
+      const entry = store.getEntry(sitesRef);
+      return entry.getSnapshot().value ?? (await entry.refresh()).value!;
+    };
+    const openSurface = vi.fn(async ({ input }: { input?: unknown }) => {
+      expect(input).toEqual({ siteId: SITES[1]!.id });
+      await landing.kit.updateLaunchInput(json(input));
+    });
+    const desktop = { ...boundary, executeAction, readSitesResource, openSurface };
+    const column = await mountSeoSurface(renderGrowthColumn, desktop, {});
+    const landing = await mountSeoSurface(renderSeoSurface, desktop, {});
+    try {
+      await settle(landing, '11.7k');
+      expect(landing.text()).toContain('11.7k');
+      await column.pressByName('docs.fathom.dev, Weekly crawl');
+      await settle(landing, 'docs.fathom.dev');
+      expect(openSurface).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: expect.objectContaining({ localId: SEO_ACTION_IDS.gscReport }),
+        input: expect.objectContaining({ siteId: SITES[1]!.id }),
+      })));
+      expect.soft(inventory).toHaveBeenCalledTimes(1);
+      expect(executeAction.mock.calls.filter(([call]) => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList)).toHaveLength(0);
+    } finally {
+      await column.dispose();
+      await landing.dispose();
+      store.dispose();
+    }
+  });
+
   it('runs competitor research only after approval and adds one term without rewriting the Site mapping', async () => {
     const site = {
       ...SITES[0]!,

@@ -9,6 +9,10 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { SEO_ACTION_IDS } from '../seoActionIds.js';
+import { SEO_SITES_RESOURCE } from './siteReads.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -36,7 +40,7 @@ export async function mountSeo(
 
 export async function mountSeoSurface(
   surface: RenderSurface,
-  handlers: PluginUiTestkitHostHandlers,
+  handlers: PluginUiTestkitHostHandlers & { readSitesResource?: PluginUiTestkitHostHandlers['readResource'] },
   launchInput?: JsonValue,
 ): Promise<MountedSeo> {
   let fixture: PluginUiTestkit | undefined;
@@ -48,7 +52,21 @@ export async function mountSeoSurface(
       launchInput,
       surfaceContext: createSurfaceContextFixture({ colorScheme: 'light' }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers,
+      handlers: {
+        ...handlers,
+        async readResource(request) {
+          const { resource } = request;
+          if (typeof resource === 'object' && 'localId' in resource && resource.localId === SEO_SITES_RESOURCE.localId) {
+            if (handlers.readSitesResource) return handlers.readSitesResource(request);
+            const payload = await handlers.executeAction?.({ requestId: 'sites-fixture', signal: request.signal,
+              action: { ...SEO_SITES_RESOURCE, localId: SEO_ACTION_IDS.sitesList }, input: {} });
+            const bytes = new TextEncoder().encode(JSON.stringify(payload));
+            return { contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes), bytes };
+          }
+          if (!handlers.readResource) throw new PluginError({ code: 'unsupported_method' });
+          return handlers.readResource(request);
+        },
+      },
     });
   });
   const page = fixture!;

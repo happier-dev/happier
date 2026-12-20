@@ -2,12 +2,12 @@ import * as React from 'react';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface, ErrorState, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
-import type { Site } from '../sites.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
-import { siteRows, type SeoSiteRow } from './model.js';
+import { siteRows } from './model.js';
 import { SeoSiteForm } from './SiteForm.js';
+import { useSeoSites } from './siteReads.js';
+import { errorCode, errorMessage } from './useSeoRead.js';
 
-const sitesList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.sitesList };
 const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
 const scheduledList = { pluginId: 'happier.social', localId: 'scheduled-list' };
@@ -21,56 +21,32 @@ const SOCIAL_VIEWS = [
   { id: 'campaigns', title: 'Campaigns', icon: 'tag' },
 ] as const;
 
-async function readPages<T>(host: PluginUiHostApi, action: typeof sitesList | typeof keywordsList, signal: AbortSignal) {
-  const items: T[] = [];
+async function readKeywordLists(host: PluginUiHostApi, signal: AbortSignal) {
+  const items: KeywordListRow[] = [];
   let cursor: string | undefined;
   do {
     signal.throwIfAborted();
-    const page = await host.executeAction(action, cursor ? { cursor } : {}, { signal });
+    const page = await host.executeAction(keywordsList, cursor ? { cursor } : {}, { signal });
     if (!page || typeof page !== 'object' || !('items' in page) || !Array.isArray(page.items)) {
       throw new Error('The list is unavailable.');
     }
-    items.push(...(page.items as T[]));
+    items.push(...(page.items as KeywordListRow[]));
     cursor = 'nextCursor' in page && typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
   } while (cursor);
   return items;
 }
 
-type SitesState =
-  | 'loading'
-  | Readonly<{ kind: 'failed'; code: string; message: string }>
-  | SeoSiteRow[];
-
-const readErrorCode = (error: unknown) =>
-  typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
-    ? error.code
-    : 'seo_sites_read_failed';
-const readErrorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'Sites could not be read.';
-
 type KeywordListRow = Readonly<{ id: string; name: string; terms: readonly unknown[] }>;
 
 function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedId: string | null; keywordListId: string | null | undefined }>) {
   const host = usePluginHostApi();
-  const [sites, setSites] = React.useState<SitesState>('loading');
-  const [attempt, setAttempt] = React.useState(0);
+  const { value: sites, refresh: refreshSites } = useSeoSites();
+  const rows = React.useMemo(() => sites.value ? siteRows(sites.value) : undefined, [sites.value]);
   // `null` while Social is not known to be installed; `needYou` is null when its post history could not be read.
   const [social, setSocial] = React.useState<Readonly<{ needYou: number | null }> | null>(null);
   const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
   const [search, setSearch] = React.useState('');
   const [adding, setAdding] = React.useState(false);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    setSites('loading');
-    void readPages<Site>(host, sitesList, signal).then(siteRows).then((rows) => {
-      if (!signal.aborted) setSites(rows);
-    }).catch((error) => {
-      if (!signal.aborted) setSites({ kind: 'failed', code: readErrorCode(error), message: readErrorMessage(error) });
-    });
-    return () => controller.abort();
-  }, [host, attempt]);
-
   React.useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -94,7 +70,7 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
     const controller = new AbortController();
     const { signal } = controller;
     // The library is optional in the column: without Account storage the Keywords group is left out.
-    void readPages<KeywordListRow>(host, keywordsList, signal).then((lists) => {
+    void readKeywordLists(host, signal).then((lists) => {
       if (!signal.aborted) setKeywordLists(lists);
     }).catch(() => {
       if (!signal.aborted) setKeywordLists(null);
@@ -102,21 +78,21 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
     return () => controller.abort();
   }, [host]);
 
-  if (sites === 'loading') return <LoadingState title="Reading sites" rows={3} />;
-  if (!Array.isArray(sites)) {
+  if (!rows) {
+    if (!sites.error) return <LoadingState title="Reading sites" rows={3} />;
     return (
       <ErrorState
         title="Sites could not be read"
-        description={sites.message}
-        details={sites.code}
+        description={errorMessage(sites.error)}
+        details={errorCode(sites.error)}
         retryLabel="Retry"
-        onRetry={() => setAttempt((value) => value + 1)}
+        onRetry={() => void refreshSites()}
       />
     );
   }
   return (<>
     <SeoGrowthColumn
-      sites={sites}
+      sites={rows}
       selectedId={selectedId}
       onSelect={(siteId) => void host.openSurface(growthView, { siteId }).catch(() => undefined)}
       onAddSite={() => setAdding(true)}
@@ -139,7 +115,7 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
       onCancel={() => setAdding(false)}
       onSave={(site) => {
         setAdding(false);
-        setSites((current) => Array.isArray(current) ? [...current, ...siteRows([site])] : current);
+        if (sites.subscription !== 'live') void refreshSites();
         void host.openSurface(growthView, { siteId: site.id }).catch(() => undefined);
       }} /> : null}
   </>);

@@ -2,6 +2,8 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { deleteSiteHistory } from './database.js';
@@ -60,18 +62,43 @@ export function saveInputForSite(site: Site, expectedMachineId: string) {
         expectedMachineId });
 }
 
-export function siteCollection(context: SiteActionContext) {
-    const account = context.services.storage.account;
+function accountSites(account: PluginAccountStorageScope | undefined) {
     if (!account) throw new PluginError({ code: 'seo_account_storage_unavailable', message: 'Site settings are unavailable.' });
     return account.collection(sites);
 }
 
-export async function listSites(input: ReturnType<typeof listSitesInput.parse>, context: SiteActionContext) {
-    const { rows, nextCursor } = await siteCollection(context).query({
-        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
-    }, { signal: context.signal });
+export function siteCollection(context: SiteActionContext) {
+    return accountSites(context.services.storage.account);
+}
+
+const siteRecencyQuery = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' } as const;
+
+async function readSitePage(collection: ReturnType<typeof accountSites>, cursor: string | undefined, signal: AbortSignal) {
+    const { rows, nextCursor } = await collection.query({ ...siteRecencyQuery, cursor }, { signal });
     return { items: rows.map(row => row.value), nextCursor: nextCursor ?? null };
 }
+
+export async function listSites(input: ReturnType<typeof listSitesInput.parse>, context: SiteActionContext) {
+    return readSitePage(siteCollection(context), input.cursor, context.signal);
+}
+
+export const sitesResource: PluginDynamicResourceRuntime = {
+    async read({ accountStorage, signal }) {
+        const collection = accountSites(accountStorage);
+        const items: Site[] = [];
+        let cursor: string | undefined;
+        do {
+            signal.throwIfAborted();
+            const page = await readSitePage(collection, cursor, signal);
+            items.push(...page.items);
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return JSON.stringify({ items });
+    },
+    observe(invalidate, { accountStorage }) {
+        return accountSites(accountStorage).watch(siteRecencyQuery, () => invalidate());
+    },
+};
 
 export async function readSite(siteId: string, context: SiteActionContext, onHomeMachine = false) {
     const row = await siteCollection(context).get(siteId, { signal: context.signal });

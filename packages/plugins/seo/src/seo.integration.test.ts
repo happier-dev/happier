@@ -7,13 +7,14 @@ import childProcess from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
-    type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+    type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue,
+    type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.js';
 import { WorkflowTriggerAddRequestV1Schema } from '../../../protocol/src/workflows/triggers/workflowTriggerActionsV1.js';
@@ -21,7 +22,7 @@ import { validateWorkflowDefinition } from '../../../protocol/src/workflows/work
 import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
 import { activate as activateBing, bingAccount } from './bing.js';
-import { SEO_ACTION_IDS } from './seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { crawlMemberPrefix, readAuditSnapshot, transferPrefix } from './crawlRepository.js';
 import { exportSiteHistoryPage } from './growthHistoryTransfer.js';
 import { auditCrawl } from './audit.js';
@@ -370,7 +371,7 @@ it('removes a Cloud site when no history Machine is present', async () => {
 });
 
 it('lists Account SEO sites and keywords from the Growth page without a Machine', async () => {
-    const { host, site } = await hostFixture('https://offline-growth.example', { cloudPlacement: true });
+    const { host, site, services } = await hostFixture('https://offline-growth.example', { cloudPlacement: true });
     const reads = [SEO_ACTION_IDS.sitesList, SEO_ACTION_IDS.keywordsList];
     for (const id of reads) {
         const declaration = plugin.manifest.contributes.actions.find(action => action.id === id);
@@ -381,6 +382,13 @@ it('lists Account SEO sites and keywords from the Growth page without a Machine'
         items: [expect.objectContaining({ id: site.id })],
     });
     expect(await host.invokeAction(SEO_ACTION_IDS.keywordsList, {}, withoutMachine)).toMatchObject({ items: [] });
+    const sites = host.registration('resources', SEO_SITES_RESOURCE_ID);
+    if (!sites) throw new Error('Missing Account Site list Resource');
+    // The testkit's in-memory Account collection implements the host storage calls this Resource uses.
+    const accountStorage = services.storage.account as unknown as PluginAccountStorageScope;
+    const bytes = await sites.read(createTestResourceInvocationContext({ accountStorage }));
+    expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes)))
+        .toMatchObject({ items: [{ id: site.id }] });
 });
 
 it('roundtrips a mounted Move without re-approving site settings when no workflows need reconciliation', async () => {

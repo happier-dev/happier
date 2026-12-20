@@ -61,6 +61,7 @@ import {
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
 import { readCrawlDiff, readCrawlPages, useSeoHistory } from './historyReads.js';
+import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
@@ -170,22 +171,8 @@ export function SeoSiteSurface(
     maxDifficulty: null,
   });
 
-  // The site row (Account Collection) and where its history lives.
-  const [siteRead] = useSeoRead(
-    initialSite ? null : async (signal) => {
-      let cursor: string | null = null;
-      do {
-        const page: { items: Site[]; nextCursor: string | null } = await exec(
-          SEO_ACTION_IDS.sitesList, cursor ? { cursor } : {}, signal);
-        const site = page.items.find((item) => item.id === siteId);
-        if (site) return site;
-        cursor = page.nextCursor;
-      } while (cursor);
-      throw Object.assign(new Error('This site is no longer in your Account.'), { code: 'seo_site_not_found' });
-    },
-    [exec, siteId],
-  );
-  const site = savedSite ?? initialSite ?? (siteRead.kind === 'ready' ? siteRead.value : null);
+  const { value: inventory } = useSeoSites({ enabled: initialSite === undefined });
+  const site = savedSite ?? initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
@@ -324,7 +311,7 @@ export function SeoSiteSurface(
     [exec, site?.id, site?.workspaceTarget?.directory], true,
   );
 
-  if (removed) return <SeoGrowthLanding />;
+  if (removed) return <SeoGrowthLanding removedSiteId={siteId} />;
   // Adding or editing a site is a flow sheet over the page it started from.
   const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'edit' ? site ?? undefined : undefined}
     onCancel={() => setSiteForm(null)} onSave={(updated) => {
@@ -338,8 +325,8 @@ export function SeoSiteSurface(
       setSiteForm(null);
     }} /> : null;
 
-  if (!site) return siteRead.kind === 'failed'
-    ? <ErrorState title="This site could not be read" details={siteRead.code} />
+  if (!site) return inventory.error || inventory.value
+    ? <ErrorState title="This site could not be read" details={inventory.error ? errorCode(inventory.error) : 'seo_site_not_found'} />
     : <LoadingState title="Reading the site" />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
     ? machineRead.value.displayName : 'its home Machine';
@@ -738,34 +725,28 @@ export function SeoSiteSurface(
 }
 
 /** Landing view when Growth opens from the rail with no siteId: picks the first site or shows the first-run scene. */
-function SeoGrowthLanding() {
+function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }> = {}) {
   const hostApi = usePluginHostApi();
   const [adding, setAdding] = React.useState(false);
-  const [read, retry] = useSeoRead(
-    (signal) =>
-      hostApi.executeAction(action(SEO_ACTION_IDS.sitesList), {} as never, {
-        signal,
-      }) as Promise<{ items: Site[] }>,
-    [hostApi],
-  );
-  if (read.kind === 'loading') {
+  const { value: sites, refresh } = useSeoSites();
+  if (!sites.value && !sites.error) {
     return <LoadingState title="Reading sites" rows={4} />;
   }
-  if (read.kind === 'failed') {
+  if (!sites.value) {
     return (
       <ErrorState
         title="Sites could not be read"
-        description={read.message}
-        details={read.code}
+        description={errorMessage(sites.error)}
+        details={errorCode(sites.error)}
         retryLabel="Retry"
-        onRetry={retry}
+        onRetry={() => void refresh()}
       />
     );
   }
   const addSheet = adding ? <SeoSiteForm onCancel={() => setAdding(false)} onSave={(site) =>
     void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: site.id })} /> : null;
-  const first = read.value.items[0];
-  if (first) return <SeoSiteSurface siteId={first.id} initialSite={first} />;
+  const selected = sites.value.find(site => site.id !== removedSiteId);
+  if (selected) return <SeoSiteSurface key={selected.id} siteId={selected.id} initialSite={selected} />;
   return (
     <>
       <SeoFirstRun

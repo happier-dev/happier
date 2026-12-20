@@ -10,9 +10,9 @@ import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportI
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
 import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
 import { reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
-import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readSiteAndPlacement, removeSite, siteInput, sites, type Site } from './sites.js';
+import { listSites, listSitesInput, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -136,6 +136,10 @@ export const accountDefinition = {
     hostAccess: { required: [accountStorageAccess, gscNetworkAccess], optional: [gscConnectedAccountAccess] },
     contributionPoints: { checks: seoChecksProtocol.point() },
     actions,
+    resources: { [SEO_SITES_RESOURCE_ID]: {
+        source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
+        execution, hostAccess: [accountStorageAccess.id], runtime: sitesResource,
+    } } as const,
 };
 
 export const accountPlugin = definePlugin(accountDefinition);

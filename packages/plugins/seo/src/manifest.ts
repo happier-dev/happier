@@ -243,7 +243,7 @@ export const plugin = definePlugin({
         'site-audit-playbooks': { title: 'Site audit playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/AgriciDaniel/claude-seo', path: 'skills' },
         'search-playbooks': { title: 'Search playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/iannuttall/seo', path: 'skills' },
     },
-    resources: { [SEO_RESOURCE_ID]: {
+    resources: { ...accountDefinition.resources, [SEO_RESOURCE_ID]: {
         source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
         runtime: {
             read: unavailableResource,
