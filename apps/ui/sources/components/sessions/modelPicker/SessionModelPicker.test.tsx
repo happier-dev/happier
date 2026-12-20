@@ -254,7 +254,17 @@ describe('SessionModelPicker', () => {
                     nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
                     teamCredentialResources={[resource]} teamCredentialDisplayNames={{ [resource.id]: 'QA43 Leeroy brokered' }} teamCredentialResourceStatusByKey={new Map([['team:resource', status]])}
                     selected={null} onSelect={() => {}} />);
-                const row = screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(active.teamCredentialModel)}`);
+                // With nothing selected, an unavailable Team row sits in the picker's closed "Unavailable" group
+                // (owner 11-16); open that group once to read the row's own reason.
+                const rowTestId = `model-picker-overlay-option:${sessionModelSelectionKey(active.teamCredentialModel)}`;
+                if (!screen.findByTestId(rowTestId)) {
+                    const folded = screen.findByType(SelectionList).props.rootStep.sections
+                        .find((section: { id: string; options: readonly { id: string }[] }) => section.options
+                            .some(option => option.id === sessionModelSelectionKey(active.teamCredentialModel)));
+                    expect(folded?.collapsible).toBe(true);
+                    await screen.pressByTestIdAsync(`selection-list-section-disclosure:${folded!.id}`);
+                }
+                const row = screen.findByTestId(rowTestId);
                 expect(row?.props.accessibilityLabel).toContain(expected);
                 expect(row?.props.disabled).toBe(true);
                 if (status.kind !== 'homeUnreachable') expect(row?.props.accessibilityLabel).not.toContain(t('teams.unavailable.offline'));
