@@ -155,12 +155,32 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return review.commentMode === 'open' && client.readable;
     }
     function threads() {
-        const roots = comments.filter(comment => comment.replyTo === null).sort((left, right) => left.createdAt - right.createdAt);
-        return roots.map((root, index) => ({ root, number: index + 1,
-            replies: comments.filter(comment => comment.replyTo === root.id).sort((left, right) => left.createdAt - right.createdAt) }));
+        const ids = new Set(comments.map(comment => comment.id));
+        const roots: PublicShareGuestComment[] = [];
+        const children = new Map<string, PublicShareGuestComment[]>();
+        for (const comment of [...comments].sort((left, right) => left.createdAt - right.createdAt)) {
+            // Own visibility and pagination can omit a parent. Never fetch beyond the admitted rows.
+            if (comment.replyTo === null || !ids.has(comment.replyTo)) roots.push(comment);
+            else {
+                const siblings = children.get(comment.replyTo);
+                if (siblings) siblings.push(comment);
+                else children.set(comment.replyTo, [comment]);
+            }
+        }
+        return roots.map((root, index) => {
+            const replies: PublicShareGuestComment[] = [];
+            const pending = [...(children.get(root.id) ?? [])].reverse();
+            while (pending.length > 0) {
+                const reply = pending.pop()!;
+                replies.push(reply);
+                const nested = children.get(reply.id) ?? [];
+                for (let index = nested.length - 1; index >= 0; index -= 1) pending.push(nested[index]!);
+            }
+            return { root, number: index + 1, replies };
+        });
     }
-    function publishPins() {
-        const pins = threads().flatMap(({ root, number }) => root.opened?.pin
+    function publishPins(all = threads()) {
+        const pins = all.flatMap(({ root, number }) => root.opened?.pin
             ? [{ id: root.id, label: String(number), anchor: root.opened.pin, selected: root.id === selected }] : []);
         for (const listener of pinListeners) listener(pins);
     }
@@ -295,6 +315,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const top = element('div', { 'data-comment-head': '' });
         top.append(element('b', {}, comment.opened?.name ?? 'Unreadable comment'));
         if (comment.author === 'guest') top.append(element('span', { 'data-guest-badge': '' }, 'Guest (unverified)'));
+        if (comment.author === 'owner') top.append(element('span', { 'data-comment-role': 'owner' }, 'Owner'));
         if (!root && comment.mine) top.append(element('span', { 'data-guest-badge': '' }, 'You'));
         top.append(element('time', { datetime: new Date(comment.createdAt).toISOString() }, ago(comment.createdAt, now)));
         node.append(top);
@@ -332,7 +353,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 void act(async () => {
                     const result = await client.remove(comment.id);
                     if (!result.ok) { fail(result.failure); return false; }
-                    comments = comments.filter(entry => entry.id !== comment.id && entry.replyTo !== comment.id);
+                    comments = comments.filter(entry => entry.id !== comment.id);
                     deleting = null;
                     return true;
                 });
@@ -417,7 +438,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         status.textContent = notice ?? '';
         status.hidden = !notice;
         updatePost();
-        publishPins();
+        publishPins(all);
     }
     function select(comment: PublicShareGuestComment) {
         selected = comment.id;

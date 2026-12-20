@@ -20,7 +20,9 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
     vi.stubGlobal("crypto", webcrypto);
     // Keep the test's byte arrays in the same realm as the native encoder and SecretBox.
     vi.stubGlobal("Uint8Array", new TextEncoder().encode("").constructor);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
   }
   const fragmentSecret = "A".repeat(43);
   const reviewKey = new Uint8Array(32).fill(9);
@@ -113,7 +115,7 @@ it("marks replies from another guest as unverified while preserving owner attrib
     fetch: async () => Response.json({ ...review, nextBeforeSeq: null, comments: [
       comment("original", "First guest", "guest"),
       comment("guest-reply", "Second guest", "guest", "original"),
-      comment("owner-reply", "Owner", "owner", "original"),
+      comment("owner-reply", "Mika", "owner", "original"),
     ] }),
   });
   const panel = document.createElement("aside");
@@ -125,8 +127,84 @@ it("marks replies from another guest as unverified while preserving owner attrib
       expect(replies).toHaveLength(2);
       expect(replies.find(reply => reply.textContent?.includes("Second guest"))?.querySelector("[data-guest-badge]")?.textContent)
         .toBe("Guest (unverified)");
-      const ownerReply = replies.find(reply => reply.textContent?.includes("Reply from Owner"));
+      const ownerReply = replies.find(reply => reply.textContent?.includes("Reply from Mika"));
       expect(ownerReply?.querySelector("[data-guest-badge]")).toBeNull();
+      expect(ownerReply?.querySelector("[data-comment-head] b")?.textContent).toBe("Mika");
+      expect(ownerReply?.querySelector("[data-comment-role=owner]")?.textContent).toBe("Owner");
+    });
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each(["everyone", "own_and_replies"] as const)("renders every admitted descendant and absent-parent thread across %s pages", async commentVisibility => {
+  const review = { commentMode: "view_only" as const, commentVisibility, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
+  const comment = (id: string, createdAt: number, replyTo: string | null, author: "guest" | "owner" = "guest") => ({
+    id, author, ...(replyTo === null ? {} : { replyTo }), mine: false, createdAt,
+    content: { t: "plain", v: { v: 1, parts: [{ t: "text", text: id }], publicReview: { name: id } } },
+  });
+  const ben = comment("Ben", 2, "Ada");
+  const requests: URL[] = [];
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
+    consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
+    fetch: async url => {
+      const request = new URL(String(url));
+      requests.push(request);
+      const earlier = request.searchParams.has("beforeSeq");
+      return Response.json({ ...review, nextBeforeSeq: earlier ? null : 10, comments: earlier
+        ? [ben, ...(commentVisibility === "everyone" ? [comment("Ada", 1, null)] : []), comment("Earlier", 0, null)]
+        : [comment("Mika", 4, "Ben", "owner"), comment("Latest", 5, null), comment("Follow-up", 3, "Ben"), ben],
+      });
+    },
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const names = () => [...panel.querySelectorAll("[data-comment-head] b")].map(node => node.textContent);
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(names()).toEqual(["Ben", "Follow-up", "Mika", "Latest"]));
+    expect(panel.querySelector("[data-comments-head] em")?.textContent).toBe("2");
+    expect(panel.querySelectorAll("[data-comment-reply]")).toHaveLength(2);
+    // Missing parents are not fetched: only the guest-admitted page is consumed.
+    expect(requests.map(request => request.pathname)).toEqual(["/v1/public-shares/link/comments"]);
+    panel.querySelector<HTMLElement>("[data-comments-more]")!.click();
+    await vi.waitFor(() => expect(names()).toEqual([
+      "Earlier", ...(commentVisibility === "everyone" ? ["Ada"] : []), "Ben", "Follow-up", "Mika", "Latest",
+    ]));
+    expect(panel.querySelector("[data-comments-head] em")?.textContent).toBe("3");
+    expect(panel.querySelectorAll("[data-comment]")).toHaveLength(commentVisibility === "everyone" ? 6 : 5);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.searchParams.get("beforeSeq")).toBe("10");
+    expect(panel.querySelector("[data-comments-more]")).toBeNull();
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps retained replies visible after deleting their parent", async () => {
+  const review = { commentMode: "open" as const, commentVisibility: "everyone" as const, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
+  const comment = (id: string, replyTo: string | null, mine: boolean) => ({
+    id, ...(replyTo === null ? {} : { replyTo }), mine, author: "guest", createdAt: 1,
+    content: { t: "plain", v: { v: 1, parts: [{ t: "text", text: id }], publicReview: { name: id } } },
+  });
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
+    consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
+    fetch: async (_url, init) => Response.json(init?.method === "DELETE" ? { success: true }
+      : { ...review, nextBeforeSeq: null, comments: [comment("Parent", null, true), comment("Reply", "Parent", false)] }),
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment]")).toHaveLength(2));
+    const remove = [...panel.querySelectorAll("button")].find(button => button.textContent === "Delete")!;
+    remove.click();
+    panel.querySelector<HTMLElement>("[data-danger]")!.click();
+    await vi.waitFor(() => {
+      expect(panel.querySelectorAll("[data-comment]")).toHaveLength(1);
+      expect(panel.querySelector("[data-comment-head] b")?.textContent).toBe("Reply");
     });
   } finally {
     controller.abort();
