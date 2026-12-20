@@ -44,6 +44,7 @@ const embeddedPoliciesOutput = 'packages/protocol/src/features/embeddedFeaturePo
 const sparseInstallDirectories = [
   'patches',
   'scripts/pipeline/expo',
+  'scripts/plugins',
   'scripts/postinstall',
   'scripts/workspaces',
   'packages/cli-common',
@@ -617,6 +618,8 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       if ([...directories].some(directory => normalize(directory).startsWith(join('apps', 'ui') + sep))) {
         directories.add('apps/ui/scripts');
         directories.add('apps/ui/tools');
+        // The artifact viewer loader reads bundled declarations through this CLI source.
+        directories.add('apps/cli/src/plugins/projection/registry/builtIn');
       }
       const checkoutSelection = sparse.length
         ? ['--cone', '--', ...directories]

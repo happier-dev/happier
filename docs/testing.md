@@ -198,7 +198,10 @@ node scripts/workspaces/laneWorktree.mjs create <lane> \
 
 On the controller, choose the leaf directories you need. The command rejects
 whole `apps/ui`, `apps/cli`, `apps/server` and `packages` sparse selections.
-Use the exact-tree runner below to test against the full source on a worker.
+The lane includes the tracked inputs used by dependency and validation
+preparation, including the bundled plugin tooling used by UI and CLI checks.
+Use the exact-tree runner below when the suite itself needs source outside the
+selected directories.
 
 The command reports the checkout path and its committed base. Keep your edits
 and patches there. Ask peers for prerequisite patches when needed. Packets

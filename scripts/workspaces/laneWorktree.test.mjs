@@ -219,6 +219,43 @@ test('a sparse exact-testing lane includes cross-app tools without expanding the
   }
 });
 
+test('routed UI and CLI checks can load their preparation tools from a sparse lane', async t => {
+  const repo = await fixture(t);
+  const uiPreparation = 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs';
+  const cliPreparation = 'apps/cli/scripts/build-owned/bundledPluginMembership.ts';
+  const files = [
+    uiPreparation,
+    cliPreparation,
+    'scripts/workspaces/collectBundledArtifactViewers.mjs',
+    'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+    'scripts/plugins/publishable.mjs',
+  ];
+  const uiSource = 'apps/ui/sources/feature/component.ts';
+  const cliSource = 'apps/cli/src/feature/command.ts';
+  const fixtureFiles = [...files, uiSource, cliSource];
+  for (const file of fixtureFiles) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    const source = files.includes(file) ? await readFile(new URL('../../' + file, import.meta.url)) : 'export {};\n';
+    await writeFile(join(repo.repo, file), source);
+  }
+  repo.git('add', '--', ...fixtureFiles);
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'routed tools');
+  for (const [component, prep, omitted, entry] of [
+    ['ui', uiPreparation, cliSource, 'generateArtifactReadOnlyViewerLoaders'],
+    ['cli', cliPreparation, uiSource, 'readBundledPluginPackageNames'],
+  ]) {
+    await t.test(component, async () => {
+      const lane = await runLaneWorktreeCommand({
+        ...repo, args: ['create', 'LANE-' + component, '--sparse=' + dirname(component === 'ui' ? uiSource : cliSource),
+          '--sparse=scripts/testing', '--sparse=apps/stack'], write() {},
+      });
+      const preparation = await import(pathToFileURL(join(lane.path, prep)).href);
+      assert.equal(typeof preparation[entry], 'function');
+      await assert.rejects(readFile(join(lane.path, omitted)), { code: 'ENOENT' });
+    });
+  }
+});
+
 test('sparse lanes exposing Server can check Prisma schemas without pulling migration history', async t => {
   const repo = await fixture(t);
   const generator = [SERVER_SCHEMA_SYNC.entry, ...SERVER_SCHEMA_SYNC.inputs, ...SERVER_SCHEMA_SYNC.outputs,
