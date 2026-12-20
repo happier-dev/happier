@@ -75,13 +75,14 @@ export const ApprovalProfileConnectionsNotice = React.memo(function ApprovalProf
     const listed = readSinceRun && phase === 'ready' && !isRefreshing && listError === null;
     const recorded = progress?.connections ?? {};
     const connections = listApprovalProfileConnections(tokens, profileId);
+    const connectionById = new Map(connections.map((token) => [token.tokenId, token]));
     const labelOf = new Map(tokens.map((token) => [token.tokenId, token.label]));
     const tokenIds = [...new Set([...connections.map(({ tokenId }) => tokenId), ...(listed ? [] : Object.keys(recorded))])];
     const updated: string[] = [];
     const waiting: string[] = [];
     const blocked: string[] = [];
     for (const tokenId of tokenIds) {
-        const token = connections.find((candidate) => candidate.tokenId === tokenId);
+        const token = connectionById.get(tokenId);
         const status = token ? readApiTokenProfileState(token, progress).status : null;
         const failure = readApplyFailure(progress, tokenId);
         if (!listed && recorded[tokenId] === 'updated') updated.push(tokenId);
@@ -124,7 +125,8 @@ export const ApprovalProfileConnectionsNotice = React.memo(function ApprovalProf
             action={retryAction(() => { void retry(); })}
         />
     ) : null;
-    const blockedToken = tokens.find((token) => blocked.includes(token.tokenId));
+    const blockedIds = new Set(blocked);
+    const blockedToken = blockedIds.size > 0 ? tokens.find((token) => blockedIds.has(token.tokenId)) : undefined;
     const blockedNotice = blocked.length > 0 ? (
         <AttentionBanner
             testID={`${TEST_ID}:shared`}

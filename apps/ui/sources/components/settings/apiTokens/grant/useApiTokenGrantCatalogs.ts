@@ -196,10 +196,14 @@ export function useApiTokenGrantProfileNames(grants: readonly ApiTokenGrantV1[])
     React.useEffect(() => {
         if (binding && idsKey) fireAndForget(requestApprovalProfileDescriptors(binding, idsKey.split('\n')), { tag: 'ApiTokenGrant.profileNames' });
     }, [binding, idsKey]);
+    const nameById = React.useMemo(
+        () => new Map(displayProfiles.map((profile) => [profile.id, profile.name])),
+        [displayProfiles],
+    );
     return React.useCallback((grant) => {
         const id = readApiTokenSavedProfileId(grant);
-        return id === null ? null : displayProfiles.find((profile) => profile.id === id)?.name ?? null;
-    }, [displayProfiles]);
+        return id === null ? null : nameById.get(id) ?? null;
+    }, [nameById]);
 }
 
 /** What the shown grant's bound profile is called; null when it binds none. */

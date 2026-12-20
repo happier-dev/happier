@@ -44,16 +44,26 @@ export type ApiTokenProfileState =
     | Readonly<{ status: 'applied' | 'updating' | 'out_of_date'; profileId: string }>
     | Readonly<{ status: 'unavailable'; profileId: string; reason: 'deleted' | 'shared' }>;
 
+export type ApprovalProfileConnectionOutcome = ApprovalProfileApplyProgress['connections'][string];
+
 /** The Home's stored grant decides; progress only tells a key this app is updating now from one that was left behind. */
-export function readApiTokenProfileState(token: Pick<ConnectionRow, 'tokenId' | 'grant'>,
-    progress?: ApprovalProfileApplyProgress | null): ApiTokenProfileState {
+export function readApiTokenProfileStateFromOutcome(
+    token: Pick<ConnectionRow, 'tokenId' | 'grant'>,
+    outcome: ApprovalProfileConnectionOutcome | undefined,
+): ApiTokenProfileState {
     const { approvalProfile, approvalProfileUpdating, approvalProfileUnavailable } = token.grant;
     if (!approvalProfile) return { status: 'none' };
     const { profileId } = approvalProfile;
     const stopped = approvalProfileUpdating || approvalProfileUnavailable;
-    if (stopped && progress?.connections[token.tokenId] === 'updating') return { status: 'updating', profileId };
+    if (stopped && outcome === 'updating') return { status: 'updating', profileId };
     if (approvalProfileUnavailable) return { status: 'unavailable', profileId, reason: approvalProfileUnavailable };
     return { status: approvalProfileUpdating ? 'out_of_date' : 'applied', profileId };
+}
+
+/** The Home's stored grant decides; progress only tells a key this app is updating now from one that was left behind. */
+export function readApiTokenProfileState(token: Pick<ConnectionRow, 'tokenId' | 'grant'>,
+    progress?: ApprovalProfileApplyProgress | null): ApiTokenProfileState {
+    return readApiTokenProfileStateFromOutcome(token, progress?.connections[token.tokenId]);
 }
 
 /** Used by: the keys a profile decides. An embed follows its parent key, so it is not listed on its own. */
@@ -70,8 +80,27 @@ type ProgressEntry = {
 };
 const entries = new Map<string, ProgressEntry>();
 const listeners = new Set<() => void>();
+const listenersByKey = new Map<string, Set<() => void>>();
+const noopUnsubscribe = () => {};
 const progressKey = (scope: ServerAccountScope, profileId: string) => `${serverAccountScopeKeySuffix(scope)}\u0000${profileId}`;
-const notify = () => { for (const listener of [...listeners]) listener(); };
+const notify = (key: string) => {
+    const scoped = listenersByKey.get(key);
+    if (scoped) for (const listener of [...scoped]) listener();
+    for (const listener of [...listeners]) listener();
+};
+function subscribeKey(key: string | null, listener: () => void): () => void {
+    if (!key) return noopUnsubscribe;
+    let bucket = listenersByKey.get(key);
+    if (!bucket) {
+        bucket = new Set();
+        listenersByKey.set(key, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+        bucket.delete(listener);
+        if (bucket.size === 0 && listenersByKey.get(key) === bucket) listenersByKey.delete(key);
+    };
+}
 
 /** The one record of a profile's updates. A save and any number of Retries write to it at once, each for its own keys. */
 function openProgress(account: Account, profileId: string) {
@@ -83,14 +112,14 @@ function openProgress(account: Account, profileId: string) {
         found = created;
         entries.set(key, created);
         captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope, credentialKey: resolveAuthCredentialsScopeKey(account.credentials) })
-            .onRetire(() => { if (entries.get(key) === created && entries.delete(key)) notify(); });
+            .onRetire(() => { if (entries.get(key) === created && entries.delete(key)) notify(key); });
     }
     const entry = found;
     const publish = (change: Partial<Pick<ApprovalProfileApplyProgress, 'connectionsUnread' | 'connections' | 'tokens' | 'uncertain'>>) => {
         if (entries.get(key) !== entry) return;
         const next = { ...entry.progress, ...change };
         entry.progress = { ...next, running: entry.listing !== null || Object.values(next.connections).includes('updating') };
-        notify();
+        notify(key);
     };
     return {
         /** A save starts a new count, and keeps the Retries still under way. */
@@ -102,16 +131,22 @@ function openProgress(account: Account, profileId: string) {
                 tokens: Object.fromEntries(Object.entries(entry.progress.tokens).filter(([tokenId]) => entry.updates.has(tokenId))),
                 uncertain: [],
             });
-            return (connectionsUnread: boolean) => {
-                if (entry.listing !== save) return;
-                entry.listing = null;
-                publish({ connectionsUnread });
+            return {
+                finish(connectionsUnread: boolean) {
+                    if (entry.listing !== save) return;
+                    entry.listing = null;
+                    publish({ connectionsUnread });
+                },
+                token: save,
             };
         },
-        startUpdates(tokenIds: readonly string[], stopped: readonly AccountApiTokenSummaryV1[] = []) {
+        startUpdates(tokenIds: readonly string[], stopped: readonly AccountApiTokenSummaryV1[] = [], finishSave?: symbol) {
             const update = Symbol('update');
             for (const tokenId of tokenIds) entry.updates.set(tokenId, update);
+            const clearedListing = finishSave !== undefined && entry.listing === finishSave;
+            if (clearedListing) entry.listing = null;
             publish({
+                ...(clearedListing ? { connectionsUnread: false } : {}),
                 connections: { ...entry.progress.connections, ...Object.fromEntries(tokenIds.map(tokenId => [tokenId, 'updating' as const])) },
                 tokens: { ...entry.progress.tokens, ...Object.fromEntries(stopped.map(token => [token.tokenId, token])) },
                 uncertain: entry.progress.uncertain.filter(tokenId => !tokenIds.includes(tokenId)),
@@ -131,7 +166,15 @@ function openProgress(account: Account, profileId: string) {
 }
 
 export function readApprovalProfileApplyProgress(scope: ServerAccountScope | null | undefined, profileId: string): ApprovalProfileApplyProgress | null {
-    return scope ? entries.get(progressKey(scope, profileId))?.progress ?? null : null;
+    return scope && profileId ? entries.get(progressKey(scope, profileId))?.progress ?? null : null;
+}
+
+export function readApprovalProfileConnectionOutcome(
+    scope: ServerAccountScope | null | undefined,
+    profileId: string,
+    tokenId: string,
+): ApprovalProfileConnectionOutcome | undefined {
+    return scope && profileId ? entries.get(progressKey(scope, profileId))?.progress.connections[tokenId] : undefined;
 }
 
 export function subscribeApprovalProfileApplyProgress(listener: () => void): () => void {
@@ -140,8 +183,22 @@ export function subscribeApprovalProfileApplyProgress(listener: () => void): () 
 }
 
 export function useApprovalProfileApplyProgress(scope: ServerAccountScope | null | undefined, profileId: string): ApprovalProfileApplyProgress | null {
-    const read = () => readApprovalProfileApplyProgress(scope, profileId);
-    return React.useSyncExternalStore(subscribeApprovalProfileApplyProgress, read, read);
+    const key = scope && profileId ? progressKey(scope, profileId) : null;
+    const subscribe = React.useCallback((listener: () => void) => subscribeKey(key, listener), [key]);
+    const read = () => key ? entries.get(key)?.progress ?? null : null;
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
+/** Narrow per-token subscription so settling one connection never redraws unaffected rows on the same profile. */
+export function useApprovalProfileConnectionOutcome(
+    scope: ServerAccountScope | null | undefined,
+    profileId: string,
+    tokenId: string,
+): ApprovalProfileConnectionOutcome | undefined {
+    const key = scope && profileId ? progressKey(scope, profileId) : null;
+    const subscribe = React.useCallback((listener: () => void) => subscribeKey(key, listener), [key]);
+    const read = () => key ? entries.get(key)?.progress.connections[tokenId] : undefined;
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 function failureReason({ errorCode }: ActionExecuteFailure): ApprovalProfileApplyFailure {
@@ -171,16 +228,15 @@ async function updateConnection(account: Account, tokenId: string, grant: ApiTok
  */
 export async function applySavedApprovalProfileToConnections(account: Account, profile: ReadableApprovalProfileV1, signal?: AbortSignal): Promise<void> {
     const progress = openProgress(account, profile.id);
-    const finishListing = progress.startSave();
+    const save = progress.startSave();
     const listed = await listCurrentAccountApiTokens({}, { accountContext: account, signal }).catch(() => null);
     if (!listed || 'ok' in listed) {
         // An older Home saves the profile without supporting connected keys, so there is nothing to update.
-        finishListing(listed?.errorCode !== 'unsupported');
+        save.finish(listed?.errorCode !== 'unsupported');
         return;
     }
     const stopped = listApprovalProfileConnections(listed.tokens, profile.id).filter(token => token.grant.approvalProfileUpdating);
-    const settle = progress.startUpdates(stopped.map(token => token.tokenId), stopped);
-    finishListing(false);
+    const settle = progress.startUpdates(stopped.map(token => token.tokenId), stopped, save.token);
     for (const token of stopped) {
         settle(token.tokenId, await updateConnection(account, token.tokenId, materializeApiTokenApprovalProfileGrantV1(token.grant, profile), signal));
     }

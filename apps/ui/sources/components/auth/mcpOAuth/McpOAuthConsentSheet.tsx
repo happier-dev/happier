@@ -166,26 +166,40 @@ function McpOAuthConsentReview(props: Readonly<{ state: Extract<McpOAuthConsentS
     const write = useActionPolicyWriter();
     const encrypted = useAccountEncryptionMode() === 'e2ee';
     const [draft, setDraft] = React.useState(INITIAL_DRAFT);
-    // The catalog is read only once the person opens Limited.
-    const profiles = useApprovalProfiles(undefined, undefined, { demand: draft.access === 'limited' });
+    const limited = draft.access === 'limited';
+    // The catalog and Home's eligibility check start together only once the person opens Limited.
+    const profiles = useApprovalProfiles(undefined, undefined, { demand: limited });
     const { readProfileEligibility } = props.state;
-    const candidateRows = draft.access === 'limited' && profiles.ready && profiles.profileRows.length ? profiles.profileRows : null;
     const [checked, setChecked] = React.useState<Readonly<{
-        rows: NonNullable<typeof candidateRows>;
+        key: string;
         read: typeof readProfileEligibility;
         eligibility: McpOAuthApprovalProfileEligibilityReplyV1 | null;
     }>>();
+    const rowsSignature = limited && profiles.ready && profiles.profileRows.length > 0
+        ? profiles.profileRows.map((row) => `${row.id}:${row.revision.headerVersion}:${row.revision.bodyVersion}`).join('\n')
+        : null;
+    // Reuse the parallel check started on open once the first ready catalog arrives; re-check if the loaded rows change later.
+    const initialSignatureRef = React.useRef<Readonly<{ read: typeof readProfileEligibility; signature: string }> | null>(null);
+    if (!limited) {
+        initialSignatureRef.current = null;
+    } else if (rowsSignature !== null && initialSignatureRef.current?.read !== readProfileEligibility) {
+        initialSignatureRef.current = { read: readProfileEligibility, signature: rowsSignature };
+    }
+    const eligibilityKey = !limited ? null
+        : rowsSignature === null || initialSignatureRef.current?.signature === rowsSignature ? 'initial' : rowsSignature;
     React.useEffect(() => {
-        if (!candidateRows) return;
+        if (!eligibilityKey) return;
         const controller = new AbortController();
         void readProfileEligibility(controller.signal).then(eligibility => {
-            if (!controller.signal.aborted) setChecked({ rows: candidateRows, read: readProfileEligibility, eligibility });
+            if (!controller.signal.aborted) setChecked({ key: eligibilityKey, read: readProfileEligibility, eligibility });
         });
         return () => controller.abort();
-    }, [candidateRows, readProfileEligibility]);
-    const eligibility = checked && checked.rows === candidateRows && checked.read === readProfileEligibility ? checked.eligibility : undefined;
-    const profilesReady = profiles.ready && (!candidateRows || !!eligibility);
-    const profilesUnavailable = profiles.unavailable || eligibility === null;
+    }, [eligibilityKey, readProfileEligibility]);
+    const eligibility = eligibilityKey && checked && checked.key === eligibilityKey && checked.read === readProfileEligibility
+        ? checked.eligibility : undefined;
+    const hasCandidateRows = limited && profiles.ready && profiles.profileRows.length > 0;
+    const profilesReady = profiles.ready && (!hasCandidateRows || !!eligibility);
+    const profilesUnavailable = profiles.unavailable || (hasCandidateRows && eligibility === null);
     const context = React.useMemo<McpOAuthConsentContext>(() => ({
         homeName: home.name,
         homeHost: home.host,
