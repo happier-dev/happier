@@ -884,6 +884,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         };
       }
       const started = await startAdmittedRun(request, sessionId, 'execution.run.start', actionOptions);
+      if (started.ok && params.context.machineId) actionOptions?.onStartMachine?.(params.context.machineId);
       return started.ok
         ? {
             runId: started.runId,

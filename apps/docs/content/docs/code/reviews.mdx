@@ -207,7 +207,10 @@ Stop cancels the selected work. Findings already returned remain subject to
 their reported coverage; cancellation does not establish successful completion.
 Fix an authentication or setup failure on the executing Machine, then retry
 explicitly. For CodeRabbit rate limits, wait for the vendor's reported recovery
-time and retry; Happier does not automatically repeat the review.
+time and retry; Happier does not automatically repeat the review. When
+Happier can read the failed Run for a direct Review, the Review shows the
+failure and offers **New round**. If the Review asks you to re-link the
+Machine, re-link it before retrying.
 
 Start a **New round** when you want another pass on changed code. Resumable
 Agents may offer follow-up; single-run engines start again. Optional

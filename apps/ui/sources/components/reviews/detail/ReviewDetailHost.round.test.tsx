@@ -14,7 +14,9 @@ import {
   installSessionFilesViewBoundaries,
   prepareSessionFilesViewTestkit,
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 // The round section (U8 R3 B2, lab `detail-rounds`): who reviewed, each by name with how it ended.
 installSessionFilesViewBoundaries({ platformOS: 'web' });
@@ -363,6 +365,98 @@ it('lets a running Review be stopped through its run, lists its running reviewer
     expect(textOf('review-detail:run:step-1-reviewer-1')).toContain('Claude');
     expect(textOf('review-detail:run:step-1-reviewer-1')).toContain(t('reviewWalkthrough.collection.stateRunning'));
     expect(screen.findByTestId('review-detail:runs:empty')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopens the direct Review with outcome %s', async mode => {
+  const reachable = mode !== 'unreachable';
+  const storedState = mode === 'settled' ? 'completed' : 'running';
+  const reviewId = 'attached-managed-service-refusal';
+  const runId = 'attached-review-run';
+  const metadata = { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+    state: storedState, currentRoundOrdinal: 1, startedAt: 1, finishedAt: storedState === 'running' ? null : 3, createdAt: 1, updatedAt: 1,
+    counts: { total: 0, needsDecision: 0 } };
+  const needsYou = { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+    pendingDecisions: false, canSubmitVerdict: false };
+  const error = { code: 'plugin_managed_service_establishment_failed', message: 'Managed service was refused.',
+    runtimeIssueV1: { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const,
+      code: 're_link_required', source: 'dependency_failure' as const, occurredAt: 2 },
+    failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } };
+  const reads: string[] = [];
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://attached-managed-service-refusal.test',
+    request: createSessionReadBatchFetchBoundary(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v2/sessions/s1') return Response.json(createPlainSessionByIdResponseFixture(
+        createSessionFixture({ id: 's1', metadata: { path: '/repo', host: 'test', machineId: 'm1' } })));
+      if (path === '/v1/sessions/s1/turns') return Response.json({ v: 1, sessionId: 's1', updatedAt: 1, turns: [] });
+      if (path === '/v1/reviews/get') return Response.json({
+        review: metadata, human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou },
+        contentArtifact: projectArtifactBoundaryReadRow(fixture!.artifacts.read(reviewId)!),
+      });
+      return path === '/v1/reviews/comments'
+        ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 });
+    }),
+    rpc: request => {
+      if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+      if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET) return undefined;
+      const input = ExecutionRunGetRequestSchema.parse(request.payload);
+      reads.push(input.runId);
+      if (mode === 'denied') return { ok: false, errorCode: 'permission_denied', error: 'Access denied' };
+      if (!reachable) return { ok: false, errorCode: 'machine_offline', error: 'Disconnected' };
+      return { run: ExecutionRunPublicStateSchema.parse({
+        runId, callId: 'refused-review-call', sidechainId: 'refused-review-sidechain', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'streaming', status: 'failed', startedAtMs: 1, finishedAtMs: 2, error,
+      }) };
+    },
+  });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Code review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Code review' },
+    body: JSON.stringify({ v: 1, rounds: [
+      { ordinal: 1, state: storedState, startedAt: 1, finishedAt: storedState === 'running' ? null : 3,
+      reviewerIds: ['opencode'], runs: [{ kind: 'execution', runId, sessionId: 's1', machineId: fixture.scope.machineId }],
+    }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewDetailHost reviewId={reviewId} />);
+  try {
+    const view = () => screen.findByType(ReviewDetailView);
+    if (storedState === 'completed') {
+      await vi.waitFor(() => expect(view().props.rounds[0].state).toBe('completed'), { timeout: 5000 });
+      await act(async () => { view().props.onSelectTab('runs'); });
+      await vi.waitFor(() => expect(reads).toContain(runId), { timeout: 5000 });
+      expect(view().props.rounds[0].state).toBe('completed');
+      return;
+    }
+    await vi.waitFor(() => expect(reads).toContain(runId), { timeout: 5000 });
+    if (mode === 'denied') {
+      expect(view().props.rounds[0].state).toBe('running');
+      expect(screen.findHostByTestId('review-detail:questions-unavailable')).toBeNull();
+      return;
+    }
+    if (!reachable) {
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:questions-unavailable')).not.toBeNull(), { timeout: 5000 });
+      expect(view().props.rounds[0].state).toBe('running');
+      expect(view().props.primaryAction?.title).not.toBe(t('reviewWalkthrough.detail.newRound'));
+      return;
+    }
+    await vi.waitFor(() => expect(view().props.glance?.tone).toBe('failed'), { timeout: 5000 });
+    expect(view().props.rounds[0].state).toBe('failed');
+    await vi.waitFor(() => expect(view().props.primaryAction?.title).toBe(t('reviewWalkthrough.detail.newRound')), { timeout: 5000 });
+    await act(async () => { view().props.onSelectTab('runs'); });
+    const refusal = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === error.code);
+    await vi.waitFor(() => expect(refusal()?.props.diagnosticDetail).toContain(error.failureCause.errorCode), { timeout: 5000 });
+    expect(refusal()?.props.title).toBe(t('settingsAccount.encryptionMachineKeyUnavailable', {
+      name: t('machine.thisMachineInSentence'),
+    }));
+    await act(async () => { view().props.onSelectTab('activity'); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-activity:round:1:end')).not.toBeNull(), { timeout: 5000 });
+    expect(fixture.artifacts.readPlainBody(reviewId)).toBe(artifact.body);
   } finally { await screen.unmount(); }
 });
 

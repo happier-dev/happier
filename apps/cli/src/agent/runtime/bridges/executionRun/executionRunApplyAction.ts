@@ -171,7 +171,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       catch (error) {
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
-      const { reviewInput, ...prepared } = preparedReview;
+      const { reviewInput, linkRun, ...prepared } = preparedReview;
       const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
         ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, newRound.data.costConsent)
         : readRecord(run.intentInput);
@@ -181,8 +181,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
         reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
       };
+      let started: ExecutionRunStartResult;
       try {
-        const started = await args.startRun({ ...retainedStart, ...retainedStartContext,
+        started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           requesterWorkAttributionV1: round.requesterWorkAttributionV1,
           installedReviewCustody: round.installedReviewCustody,
           requesterReviewPorts: round.requesterReviewPorts,
@@ -203,8 +204,6 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           ...(continueRetained ? (run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}) : { resumeHandle: null }),
           parentRunId: run.runId,
         });
-        return { ok: true, result: { ...started, reviewRound: prepared.reviewRound,
-          ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
       } catch (error) {
         try { await args.reviewComments.failUnstartedRound(prepared.reviewRound, round); }
         catch (cleanupError) {
@@ -214,6 +213,14 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         }
         return projectActionFailure(error, args.runId, 'action_failed');
       }
+      try { await linkRun?.(started.runId); }
+      catch (error) {
+        logger.debug('[execution-run] Failed to link the admitted review round', {
+          errorCode: readExecutionRunErrorCode(error) ?? 'action_failed',
+        });
+      }
+      return { ok: true, result: { ...started, reviewRound: prepared.reviewRound,
+        ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
     }
 
     const parsed = ReviewFollowUpInputSchema.safeParse(args.params.input ?? {});

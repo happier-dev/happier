@@ -703,7 +703,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const reviewId = `${reviewIdHex.slice(0, 8)}-${reviewIdHex.slice(8, 12)}-${reviewIdHex.slice(12, 16)}-${reviewIdHex.slice(16, 20)}-${reviewIdHex.slice(20)}`;
         const reviewRecords = deps.reviewRecords?.(ctx);
         if (!reviewInput.reviewRound && !reviewRecords) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const reviewRound = reviewInput.reviewRound ?? (await prepareReviewRoundV1({ reviewInput,
+        const preparedRound = reviewInput.reviewRound ? null : await prepareReviewRoundV1({ reviewInput,
           ...(initialComparison ? { comparison: initialComparison } : {}),
           ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
           reviewStart: { reviewId,
@@ -720,9 +720,17 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...reviewReviewerIdentitiesForStartV1(reviewInput, (_selection, id) => selectedReviewEngineItems.get(id)?.label),
           },
         }, { reviewRecords: reviewRecords!, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,
-          captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) })).reviewRound;
+          captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) });
+        const reviewRound = reviewInput.reviewRound ?? preparedRound!.reviewRound;
         const reviewGroupId = reviewRound.reviewId;
-        const reviewLaunchOptions = executionRunDispatchOpts;
+        const linkHandle = !creatingWorkflowRunId && admittedEngineSelections.length === 1
+          && (reviewInput.reviewRoundSettlement ?? 'execution') === 'execution'
+          && (admittedEngineSelections[0]?.engineInput.intent ?? 'review') === 'review'
+          ? preparedRound?.updateHandle : undefined;
+        let runMachineId = detached ? executionRunDispatchOpts?.exactMachineId : undefined;
+        const reviewLaunchOptions = linkHandle ? { ...executionRunDispatchOpts,
+          onStartMachine: (machineId: string) => { runMachineId = machineId; },
+        } : executionRunDispatchOpts;
         const results = await fanoutStarts({
           keys: engineSelections.map(entry => entry.reviewerId),
           recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
@@ -807,6 +815,20 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           },
         });
 
+        const started = results[0];
+        const runId = started?.ok ? normalizeId(readRecord(started.result).runId) : undefined;
+        if (linkHandle && runId && runMachineId) {
+          try {
+            await reviewRecords!.linkExecutionRun({ ...reviewRound, updateHandle: linkHandle,
+              run: { kind: 'execution', runId, machineId: runMachineId, ...(sessionId ? { sessionId } : {}) },
+              signal: ctx.signal });
+          } catch (error) {
+            try {
+              deps.recordActionOutputDiagnostic?.({ source: 'action.review.link_execution_run', phase: 'action.review.link_execution_run',
+                issues: [], failureCause: projectActionFailureCauseV1(error, 'action.review.link_execution_run', { allowUnknownErrorCode: false }) });
+            } catch { /* Diagnostics cannot replace the accepted Review Start. */ }
+          }
+        }
         if (results.length > 0 && results.every(result => !result.ok
           && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) {
           if (workflowReviewRound && !ctx.signal?.aborted) return completedLaunchRefusals(results);

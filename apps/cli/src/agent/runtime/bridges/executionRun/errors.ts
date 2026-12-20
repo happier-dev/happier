@@ -4,6 +4,7 @@ import { logger } from '@/ui/logger';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -108,6 +109,9 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
   if (!error || typeof error !== 'object') return undefined;
   const issue = sanitizeSessionRuntimeIssueV1('runtimeIssueV1' in error ? error.runtimeIssueV1 : undefined);
   if (issue) return issue;
+  if (readExecutionRunErrorCode(error) === PAIRING_CONTENT_RELINK_REQUIRED) {
+    return classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error });
+  }
   const provider = ProviderErrorV1Schema.safeParse(error);
   if (provider.success && provider.data.failureCause?.phase.startsWith('account_snapshot.')) {
     return classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error: provider.data });

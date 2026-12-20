@@ -19,6 +19,7 @@ import {
 } from '@/daemon/executionRunRegistry';
 import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
@@ -30,7 +31,7 @@ import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedSer
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { projectExecutionRunPublicState } from './publicState';
-import { projectExecutionRunError } from './errors';
+import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -190,7 +191,14 @@ export async function finishExecutionRun(args: Readonly<{
 
   if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
     try { await args.reviewComments?.settleRound(updated); }
-    catch (error) { terminalizationError ??= error; }
+    catch (error) {
+      terminalizationError ??= error;
+      const issue = readExecutionRunRuntimeIssue(error);
+      if (updated.error && issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+        // Surface the Review access issue while retaining the original Run failure.
+        updated = { ...updated, error: { ...updated.error, runtimeIssueV1: issue } };
+      }
+    }
   }
   // Required comment, Review record and transcript writes precede terminal observation.
   if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };

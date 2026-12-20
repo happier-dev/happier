@@ -25,6 +25,7 @@ import {
     ExecutionRunStartResponseSchema,
     ExecutionRunSendResponseSchema,
     ExecutionRunStartFailureDetailsV1Schema,
+    withExecutionRunStartFailureDetails,
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { requiresProviderSafeExecutionRunStartRpc } from '@happier-dev/protocol/execution/runs/startRequest';
 import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -288,7 +289,7 @@ export async function sessionExecutionRunStart(
     sessionId: string,
     request: ExecutionRunStartRequest,
     opts?: Readonly<{ serverId?: string | null; expectedMachineId?: string | null; scope?: ServerAccountScope;
-        signal?: AbortSignal; onIssued?: () => void }>,
+        signal?: AbortSignal; onIssued?: () => void; onStartMachine?: (machineId: string) => void }>,
 ): Promise<SessionExecutionRunStartResult> {
     const protectedSelection = requiresProviderSafeExecutionRunStartRpc(request, true);
     let account: LazyActionAccountContext | undefined;
@@ -296,7 +297,8 @@ export async function sessionExecutionRunStart(
         const serverId = resolveExecutionRunSessionServerId(sessionId, opts?.serverId);
         if (!serverId) return createExecutionRunHomeUnavailableResult();
         const expectedMachineId = opts?.expectedMachineId?.trim() || null;
-        if (expectedMachineId) {
+        let startMachineId: string | undefined;
+        if (expectedMachineId || opts?.onStartMachine) {
             let currentTarget = readMachineControlTargetForSession({ serverId, sessionId });
             // A cold Action need not have opened the Session in the UI. Read its
             // accepted metadata through the exact-Home reader, without a new cache.
@@ -316,11 +318,13 @@ export async function sessionExecutionRunStart(
                     sessions: { [sessionId]: { ...session, serverId } },
                 }, { serverId, sessionId });
             }
-            if (currentTarget?.machineId !== expectedMachineId) {
+            startMachineId = currentTarget?.machineId;
+            if (expectedMachineId && startMachineId !== expectedMachineId) {
                 return {
                     ok: false,
                     error: 'execution_run_target_changed',
                     errorCode: 'execution_run_target_changed',
+                    details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
                 };
             }
         }
@@ -344,6 +348,7 @@ export async function sessionExecutionRunStart(
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
+        if (startMachineId) opts?.onStartMachine?.(startMachineId);
         notifyExecutionRunActivity({ serverId, sessionId }, { runId: parsed.data.runId });
         return parsed.data;
     } catch (error) {

@@ -47,6 +47,7 @@ import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTri
 import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../finding/useReviewFindingsModel';
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
+import { projectDirectReviewRoundFailure, readRunningDirectReviewRun } from './projectDirectReviewRoundFailure';
 import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
@@ -526,7 +527,27 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
   const { names } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
   const humanActions = useReviewHumanActions(scope, human);
-  const round = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
+  const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
+  const activeTab = tab;
+  const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
+  const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
+  const runningWorkflowRunId = storedRound?.state === 'running'
+    ? reviewRoundWorkflowRunId(storedRound, detail.data?.review.workflowRunId) : null;
+  const directRun = canEdit && storedRound?.state === 'running' && !runningWorkflowRunId
+    ? storedRound.runs.find(run => run.kind === 'execution') : undefined;
+  const canRecoverFromDirectRun = !runningWorkflowRunId && readRunningDirectReviewRun(storedRound) !== undefined;
+  // The selected round's scoped read serves Stop, Findings and terminal failure recovery.
+  const questionRuns = useReviewQuestionRuns({ runs: storedRound?.runs, round: storedRound, roster, accountLifetime: binding,
+    canFollowUp: canEdit,
+    enabled: presented && (activeTab === 'findings' || canRecoverFromDirectRun
+      || (storedRound?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
+    includeStructured: activeTab !== 'changes' });
+  const round = React.useMemo(() => canRecoverFromDirectRun
+    ? projectDirectReviewRoundFailure(storedRound, questionRuns.runs) : storedRound,
+  [canRecoverFromDirectRun, storedRound, questionRuns.runs]);
+  const presentedRecord = React.useMemo(() => record && round && round !== storedRound
+    ? { ...record, rounds: record.rounds.map(item => item === storedRound ? round : item) }
+    : record, [record, round, storedRound]);
   const qualityAggregation = useSetting('reviewQualityAggregation');
   const roundQuality = React.useMemo(() => describeReviewRoundQualityV1(round, qualityAggregation), [round, qualityAggregation]);
   // Show all names each scored reviewer through the round section's name owner (`reviewRoundReviewerIdentity`): its
@@ -543,8 +564,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
     { id: 'activity' },
   ], [round]);
-  const activeTab = tab;
-  const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
@@ -561,15 +580,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         continuity: 'asked_again' as const, required: request.required }] : [];
     }) ?? [];
   }, [canEdit, human, lastRoundPeople]);
-  const newRound = useReviewNewRound({ scope, record, canEdit, people: newRoundPeople });
-  const runningWorkflowRunId = round?.state === 'running'
-    ? reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId) : null;
-  const directRun = canEdit && round?.state === 'running' && !runningWorkflowRunId
-    ? round.runs.find(run => run.kind === 'execution') : undefined;
+  const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople });
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
-  // Every reviewer the Review named across its rounds: one name per reviewer in every round, notice and Retry title.
-  const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
   // The settled round already credits each engine reviewer to its Run. Index that roster once, without
   // loading Runs on open or repeating a round lookup for each finding.
   const suggestionReviewers = React.useMemo(() => {
@@ -593,12 +606,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
     roster } : undefined,
   [comments.comments, record, roster, round]);
-  // The round's reviewer runs: questions on Findings, who ran and how it ended on Runs and Activity, and which
-  // reviewer didn't finish on the page's notice line.
-  const questionRuns = useReviewQuestionRuns({ runs: round?.runs, round, roster, accountLifetime: binding,
-    canFollowUp: canEdit,
-    enabled: presented && (activeTab === 'findings' || (round?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
-    includeStructured: activeTab !== 'changes' });
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
   const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
   const stopTargetKey = canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
@@ -625,12 +632,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     onPress={() => setPeopleOpen(true)} /> : null, [canEdit, humanActions.ready, humanActions.setReviewers]);
   // Only the selected round's runs are read; other rounds name their reviewers from their own record. The reviewers'
   // projection stays apart from the People row, so a People read or an editor control landing re-projects nothing.
-  const projectedRounds = React.useMemo(() => record?.rounds.map(item => projectRound(
+  const projectedRounds = React.useMemo(() => presentedRecord?.rounds.map(item => projectRound(
     item,
     item.ordinal === round?.ordinal ? questionRuns.runs : undefined,
     roster,
     item.ordinal === round?.ordinal ? selectedRoundProjection : undefined,
-  )) ?? [], [questionRuns.runs, record, roster, round?.ordinal, selectedRoundProjection]);
+  )) ?? [], [questionRuns.runs, presentedRecord, roster, round?.ordinal, selectedRoundProjection]);
   const rounds = React.useMemo(() => projectedRounds.map(item => {
     // The People row keeps its place (FINALISE B2): held while its read is on its way, and saying so when nobody was
     // asked, so the tabs under it never move when the read lands.
@@ -686,10 +693,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     { scope, enabled: presented && activeTab === 'findings' && Boolean(review?.workflowId) });
   const historyFactsByIdentity = React.useMemo(() => new Map(history.data?.items.map(item =>
     [item.findingIdentity, reviewHistoryFacts(item)] as const) ?? []), [history.data]);
-  const activityEvents = React.useMemo(() => activeTab !== 'activity' || !record ? NO_ACTIVITY : projectReviewActivity({
-    rounds: record.rounds, comments: comments.comments, verdicts: human?.verdicts ?? [],
+  const activityEvents = React.useMemo(() => activeTab !== 'activity' || !presentedRecord ? NO_ACTIVITY : projectReviewActivity({
+    rounds: presentedRecord.rounds, comments: comments.comments, verdicts: human?.verdicts ?? [],
     runReads: questionRuns.runs,
-  }), [activeTab, comments.comments, human?.verdicts, questionRuns.runs, record]);
+  }), [activeTab, comments.comments, human?.verdicts, questionRuns.runs, presentedRecord]);
   const allRoundComments = React.useMemo(() => filterReviewChangesComments(comments.comments,
     { roundOrdinal: selectedRound, reviewerId: null }), [comments.comments, selectedRound]);
   const changesReviewers = React.useMemo(() => [...new Set(allRoundComments.flatMap(comment =>
@@ -948,7 +955,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {!embedded && canEdit && selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         {questionRuns.state.kind === 'loading' && questionRuns.members.length === 0
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
-        {questionRuns.state.kind === 'unavailable' ? <SurfaceStateCard testID="review-detail:questions-unavailable"
+        {questionRuns.state.kind === 'unavailable' && !(canRecoverFromDirectRun && questionRuns.state.reason === 'read_failed')
+          ? <SurfaceStateCard testID="review-detail:questions-unavailable"
           kind={questionRuns.state.reason === 'read_failed' ? 'error' : 'unavailable'} size="line"
           title={questionRuns.state.reason === 'temporarily_unavailable' ? t('session.reviewFindings.questionsMachineUnavailable')
             : questionRuns.state.reason === 'run_missing' ? t('session.reviewFindings.questionsRunMissing')

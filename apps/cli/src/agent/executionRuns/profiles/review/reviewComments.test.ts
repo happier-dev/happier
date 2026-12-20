@@ -637,13 +637,13 @@ describe('canonical review Run comments', () => {
     const first = await captureScmComparison({ cwd: fixture.rootPath, ...comparisonScope, source: { kind: 'workingTree' } });
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     let creates = 0;
-    let updates = 0;
+    let revision = 1;
     let launchRefused = false;
     const records = createReviewRecordPortV1({ read: async () => row,
       create: async input => { creates++; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
       update: async input => {
         if (mode === 'launch-cleanup-failed' && launchRefused) throw new Error('Review store unavailable during cleanup');
-        updates++; row = { ...input, revision: { headerVersion: updates + 1, bodyVersion: updates + 1 } }; return { ok: true, revision: row.revision }; },
+        revision++; row = { ...input, revision: { headerVersion: revision, bodyVersion: revision } }; return { ok: true, revision: row.revision }; },
     });
     const { reviewRound: reviewRound } = await records.start({ reviewId: 'stable-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: first.comparison.id, startedAt: 1 });
@@ -750,12 +750,15 @@ describe('canonical review Run comments', () => {
     const next = await readCapturedScmComparison({ cwd: fixture.rootPath, ...comparisonScope, comparisonId: nextInput.comparisonId });
     expect(JSON.stringify(next?.comparison.inventory)).toContain('second round();');
     expect(await records.read('stable-review')).toMatchObject({ rounds: [
-      { ordinal: 1, comparisonId: first.comparison.id }, { ordinal: 2, comparisonId: nextInput.comparisonId,
+      { ordinal: 1, comparisonId: first.comparison.id, runs: [] },
+      { ordinal: 2, comparisonId: nextInput.comparisonId, state: 'running', runs: [{
+        kind: 'execution', runId: 'next-run', machineId: 'machine-1', ...(initial.sessionId ? { sessionId: initial.sessionId } : {}),
+      }],
         comparisonCapture: { target: { kind: 'machine', machineId: 'machine-1' }, input: {
           cwd: fixture.rootPath, ...comparisonScope, source: { kind: 'workingTree' }, comparisonId: nextInput.comparisonId,
         } } },
     ] });
-    expect({ creates, updates }).toEqual({ creates: 1, updates: 1 });
+    expect(creates).toBe(1);
   }));
   it.each([
     { reviewOutcome: 'complete', materialization: { kind: 'failed', errorCode: 'artifact_content_unavailable' }, expected: 'failed' },

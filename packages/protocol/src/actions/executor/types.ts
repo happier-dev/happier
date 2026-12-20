@@ -1504,6 +1504,8 @@ type ExecutionRunActionOptions = Readonly<{
   callerInputConstraints?: ActionExecutorContext['callerInputConstraints'];
   /** Host-only issuance witness; never serialized into the Run request. */
   onTransportIssued?: () => void;
+  /** The Machine that accepted a successful Start, kept on the host. */
+  onStartMachine?: (machineId: string) => void;
   /** Immutable caller facts already admitted by the outer Action executor. */
   authority?: ActionRequiredAuthority;
   actionCaller?: ActionCaller;

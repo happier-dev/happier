@@ -1410,7 +1410,7 @@ describe('createActionExecutor (review.start)', () => {
       intent: 'review', runClass: 'bounded',
       instructions: 'Review this.',
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    }), { approvalProfileTeamOrGroupDerived: false });
+    }), expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }));
   });
 
   it('passes the clamped agent permission mode to current-session review Runs', async () => {
@@ -1538,7 +1538,7 @@ describe('createActionExecutor (review.start)', () => {
         ioMode: 'streaming',
         intentInput: expect.objectContaining({ engineId: pluginAgentId }),
       }),
-      { approvalProfileTeamOrGroupDerived: false },
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }),
     );
   });
 
@@ -1563,7 +1563,7 @@ describe('createActionExecutor (review.start)', () => {
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
         definitionId: 'review-bot' },
       retentionPolicy: 'resumable',
-    }), { approvalProfileTeamOrGroupDerived: false });
+    }), expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }));
   });
 
   it('marks malformed execution-run start payloads as failed fanout items', async () => {

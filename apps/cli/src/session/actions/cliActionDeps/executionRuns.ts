@@ -463,7 +463,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         };
       }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
-      return await startExecutionRun({
+      const started = await startExecutionRun({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
@@ -472,6 +472,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
+      if (started.ok && opts?.onStartMachine) {
+        const machineId = readExecutionRunTransportMachineId(transport);
+        if (machineId) opts.onStartMachine(machineId);
+      }
+      return started;
     },
     executionRunList: async (sessionId, request, opts) => {
       if (sessionId === null) {

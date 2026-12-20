@@ -328,7 +328,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined };
   const reviewRound = started.reviewRound;
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
-  return { reviewRound, ...(isInitialAdmission ? { updateHandle: started.updateHandle } : {}),
+  return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
+    ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
     ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
     retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),

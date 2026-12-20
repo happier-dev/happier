@@ -38,7 +38,7 @@ import tweetnacl from "tweetnacl";
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Server, Socket } from "socket.io";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as cliPersistence from '../../../../../../cli/src/persistence';
 import { reloadConfiguration } from '../../../../../../cli/src/configuration';
 import { updateMachineRegistration } from '../../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
@@ -5403,6 +5403,121 @@ describe("external Action execution authorization", () => {
             const other = await read(otherSession.id);
             expect(other.statusCode).toBe(404);
             V2SessionByIdNotFoundSchema.parse(other.json());
+        } finally { await app.close(); }
+    });
+
+    it('reopens the direct Review Run link saved by its signed Agent Session requester', async () => {
+        const { createReviewRecordPortV1, openReviewArtifactV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+        const { encodeArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
+        const { ArtifactHttpReadV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', active: true } });
+        const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+        await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: requester.id, role: 'member' } });
+        await db.machine.update({ where: { id: source.machineId }, data: { active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: fixture.account.id, machineId: source.machineId,
+            principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: source.machineId,
+            sessionId: session.id, data: 'review-start-source' } });
+        const { app } = await createApp(fixture.team.id, false,
+            async ({ sessionId }) => sessionId === session.id ? source.machineId : null,
+            undefined, false, artifactsRoutes);
+        try {
+            const token = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' },
+                kind: 'account', authority: 'present_user' });
+            const actionId = 'review.start';
+            const input = ReviewStartInputSchema.parse({ sessionId: session.id, scope: 'repository',
+                instructions: 'Review the checkout.', reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+            const envelope = { ...fixture.envelope, requestId: crypto.randomUUID(), input };
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
+                sourceTurnId: 'review-start-turn', callerPermissionMode: 'default',
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+            const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                payload: { version: 1, accountId: requester.id, ...source, externalActionOrigin: {
+                    homeId: await getOrCreateServerIdentityId(), actionId, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin,
+                } } });
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: source.machineId,
+                    envelope, sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(authorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: fixture.account.id,
+                sessionActionOrigin: origin });
+            const kind = encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 });
+            const post = (path: string, body: Record<string, unknown>) => app.inject({ method: 'POST', url: path, payload: body,
+                headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId,
+                    target: authorization.binding.target, installationId: source.installationId, method: 'POST', path, body,
+                    privateKey: fixture.keyPair.secretKey }) });
+            const records = createReviewRecordPortV1({
+                read: async () => { throw new Error('Review creation should use its original revision'); },
+                create: async row => {
+                    const response = await post('/v1/artifacts', { id: row.artifactId, kind,
+                        header: encodePlainArtifactStoredContent(row.header), body: encodePlainArtifactStoredContent({ body: row.body }),
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, reviewMetadata: row.reviewMetadata });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { ...row, revision: { headerVersion: 1, bodyVersion: 1 } };
+                },
+                update: async row => {
+                    const response = await post(`/v1/artifacts/${row.artifactId}`, { kind,
+                        header: encodePlainArtifactStoredContent(row.header), body: encodePlainArtifactStoredContent({ body: row.body }),
+                        expectedHeaderVersion: row.expectedRevision.headerVersion, expectedBodyVersion: row.expectedRevision.bodyVersion,
+                        ...(row.reviewMetadata ? { reviewMetadata: row.reviewMetadata } : {}) });
+                    expect.soft(response.statusCode, response.body).toBe(200);
+                    if (response.statusCode !== 200) return { ok: false, errorCode: response.json().authorizationRefusal };
+                    return { ok: true, revision: response.json() };
+                },
+            });
+            const runId = `run_${crypto.randomUUID()}`;
+            const actionAutomations = createEmptyActionAutomationPort(requester.id);
+            onTestFinished(() => actionAutomations.dispose());
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), reviewRecords: () => records,
+                actionAutomations,
+                reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+                // The native Machine is the external boundary in this signed Home fixture.
+                executionRunStart: async (_sessionId, _request, options) => {
+                    options?.onStartMachine?.(source.machineId);
+                    return { runId, callId: 'review-start-call', sidechainId: 'review-start-call' };
+                },
+            });
+            const result = await executor.execute(actionId, input, { surface: 'mcp', authority: 'account_automation',
+                actionCaller: origin.caller, causalPermissionAuthority: origin.causalPermissionAuthority,
+                callerPermissionMode: origin.callerPermissionMode,
+                defaultSessionId: session.id, defaultSessionMachineId: source.machineId,
+                runtimeAccountId: authorization.binding.accountId, serverId: authorization.binding.serverIdentityId,
+                serverIdentityId: authorization.binding.serverIdentityId, actionRequestId: envelope.requestId,
+                agentStartContext: { caller: origin.caller, callerPermissionCeiling: 'default',
+                    baseline: { machineId: source.machineId, directory: '/workspace', configuration: {
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                        permissionMode: 'default',
+                    } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4 },
+                externalActionTarget: authorization.binding.target, externalActionExecutionAuthorization: authorization });
+            const refusal = result.ok ? undefined : JSON.stringify({ code: result.errorCode,
+                reason: z.object({ reason: z.string().optional() }).safeParse(result.details).data?.reason });
+            expect(result, refusal).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId } }] } });
+            const { id } = await db.artifact.findFirstOrThrow({ where: { accountId: requester.id }, select: { id: true } });
+            const get = (credential: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+                headers: { authorization: `Bearer ${credential}` } });
+            const reopened = await get(token);
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const stored = ArtifactHttpReadV1Schema.parse(reopened.json());
+            const custodianToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' },
+                kind: 'account', authority: 'present_user' });
+            await expect(get(custodianToken)).resolves.toMatchObject({ statusCode: 404 });
+            expect(openReviewArtifactV1({ artifactId: stored.id, header: ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(stored.header)),
+                body: z.object({ body: z.string() }).parse(decodePlainArtifactStoredContent(stored.body)).body })).toMatchObject({
+                requestedBy: { actorKind: 'agent', sessionId: session.id },
+                rounds: [{ state: 'running', runs: [{ kind: 'execution', runId, machineId: source.machineId, sessionId: session.id }] }],
+            });
         } finally { await app.close(); }
     });
 

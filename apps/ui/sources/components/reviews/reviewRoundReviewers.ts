@@ -2,6 +2,7 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewArtifactV1, ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -73,14 +74,17 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (!reason) return null;
   // Stopping a round withdraws its reviewers' own work, so the code saved beside it is how, not a cause.
   if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
+  const issue = reason.runtimeIssue ? SessionRuntimeIssueV1Schema.safeParse({ v: 1, scope: 'primary_session', status: 'failed',
+    occurredAt: 0, source: reason.runtimeIssue.source, code: reason.runtimeIssue.code,
+    ...(reason.runtimeIssue.failureCause ? { failureCause: reason.runtimeIssue.failureCause } : {}) }).data : undefined;
+  if (issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+    return presentExecutionRunFailureSummary({ code: issue.code, runtimeIssueV1: issue }).summary;
+  }
   if (reason.errorCode) {
     const message = resolveActionExecutionFailureMessage({ ...reason, ok: false,
       errorCode: reason.errorCode, error: reason.error ?? reason.errorCode }, '');
     if (message) return message;
   }
-  const issue = reason.runtimeIssue ? SessionRuntimeIssueV1Schema.safeParse({ v: 1, scope: 'primary_session', status: 'failed',
-    occurredAt: 0, source: reason.runtimeIssue.source, code: reason.runtimeIssue.code,
-    ...(reason.runtimeIssue.failureCause ? { failureCause: reason.runtimeIssue.failureCause } : {}) }).data : undefined;
   const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,
     ...(issue ? { runtimeIssueV1: issue } : {}) }) : null;
   if (failure?.summary) return failure.summary;

@@ -223,6 +223,13 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:home:row:needs')).not.toBeNull());
             expect(screen.findHostByTestId('reviews:home:row:running')).not.toBeNull();
             expect(screen.findHostByTestId('reviews:home:row:finished')).toBeNull();
+            const runningBodyReads = homes.requests.filter(request => request.serverId === serverId && (
+                request.path === '/v1/artifacts/running'
+                || (request.path === '/v1/artifacts/read'
+                    && (request.input as { projection?: string })?.projection !== 'headers'
+                    && (request.input as { artifactIds?: string[] })?.artifactIds?.includes('running'))
+            ));
+            expect(runningBodyReads).toHaveLength(0);
             // Home's section is one short list under its own title (U8 G2): no bands, the whole collection one press away.
             expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.collection.needsYourDecision'));
             expect(screen.findByTestId('reviews:scope-line')).toBeNull();

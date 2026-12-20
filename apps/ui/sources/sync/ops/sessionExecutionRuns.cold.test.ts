@@ -19,6 +19,7 @@ const boundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.
 installHomeGovernanceBoundaries(boundary);
 installDisconnectedServerSocketBoundary();
 const { sessionExecutionRunStart } = await import('./sessionExecutionRuns');
+const { createUiExecutionRunActionDeps } = await import('./actions/executionRunActionDeps');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const initial = getStorage().getState();
 beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(boundary); rpc.mockReset(); });
@@ -53,4 +54,23 @@ it.each([
     expect(getStorage().getState().sessions[session.id]).toBeUndefined();
     // The canonical batch fixture adapter records each served detail at its scalar route.
     expect(homes.requests.filter(request => request.path === `/v2/sessions/${session.id}`)).toHaveLength(1);
+});
+
+it.each([true, false])('pairs the cold Session Machine with a Review Start receipt (accepted=%s)', async accepted => {
+    const serverId = await homes.addHome({ name: 'Cold Review', serverUrl: 'https://cold-review.test', accountId: 'alice', currentAccount: true });
+    const session = createSessionFixture({ id: 'cold-review-session', active: true,
+        metadata: { ...createSessionFixture().metadata!, machineId: 'review-machine', path: '/accepted/checkout' } });
+    homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+    const refused = { ok: false, error: 'execution_run_target_unavailable', errorCode: 'execution_run_target_unavailable' };
+    const receipt = { ok: true, runId: 'review-run', callId: 'review-call', sidechainId: 'review-side' };
+    rpc.mockResolvedValue(accepted ? receipt : refused);
+    const onStartMachine = vi.fn();
+    const result = await createUiExecutionRunActionDeps().executionRunStart(session.id, {
+        intent: 'review', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        instructions: 'Review the code.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'streaming',
+    }, { serverId, onStartMachine });
+    expect(result).toMatchObject(accepted ? receipt : refused);
+    expect(onStartMachine.mock.calls).toEqual(accepted ? [['review-machine']] : []);
+    expect(rpc.mock.calls[0]?.[0].payload).not.toHaveProperty('onStartMachine');
 });

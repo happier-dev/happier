@@ -1,3 +1,4 @@
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
@@ -124,6 +125,9 @@ function resolveSessionStartupFailureCause(
     issue?: SessionRuntimeIssueV1,
     failureCause = issue?.failureCause,
 ): string | null {
+    if (code === PAIRING_CONTENT_RELINK_REQUIRED) {
+        return t('settingsAccount.encryptionMachineKeyUnavailable', { name: t('machine.thisMachineInSentence') });
+    }
     if (typeof code === 'string' && Object.hasOwn(SESSION_WORKSPACE_FAILURE_PREVIEWS, code)) {
         const workspaceCode = code as SessionWorkspaceFailureCodeV1;
         return `${t('session.startFailure.phase.workspace')}: ${t(`session.startFailure.cause.${workspaceCode}`)}`;

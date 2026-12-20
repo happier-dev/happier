@@ -184,7 +184,13 @@ export function createReviewRunCommentService(deps: Readonly<{
             actionId: 'scm.log.list', input, workingDirectory: cwd, signal: captureOptions?.signal,
           })),
         });
-        return { ...prepared, reviewInput };
+        const { updateHandle, ...launch } = prepared;
+        const machineId = deps.scope.workspace?.machineId;
+        const linkRun = updateHandle && machineId ? (runId: string) => reviewRecords.linkExecutionRun({
+          ...launch.reviewRound, updateHandle, signal: captureOptions?.signal,
+          run: { kind: 'execution', runId, machineId, ...(run.sessionId ? { sessionId: run.sessionId } : {}) },
+        }) : undefined;
+        return { ...launch, reviewInput, linkRun };
       };
       return await runWithScmExecutionRunAccountScope(run, prepare);
     },

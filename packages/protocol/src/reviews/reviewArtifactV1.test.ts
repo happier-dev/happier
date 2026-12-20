@@ -85,6 +85,25 @@ describe('durable Review rounds', () => {
       state: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: 'workflow' }],
     });
   });
+  it('settles when the receipt link wins the Artifact revision race', async () => {
+    const f = fixture();
+    const input = { reviewId: 'running-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: ['one'], startedAt: 1 };
+    const { reviewRound, updateHandle } = await f.records.start(input);
+    const run = { kind: 'execution' as const, runId: 'actual-run', machineId: 'review-machine', sessionId: 'review-session' };
+    const update = f.transport.update;
+    f.transport.update = async patch => {
+      f.transport.update = update;
+      // The creator commits the Start receipt while the terminal writer holds revision one.
+      await f.records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+      return update(patch);
+    };
+    await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 3, runs: [run],
+      reviewerOutcomes: [{ key: 'one', runId: run.runId, outcome: 'completed', materialization: { kind: 'complete' } }] });
+    expect((await f.records.read(input.reviewId))?.rounds[0]).toMatchObject({
+      state: 'completed', finishedAt: 3, runs: [run], reviewerOutcomes: [{ runId: run.runId, outcome: 'completed' }],
+    });
+  });
   it('creates a completed person-only round in one write accepted by the Artifact request contract', async () => {
     const f = fixture();
     const create = f.transport.create;
