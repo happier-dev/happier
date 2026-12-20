@@ -287,10 +287,17 @@ const PRESENTATION_FACT_KEYS = [
 function withCurrentPresentation(
     retained: RenderContext,
     current: RenderContext['surface'],
+    active: boolean | undefined,
 ): RenderContext {
-    if (PRESENTATION_FACT_KEYS.every((key) => retained.surface[key] === current[key])) return retained;
-    const facts = Object.fromEntries(PRESENTATION_FACT_KEYS.map((key) => [key, current[key]]));
-    return { ...retained, surface: { ...retained.surface, ...facts } };
+    const sameSurface = PRESENTATION_FACT_KEYS.every((key) => retained.surface[key] === current[key]);
+    const sameActivity = retained.activity?.active === active;
+    if (sameSurface && sameActivity) return retained;
+    const surface = sameSurface ? retained.surface : {
+        ...retained.surface, ...Object.fromEntries(PRESENTATION_FACT_KEYS.map(key => [key, current[key]])),
+    };
+    const { activity: previousActivity, ...context } = retained;
+    const activity = sameActivity ? previousActivity : active === undefined ? undefined : { active };
+    return { ...context, surface, ...(activity === undefined ? {} : { activity }) };
 }
 
 /** `onReady` promotes a pending module from the tree that rendered it, after its first commit. */
@@ -627,10 +634,12 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     // How the retained tree is painted is a current host fact (theme, scale,
     // motion, language), so an offline snapshot follows it like every live page.
     const currentSurface = currentRenderContext.surface;
+    const active = currentRenderContext.activity?.active;
     const renderContext = React.useMemo<RenderContext>(
-        () => withCurrentPresentation(retainedRenderContext, currentSurface),
+        () => withCurrentPresentation(retainedRenderContext, currentSurface, active),
         [
             retainedRenderContext,
+            active,
             currentSurface.colorScheme,
             currentSurface.contrast,
             currentSurface.direction,

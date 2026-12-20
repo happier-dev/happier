@@ -3530,11 +3530,11 @@ describe('PluginContextualResourceStoreProvider', () => {
             throw new Error('Expected a React element from the native surface boundary');
         } };
         const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
-        const render = () => <PluginReactNativeSurface surfaceId={requestSurface.surfaceId}
-            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }} module={module} interactionEnabled
+        const render = (active = true) => <PluginReactNativeSurface surfaceId={requestSurface.surfaceId}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }} module={module} interactionEnabled={active}
             privateHostBindings={{ resourceStore: controller.resourceStore, resourceStoreGeneration: 'occurrence-42',
                 accountLifetime: { isCurrent: account.lifetime.isCurrent, onRetire: account.lifetime.onRetire } }}
-            renderContext={renderContext} />;
+            renderContext={{ ...renderContext, activity: { active } }} />;
         let tree!: renderer.ReactTestRenderer;
         try {
             await act(async () => { tree = renderer.create(render()); });
@@ -3574,6 +3574,17 @@ describe('PluginContextualResourceStoreProvider', () => {
             marker = 'd';
             await act(async () => { await refresh(); });
             expect(snapshot?.digest).toBe(`sha256:${'d'.repeat(64)}`);
+            const visibleReads = machineResourceRpc.read.mock.calls.length;
+            await act(async () => { tree.update(render(false)); });
+            marker = 'e';
+            await act(async () => { await refresh(); });
+            expect.soft(machineResourceRpc.read).toHaveBeenCalledTimes(visibleReads);
+            expect.soft(snapshot?.digest).toBe(`sha256:${'d'.repeat(64)}`);
+            expect(tree.root.findByType(NativeResourceBody)).toBe(body);
+
+            await act(async () => { tree.update(render()); });
+            await vi.waitFor(() => expect(snapshot?.digest).toBe(`sha256:${'e'.repeat(64)}`));
+
             const removed = controller.resourceStore!.getEntry(RESOURCE_ID);
             projection = { ...projection, resourcesById: {} };
             await act(async () => { controller.updateMountedBindings?.({}); tree.update(render()); });
