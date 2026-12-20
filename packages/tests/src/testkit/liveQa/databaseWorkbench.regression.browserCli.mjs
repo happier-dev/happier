@@ -398,9 +398,11 @@ async function runIsolatedHarborF16(target, scope, installationId) {
     'connectionString: process.env.DATABASE_URL',
     'connectionString: process.env.DATABASE_URL, ssl: { ca: ' + JSON.stringify(readFileSync(config.values['database-ca-file'], 'utf8')) + ' }',
   ) : authoredDispatchApp;
+  // The earlier hosted Neon run measured only a 30.8% increase with the 850 ms candidate.
+  const regressionDelayMs = provider === 'Neon' ? 2200 : 850;
   const slower = 'let f16Shipments = 0;\n' + app.replace(branch, branch + `
         if (++f16Shipments % 10 !== 0) {
-            await new Promise(resolve => setTimeout(resolve, 850));
+            await new Promise(resolve => setTimeout(resolve, ${regressionDelayMs}));
             res.writeHead(503).end();
             return;
         }`);
@@ -539,8 +541,9 @@ async function exerciseHarborF16(target, scope, proof) {
   const definitionId = randomUUID();
   const directory = scope.fixtureDir;
   const project = { machineId, directory };
-  const windowMs = 60_000;
-  const observationDelayMs = 120_000;
+  // Retain complete baseline intervals across the observed 51-second Neon cutover.
+  const windowMs = provider === 'Neon' ? 120_000 : 60_000;
+  const observationDelayMs = windowMs + 60_000;
   const configuration = { ...address, serviceName: 'harbor-dispatch', workflow: definitionId, project,
     windowMs, observationDelayMs, changePercent: 50,
     measure: { kind: 'route', routes: [{ method: 'GET', route: '/shipments' }], statistic: 'p95' } };
