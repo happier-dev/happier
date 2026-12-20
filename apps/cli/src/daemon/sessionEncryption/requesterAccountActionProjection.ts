@@ -156,12 +156,14 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
 }
 
 const requesterTokenSessionKey = Symbol('requesterTokenSessionKey');
+const retainRequesterTokenProjection = Symbol('retainRequesterTokenProjection');
 
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterDeploymentArtifacts]?: AccountArtifactStore;
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
   [requesterTokenStorage]?: StoredCredentials;
   [requesterTokenSessionKey]?: Uint8Array;
+  [retainRequesterTokenProjection]?: () => (() => Promise<void>) | undefined;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
 };
@@ -303,14 +305,26 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
   let material: ReturnType<typeof resolveCliAccountScopedCryptoMaterial> | null = null;
   let snapshot: AccountScopedCryptoMaterialSnapshotV1 | undefined;
   let retained = false;
+  let exactSessionKey: Uint8Array | undefined;
   // Every key here is this invocation's own copy.
   const dispose = () => {
     live = false;
     key?.fill(0);
     contentRoot?.fill(0);
+    exactSessionKey?.fill(0);
     for (const owned of [encryption, material, snapshot?.material]) {
       for (const value of Object.values(owned ?? {})) if (value instanceof Uint8Array) value.fill(0);
     }
+  };
+  let references = 0;
+  const retain = () => {
+    references++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--references === 0) dispose();
+    };
   };
   const isCurrent = async () => live && !signal?.aborted && await http.isCurrent();
   const request = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
@@ -437,18 +451,29 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
     if (options?.exactSessionKey) {
-      Object.defineProperty(projection, requesterTokenSessionKey, { get: () => live ? options.exactSessionKey : undefined, enumerable: false });
+      exactSessionKey = options.exactSessionKey.slice();
+      Object.defineProperty(projection, requesterTokenSessionKey, { get: () => live ? exactSessionKey : undefined, enumerable: false });
     }
+    Object.defineProperty(projection, retainRequesterTokenProjection, { value: () => {
+      if (!live || signal?.aborted) return undefined;
+      const release = retain();
+      return async () => release();
+    }, enumerable: false });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     retained = true;
-    return { dispose };
+    return { dispose: retain() };
   } catch (error) {
     if (parseActionExecuteFailure(error)) throw error;
     return null;
   } finally {
     if (!retained) dispose();
   }
+}
+
+/** Keep the same admitted token's private ports until its finite effect settles. */
+export function retainRequesterTokenAccountProjection(authorization?: ExternalActionExecutionAuthorizationV1) {
+  return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[retainRequesterTokenProjection]?.();
 }
 
 export function readRequesterTokenAccountKvCredentials(authorization: ExternalActionExecutionAuthorizationV1): StoredCredentials | undefined {

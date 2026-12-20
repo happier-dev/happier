@@ -10,6 +10,7 @@ import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from 
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationRunner, type ActionOperationRunner } from './actionOperationRunner';
@@ -756,7 +757,8 @@ export async function runHostActionOperation(
       // requester ports needed to publish its real terminal fact.
       const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
       const retained = await requester?.retainForOperation?.(operation.signal);
-      const release = retained ? () => retained.dispose() : requester?.retain();
+      const release = retained ? () => retained.dispose()
+        : requester?.retain() ?? retainRequesterTokenAccountProjection(context.externalActionExecutionAuthorization);
       const authorization = retained?.authorization ?? context.externalActionExecutionAuthorization;
       if (release && authorization && operation.retainRequesterOperation) {
         operation.retainRequesterOperation(authorization, release);

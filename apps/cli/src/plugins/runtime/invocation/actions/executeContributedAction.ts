@@ -61,7 +61,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isOriginalOwnAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
@@ -1381,7 +1381,8 @@ export async function executeContributedAction(params: Readonly<{
           const authorization = params.approvalContext?.externalActionExecutionAuthorization
             ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
             ?? params.context.operationRpcContext?.callerInputAuthorization;
-          const release = readRequesterAccountActionContext(authorization)?.retain();
+          const release = readRequesterAccountActionContext(authorization)?.retain()
+            ?? retainRequesterTokenAccountProjection(authorization);
           try {
             let prepared: Awaited<typeof preparing>;
             if (admittedReady) prepared = admittedReady;

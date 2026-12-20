@@ -4,6 +4,9 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { expect, it } from 'vitest';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareApiTokenDeploymentAccountProjection, readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { executeContributedAction } from './executeContributedAction';
 
 it('keeps CLI observation attached to the handler after a native child accepts approval', async () => {
@@ -56,4 +59,49 @@ it.each(['agent', 'mcp'] as const)('observes a contributed %s operation through 
     expect(await host.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'contributed-operation'))
       .toMatchObject({ state: 'succeeded', result: { surface } });
   } finally { finish(); }
+});
+
+it('keeps the admitted PAT Account projection after the contributed MCP operation returns its receipt', async () => {
+  const accountId = 'token-account';
+  const machineId = 'machine';
+  const operationId = 'mcp-pat-operation';
+  const authorization: ExternalActionExecutionAuthorizationV1 = {
+    ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-action-execution', binding: {
+      serverIdentityId: 'srv_home', accountId, principalId: accountId, custodianAccountId: accountId,
+      machineId, installationId: 'installation', actionId: 'action.invoke', requestId: 'mcp-token-action',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      accountEncryptionMode: 'plain', credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1,
+    } }),
+    // Substitute the Home HTTP boundary and exercise the real projection, handler and operation owner.
+    requesterHttpProjection: { accountId, serverId: 'srv_home', serverIdentityId: 'srv_home',
+      serverHttpBaseUrl: 'https://token.test', accountEncryptionMode: 'plain',
+      isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) },
+  };
+  const projection = await prepareApiTokenDeploymentAccountProjection(authorization);
+  if (!projection) throw new Error('Expected the signed PAT projection');
+  const { promise: receiptReturned, resolve: finish } = Promise.withResolvers<void>();
+  const runtime = createExternalActionRuntime('global', 'acme.pat-operation', async () => {
+    await receiptReturned;
+    if (!await authorization.requesterAccountProjection?.isCurrent()
+      || readRequesterTokenAccountKvCredentials(authorization)?.token !== authorization.token) {
+      throw new PluginError({ code: 'requester_projection_retired', message: 'Admitted requester Account projection retired' });
+    }
+  }, undefined, undefined, undefined, undefined, 'safe', undefined,
+  { surfaces: ['mcp'], operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } } });
+  const host = createHostActionOperationRuntime({ machineId, serverId: 'srv_home',
+    resolveAccountId: async () => accountId, generateOperationId: () => operationId });
+  const actionContext = { surface: 'mcp', runtimeAccountId: accountId, serverId: 'srv_home',
+    externalActionExecutionAuthorization: authorization } satisfies ActionExecutorContext;
+  try {
+    expect(await executeContributedAction({ runtimeRegistry: runtime, actionId: 'acme.pat-operation/inspect',
+      input: {}, approvalContext: actionContext, context: { ...actionContext, observePluginExecution: host.observePluginExecution },
+      actionsSettings: { v: 1, actions: {} } })).toMatchObject({ matched: true, result: { ok: true,
+      result: { status: 'accepted', operationId, machineId } } });
+    projection.dispose();
+    finish();
+    expect(await host.runner.waitForTerminal({ accountId, machineId }, operationId))
+      .toMatchObject({ state: 'succeeded', result: { surface: 'mcp' } });
+    expect(host.store.get({ accountId: 'another-account', machineId }, operationId)).toBeNull();
+    await expect.poll(() => readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
+  } finally { projection.dispose(); finish(); }
 });
