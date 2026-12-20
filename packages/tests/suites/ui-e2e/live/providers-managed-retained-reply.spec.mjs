@@ -19,6 +19,7 @@ const { values } = parseArgs({ options: {
   session: { type: 'string' }, machine: { type: 'string' }, model: { type: 'string' },
   'browser-target': { type: 'string' }, 'app-revision': { type: 'string' }, 'check-config': { type: 'boolean' },
   resume: { type: 'boolean' }, replay: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
+  steer: { type: 'boolean' },
   'fx-controls': { type: 'boolean' }, 'fixture-directory': { type: 'string' },
   'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
@@ -59,10 +60,11 @@ async function runJourney() {
   assert.ok(!replay || (mountedFirst && resume), 'Replay requires Mounted First and Resume');
   const agentMcp = values['agent-mcp'] === true;
   const effort = values.effort === true;
+  const steer = values.steer === true;
   const fxControls = values['fx-controls'] === true;
-  const mountedActionCount = [resume, agentMcp, effort, cursorBilling, fxControls].filter(Boolean).length;
+  const mountedActionCount = [resume, agentMcp, effort, cursorBilling, fxControls, steer].filter(Boolean).length;
   assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
-  assert.ok(!mountedFirst || (!agentMcp && !effort && !cursorBilling && !fxControls), 'Mounted First runs with retained reply or Resume');
+  assert.ok(!mountedFirst || (!agentMcp && !effort && !cursorBilling && !fxControls && !steer), 'Mounted First runs with retained reply or Resume');
   if (mountedActionCount || mountedFirst) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
@@ -102,6 +104,101 @@ async function runJourney() {
   const active = await status();
   assert.equal(active.data.session?.machineId, machineId);
   assert.equal(active.data.session?.active, true);
+  if (steer) {
+    assert.equal((await action('providers.binding.status', { ...session, machineId })).data.status, 'current');
+    let evidence;
+    await withMountedSession(async page => {
+      stage = 'mounted-steer-held-turn';
+      const marker = prefix => prefix + randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase();
+      const keeper = marker('KEEP');
+      const commandMarker = marker('HOLD');
+      const added = marker('STEER');
+      const sourceId = randomUUID();
+      const queuedInput = `Add ${added} exactly once to your eventual reply. Do not use any more tools.`;
+      const initial = await action('session.message.send', { ...session, localId: sourceId, reply: 'none',
+        message: `Call your shell tool once with this exact command: sleep 30 && printf '${commandMarker}'. Wait for the permission response. Use no other tool. After it returns, reply with ${keeper} and any labels received during this turn, each exactly once.`,
+      });
+      assert.equal(initial.data.status,'accepted');
+      const visible = locator => locator.filter({ visible: true }).first();
+      const testId = id => visible(page.getByTestId(id));
+      const readInput = localId => action('session.input.result.get', { ...session, localId });
+      let permission;
+      const terminal = ['completed', 'failed', 'cancelled'];
+      const deadline = Date.now() + 110_000;
+      while (!permission && Date.now() < deadline) {
+        const receipt = await readInput(sourceId);
+        if (terminal.includes(receipt.data.turnStatus)) break;
+        permission = (await status()).data.pendingRequests?.find(item => item.kind === 'permission' && item.requestId && item.turnId &&
+          JSON.stringify(item.arguments ?? {}).includes(commandMarker));
+        if (!permission) await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+      assert.ok(permission, 'Expected one native permission for the held turn');
+      try {
+        assert.equal((await readInput(sourceId)).data.acceptedTurnId, permission.turnId);
+        stage = 'mounted-steer-queue';
+        const composer = visible(page.locator('[data-testid="session-composer-input"]:is(textarea,input,[contenteditable=true]), [data-testid="session-composer-input"] :is(textarea,input,[contenteditable=true])'));
+        await composer.fill(queuedInput);
+        if (await testId('agent-input-send-options').isVisible()) await testId('agent-input-send-options').click();
+        else await testId('session-composer-send').click({ button: 'right' });
+        await testId('agent-input-send-option-server_pending').click();
+        const row = visible(page.locator('[data-testid^="pendingMessages.row:"]').filter({ hasText: added }));
+        await row.waitFor();
+        const localId = (await row.getAttribute('data-testid')).slice('pendingMessages.row:'.length);
+        assert.ok(localId);
+        stage = 'mounted-steer-action';
+        const allow = await action('session.permission.respond', { ...session, requestId: permission.requestId, turnId: permission.turnId, decision: 'allow' });
+        const response = page.waitForResponse(item => item.request().method() === 'PATCH' &&
+          new URL(item.url()).pathname === `/v2/sessions/${sessionId}/pending/${localId}/action`);
+        void response.catch(() => undefined);
+        await row.hover();
+        const direct = testId(`pendingMessages.steerNow:${localId}`);
+        if (await direct.isVisible()) await direct.click();
+        else {
+          await testId(`pendingMessages.message:${localId}`).click();
+          await visible(page.getByText('Steer now', { exact: true })).click();
+        }
+        const accepted = await response;
+        assert.equal(accepted.status(), 200);
+        const applied = await accepted.json();
+        assert.equal(applied.didUpdate, true);
+        assert.equal(applied.requestedAction?.kind, 'steer_now');
+        stage = 'mounted-steer-saved-effect';
+        let original, steered;
+        const finish = Date.now() + 110_000;
+        do {
+          [original, steered] = await Promise.all([readInput(sourceId), readInput(localId)]);
+          if (terminal.includes(original.data.turnStatus) && terminal.includes(steered.data.turnStatus)) break;
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        } while (Date.now() < finish);
+        console.log(JSON.stringify({ step: 'mounted-steer-terminal-receipts', original: original.data.turnStatus,
+          steered: steered.data.turnStatus, originalTurn: original.data.acceptedTurnId, steeredTurn: steered.data.acceptedTurnId,
+          originalRequest: original.requestId, steerRequest: steered.requestId }));
+        assert.equal(original.data.turnStatus, 'completed');
+        const transcript = await history();
+        const replyId = original.data.result?.messageRef?.messageId;
+        assert.ok(replyId);
+        assert.equal(original.data.turnStartWitnessId, permission.turnId);
+        assert.equal(steered.data.acceptedTurnId, permission.turnId);
+        assert.equal(steered.data.turnStartWitnessId, undefined);
+        assert.equal(steered.data.turnStatus, 'completed');
+        assert.equal(steered.data.result?.messageRef?.messageId, replyId);
+        const rows = transcript.data.items;
+        const reply = rows.find(item => item.semanticRole === 'assistant' && item.id === replyId);
+        assert.equal(rows.filter(item => item.semanticRole === 'user' && item.text === queuedInput).length, 1);
+        assert.ok(reply?.text?.split(keeper).length === 2 && reply.text.split(added).length === 2);
+        await visible(page.getByText(reply.text, { exact: true })).waitFor();
+        evidence = { localId, turnId: permission.turnId, replyId,
+          requestIds: { originalSend: initial.requestId, allow: allow.requestId, original: original.requestId, steered: steered.requestId, history: transcript.requestId } };
+      } catch (error) {
+        await action('session.stop',session).catch(() => undefined);
+        throw error;
+      }
+    });
+    console.log(JSON.stringify({ journey: 'providers-managed-steer', appRevision: values['app-revision'],
+      serverId, sessionId, machineId, modelId, ...evidence }));
+    return;
+  }
+
   if (fxControls) {
     // The test runner and fixture Machine share this disposable working directory.
     const directory = values['fixture-directory'];
