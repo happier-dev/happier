@@ -135,11 +135,11 @@ describe('Settings → Account logout redirect', () => {
         update.mockReset();
         reviewAnswers.length = 0;
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockImplementation(confirm);
-        vi.mocked(Modal.prompt).mockImplementation(prompt);
-        vi.mocked(Modal.alertAsync).mockImplementation(alertAsync);
-        vi.mocked(Modal.show).mockImplementation(show);
-        vi.mocked(Modal.update).mockImplementation(update);
+        if (Modal.confirm !== confirm) vi.mocked(Modal.confirm).mockImplementation(confirm);
+        if (Modal.prompt !== prompt) vi.mocked(Modal.prompt).mockImplementation(prompt);
+        if (Modal.alertAsync !== alertAsync) vi.mocked(Modal.alertAsync).mockImplementation(alertAsync);
+        if (Modal.show !== show) vi.mocked(Modal.show).mockImplementation(show);
+        if (Modal.update !== update) vi.mocked(Modal.update).mockImplementation(update);
     });
     afterEach(async () => {
         await screen?.unmount(); screen = undefined;
@@ -226,18 +226,45 @@ describe('Settings → Account logout redirect', () => {
         expect(await storedCredential('other')).not.toBeNull();
     });
 
-    it('routes after custody authorization and before tearing down auth state', async () => {
-        const { screen } = await mount();
+    it('replaces the app root before removing the focused credential with a phone workspace mounted', async () => {
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+        const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+        const { resolvePhoneWorkspaceTabHref } = await import('@/components/appShell/workspace/workspacePhoneProjection');
+        const { createWorkspaceEmptyTab, createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const current = { id: 'here', kind: 'account', method: 'email_password', label: 'My phone',
+            createdAt: 1_700_000_000_000, lastSeenAt: null, machineId: null, current: true } satisfies AccountSignIn;
+        const { screen } = await mount(false, false, undefined, false, undefined, [current]);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: true, workflows: false, friends: false,
+        } });
+        let state = createWorkspaceState(createWorkspaceEmptyTab('initial'));
+        const getState = () => state;
+        const createId = () => 'next';
+        const navigation = createWorkspaceNavigationAdapter({
+            getState, getCatalog: () => catalog, createId,
+            dispatch: action => { state = reduceWorkspaceState(state, action); },
+            transport: { commit: href => replace(href) }, onChange: () => {},
+            resolveOpenHref: href => resolvePhoneWorkspaceTabHref(catalog, href),
+        });
+        const execute = createWorkspaceActionAdapter({ getState, navigation, readCanvas: () => null, createId, phone: true });
+        const unregister = registerMountedWorkspaceAction(async request => await execute(request.actionId, request.input, request.context));
         const beforeRemoval = createDeferred<unknown>();
         replace.mockImplementation(() => {
-            // Observe custody at the navigation boundary with real Auth lifecycle.
             void storedCredential('focused').then(beforeRemoval.resolve);
         });
-        await screen.pressByTestIdAsync('settings-account-logout');
-        await waitForHomeGovernance(() => expect(replace).toHaveBeenCalledWith('/'));
-        expect(await beforeRemoval.promise).toEqual(credentials);
-        await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
-        expect(await storedCredential('other')).not.toBeNull();
+        try {
+            const signOut = 'settings-account-device-action:here';
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId(signOut).length).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync(signOut);
+            await waitForHomeGovernance(() => expect(replace).toHaveBeenCalledWith('/'));
+            expect(await beforeRemoval.promise).toEqual(credentials);
+            await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
+            expect(await storedCredential('other')).not.toBeNull();
+        } finally {
+            unregister();
+        }
     });
 
     it('offers a separately confirmed action that forgets every local credential', async () => {

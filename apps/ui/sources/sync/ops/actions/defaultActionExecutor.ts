@@ -4612,10 +4612,9 @@ function deferActionPort<T>(create: () => T): () => T {
       settleAccountSecurityAction(() => createUiAccountLifecycleAction(accountContext, async path => {
         if (opts?.openRoute) await opts.openRoute(path);
         else {
-          const [{ router }, { openWorkspaceHrefOrElse }] = await Promise.all([
-            import('expo-router'), import('@/components/appShell/workspace/workspaceActionRuntime'),
-          ]);
-          await openWorkspaceHrefOrElse(path, () => router.replace(path as never));
+          // Account departure replaces the app root before Auth removes credentials.
+          const { router } = await import('expo-router');
+          router.replace(path as never);
         }
       })(args)) } : {}),
     ...(opts?.workspaceSyncConflictResolve ? { workspaceSyncConflictResolve: opts.workspaceSyncConflictResolve } : {}),
