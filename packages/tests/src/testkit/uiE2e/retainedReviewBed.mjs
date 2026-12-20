@@ -301,12 +301,17 @@ export async function replayReviewJourney(journey, run, options = {}) {
       });
       // Record the exact disposable Account for cleanup even when pairing later fails.
       void profile.catch(() => {});
+      const requiresHomeConfirmation = canonicalHome && canonicalHome.origin !== home;
+      let observedHomeChallenge = false;
       const confirmKnownHome = async () => {
-        if (!canonicalHome || canonicalHome.origin === home) return;
+        if (!requiresHomeConfirmation) return;
+        // The ordinary sign-up owns readiness. Listen across cold App
+        // navigation and begin the modal assertion when Home issues the challenge.
         const issued = await page.waitForResponse(response => {
           const url = new URL(response.url());
           return url.origin === home && url.pathname === '/v1/auth/challenge' && response.ok();
-        });
+        }, { timeout: 0 });
+        observedHomeChallenge = true;
         const { audience } = await issued.json();
         assert.equal(audience.serverIdentityId, homeId);
         assert.equal(audience.origin, canonicalHome.origin);
@@ -321,6 +326,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
           serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
           beforeTerminalConnect: async () => {
             await profile;
+            assert.ok(!requiresHomeConfirmation || observedHomeChallenge, 'Sign-up must prove the selected Home');
             await prepareAccount?.(page, open);
           } }).then(daemon => { record.daemon = daemon; }),
       ]);
