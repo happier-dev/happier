@@ -393,6 +393,25 @@ export type PluginDevLoopActionResultById = {
             code: 'installation_record_invalid' | 'installation_record_read_failed';
             retryable: boolean;
         }[];
+        autoLinkSourceResult?: undefined | ActionDtoShape_69cbb45836d196dd | {
+            ok: true;
+            rows: {
+                agent: ActionDtoShape_ced0351403049665;
+                sourceDisplayLabel: string;
+                enabled: boolean;
+                canChange: boolean;
+                machineId: string;
+                qualifiedIdentity: {
+                    v: 1;
+                    agent: ActionDtoShape_ced0351403049665;
+                    source: {
+                        kind: string;
+                        contractVersion: 1;
+                    };
+                };
+                sourcePolicyId: string;
+            }[];
+        };
     };
     readonly "plugins.sessionHooks.install": ActionDtoShape_f379225f1c1e9199;
     readonly "plugins.sessionHooks.disable": ActionDtoShape_f379225f1c1e9199;
