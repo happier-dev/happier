@@ -2142,7 +2142,9 @@ A row's one loud fact is a `Badge variant="tinted"`, optionally led by an `icon`
 token (`review`, `escalating`, …); the words still name it. The table's Entry cell can follow the title with a quiet
 `titleSuffix` (the item's own designation, "#2481"). In the two-line list a
 row's second line uses the anatomy's `byline` ("payments-api #2481 · Mara Okafor")
-when it has one, and `glyphBadge` pins a small icon or live dot to the row's glyph
+when it has one. Set `titleSuffixOnTitleLine: (item) => boolean` to keep a short
+designation beside the name for items whose byline carries a separate fact.
+`glyphBadge` pins a small icon or live dot to the row's glyph
 (`{ icon, tone }` or `{ live: true }`); the table shows neither, because its own
 columns say the same. An anatomy with nothing for a second line (no `byline`,
 `where`, `reason` or `description`) draws one-line list rows on the dense row
