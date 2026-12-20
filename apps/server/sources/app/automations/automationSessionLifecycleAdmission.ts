@@ -1,7 +1,7 @@
 import { buildLifecycleCause } from './automationSessionLifecycleCause';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readAutomationSessionLifecycleCandidatesInTx, selectsLifecycleEvent, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
+import { readAutomationSessionLifecycleCandidatesInTx, readNewbornSessionLifecyclePoolCandidates, selectsLifecycleEvent, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -10,7 +10,6 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
@@ -69,12 +68,7 @@ export async function prepareNewbornSessionLifecyclePoolSelections(params: Reado
     transport: SessionLifecyclePoolTransport;
 }>): Promise<SessionLifecyclePoolSelections> {
     const accounts = [...new Set([params.accountId, ...params.audienceAccountIds])];
-    const rows = (await Promise.all(automationPortableQueryChunks({ values: accounts, bindingsPerValue: 1,
-        fixedBindings: 2 }).map(accountIds => db.automationTrigger.findMany({
-        where: { kind: 'sessionLifecycle', deletedAt: null,
-            automation: { accountId: { in: [...accountIds] }, deletedAt: null } },
-        select: { id: true, automationId: true, automation: { select: { accountId: true } } },
-    })))).flat();
+    const rows = await readNewbornSessionLifecyclePoolCandidates(accounts);
     type Request = Parameters<typeof resolveAutomationPresetPoolSelections>[0]['requests'][number];
     const requestsByAccount = new Map<string, Request[]>();
     for (const row of rows) {

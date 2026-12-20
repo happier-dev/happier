@@ -16,7 +16,7 @@ import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
-import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol';
+import { AutomationDefinitionCreateRequestSchema, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol';
 import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
@@ -44,7 +44,8 @@ import { registerEphemeralRunnerRoutes } from './routes';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { auth } from '@/app/auth/auth';
-import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { createAutomation } from '@/app/automations/automationCrudService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readRunnerCreatorRecipient, readRunnerCreatorCurrentnessInTx } from './activationCurrentness';
@@ -676,6 +677,50 @@ describe('Runner activation and draft lifecycle', () => {
     // The PostgreSQL entry point consumes the materialization admission contract
     // above; the remaining cases retain their SQLite-specific lifecycle harness.
     if (process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) return;
+
+    it('preflights only the Session birth Automation recipe when an ephemeral Runner materializes', async () => {
+        const fixture = await materializationFixture();
+        const accountId = fixture.account.id;
+        const { sessionId } = fixture.created.activation;
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' }, select: { id: true } });
+        const listen = async (event: 'sessionStarted' | 'sessionArchived') => {
+            const automationId = randomUUID();
+            await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
+                automationId, name: event, enabled: true,
+                assignments: [{ machineId: machine.id, enabled: true, priority: 0 }],
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                    workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                        inlineDefinition: { version: 1, inputs: [],
+                            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                            blocks: [{ kind: 'step', id: 'check', document: { text: 'Check', references: [], attachments: [] },
+                                input: [], result: { kind: 'text' } }],
+                        } } } },
+                triggers: [{ triggerId: randomUUID(), trigger: { kind: 'sessionLifecycle', enabled: true,
+                    events: [event], policy: { kind: 'everyMatch' } } }],
+            }) });
+            return automationId;
+        };
+        const eligible = await listen('sessionStarted');
+        await listen('sessionArchived');
+        const readRecipes: string[] = [];
+        const stop = observeSqliteRequests({ after: ({ model, action, transactionId }, rows) => {
+            if (model !== 'Automation' || action !== 'findMany' || transactionId !== undefined || !Array.isArray(rows)) return;
+            for (const row of rows) {
+                if (row && typeof row === 'object' && 'templateCiphertext' in row && typeof row.id === 'string') readRecipes.push(row.id);
+            }
+        } });
+        const materialize = () => materializeEphemeralRunner({ creatorAccountId: accountId, request: materializationRequest(fixture),
+            authentication: presentUserAuthentication, env: process.env,
+            poolTransport: { readMachinePresence: async () => ({ state: 'known', machineIds: new Set<string>() }) } });
+        const result = await materialize().finally(stop);
+        expect(result).toMatchObject({ status: 'materialized', result: { sessionId } });
+        expect.soft(readRecipes).toEqual([eligible]);
+        expect(await materialize()).toEqual(result);
+        await expect(db.automationRun.findMany({ where: { causeSourceSessionId: sessionId },
+            select: { automationId: true, causeSessionLifecycleEvent: true } })).resolves.toEqual([
+            { automationId: eligible, causeSessionLifecycleEvent: 'sessionStarted' },
+        ]);
+    });
 
     it('uses the Home release ring for both artifact availability and activation admission', async () => {
         const fixture = await activationFixture();

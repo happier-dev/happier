@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
 import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { db } from '@/storage/db';
 import { getTransactionContext, type Tx } from '@/storage/inTx';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -130,6 +131,27 @@ export function buildAutomationSessionLifecycleCandidateWheres(params: Readonly<
     ];
 }
 
+function enabledLifecycleDemandWhere(
+    events: readonly AutomationSessionLifecycleEvent[],
+    audienceAccountIds?: readonly string[],
+): Prisma.AutomationTriggerWhereInput {
+    return {
+        kind: 'sessionLifecycle', enabled: true, deletedAt: null, definitionEnvelope: { not: null },
+        automation: { enabled: true, deletedAt: null,
+            ...(audienceAccountIds ? { accountId: { in: [...audienceAccountIds] } } : {}) },
+        OR: events.map(event => ({ sessionLifecycleEventsJson: { contains: JSON.stringify(event) } })),
+    };
+}
+
+/** Before placement supplies the exact birth subject, prepare possible enabled birth targets in the audience. */
+export async function readNewbornSessionLifecyclePoolCandidates(audienceAccountIds: readonly string[]) {
+    const accountChunks = portableQueryChunks({ values: audienceAccountIds, bindingsPerValue: 1, fixedBindings: 5 });
+    return (await Promise.all(accountChunks.map(accountIds => db.automationTrigger.findMany({
+        where: enabledLifecycleDemandWhere(['sessionStarted'], accountIds),
+        select: { id: true, automationId: true, automation: { select: { accountId: true } } },
+    })))).flat();
+}
+
 /** A committed stall only needs audience and cause reads when its Event has demand.
  * This uses the existing kind/enabled/deleted index and the exact encoded Event token.
  */
@@ -138,11 +160,7 @@ export async function hasEnabledAutomationSessionLifecycleDemandInTx(
     event: AutomationSessionLifecycleEvent,
 ): Promise<boolean> {
     const candidate = await timeWebLatencyPhase('automation.sessionLifecycle.stallDemand', () => tx.automationTrigger.findFirst({
-        where: {
-            kind: 'sessionLifecycle', enabled: true, deletedAt: null, definitionEnvelope: { not: null },
-            automation: { enabled: true, deletedAt: null },
-            sessionLifecycleEventsJson: { contains: JSON.stringify(event) },
-        },
+        where: enabledLifecycleDemandWhere([event]),
         select: { id: true },
     }));
     return candidate !== null;
