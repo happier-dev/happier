@@ -135,7 +135,7 @@ export function resolveSessionSpawnNewResultFailureMessageKey(
         : 'newSession.failedToStart';
 }
 
-type SessionSpawnFailureCodePlacement = 'inline' | 'details';
+export type SessionSpawnFailureCodePlacement = 'inline' | 'details';
 
 function formatSessionSpawnFailureCode(message: string, code: string, placement: SessionSpawnFailureCodePlacement): string {
     return placement === 'details' ? message : t('errors.errorWithCode', { message, code });

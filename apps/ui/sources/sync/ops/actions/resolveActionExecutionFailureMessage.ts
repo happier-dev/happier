@@ -30,7 +30,7 @@ import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCo
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
-import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
+import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
 import { resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
@@ -136,6 +136,8 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     reviewStart?: boolean;
     retryIntent?: 'send-question-answer';
     detailsAudience?: 'recipient';
+    /** Where a typed Session-start refusal puts its code: `details` when the caller shows it behind Technical details. */
+    spawnCodePlacement?: SessionSpawnFailureCodePlacement;
     machine?: MachineUnsupportedOperationContext;
     serviceCommand?: Readonly<{ service: string; machine: string }> }>;
 
@@ -199,7 +201,7 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     }, options);
     if (record.type === 'error') {
         const spawn = readSessionSpawnNewFailure(record);
-        return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn) : null;
+        return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn, undefined, options?.spawnCodePlacement) : null;
     }
     const pluginError = isPluginError(value);
     // Resource snapshots retain adapter diagnostics in `message`; only an
@@ -241,7 +243,7 @@ export function describeDeploymentMoveStorageFailure(code: unknown, details: unk
 function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailurePresentationOptions): string | null {
     const childSession = readSessionSpawnNewFailure(record);
     if (childSession) {
-        return resolveSessionSpawnNewResultFailureMessage(childSession);
+        return resolveSessionSpawnNewResultFailureMessage(childSession, undefined, options?.spawnCodePlacement);
     }
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');

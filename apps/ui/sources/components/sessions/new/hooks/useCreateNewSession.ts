@@ -3112,7 +3112,8 @@ export function useCreateNewSession(params: Readonly<{
                 reason: error instanceof NewSessionInstructionsPreparationError
                     ? t('bots.create.documentFailed')
                     : resolveActionExecutionErrorMessage(error,
-                        resolveSessionSpawnNewActionFailureMessage({ ok: false, ...failure }, 'details')),
+                        resolveSessionSpawnNewActionFailureMessage({ ok: false, ...failure }, 'details'),
+                        { spawnCodePlacement: 'details' }),
                 code: failure.errorCode, requestId: failure.requestId,
                 failureCause: failure.failureCause, context: readSafeFailureDetails(failure.details),
             }, launchDialogs.alert);

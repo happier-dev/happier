@@ -990,6 +990,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => context.useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(launchMessage);
+    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('workspace_preparation_failed');
+    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('spawn_failed');
     const buttons = context.modalAlertSpy.mock.calls.at(-1)?.[2] as
       ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
     const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
@@ -3048,10 +3050,21 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('presents a launch that fails to reach its Home as the start-failure sentence, with codes behind Technical details', async () => {
-    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+  it.each([
     // A browser fetch that never reached its Home rejects with this exact TypeError.
-    sessionSpawnNewActionBoundarySpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    { name: 'a launch that fails to reach its Home', rejection: () => new TypeError('Failed to fetch'),
+      body: 'newSession.failedToStart', code: 'action_failed' },
+    // An adapter carries the Action failure, with the terminal creation test's typed result in its details.
+    { name: 'a thrown typed start refusal', rejection: () => Object.assign(new Error('spawn adapter rejected'), {
+      ok: false, errorCode: 'spawn_failed', error: 'spawn adapter rejected', details: {
+        type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { kind: 'launch_error', code: 'workspace_preparation_failed', message: 'The workspace could not be prepared',
+          failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+      } satisfies SessionSpawnNewResultV1 }),
+      body: 'The workspace could not be prepared', code: 'spawn_failed' },
+  ])('presents $name in one sentence, with codes behind Technical details', async (launch) => {
+    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    sessionSpawnNewActionBoundarySpy.mockRejectedValueOnce(launch.rejection());
     const machineEnvPresence: UseMachineEnvPresenceResult = {
       isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {},
     };
@@ -3095,12 +3108,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(failureAlerts).toHaveLength(1);
     const [, body, buttons] = failureAlerts[0]!;
     // One human sentence: no exception text, error code or technical field inlined.
-    expect(body).toBe('newSession.failedToStart');
+    expect(String(body)).toContain(launch.body);
+    for (const raw of ['Failed to fetch', 'spawn adapter rejected', 'spawn_failed', 'workspace_preparation_failed', 'action_failed']) {
+      expect(String(body)).not.toContain(raw);
+    }
     const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
     expect(technical).toBeDefined();
     modalAlertSpy.mockClear();
     technical!.onPress!();
-    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining('action_failed'), undefined);
+    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining(launch.code), undefined);
     expect(String(modalAlertSpy.mock.calls[0]?.[1])).not.toContain('Failed to fetch');
 
     await hook.unmount();
