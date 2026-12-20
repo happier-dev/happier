@@ -1421,20 +1421,24 @@ function ItemRow(props: ItemProps & Readonly<{
     // A title holds min(its natural width, the title floor) before its qualifier or a quiet end fact ellipsizes
     // (owner choice "floor", UI refinements 2026-11-18 14:58Z); layout reports whole pixels, so the name needs one pixel
     // more than its measured width not to clip.
-    const [titleFloorPx, setTitleFloorPx] = React.useState<number | null>(null);
-    // A repeated layout of the same name (a recycled row, a resize) publishes nothing: an unchanged floor never sets state.
-    const titleFloorRef = React.useRef<number | null>(null);
+    const hasTitleQualifier = Boolean(titleQualifier);
+    const [titleLayoutWidthPx, setTitleLayoutWidthPx] = React.useState<number | null>(null);
+    const titleLayoutWidthRef = React.useRef<number | null>(null);
     const handleTitleFloorMeasureLayout = React.useCallback((event: LayoutChangeEvent) => {
         const widthPx = event.nativeEvent.layout.width;
         if (!Number.isFinite(widthPx) || widthPx <= 0) return;
-        const floorPx = Math.min(Math.ceil(widthPx) + 1, ITEM_TITLE_META_TITLE_MIN_PX);
-        if (titleFloorRef.current === floorPx) return;
-        titleFloorRef.current = floorPx;
-        setTitleFloorPx(floorPx);
-    }, []);
-    const titleFloorStyle = React.useMemo(
-        () => (titleFloorPx === null ? null : { minWidth: titleFloorPx }),
-        [titleFloorPx],
+        const naturalWidthPx = Math.ceil(widthPx) + 1;
+        const layoutWidthPx = hasTitleQualifier ? naturalWidthPx : Math.min(naturalWidthPx, ITEM_TITLE_META_TITLE_MIN_PX);
+        if (titleLayoutWidthRef.current === layoutWidthPx) return;
+        titleLayoutWidthRef.current = layoutWidthPx;
+        setTitleLayoutWidthPx(layoutWidthPx);
+    }, [hasTitleQualifier]);
+    const titleFloorPx = titleLayoutWidthPx === null ? null : Math.min(titleLayoutWidthPx, ITEM_TITLE_META_TITLE_MIN_PX);
+    const titleFloorStyle = React.useMemo(() => titleFloorPx === null ? null : { minWidth: titleFloorPx }, [titleFloorPx]);
+    // Reserve the floor and the inline qualifier, then let the name take the rest up to its measured width.
+    const qualifiedTitleStyle = React.useMemo(
+        () => titleLayoutWidthPx === null ? null : { ...titleFloorStyle, flexBasis: 0, flexGrow: 1, maxWidth: titleLayoutWidthPx },
+        [titleFloorStyle, titleLayoutWidthPx],
     );
     // A passive end (facts that only draw: a folded Project's "2 environments", a state word) gives way to the name:
     // the content column holds the title floor, so the end facts ellipsize first. Controls never yield this way.
@@ -2121,7 +2125,7 @@ function ItemRow(props: ItemProps & Readonly<{
                     </>
                 ) : (typeof title === 'string' || typeof title === 'number') && titleTrailing ? (
                     <View style={styles.inlineMarkRow}>
-                        <View style={[styles.inlineMarkText, titleQualifier && qualifiedTitleLines === 1 ? titleFloorStyle : null]}>
+                        <View style={[styles.inlineMarkText, titleQualifier && qualifiedTitleLines === 1 ? qualifiedTitleStyle : null]}>
                             {renderPrimitiveText({
                                 value: title,
                                 ref: titleRef,
@@ -2401,7 +2405,7 @@ function ItemRow(props: ItemProps & Readonly<{
         titleAccessory,
         inlineQualifier,
         qualifiedTitleLines,
-        titleFloorStyle,
+        qualifiedTitleStyle,
         handleTitleFloorMeasureLayout,
         passiveFactsFloor,
         centerContentStyle,

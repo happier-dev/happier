@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -35,14 +36,14 @@ function setMachines(machines: Machine[]) {
 describe('always-on Machine resource attention', () => {
     it('does no attention collection, parsing or naming for unchanged facts across 148 Machines', async () => {
         const fixture = Array.from({ length: 148 }, (_, index) => resourceMachine(`quiet-${index}`, index === 0 ? 'needs_you' : 'calm'));
-        const serverId = setMachines(fixture);
-        storage.getState().applyMachines(fixture, true, { sourceServerId: serverId });
+        const serverId = getActiveServerSnapshot().serverId;
+        await publishMachineInventoryForTest({ serverId, accountId: 'resource-account' }, fixture);
         const collectors = await import('@/components/machines/attention/collectMachineAttention');
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const machineNames = await import('@/utils/sessions/machineDisplayNames');
         const collect = vi.spyOn(collectors, 'collectMachineAttention');
         const parse = vi.spyOn(sentences, 'readMachinePublishedResources');
-        const names = vi.spyOn(machineNames, 'resolveMachineDisplayNames');
+        const names = vi.spyOn(machineNames, 'resolveMachineDisplayNameParts');
         const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
         const reachable = vi.spyOn(reachability, 'isMachineReachable');
         const hook = await renderHook(() => useMachineResourceFleetAttention());
@@ -258,13 +259,13 @@ describe('always-on Machine resource attention', () => {
 
     it('keeps named attention quiet while preserving renamed Machines and action details', async () => {
         const fixtures = [resourceMachine('named-attention', 'needs_you'), resourceMachine('named-sibling', 'calm')];
-        const serverId = setMachines(fixtures);
-        storage.getState().applyMachines(fixtures, true, { sourceServerId: serverId });
+        const serverId = getActiveServerSnapshot().serverId;
+        await publishMachineInventoryForTest({ serverId, accountId: 'resource-account' }, fixtures);
         const { useMachineAttention } = await import('./useMachineAttention');
         const collectors = await import('@/components/machines/attention/collectMachineAttention');
         const namesModule = await import('@/utils/sessions/machineDisplayNames');
         const collect = vi.spyOn(collectors, 'collectMachineAttention');
-        const names = vi.spyOn(namesModule, 'resolveMachineDisplayNames');
+        const names = vi.spyOn(namesModule, 'resolveMachineDisplayNameParts');
         const hook = await renderHook(() => useMachineAttention([{ serverId, accountScope: { serverId, accountId: 'resource-account' },
             serverName: '', status: 'idle', machines: storage.getState().machineListByServerId[serverId] ?? [],
         }]));

@@ -76,6 +76,36 @@ it('keeps a qualified title at the title floor before its qualifier ellipsizes',
   }
 });
 
+it('keeps a short Machine identifier whole beside a truncated Settings rail title', async () => {
+    const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+    const qualifier = '5060';
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(
+            <View style={{ width: 256 }}>
+                <Item testID="machine" rowRole="catalogRow" density="compact" title={name} titleLines={1}
+                    titleQualifier={qualifier} icon={<View style={{ width: 20, height: 20 }} />}
+                    showChevron={false} onPress={() => {}} />
+            </View>,
+        ));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 1440, height: 400 }, texts: [name, qualifier], settle: (replay) => act(replay),
+        });
+        const title = layout.textRects(name)[0]!;
+        const identifier = layout.textRects(qualifier)[0]!;
+        expect(title.width).toBeGreaterThanOrEqual(119);
+        expect(title.scrollWidth).toBeGreaterThan(title.width);
+        expect(identifier.scrollWidth).toBeLessThanOrEqual(identifier.width + 1);
+        expect(identifier.left).toBeGreaterThanOrEqual(title.right);
+        expect(identifier.right).toBeLessThanOrEqual(layout.rect('machine').right);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 // LABPARITY-ACCEPT-D-1118: a folded Project read "SWEEP-A1 D…" beside its quiet end fact. A passive end (facts that
 // only draw) gives way first: the name keeps the title floor, then the fact ellipsizes (UI refinements 14:58Z).
 it('keeps a title at the title floor before a quiet end fact ellipsizes', async () => {

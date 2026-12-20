@@ -4,7 +4,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { hasFleetFailingServices, readMachineAttentionRank, type MachineAttentionRank } from '@/components/machines/summary/machineResourceSentences';
-import { hasSameMachineDisplayNameSource, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { formatMachineDisplayNameParts, hasSameMachineDisplayNameSource, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 
 type MachineAttentionRow = Readonly<{
     inputs: ReturnType<typeof readMachineAttentionRowInputs>;
@@ -23,8 +23,12 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
     let onlineCount = 0;
     let reportingCount = 0;
     let machinesById = new Map<string, Machine>();
-    let names: ReadonlyMap<string, string> | undefined;
+    let names: ReturnType<typeof resolveMachineDisplayNameParts> | undefined;
     let ranks = new Map<string, MachineAttentionRank>();
+    const displayName = (id: string) => {
+        const parts = names?.get(id);
+        return parts ? formatMachineDisplayNameParts(parts) : id;
+    };
     let snapshot = { rows: projectedRows ?? rows, names, onlineCount, reportingCount, ranks, serviceKeys, reportingKeys, rosterOrder };
     return (nowMs: number, changed: ReadonlySet<Machine> | undefined, readRoster: () => readonly Machine[],
         replacement?: PresenceInventoryReplacement<Machine>) => {
@@ -46,7 +50,7 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
             const entry = row?.report?.entry;
             const key = entry?.key ?? previous?.report?.entry.key;
             if (key === undefined) return;
-            const rank = entry ? readMachineAttentionRank({ name: names?.get(id) ?? id, attention: entry.attention }) : null;
+            const rank = entry ? readMachineAttentionRank({ name: displayName(id), attention: entry.attention }) : null;
             recordRank(key, rank);
             const hasServices = presentation === 'named' && entry !== undefined && hasFleetFailingServices(entry);
             if (hasServices !== nextServiceKeys.has(key)) {
@@ -102,12 +106,12 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
             if (nextOrder && orderChanged) rosterOrder = nextOrder;
         }
         if (named && (membershipChanged || namesChanged || !names)) {
-            names = resolveMachineDisplayNames(roster ?? [...machinesById.values()]);
+            names = resolveMachineDisplayNameParts(roster ?? [...machinesById.values()]);
             for (const [id, row] of projectedRows ?? []) {
                 const key = row.report!.entry.key;
                 const rank = nextRanks.get(key);
                 if (!rank) continue;
-                const name = names.get(id) ?? id;
+                const name = displayName(id);
                 if (rank.name !== name) recordRank(key, { ...rank, name });
             }
         }

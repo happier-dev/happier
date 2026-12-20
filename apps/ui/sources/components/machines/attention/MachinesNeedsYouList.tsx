@@ -100,7 +100,8 @@ const MachineNeedsYouItem = React.memo(function MachineNeedsYouItem(props: Reado
     return (
         <Item
             testID={`machines.needs-you.${entry.serverId}.${entry.machineId}`}
-            title={entry.name}
+            title={entry.titleParts?.name ?? entry.name}
+            titleQualifier={entry.titleParts?.hint}
             // On a phone the name keeps its line and the reason leads the line beneath it, so neither the name
             // wraps nor the reason truncates beside it (QA-RERUN-1113 F8); wider rows keep the word on the name's line.
             titleLines={props.compact ? 1 : undefined}
