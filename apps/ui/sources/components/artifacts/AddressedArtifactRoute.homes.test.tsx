@@ -256,6 +256,26 @@ describe('A link naming a Home', () => {
     await page.unmount();
   });
 
+  it('names the phone header by its kind once a signed-out Home settles its link, never blank (G3b)', async () => {
+    const { other, current, serverId } = await createHomes(document);
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await TokenStorage.removeCredentialsForServerUrl(other.url, { serverId });
+    const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+    const { artifactViewRoute } = await import('./artifactViewRoute');
+    const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+    const { t } = await import('@/text');
+    const chromeTitles: (string | null | undefined)[] = [];
+    const publisher = { setTitle: (value: string | null | undefined) => { chromeTitles.push(value); } };
+    const url = new URL(artifactViewRoute(ID, { serverId }), 'https://app.test');
+    navigation.params = { id: ID, ...Object.fromEntries(url.searchParams) };
+    const page = await current.fixture.render(<NavigationTitleChromeProvider showsTitle publisher={publisher}>
+      <ArtifactDetailScreen />
+    </NavigationTitleChromeProvider>);
+    expect(await settledText(page)).toContain(t('homeGovernance.signedOutTitle'));
+    await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t('artifacts.kind')), WAIT);
+    await page.unmount();
+  });
+
   it('says this device could not read its saved sign-in, and opens the document on Retry', async () => {
     const { current, serverId } = await createHomes(document);
     // Browser storage is the credential custody boundary on web; a throwing read is a locked store.

@@ -130,7 +130,10 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
                 : t('welcome.serverUnavailableTitle'))}
             reason={refusal ? refusal.reason : catalog.state === 'ready'
                 ? label
-                : t(catalog.incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: label })}
+                // "We can't connect to this Home" names it mid-sentence; the incompatible body opens with it.
+                : catalog.incompatible
+                ? t('welcome.serverIncompatibleBody', { serverUrl: label })
+                : t('welcome.serverUnavailableBody', { serverUrl: homeInSentence ?? label })}
             actionGlyph="retry"
             action={refusal ? undefined : { label: t('common.retry'), onPress: catalog.retry }}
             accessibilitySemantics="status" />,

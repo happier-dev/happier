@@ -165,22 +165,42 @@ describe('HomeAuthenticationFlow', () => {
         expect(screen.findByTestId('home-auth-key_challenge-provision-keyed')).toBeTruthy();
     });
 
-    it('names a lone way behind the door (a captionless mark alone reads as a riddle), and keeps several as marks', async () => {
-        const { WelcomeActionCard, WelcomeWayButton } = await import('@/components/onboarding/preAuth/WelcomeActionCard');
-        const target = { kind: 'saved_profile', profileRef: 'srv_home' } as const;
+    it('names a lone way behind the door in words and runs it; several ways stay marks named for assistive tech', async () => {
+        boundary.request.mockImplementation(async () => Response.json({
+            startUrl: '/v1/auth/mtls/start?request=lone-way', admissionReference: 'r'.repeat(43),
+        }));
         const render = (actions: readonly (typeof keyAction)[]) => renderScreen(<AuthProvider initialCredentials={null}>
-            <HomeAuthenticationFlow target={target} actions={actions} methodsLayout="doorAndWays" returnTo="/"
-                onAuthenticated={vi.fn()} onBack={vi.fn()} />
+            <HomeAuthenticationFlow
+                target={{
+                    kind: 'descriptor',
+                    authority: 'account_directory',
+                    descriptor: {
+                        v: 1,
+                        homeServerIdentityId: 'srv_home',
+                        canonicalServerUrl: 'https://home.example.test',
+                        revision: 1,
+                        endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+                    },
+                }}
+                actions={actions} methodsLayout="doorAndWays" returnTo="/" onAuthenticated={vi.fn()} onBack={vi.fn()} />
         </AuthProvider>);
+        const wayId = 'home-auth-mtls-login-keyless';
+        const visibleWords = (node: { findAll: (predicate: (candidate: { props: { children?: unknown } }) => boolean) => { props: { children?: unknown } }[] }) =>
+            node.findAll(candidate => typeof candidate.props.children === 'string').map(candidate => candidate.props.children).join(' ');
 
-        const lone = await render([keyAction, oauthAction]);
-        const named = lone.findAllByType(WelcomeActionCard).filter(card => card.props.presentation === 'pill');
-        expect(named.map(card => card.props.title)).toHaveLength(1);
-        expect(lone.findAllByType(WelcomeWayButton)).toHaveLength(0);
+        const { t } = await import('@/text');
+        const methodName = t('welcome.signInWithCertificate');
+        // The method's name is what the person reads beside the door.
+        const lone = await render([keyAction, mtlsAction]);
+        expect(lone.findByTestId(wayId)?.props.accessibilityLabel).toBe(methodName);
+        expect(visibleWords(lone.findByTestId(wayId)!)).toContain('Certificate');
+        await lone.pressByTestIdAsync(wayId);
+        expect(boundary.request.mock.calls.map(([url]) => String(url))).toEqual(['https://home.example.test/v1/auth/mtls']);
         await lone.unmount();
 
         const several = await render([keyAction, oauthAction, mtlsAction]);
-        expect(several.findAllByType(WelcomeWayButton)).toHaveLength(2);
+        expect(several.findByTestId(wayId)?.props.accessibilityLabel).toBe(methodName);
+        expect(visibleWords(several.findByTestId(wayId)!)).not.toContain('Certificate');
         await several.unmount();
     });
 
