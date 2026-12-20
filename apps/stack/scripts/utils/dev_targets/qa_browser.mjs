@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import timers from 'node:timers/promises';
 import { appendBoundedTail, redactFailureDiagnostic, runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
 import { runHostAdmittedTask } from '../proc/admission_client.mjs';
-import { PLAYWRIGHT_UI_ADMISSION_CLASS } from './command_resources.mjs';
+import { QA_BROWSER_ADMISSION_CLASS } from './command_resources.mjs';
 import { runDevTargetCommand } from './executor.mjs';
 import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { classifyDevTargetSshDiagnostic, resolveDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
@@ -199,7 +199,7 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     const cancelQueue = () => queued.abort(lifetimeAbort.signal.reason);
     lifetimeAbort.signal.addEventListener('abort', cancelQueue, { once: true });
     try {
-      await admit({ className: PLAYWRIGHT_UI_ADMISSION_CLASS, env, signal: queued.signal, handleProcessSignals: false },
+      await admit({ className: QA_BROWSER_ADMISSION_CLASS, env, signal: queued.signal, handleProcessSignals: false },
         async admittedEnv => {
           lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
           if (!lifetimeAbort.signal.aborted) await open(admittedEnv);

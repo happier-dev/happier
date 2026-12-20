@@ -74,6 +74,8 @@ Their publication fixtures prepare their own scratch-package declarations.
 
 In 0.3 development, `pnpm --filter @happier-dev/cli run test:unit src/api/artifacts/accountArtifactStore.test.ts` forwards the file selection through the routed script chain and runs it once. Explicit runner arguments, including file and test-name filters, bypass automatic sharding and the unit lane's unrelated native checks. An unfiltered unit run retains its shard/CI-part selection, native script tests and import-cycle guard. CLI unit aliases use source-test preparation. Explicit requests for up to ten existing test files use `focused-validation-cli` (2 GiB, the recorded single-file peak); the complete lane uses the existing compilation envelope because it executes real compiler owners. Focused compiler-consuming requests use the explicit compilation-class wrapper inside a routed outer `hstack-exec` command, never a controller-local admission implementation.
 
+The UI aggregate `test:local` rejects file arguments before starting the suite. From `apps/ui`, run `../stack/bin/hstack-exec -- pnpm exec vitest run <files>` for focused Vitest tests or `../stack/bin/hstack-exec -- node --test <files>` for native Node tests.
+
 Stack unit tests also accept explicit files: `pnpm --dir apps/stack run test:unit scripts/utils/test/test_collection.test.mjs`. Paths are relative to the Stack package, or absolute. The selection uses the normal preparation, serial Node runner and isolated Stack environment; missing files, directories and integration-test files fail rather than falling back to the full suite. With no files, the command keeps its complete unit-test collection.
 
 From the repository root, `pnpm run test:unit apps/stack/scripts/utils/test/test_collection.test.mjs` routes repository-relative or absolute files to their owning unit-test workspaces. It forwards each workspace's files to its existing test command and retains that workspace's build/check prerequisites. Unselected workspaces are skipped; duplicate paths run once. The root command rejects missing files, directories and paths outside its unit-test workspace inventory before dispatch. With no files, it retains the complete root unit-test lane.
@@ -1037,8 +1039,7 @@ the active project in the default verifier log. During quiet compilation or
 preparation, a worker samples CPU for its own descendants at the admission
 broker's cadence. A turn with no reported progress for the broker's idle
 window closes that worker's SSH custody lifeline and records
-`worker-progress-stalled` as incomplete. The scheduler can then take the next
-exact request and retry the unfinished rolling scope.
+`worker-progress-stalled` as incomplete. The scheduler can retry the unfinished rolling scope on its next eligible turn.
 
 Waiters that have waited past their class’s longest recorded successful run
 are served first in arrival order. A waiter must be eligible to hold capacity
@@ -1968,10 +1969,12 @@ its finite exit-event bridge wakes the broker without a periodic reaper.
 
 Linux worker disk admission uses `worker_disk_budget.mjs` to observe free bytes on
 the command's known write filesystems. It refuses an already exhausted filesystem.
-Validation reserves 2,352,234,496 bytes for additional writes, the largest of five
-live exact validation phases measured on nl3 on 2026-12-19. The reservation reflects
-the sampled checkout and preparation footprint. Placement and host admission use
-the same scratch policy, and larger explicitly measured writes still govern.
+Recognized source tests on the shared mirror reserve 768 MiB of additional
+scratch. The nl3 shared-tree account recovery E2E used 468,044 KiB on 2026-12-14.
+Other validation reserves 2,352,234,496 bytes for additional writes, the largest
+of five live exact validation phases measured on nl3 on 2026-12-19. Placement
+and host admission use the same scratch policy,
+and larger explicitly measured writes still govern.
 Resident dependencies, caches and retained outputs do not establish additional writes.
 Insufficient measured headroom triggers
 ordered custody reclamation of retired runtime-build staging and stale lane scratch.
@@ -2109,13 +2112,19 @@ Stack unit roots, CLI default test homes/bins, external-hook configuration fixtu
 
 A worker’s `autoHostMemoryFloorKiB` in `dev-targets.json` sets its minimum available memory for managed QA browsers, pinned QA daemon placement, compilation, source builds and test suites with the full validation envelope. Use `26214400` for a 25 GiB floor. If all eligible Linux workers are below their floor, affected commands with host admission wait in the selected worker’s existing queue. Managed browsers use an eligible host when one is available. Focused tests and lightweight validation use their existing per-command resource budgets. A pinned source reload keeps its Machine placement and waits in that worker’s existing admission queue before finite preparation. Activation uses the prepared capture without a new floor check. Pinned built-runtime QA daemon starts and pinned managed browser launches retain their placement preflight. Read-only host probes still reach a host below the floor.
 
+A managed Chromium session has a 3 GiB browser-only admission minimum, based on the 2.084 GiB cgroup peak for one tab loading the live cut11 App on nl1. The broker still learns from completed browser scopes. Placement retains the configured whole-host floor. Playwright suites that can start Expo or compile packages retain their own resource envelope.
+
 On Linux workers, an admitted TypeScript job sets a cgroup `MemoryMax` on its existing dedicated user-systemd jobs scope before running. The hard ceiling is its measured cold class envelope, or the scope’s existing limit if lower. A CLI job uses 15 GiB. Launch needs that headroom above the configured host floor. The compiler is refused if the scope or applied limit cannot be verified. A Node payload in a scope with a cgroup ceiling gets an explicit old-space limit from its admission class and that ceiling, leaving room for other allocations in the same scope. An uncapped scope (any non-compiler class) keeps Node's default heap: a class envelope is an admission reservation, not a ceiling. A scope OOM or Node heap abort makes the typecheck unavailable and produces no code verdict. Run the partitioned CLI script from `apps/cli` through `hstack-exec`; invoking the flat editor project in a raw SSH shell bypasses worker admission and combines the CLI source and tests in one compiler process.
 
 Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks disk again before granting a turn. A waiting request keeps its original place while its write filesystems lack room for the floor plus its expected writes. An overdue disk waiter leaves unrelated write filesystems available. Requests that exceed a known filesystem’s total capacity receive `HSTACK_DISK_UNAVAILABLE`. A no-wait request can also receive this refusal, and AUTO can consider another worker.
 
 AUTO excludes a Linux worker while its latest probe reports more runnable tasks than available cores. An explicit target keeps the broker's existing queue behavior. Unclassified placements record an allowlisted executable family in execution provenance to help improve command classification.
 
-An AUTO target can constrain command placement by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field for all classes, or use an empty array to exclude the target from AUTO command dispatch. The selector applies the list before probing a host. Explicit target commands retain their placement. Exact-tree workers use the same filter and read each selected worker’s configured host floor through `hstack-exec --execution-workers-with-memory-floor=CLASS`. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
+A target can constrain routed commands by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field to allow all classes or use an empty array to disallow all classes. The selector applies the list before probing a host in both AUTO and explicit target placement. Exact-tree workers use the same filter and read each selected worker’s configured host floor through `hstack-exec --execution-workers-with-memory-floor=CLASS`. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
+
+The classifier recognizes the private UI Vitest overlay launchers, the joint Postgres and Billing worker contract invocation, and the Analytics fixture's exact-container-ID retirement command. Each keeps its original shell argv and enters the corresponding existing worker resource class.
+
+For worker-local logs, `cat /absolute/path.log` and `tail -c 4000 /absolute/path.log` use the `focused-validation` class without synchronizing or preparing the checkout. Use the existing explicit target option to reach the worker that owns the file.
 
 Service placements do not exclude command hosts. OS available memory already accounts for current server/Expo/daemon/browser processes. Admission subtracts only unused admitted-work envelopes from that available memory; a service RSS estimate with shared-page overcount cannot block otherwise fitting work. Active builds retain their `runtime-build` class reservation. Diagnostics expose service memory and unused command reservations; no second placement list exists. A class larger than total physical RAM fails immediately with a remote-routing instruction. A fitting class waits for available capacity rather than treating a currently resident service as permanently reserved growth.
 

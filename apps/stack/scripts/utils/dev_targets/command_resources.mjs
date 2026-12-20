@@ -3,7 +3,11 @@ export const PREPARATION_ADMISSION_CLASSES = new Set(['native-custody', 'package
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
 export const PLAYWRIGHT_UI_ADMISSION_CLASS = 'playwright-ui';
+export const QA_BROWSER_ADMISSION_CLASS = 'qa-browser';
 const PLAYWRIGHT_UI_MEMORY_KIB = 8 * 1024 * 1024;
+// 2026-12-20 nl1, one managed Chromium tab: loaded cut11 App at 2,237,493,248 bytes
+// cgroup memory.peak, zero swap. Round the browser-only peak to whole GiB.
+const QA_BROWSER_MEMORY_KIB = 3 * 1024 * 1024;
 
 // These browser configurations can start their own Expo web process tree.
 export function resolvePlaywrightUiAdmissionClass(repositoryConfig) {
@@ -114,6 +118,9 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   [PLAYWRIGHT_UI_ADMISSION_CLASS]: { memoryKiB: PLAYWRIGHT_UI_MEMORY_KIB,
     minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
     reservesSetupMemory: true, reservesMeasuredClassPeak: true },
+  [QA_BROWSER_ADMISSION_CLASS]: { memoryKiB: QA_BROWSER_MEMORY_KIB,
+    minimumMemoryKiB: QA_BROWSER_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
+    reservesMeasuredClassPeak: true },
   // 2026-11-04 loaded Linux workers, focused UI/CLI/server/package files:
   // largest successful sampled tree RSS 779,072 KiB, rounded without margin.
   // validation-floor-sizing-1104/measurements.json retains all run peaks.

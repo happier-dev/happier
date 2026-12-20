@@ -203,7 +203,9 @@ test('managed control EOF retires its browser without requiring a later signal',
   await assert.rejects(access(browser.profile), { code: 'ENOENT' });
 });
 
-test('managed browser waits for its Playwright grant and holds it through cleanup', { timeout: 10_000 }, async t => {
+test('managed browser waits for its browser-only grant and holds it through cleanup', { timeout: 10_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'browser-grant-' });
+  withPatchedProcessEnv(t, { TMPDIR: fixture.root });
   const port = await fakeChromeCommandLine(t);
   const input = new PassThrough();
   const signals = new EventEmitter();
@@ -218,7 +220,7 @@ test('managed browser waits for its Playwright grant and holds it through cleanu
   }, {
     signalSource: signals,
     admit: async ({ className, env, signal }, action) => {
-      assert.equal(className, 'playwright-ui');
+      assert.equal(className, 'qa-browser');
       await new Promise(resolve => { grant = resolve; announceAdmission(); });
       acquired = true;
       try {
@@ -230,7 +232,7 @@ test('managed browser waits for its Playwright grant and holds it through cleanu
       }
     },
     capture: async (_command, args) => {
-      assert.equal(acquired, true, 'the browser process must have a Playwright grant');
+      assert.equal(acquired, true, 'the browser process must have a browser grant');
       if (args.includes('open')) {
         await writeFile(join(args[args.indexOf('--profile') + 1], 'DevToolsActivePort'), `${port}\n/devtools/browser/fixture-browser\n`);
       }
