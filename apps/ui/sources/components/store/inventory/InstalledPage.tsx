@@ -315,6 +315,7 @@ function InstalledBody(
     columns={phone ? 1 : 2}
     preview={MANAGED_INVENTORY_PREVIEW_ROWS}
     testIDPrefix="store.installed"
+    hidden={cold || (empty && included === 0)}
   />;
 
   const group = (
@@ -379,17 +380,14 @@ function InstalledBody(
       {cold ? (
         <SkeletonRows testID="store.installed.loading" rows={5} accessibilityLabel={t('common.loading')} />
       ) : empty ? (
-        <>
-          {props.hasContributedKinds ? null : <EmptyState
+        props.hasContributedKinds ? null : <EmptyState
             testID="store.installed.empty"
             title={t('storeInstalled.emptyTitle')}
             subtitle={t('storeInstalled.emptyBody')}
             primaryAction={{ label: t('storeInstalled.browse'), onPress: browse }}
-          />}
-          {included > 0 ? inventoryDirectory : null}
-        </>
+          />
       ) : filtering && total === 0 && state.attention.length === 0 ? (
-        <>{props.hasContributedKinds ? null : <EmptyState
+        props.hasContributedKinds ? null : <EmptyState
           testID={loading || partial ? 'store.installed.searchPartial' : 'store.installed.noMatch'}
           layout="inline"
           iconName="magnifying-glass"
@@ -403,10 +401,9 @@ function InstalledBody(
           subtitle={loading ? t('storeInstalled.partial') : paged ? t('storeInstalled.searchRest')
             : partial ? t('storeInstalled.sectionIncomplete') : undefined}
           primaryAction={{ label: t('storeInstalled.clear'), onPress: clear }}
-        />}{inventoryDirectory}</>
-      ) : (
-        inventoryDirectory
-      )}
+        />
+      ) : null}
+      {inventoryDirectory}
     </>
   );
 }
