@@ -86,19 +86,19 @@ function observeWorkingSource(observe, file, digest) {
 }
 
 /** Share Git-tree files, resolutions and export tables for one gate attempt. */
-export function createRevisionViewReader(repo, { trackedOnly = false, observe } = {}) {
+export function createRevisionViewReader(repo, { trackedOnly = false, observe, deferExports } = {}) {
   const git = gitIn(repo);
   const views = new Map();
   let checkoutChanges;
   const changedOnDisk = file => (checkoutChanges ??= workingTreeChanges(git)).has(file);
   return rev => {
     const tree = git(['rev-parse', '--verify', `${rev}^{tree}`]).trim();
-    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk, observe));
+    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk, observe, deferExports));
     return views.get(tree);
   };
 }
 
-function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) {
+function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, deferExports) {
   ts ??= require('typescript');
   const entries = new Map();
   const collectEntries = (args, consume) => {
@@ -405,7 +405,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   const findExportName = (file, name, seen) => {
     if (seen.has(file)) return false;
     seen.add(file);
-    if (!EXPORT_PARSED.test(file)) return undefined;
+    if (deferExports?.(file) || !EXPORT_PARSED.test(file)) return undefined;
     const text = read(file);
     if (!text.includes(name) && !/export\s*\*/u.test(text)) return false;
     const own = ownExports(file);
@@ -846,7 +846,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
         }
         resolved.push({ specifier, names, target: resolveImport(file, specifier) });
       }
-      if (table) return [file, resolved];
+      if (table || deferExports) return [file, resolved];
       if (checkUncommitted) {
         try {
           const diagnostic = source.parseDiagnostics[0];
@@ -879,6 +879,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     for (const [file, imports] of planned) {
       for (const { specifier, names, target } of imports) {
         if (target.kind === 'missing') {
+          if (deferExports) continue;
           found.set(`${file}\0${specifier}\0`, `missing module: ${label(`${file} -> ${specifier}`)}`);
           continue;
         }
@@ -1020,6 +1021,15 @@ function removeInheritedFindings(findings, before, options) {
   const consumers = new Set();
   for (const key of findings.keys()) consumers.add(key.slice(0, key.indexOf('\0')));
   for (const key of before.findings([...consumers], options).keys()) findings.delete(key);
+}
+
+// Only a resolved, authored export can be judged before rendering. Defer
+// unresolved modules and generated exports, including those behind barrels.
+export function authoredExportFindings({ repo, base, tree, generated }) {
+  const paths = commitChangedPaths({ repo, base, tree }).filter(({ path }) => !generated(path));
+  const readView = createRevisionViewReader(repo, { trackedOnly: true, deferExports: generated });
+  const { keys } = localImportFaults({ repo, base, tree, paths, readView });
+  return [...keys.values()].sort();
 }
 
 function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, generatedModuleTables, checkUncommitted = false }) {

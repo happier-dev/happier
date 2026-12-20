@@ -7,7 +7,7 @@ import { commitLane } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
   commitPluginManifests } from './commitPluginManifests.mjs';
-import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
+import { COMMIT_SOURCE_PATH, authoredExportFindings, commitChangedPaths, commitLocalImportClosure,
   canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
@@ -553,7 +553,7 @@ async function publishFrozenCommit({
   const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
     .some(({ path }) => packetPaths.has(path));
   let syntaxHead;
-  const checkAuthoredSyntax = async (head, tree) => {
+  const checkAuthoredSource = async (head, tree) => {
     const started = performance.now();
     const syntax = await commitSourceSyntax({ repo, base: head, tree });
     reportCommitPublicationSegment('replay-check', {
@@ -561,6 +561,14 @@ async function publishFrozenCommit({
     });
     if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
     syntaxHead = head;
+    if (scope !== 'full') return;
+    const exportStart = performance.now();
+    const findings = authoredExportFindings({ repo, base: head, tree,
+      generated: path => isProductGeneratedOutput(path) || isRollingGeneratedOutput(path) });
+    reportCommitPublicationSegment('replay-check', {
+      candidate, head, tree, check: 'authored-exports', elapsedMs: Math.round(performance.now() - exportStart),
+    });
+    if (findings.length) return { gate: refusal('local import closure', findings) };
   };
   const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
@@ -582,7 +590,7 @@ async function publishFrozenCommit({
     let syntaxBase = head;
     if (render && !replay.checked && !preparedRuntime && !intervening) {
       if (!syntaxHead || retainedOutputs.length || packetMoved(syntaxHead, head)) {
-        const failure = await checkAuthoredSyntax(head, tree);
+        const failure = await checkAuthoredSource(head, tree);
         if (failure) return failure;
       }
       syntaxBase = tree;
@@ -935,10 +943,10 @@ async function publishFrozenCommit({
   }
   const beforeQueue = async () => {
     if (dry || !render) return;
-    // Replay overlapping packets before admission. Only a Git tree survives
+    // Full renders need the current producers even for disjoint edits. Only a Git tree survives
     // the wait. A different parent or retained output requires a fresh replay.
     const head = readHead();
-    if (excludedOutputs.length || packetMoved(base, head)) {
+    if (excludedOutputs.length || (scope === 'full' ? head !== base : packetMoved(base, head))) {
       const dir = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
       const cleanup = registerCommitIndexScratch(dir);
       try {
@@ -948,8 +956,7 @@ async function publishFrozenCommit({
         cleanup();
       }
     }
-    // Disjoint packets have the same authored bytes on the original base.
-    const failure = await checkAuthoredSyntax(preflight?.head ?? base, preflight?.tree ?? originalTree);
+    const failure = await checkAuthoredSource(preflight?.head ?? base, preflight?.tree ?? originalTree);
     if (failure && head === readHead()) return checkTooling(head, 'preflight') ?? failure;
   };
   try {

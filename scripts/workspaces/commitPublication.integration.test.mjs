@@ -2897,6 +2897,7 @@ function protectedRenderFixture(t, refuses = false, availableKiB) {
   const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
   const source = value => 'export type Example = ' + JSON.stringify(value) + ';';
   const { repo, git, base, commit } = fixture(t, {
+    'apps/example/policy.ts': 'export const original = 1;',
     [input]: source('before'),
     [dto]: source('before'),
     [map]: source('before'),
@@ -2922,6 +2923,42 @@ function protectedRenderFixture(t, refuses = false, availableKiB) {
   git('update-ref', ref, base);
   return { repo, git, base, commit, candidate, ref, dto, expected };
 }
+
+test('a missing authored export returns before render admission and a producer on the new parent repairs it', async t => {
+  const { repo, git, base, commit, ref } = protectedRenderFixture(t);
+  const candidate = commit('apps/example/consumer.ts', "export { freshness } from './policy';");
+  const { gate } = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.equal(gate?.check, 'local import closure');
+  assert.match(gate.findings.join('\n'), /freshness/u);
+  assert.equal(existsSync(commitGateLockPath(repo) + '.prepare'), false);
+  assert.equal(git('rev-parse', ref), base);
+  git('read-tree', base);
+  const parent = commit('apps/example/policy.ts', 'export const original = 1; export const freshness = 2;');
+  git('update-ref', ref, parent, base);
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.ok(result.commit, JSON.stringify(result));
+});
+
+test('a missing authored export also stops a retained render seat before an expensive generator runs', async t => {
+  const { repo, commit, ref } = protectedRenderFixture(t, true);
+  const candidate = commit('apps/example/consumer.ts', "export { freshness } from './policy';");
+  const { acquireCommitPreparation } = await import('./commitWriterLock.mjs');
+  const releasePreparation = await acquireCommitPreparation({ repo, render: true });
+  t.after(releasePreparation);
+  const { gate } = await finalizeFrozenCommit({ repo, candidate, ref, publication: { releasePreparation } });
+  assert.equal(gate?.check, 'local import closure');
+  assert.match(gate.findings.join('\n'), /freshness/u);
+});
+
+test('render admission lets a generator supply a named export through an authored barrel', async t => {
+  const { repo, git, commit, ref, dto } = protectedRenderFixture(t);
+  commit('packages/protocol/src/actions/specs/example.ts', 'export type Example = true; export type Fresh = 1;');
+  commit('packages/plugin-sdk/src/barrel.ts', "export * from './actions/dtos/example.generated';");
+  const candidate = commit('packages/plugin-sdk/src/consumer.ts', "export type { Fresh } from './barrel';");
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.match(git('show', ref + ':' + dto), /Fresh/u);
+});
 
 for (const fixed of [false, true]) {
   test('a refused import after rendering ' + (fixed ? 'recovers when the producer lands' : 'survives unrelated parent movement without repeating work'), async t => {
