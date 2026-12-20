@@ -23,7 +23,7 @@ import {
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workflowInvocationKey } from './coordinator';
-import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore, type WorkflowProductionExecutionDeps } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'account-w3b02a';
@@ -562,6 +562,8 @@ describe('W3B-02a: DurableWorkflowCoordinatorStore invocations.fact & cold proje
 });
 
 describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim double-effect fence', () => {
+  const credentials = { token: 'workflow-sign-in', encryption: null };
+
   async function materializeActionWorkflow(params: Readonly<{
     runId: string;
     blocks: readonly Record<string, unknown>[];
@@ -604,20 +606,15 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
     return { definition, snapshot: materialized.snapshot, acceptedEnvelope };
   }
 
-  function makeActionExecution(executor: ReturnType<typeof createActionExecutor>) {
+  function makeActionExecution(executor: ReturnType<typeof createActionExecutor>): WorkflowProductionExecutionDeps {
     return {
-      session: {
-        prepare: async () => { throw new Error('unexpected session prepare'); },
-        materialize: async () => { throw new Error('unexpected session materialize'); },
-        enqueue: async () => { throw new Error('unexpected session enqueue'); },
-        observe: async () => { throw new Error('unexpected session observe'); },
-        cancel: async () => { throw new Error('unexpected session cancel'); },
-      },
+      credentials,
+      serverId: 'server-1',
+      machineAdmissionTransport: async () => { throw new Error('unexpected session admission'); },
+      resolveExistingSessionConversation: async () => { throw new Error('unexpected session conversation'); },
       detachedRun: {
-        start: async () => { throw new Error('unexpected detached start'); },
-        send: async () => { throw new Error('unexpected detached send'); },
-        observe: async () => { throw new Error('unexpected detached observe'); },
-        cancel: async () => { throw new Error('unexpected detached cancel'); },
+        actionExecutor: executor,
+        buildActionContext: () => { throw new Error('unexpected detached run'); },
       },
       action: {
         executor,
@@ -629,7 +626,6 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
 
   it('reuses the socket across exact Machine RPCs in one Workflow and reads target revocation before forwarding', async () => {
     const runId = '00000000-0000-4000-8000-00000000a611';
-    const credentials = { token: 'workflow-sign-in', encryption: null };
     const { acceptedEnvelope } = await materializeActionWorkflow({
       runId,
       blocks: [{ kind: 'action', id: 'check-machines', actionId: 'machines.list', input: {} }],
@@ -720,7 +716,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       },
     });
     const coordinate = createProductionWorkflowRunCoordinator({
-      token: 'token',
+      token: credentials.token,
       accountId,
       machineId,
       storage: boundary,
@@ -839,7 +835,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       machinesList: async () => ({ items: [] }),
     });
     const coordinate = createProductionWorkflowRunCoordinator({
-      token: 'token',
+      token: credentials.token,
       accountId,
       machineId,
       storage: boundary,
@@ -940,7 +936,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       },
     };
     const workerA = createProductionWorkflowRunCoordinator({
-      token: 'token',
+      token: credentials.token,
       accountId,
       machineId,
       storage: workerAStorage,
@@ -974,7 +970,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
     // Worker B reclaims the Run on the real durable boundary.
     crashAfterEffect = false;
     const workerB = createProductionWorkflowRunCoordinator({
-      token: 'token',
+      token: credentials.token,
       accountId,
       machineId,
       storage: boundary,
@@ -1045,7 +1041,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       },
     };
     const worker = createProductionWorkflowRunCoordinator({
-      token: 'token',
+      token: credentials.token,
       accountId,
       machineId,
       storage: lostAckStorage,
@@ -1121,7 +1117,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       },
     });
     const worker = createProductionWorkflowRunCoordinator({
-      token: 'token',
+      token: credentials.token,
       accountId,
       machineId,
       storage: boundary,
