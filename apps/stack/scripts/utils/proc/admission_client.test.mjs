@@ -283,19 +283,20 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
     const vitestArgs = (...args) => [pnpm, ...args, 'useDaemonVoiceModelCatalogState.test.tsx'];
     const withPayload = async (authoredArgs, check, {
       payloadEnv = env, className = 'focused-validation-ui', component = 'apps/ui', payload = authoredArgs,
+      caller = 'routed-validation', entered = 'vitest entered',
     } = {}) => {
       const { child, closed } = fixture.own(spawn(process.execPath, [native.admissionClientPath, '--run',
         `--root=${root}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
         `--repo=${fixture.root}`, `--repo-dir=${fixture.root}`, `--component-relative-dir=${component}`, '--validation-kind=source-test',
         ...authoredArgs.map(arg => `--identity-arg=${arg}`), '--',
-        'bash', '-c', 'exec "$@"', 'routed-validation', ...payload],
+        'bash', '-c', 'exec "$@"', caller, ...payload],
       { env: payloadEnv, stdio: ['pipe', 'pipe', 'pipe'] }));
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
       const lines = createInterface({ input: child.stdout });
       try {
         const first = await Promise.race([once(lines, 'line').then(([line]) => line), closed.then(() => stderr)]);
-        assert.equal(first, 'vitest entered');
+        assert.equal(first, entered);
         await check(child, lines);
       } finally {
         lines.close();
@@ -315,6 +316,25 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
     await t.test('a nested Vitest cannot yield its parent writer', () => admissionClient.runAdmittedTask({
       ...options, className: 'focused-validation-ui',
     }, payloadEnv => withPayload(vitestArgs('exec', 'vitest', 'run'), refusesWriter, { payloadEnv })));
+
+    await t.test('plain npx uses a prepared local Vitest and yields the writer only on that path', async () => {
+      const { binDir } = writeFakeBin({ root: fixture.root, name: 'npx',
+        content: '#!/bin/sh\nprintf "npx entered\\n"\ncat >/dev/null\n' });
+      writeFakeBin({ root: fixture.root, binDirName: 'node_modules/.bin', name: 'vitest',
+        content: '#!/bin/sh\nprintf "local Vitest %s:%s:%s\\n" "$#" "$1" "$2"\ncat >/dev/null\n' });
+      const payloadEnv = { ...env, PATH: `${binDir}:${env.PATH}` };
+      const launch = (args, entered, check) => withPayload(args, check, {
+        payloadEnv, entered, caller: 'hstack-routed-vitest',
+      });
+      const command = ['npx', 'vitest', 'run', "file with apostrophe'.test.ts"];
+      await launch(command, "local Vitest 2:run:file with apostrophe'.test.ts", async () => {
+        assert.equal((await probe()).activeCount, 2);
+      });
+      await launch([...command, '--update'], 'npx entered', refusesWriter);
+      await launch(['npx', 'vitest@4', ...command.slice(2)], 'npx entered', refusesWriter);
+      await unlink(join(fixture.root, 'node_modules/.bin/vitest'));
+      await launch(command, 'npx entered', refusesWriter);
+    });
 
     await t.test('the core heartbeat keeps the writer through global setup and yields at the first module', async () => {
       const reporter = new URL('../../../../../packages/tests/scripts/vitestHeartbeatReporter.mjs', import.meta.url);

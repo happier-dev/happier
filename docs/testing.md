@@ -224,7 +224,10 @@ test bed with your declared lane overlay.
 
 On Linux rotational workers, a directly routed finite Vitest run using the
 prepared installation yields its writer turn after workspace preparation and
-before starting the test. The directly routed `packages/tests` Vitest heartbeat
+before starting the test. A plain `npx vitest run` from `apps/ui` can use the
+prepared workspace executable and yield at the same point. If that executable
+is missing or the command selects an npm package explicitly, the npm launcher
+keeps the write turn. The directly routed `packages/tests` Vitest heartbeat
 wrapper yields at the first test module, after global setup has built its
 dependencies. The broker still reserves disk space, memory and CPU
 through test exit. Watchers, explicit snapshot updates, and download launchers

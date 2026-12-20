@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { lstat, readFile, realpath, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
@@ -1011,6 +1011,23 @@ function finiteVitestArgs(vitestArgs, forDiskHandoff) {
   return finite;
 }
 
+async function resolveRoutedLocalVitest(continuation, { repoDir, componentRelativeDir }) {
+  const [shell, flag, , caller, command, tool, subcommand] = continuation;
+  if (shell !== 'bash' || flag !== '-c' || caller !== 'hstack-routed-vitest'
+    || command !== 'npx' || tool !== 'vitest' || subcommand !== 'run'
+    || componentRelativeDir !== 'apps/ui' || !repoDir) return null;
+  const vitestArgs = continuation.slice(6);
+  if (!finiteVitestArgs(vitestArgs, true)) return null;
+  // The dispatcher frames this command only from the prepared UI package cwd.
+  // Use its installed bin first, then the workspace root's pin, as npm exec does.
+  for (const dir of [join(repoDir, componentRelativeDir), repoDir]) {
+    const executable = join(dir, 'node_modules', '.bin', 'vitest');
+    const entry = await stat(executable).catch(() => null);
+    if (entry?.isFile() && (entry.mode & 0o111) !== 0) return [executable, ...vitestArgs];
+  }
+  return null;
+}
+
 export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [],
   forPlacement = false, forExactOffer = false }) {
   const tokens = admissionPayloadArgv(commandArgv(command, args));
@@ -1222,15 +1239,23 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {
+      let payloadCommand = command;
+      let payloadArgs = args;
       // Routed validation has finished checkout, dependency and native setup.
       // Yield just this invocation's write turn, keeping its byte and compute
       // reservations. Exact-tree and inherited phases retain their own owner.
-      if (env.HAPPIER_ADMISSION_DISK_SLOT && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT
-        && !exactAdmission && !options.requireInherited && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
+      const ownsPreparedValidation = !exactAdmission && !options.requireInherited && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
         && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN && validationPreparation?.validationKind === 'source-test'
         && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className) || options.className === 'validation')
-        && authoredArgs) {
-        if (isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
+        && authoredArgs;
+      const localVitest = ownsPreparedValidation && await resolveRoutedLocalVitest(continuation, validationPreparation);
+      if (localVitest) {
+        const launchArgs = [...continuation.slice(0, 4), ...localVitest];
+        payloadArgs = nativeReentry ? [...args.slice(0, 2), ...launchArgs] : launchArgs.slice(1);
+      }
+      if (ownsPreparedValidation && env.HAPPIER_ADMISSION_DISK_SLOT
+        && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT) {
+        if (localVitest || isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
           await setCommitAdmissionDiskIdle(env, true);
         } else if (validationPreparation.componentRelativeDir === 'packages/tests'
           && ['node', 'nodejs'].includes(admissionExecutableName(authoredArgs[0]))
@@ -1240,8 +1265,6 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         }
       }
       payloadStartedAt = Date.now();
-      let payloadCommand = command;
-      let payloadArgs = args;
       if (waitsForExactLaunch) {
         const path = await receiveExactLaunch(options.failureId, env, signal);
         if (!path) return 130;

@@ -3215,14 +3215,23 @@ if [ -n "$heavyweight_admission_prefix" ]; then
   # admission. Finish it before reserving the payload's compilation envelope;
   # Dist producers own joint lease readiness and canonical admission.
   heavyweight_command_body="set -euo pipefail; printf '%s\n' $(quote_remote "[preferred-execution] admitted on $selected_name") >&2; cd -- $(quote_remote "$remote_cwd");$remote_command_environment"
+  heavyweight_command_argv=
   if [ "$resource_governor_priority" = background ] && [ "$telemetry_platform" != linux ]; then
     # Keep niceness on the actual child process while the admission wrapper
     # owns its slot. A guest without `nice` still waits and runs normally.
     heavyweight_command_body="$heavyweight_command_body if type nice >/dev/null 2>&1; then nice -n 10$remote_command_arguments; else$remote_command_arguments; fi;"
+  elif [ "$telemetry_platform" = linux ] && [ "$remote_validation_kind" = source-test ] \
+    && [ "$preparation_component_relative_dir:$relative_cwd" = apps/ui:apps/ui ] \
+    && [ "$nested_worker_tool" = vitest ] && [ "$yarn_predecessor" != 1 ] \
+    && [ -z "$explicit_remote_environment" ]; then
+    # Keep argv separate from the setup shell so admission can select the
+    # local runner after the worker mounts this checkout's dependencies.
+    heavyweight_command_body="$heavyweight_command_body"' exec "$@";'
+    heavyweight_command_argv=" hstack-routed-vitest$remote_command_arguments"
   else
     heavyweight_command_body="$heavyweight_command_body$remote_command_arguments;"
   fi
-  remote_script="$remote_script$remote_setup_script$heavyweight_admission_prefix bash -c $(quote_remote "$heavyweight_command_body");"
+  remote_script="$remote_script$remote_setup_script$heavyweight_admission_prefix bash -c $(quote_remote "$heavyweight_command_body")$heavyweight_command_argv;"
 elif [ "$resource_governor_priority" = background ] && [ "$telemetry_platform" != linux ]; then
   # `nice` is available on supported Linux and Darwin targets. Keep the fallback in the
   # remote shell so an unusual minimal guest still executes the command rather

@@ -1092,6 +1092,29 @@ process.exitCode = 37;`);
   assert.equal((await worker.brokerStatus()).sampleCount, before.sampleCount + 2, 'payload exit releases the same slot');
 });
 
+test('a routed plain npx Vitest uses the worker workspace binary with its cwd and arguments', {
+  skip: process.platform !== 'linux', timeout: 60_000,
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
+  const controller = await isolatedRoutingController(fixture);
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  const checkout = resolve(worker.launcher, '../../../..');
+  const config = await readFile(join(repoRoot, 'apps/ui/vitest.config.ts'));
+  for (const root of [resolve(controller, '../../../..'), checkout]) {
+    await writeFile(join(root, 'apps/ui/vitest.config.ts'), config);
+  }
+  await executable(join(fixture.binDir, 'npx'), '#!/bin/sh\nprintf "npx executed\\n"\n');
+  writeFakeBin({ root: checkout, binDirName: 'node_modules/.bin', name: 'vitest',
+    content: '#!/bin/sh\nprintf "%s\\n" "workspace Vitest" "$PWD" "$#" "$@"\n' });
+  const selector = "sources/file with 'quotes'.test.tsx";
+  const result = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', '--cwd=apps/ui',
+    '--', 'npx', 'vitest', 'run', selector], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(payloadOutput(result.stdout).trim().split('\n'),
+    ['workspace Vitest', join(checkout, 'apps/ui'), '2', 'run', selector], result.stderr);
+});
+
 test('native worker grants use the original arrival before running the payload', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
   const controller = await isolatedRoutingController(fixture);
