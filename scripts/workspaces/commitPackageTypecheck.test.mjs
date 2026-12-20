@@ -58,7 +58,7 @@ case "$1" in
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 nl1 fixture-gate /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation-cli|--execution-workers-with-memory-floor=compilation-server)
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
-  --execution-worker-endpoints=focused-validation)
+  --execution-worker-endpoints=focused-validation|--execution-worker-endpoints=focused-validation-ui)
     [ "$PWD" = "$HAPPIER_GATE_TEST_PRIMARY" ] || exit 1
     case "\${HAPPIER_GATE_TEST_ENDPOINT_FAILURE-}" in
       unknown-option)
@@ -131,6 +131,17 @@ esac
       ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' },
     });
     assert.deepEqual(submission.selection?.workers.map(worker => worker.name), ['nl2']);
+  });
+  await t.test('a UI pair with the same dependency layout offers each phase to the eligible worker pool', async () => {
+    const submission = await prepareExactTreeSubmission({
+      ...input,
+      request: { ...input.request, component: 'apps/ui', preparationComponent: 'apps/ui', resourceClass: 'focused-validation-ui',
+        red: tree, uiPairLayoutChanged: false },
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 nl4' },
+    });
+    assert.deepEqual(submission?.selection.workers.map(worker => worker.name), ['nl3', 'nl4']);
+    assert.deepEqual(Object.keys(submission.phaseRequests), ['RED', 'GREEN']);
+    assert.equal(existsSync(sshAttempts), false);
   });
   await t.test('scoped inventory reaches the primary launcher from linked tooling without an installation', async () => {
     // The test process has workspace packages and a source loader. A sparse

@@ -2686,9 +2686,9 @@ export async function stageExactTreePhase({ repo, toolingTree, request, id }, { 
 
 export async function prepareExactTreeSubmission({ repo, toolingTree, request, id, submittedAt, arrivedAt,
   signal, env = process.env }) {
-  // Keep the paired worker when shared scratch can save UI or Server preparation.
+  // Keep the paired worker for explicit Server-source preparation.
   if (request.red && request.preparationComponent === 'apps/ui' && request.validationKind !== 'typecheck'
-    && (request.uiPairLayoutChanged !== true || request.serverSource)) return null;
+    && request.serverSource) return null;
   const { exactTreePhases } = await import('../testing/lib/exactTreeInput.mjs');
   const { projectExactAdmission } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
   const phaseRequests = Object.fromEntries(await Promise.all(exactTreePhases(request).map(async ({ name }) =>

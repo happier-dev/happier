@@ -2543,11 +2543,10 @@ and dispatch counts. Scoped-capable residents also report `pendingExact`,
 socket closes, the next caller starts the upgraded controller at the same
 address. Linked worktrees using the same primary share this transition.
 
-Paired UI source runs with a stable path layout or explicit `--server-source`
-keep RED and GREEN in one worker command so they can reuse preparation.
-When the judged trees add, remove, or change the type of a path, eligible UI
-pairs that only prepare UI submit RED and GREEN for separate grants. Each
-phase prepares its own checkout after admission.
+Eligible UI pairs submit RED and GREEN for separate grants. Each phase can
+use any compatible worker and prepares its own checkout after admission.
+Pairs with explicit `--server-source` keep RED and GREEN in one worker
+command so they can reuse Server preparation.
 
 For named CLI tests, the runner inspects each judged tree before placement.
 A regular-file selection that matches the runner's source Vitest setup and
