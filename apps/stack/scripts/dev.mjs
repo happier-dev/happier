@@ -1172,13 +1172,7 @@ async function main() {
     logger: console,
   });
   if (reloadWatcher) watchers.push(reloadWatcher);
-  // Committed mode: these same live watchers run on a committed worktree, which the
-  // follower fast-forwards to the newest HEAD of its primary checkout.
-  if (committedWorktree) {
-    if (!watchEnabled) console.warn('[local] committed mode without --watch: the worktree advances, but nothing reloads');
-    watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
-      isShuttingDown: () => shuttingDown }));
-  }
+  const followCommittedRuntime = committedWorktree && (watchEnabled || !flags.has('--no-watch'));
   const initialRefreshes = requestInitialDevRefreshes({
     reloadWatcher,
     dependencyReloadEnabled: true,
@@ -1186,7 +1180,12 @@ async function main() {
     daemonReloadEnabled: daemonRefreshEnabled,
   });
   if (sourceProducerReload) initialRefreshes.push(reloadWatcher.requestReload('source-runtime'));
-  if (!watchEnabled && reloadWatcher) {
+  if (committedWorktree) {
+    if (!followCommittedRuntime) console.warn('[local] committed mode with --no-watch: server and daemon refresh on explicit restart');
+    watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
+      reloadWatcher: followCommittedRuntime ? reloadWatcher : undefined, isShuttingDown: () => shuttingDown }));
+  }
+  if (!watchEnabled && !followCommittedRuntime && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());
   }
 

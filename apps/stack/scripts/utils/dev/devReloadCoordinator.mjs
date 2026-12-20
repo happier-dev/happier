@@ -832,6 +832,10 @@ export function startDevReloadCoordinator(
     if (executorsByTarget.has(event?.forcedTarget)) forcedTargets.add(event.forcedTarget);
     recordSignatureInitializationEvent(event);
     if (inFlight) {
+      if (event?.eventType === 'reconcile') {
+        pending = true;
+        return inFlightPromise;
+      }
       if (event?.observationHandled !== true) {
         if (recordNamedChangeObservation(event)) pending = true;
       }
@@ -917,6 +921,12 @@ export function startDevReloadCoordinator(
   }
   return {
     ...watcher,
+    async reconcile() {
+      if (closed || isShuttingDown?.()) return;
+      // A committed checkout can change inputs while native watching is off.
+      await sourceObserver.reconcile();
+      await onChange({ eventType: 'reconcile', filename: null });
+    },
     requestReload(target) {
       if (closed || !executorsByTarget.has(target)) return Promise.resolve();
       return onChange({

@@ -201,7 +201,7 @@ export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '
  * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout). */
 export async function startCommittedStackFollower({ worktree: { worktreeDir, sourceRepoDir, loadedRevision },
   stackName, runtimeStatePath, env = process.env,
-  reload, isShuttingDown, logger = console }) {
+  reloadWatcher, reload = () => reloadWatcher?.reconcile(), isShuttingDown, logger = console }) {
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
   const ref = followedRef(stackName);

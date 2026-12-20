@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { COMMITTED_MIGRATIONS_DESCRIPTOR } from '../../build/committed_migrations.mjs';
+import { resolveHeadReflogPath } from '../../build/source_revision.mjs';
+import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
@@ -337,6 +339,78 @@ test('repo-dev refuses to load a worktree edit outside the incoming commit diff'
   assert.equal(await readCommittedHead(worktreeDir), incumbent);
   assert.deepEqual(loaded, []);
   assert.equal(await readFile(join(worktreeDir, 'service.mjs'), 'utf8'), edit);
+});
+
+test('repo-dev refreshes runtime inputs after each clean advance with file watching disabled', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-runtime-' });
+  const worktreeDir = sandbox.path('committed');
+  const runtimeStatePath = sandbox.path('runtime.json');
+  const ref = 'refs/remotes/origin/v0.3';
+  const incumbent = await commit();
+  await git('update-ref', '--create-reflog', ref, incumbent);
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
+  const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
+
+  const refreshed = [];
+  const input = join(worktreeDir, 'file.txt');
+  const reloadWatcher = startDevReloadCoordinator({
+    observeChanges: false,
+    descriptors: [
+      { id: 'source-producer:revision', target: 'source-runtime', paths: [await resolveHeadReflogPath(worktreeDir)] },
+      { id: 'server:app', target: 'server', paths: [input] },
+      { id: 'daemon:app', target: 'daemon', paths: [input] },
+    ],
+    executors: ['source-runtime', 'server', 'daemon'].map(target => ({
+      target,
+      async build() {
+        refreshed.push([target, await readCommittedHead(worktreeDir), await readFile(input, 'utf8')]);
+      },
+    })),
+    logger: quiet,
+  });
+  t.after(() => reloadWatcher.close());
+  await reloadWatcher.requestReload('source-runtime');
+  assert.deepEqual(refreshed, [['source-runtime', incumbent, '1\n']], 'startup can refresh the incumbent');
+
+  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
+    reloadWatcher, runtimeStatePath, logger: quiet });
+  t.after(() => follower.close());
+  const observed = async () => JSON.parse(await readFile(runtimeStatePath, 'utf8')).committedHead;
+  const waitForHead = (revision, phase) => waitFor(async () => {
+    const head = await observed();
+    return head?.head === revision && head.phase === phase;
+  }, phase + ' ' + revision);
+
+  const ordinary = await commit();
+  await git('update-ref', ref, ordinary, incumbent);
+  await waitForHead(ordinary, 'following');
+  const afterOrdinary = refreshed.slice();
+
+  const dirtyFile = join(worktreeDir, 'untracked.txt');
+  await writeFile(dirtyFile, 'local edit');
+  const refused = await commit();
+  await git('update-ref', ref, refused, ordinary);
+  await waitForHead(refused, 'refused');
+  const afterRefusal = refreshed.slice();
+  assert.equal((await observed()).refusal.code, 'committed_checkout_refused');
+  assert.equal(await readCommittedHead(worktreeDir), ordinary);
+
+  await unlink(dirtyFile);
+  const recovered = await commit();
+  await git('update-ref', ref, recovered, refused);
+  await waitForHead(recovered, 'following');
+
+  const expectedOrdinary = [
+    ['source-runtime', incumbent, '1\n'],
+    ...['source-runtime', 'server', 'daemon'].map(target => [target, ordinary, '2\n']),
+  ];
+  assert.deepEqual(afterOrdinary, expectedOrdinary, 'an ordinary advance refreshes each target once');
+  assert.deepEqual(afterRefusal, expectedOrdinary, 'a refusal refreshes nothing');
+  assert.deepEqual(refreshed, [
+    ...expectedOrdinary,
+    ...['source-runtime', 'server', 'daemon'].map(target => [target, recovered, '4\n']),
+  ], 'the next clean advance refreshes each target once');
 });
 
 test('repo-dev restores the serving checkout when a published replacement cannot start', async t => {
