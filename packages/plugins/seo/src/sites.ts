@@ -89,6 +89,17 @@ export async function readHistoryPlacement(siteId: string, context: SiteActionCo
     return { service, placement: await service.read(siteId, { signal: context.signal }) };
 }
 
+/** Read the site record and its history placement concurrently while preserving site-first error precedence. */
+export async function readSiteAndPlacement(siteId: string, context: SiteActionContext) {
+    const [siteResult, placementResult] = await Promise.allSettled([
+        readSite(siteId, context),
+        readHistoryPlacement(siteId, context),
+    ]);
+    if (siteResult.status === 'rejected') throw siteResult.reason;
+    if (placementResult.status === 'rejected') throw placementResult.reason;
+    return { site: siteResult.value.value, ...placementResult.value };
+}
+
 const historyMutations = new Map<string, Promise<void>>();
 type AdmittedHistoryWork = { settled: Promise<void>; removed: boolean };
 const admittedHistoryWork = new Map<string, Map<PluginInvocationContext, AdmittedHistoryWork>>();

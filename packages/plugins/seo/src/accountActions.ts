@@ -12,7 +12,7 @@ import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, sav
 import { reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readHistoryPlacement, readSite, removeSite, siteInput, sites, type Site } from './sites.js';
+import { listSites, listSitesInput, readSiteAndPlacement, removeSite, siteInput, sites, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -38,10 +38,16 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
     const extensions: AuditExtension[] = [];
     try {
         const current = await fromSource(catalogSource, () => catalog.readCurrent({ signal }));
-        for (const entry of current?.contributions ?? []) {
+        const settled = await Promise.all((current?.contributions ?? []).map(async entry => {
             const source = entry.contributor.pluginId;
-            const result = await fromSource(source, () => services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
-                { siteId: site.id, baseUrl: site.baseUrl, crawlId }, { signal }));
+            const entryErrors: AuditSourceError[] = [];
+            const result = await collectAuditSource(source, entryErrors, signal, () =>
+                services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
+                    { siteId: site.id, baseUrl: site.baseUrl, crawlId }, { signal }));
+            return { source, result, entryErrors };
+        }));
+        for (const { source, result, entryErrors } of settled) {
+            sourceErrors.push(...entryErrors);
             if (result) extensions.push(...result.findings.map(finding => ({ ...finding, source })));
         }
         return extensions;
@@ -56,9 +62,8 @@ const actions = {
     [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
         execution,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginAccountActionContext): Promise<AuditResult> {
-            const { value: site } = await readSite(value.siteId, context);
             const { signal, services } = context;
-            const { service, placement } = await readHistoryPlacement(site.id, context);
+            const { site, service, placement } = await readSiteAndPlacement(value.siteId, context);
             if (growthPlacementHasCloudHistory(placement)) {
                 const snapshot = await readCloudAuditSnapshot(service, site.id, signal, value.crawlId);
                 if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };

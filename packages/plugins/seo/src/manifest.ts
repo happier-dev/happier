@@ -2,7 +2,7 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readHistoryPlacement, readSite, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
+import { readHistoryPlacement, readSite, readSiteAndPlacement, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
@@ -124,8 +124,7 @@ const actions = {
         run: trackHistoryAction((value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish)) },
     [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
-            const { value: site } = await readSite(siteId, context);
-            const { service, placement } = await readHistoryPlacement(siteId, context);
+            const { site, service, placement } = await readSiteAndPlacement(siteId, context);
             if (growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
