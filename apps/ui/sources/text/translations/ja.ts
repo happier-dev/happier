@@ -15889,6 +15889,11 @@ settingsSession: {
       useNote: "Happier はクリックや入力もできます。いつでも操作を取り戻せます。",
       autoNote: "可能ならページを読み取り、必要に応じて画像を取得します",
       liveWatchNote: "連続した視覚観察は利用できません。画像は引き続き共有できます。",
+      sharingDescription: "呼び出したときに Happier が見るもの。画像は会話を処理するサービスに送られ、そのサービスがあなたのマシン上で動いていない限り、エンドツーエンド暗号化の対象外です。",
+      observationDescription: "ほとんどの人には自動が適しています。",
+      noneNote: "タブ、ウィンドウ、ディスプレイを選ぶまで何も見ません。",
+      activeBrowserTabNote: "Happier のブラウザで開いているタブ。Happier がページを直接読み取ります。",
+      turnSnapshotNote: "話すたびに画像を 1 枚添えます。",
     },
     ...voiceDiagnosticsTranslations.ja,
     intents: {

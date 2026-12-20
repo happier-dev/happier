@@ -15430,6 +15430,11 @@ settingsSession: {
       useNote: "Happier może również klikać i wpisywać tekst. Możesz w każdej chwili przejąć sterowanie.",
       autoNote: "Odczytuje stronę, kiedy może, a w razie potrzeby robi zrzut ekranu",
       liveWatchNote: "Ciągła obserwacja jest niedostępna. Nadal możesz udostępnić obraz.",
+      sharingDescription: "Co Happier widzi, gdy go wzywasz. Obrazy trafiają do usługi prowadzącej rozmowę, poza szyfrowaniem end-to-end, chyba że działa ona na twoich maszynach.",
+      observationDescription: "Automatycznie sprawdza się u większości osób.",
+      noneNote: "Nic nie widzi, dopóki nie wybierzesz karty, okna lub ekranu.",
+      activeBrowserTabNote: "Karta otwarta w przeglądarce Happier. Happier sam czyta stronę.",
+      turnSnapshotNote: "Do każdej wypowiedzi dołączany jest jeden obraz.",
     },
     ...voiceDiagnosticsTranslations.pl,
     intents: {

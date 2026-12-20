@@ -133,8 +133,17 @@ async function loadVoiceVisualFeature(): Promise<OptionalVoiceVisualModule | nul
     }
 }
 
+// Whether this build carries the module never changes while the app runs, so the first answer is kept.
+let settledVoiceVisualAvailability: boolean | undefined;
+
 export async function isVoiceVisualFeatureAvailable(): Promise<boolean> {
-    return (await loadVoiceVisualFeature()) !== null;
+    settledVoiceVisualAvailability = (await loadVoiceVisualFeature()) !== null;
+    return settledVoiceVisualAvailability;
+}
+
+/** The settled answer, so a surface opened after the first check draws in place without a pop-in; `undefined` until then. */
+export function readSettledVoiceVisualFeatureAvailability(): boolean | undefined {
+    return settledVoiceVisualAvailability;
 }
 
 export async function connectRegisteredDesktopGuidancePresenter(

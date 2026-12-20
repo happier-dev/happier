@@ -14775,6 +14775,11 @@ settingsSession: {
           useNote: "Happier també pot fer clic i escriure. Pots recuperar el control en qualsevol moment.",
           autoNote: "Llegeix la pàgina quan pot i fa una captura quan cal",
           liveWatchNote: "L’observació contínua no està disponible. Encara pots compartir una imatge.",
+          sharingDescription: "Què veu Happier quan el crides. Les imatges van al servei que fa la conversa, fora del xifratge d’extrem a extrem tret que funcioni a les teves màquines.",
+          observationDescription: "L’opció automàtica és la millor per a la majoria.",
+          noneNote: "No veu res fins que tries una pestanya, una finestra o una pantalla.",
+          activeBrowserTabNote: "La pestanya oberta al navegador de Happier. Happier llegeix la pàgina directament.",
+          turnSnapshotNote: "Cada cosa que dius va amb una imatge.",
         },
         ...voiceDiagnosticsTranslations.ca,
         intents: {

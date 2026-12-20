@@ -15467,6 +15467,11 @@ settingsSession: {
       useNote: "Happier peut aussi cliquer et saisir du texte. Reprenez la main à tout moment.",
       autoNote: "Lit la page lorsque c’est possible et prend une capture si nécessaire",
       liveWatchNote: "L’observation continue est indisponible. Vous pouvez toujours partager une image.",
+      sharingDescription: "Ce que Happier voit quand vous l’appelez. Les images vont au service qui mène votre conversation, hors du chiffrement de bout en bout sauf s’il tourne sur vos machines.",
+      observationDescription: "Automatique convient à la plupart des gens.",
+      noneNote: "Il ne voit rien tant que vous n’avez pas choisi un onglet, une fenêtre ou un écran.",
+      activeBrowserTabNote: "L’onglet ouvert dans le navigateur de Happier. Happier lit la page lui-même.",
+      turnSnapshotNote: "Une image accompagne chaque chose que vous dites.",
     },
     ...voiceDiagnosticsTranslations.fr,
     intents: {

@@ -15566,6 +15566,11 @@ settingsSession: {
           useNote: "Happier kann auch klicken und tippen. Du kannst jederzeit wieder übernehmen.",
           autoNote: "Liest die Seite, wenn möglich, und macht bei Bedarf ein Bild",
           liveWatchNote: "Dauerhafte Beobachtung ist nicht verfügbar. Du kannst weiterhin ein Bild teilen.",
+          sharingDescription: "Was Happier sieht, wenn du es rufst. Bilder gehen an den Dienst, der dein Gespräch führt – außerhalb der Ende-zu-Ende-Verschlüsselung, außer er läuft auf deinen Geräten.",
+          observationDescription: "Automatisch passt für die meisten.",
+          noneNote: "Es sieht nichts, bis du einen Tab, ein Fenster oder einen Bildschirm wählst.",
+          activeBrowserTabNote: "Der Tab, den du in Happiers Browser geöffnet hast. Happier liest die Seite selbst.",
+          turnSnapshotNote: "Zu allem, was du sagst, gehört ein Bild.",
         },
         intents: {
             dictation: { title: 'Diktat', subtitle: 'Eine gesprochene Äußerung in Composer-Text verwandeln.' },

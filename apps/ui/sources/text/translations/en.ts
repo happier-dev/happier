@@ -17373,6 +17373,11 @@ const enSettingsVoice = {
     useNote: "Happier can also click and type. Take control back any time.",
     autoNote: "Reads the page where it can, takes a picture when it must",
     liveWatchNote: "Continuous visual observation is unavailable. You can still share a picture.",
+    sharingDescription: "What Happier sees when you summon it. Pictures go to the service that runs your conversation, outside end-to-end encryption unless it runs on your machines.",
+    observationDescription: "Automatic suits most people.",
+    noneNote: "It sees nothing until you pick a tab, a window or a display.",
+    activeBrowserTabNote: "The tab you have open in Happier’s Browser. Happier reads the page itself.",
+    turnSnapshotNote: "One picture goes with each thing you say.",
   },
   intents: {
     dictation: {

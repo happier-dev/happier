@@ -13071,6 +13071,11 @@ settingsSession: {
       useNote: "Happier 也可以點擊和輸入。你可以隨時取回控制權。",
       autoNote: "盡可能讀取頁面，必要時擷取畫面",
       liveWatchNote: "目前無法持續進行視覺觀察。你仍然可以分享截圖。",
+      sharingDescription: "召喚 Happier 時它能看到的內容。截圖會傳送到處理對話的服務；除非該服務在你的機器上執行，否則不受端對端加密保護。",
+      observationDescription: "大多數人適合使用自動。",
+      noneNote: "在你選擇分頁、視窗或顯示器之前，它什麼也看不到。",
+      activeBrowserTabNote: "你在 Happier 瀏覽器中開啟的分頁。Happier 會直接讀取頁面。",
+      turnSnapshotNote: "你說的每句話都會附上一張截圖。",
     },
     ...voiceDiagnosticsTranslations['zh-Hant'],
     intents: {

@@ -765,6 +765,24 @@ describe('the caption reveals the Companion section when it is on screen', () =>
         expect(screen.findAllByTestId('voice-top-bar-label').some((node) => node.props['aria-expanded'] === true)).toBe(true);
         expect(voice.onPrimaryAction).not.toHaveBeenCalled();
     });
+    it('leaves a failed attempt’s remedies to the open glance, so Retry and Dismiss are offered once', async () => {
+        const { registerVoiceCompanionSection, setVoiceGlanceOpen } = await import('./voiceCompanionSectionReveal');
+        const unregister = registerVoiceCompanionSection(() => false);
+        try {
+            const voice = projection('failed');
+            screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+            expect(screen.findByTestId('voice-top-bar-transport-recover')).not.toBeNull();
+
+            await act(async () => { setVoiceGlanceOpen(true); });
+            expect(screen.findByTestId('voice-top-bar-label')?.props['aria-expanded']).toBe(true);
+            expect(screen.findByTestId('voice-top-bar-transport-recover')).toBeNull();
+            expect(screen.findByTestId('voice-top-bar-transport-dismiss')).toBeNull();
+
+            await act(async () => { setVoiceGlanceOpen(false); });
+            screen.pressByTestId('voice-top-bar-transport-recover');
+            expect(voice.onRecover).toHaveBeenCalledOnce();
+        } finally { unregister(); }
+    });
     it('opens the glance when the mounted Companion cannot reveal its transport', async () => {
         const { registerVoiceCompanionSection, setVoiceGlanceOpen } = await import('./voiceCompanionSectionReveal');
         const unregister = registerVoiceCompanionSection(() => false);

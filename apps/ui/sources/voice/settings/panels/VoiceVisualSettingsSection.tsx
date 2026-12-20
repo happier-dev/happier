@@ -7,21 +7,36 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
-import { isVoiceVisualFeatureAvailable } from '@/voice/visual/registerVoiceVisualFeature';
+import { isVoiceVisualFeatureAvailable, readSettledVoiceVisualFeatureAvailability } from '@/voice/visual/registerVoiceVisualFeature';
 
 import { VOICE_CONVERSATIONS_SETTINGS } from '../voiceSettingsDeclarations';
 
 const { summonShare, defaultAccess, observationMode } = VOICE_CONVERSATIONS_SETTINGS.settings;
 type Visual = VoiceSettings['visual'];
 
+// Every choice says what it means, so the trigger keeps one subtitle line whichever is chosen.
+const SUMMON_SHARE_NOTE_KEYS = {
+    none: 'settingsVoice.visual.noneNote',
+    active_browser_tab: 'settingsVoice.visual.activeBrowserTabNote',
+    front_window: 'settingsVoice.visual.frontWindowNote',
+    whole_display: 'settingsVoice.visual.wholeDisplayNote',
+} as const satisfies Record<(typeof VOICE_SUMMON_SHARE_CHOICES)[number], string>;
+
+const OBSERVATION_MODE_NOTE_KEYS = {
+    auto: 'settingsVoice.visual.autoNote',
+    turn_snapshot: 'settingsVoice.visual.turnSnapshotNote',
+    live_watch: 'settingsVoice.visual.liveWatchNote',
+} as const satisfies Record<(typeof VOICE_OBSERVATION_MODE_CHOICES)[number], string>;
+
 export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef }: Readonly<{
     voice: VoiceSettings;
     setVoice: (next: VoiceSettings) => void;
     popoverBoundaryRef: React.RefObject<unknown>;
 }>) {
-    const [available, setAvailable] = React.useState(false);
+    const [available, setAvailable] = React.useState(() => readSettledVoiceVisualFeatureAvailability() === true);
     const [open, setOpen] = React.useState<'summonShare' | 'observationMode' | null>(null);
     React.useEffect(() => {
+        if (readSettledVoiceVisualFeatureAvailability() !== undefined) return;
         let mounted = true;
         void isVoiceVisualFeatureAvailable().then(present => {
             if (mounted) setAvailable(present);
@@ -35,7 +50,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
     }
 
     return <>
-        <ItemGroup title={t('settingsVoice.visual.sharingTitle')}>
+        <ItemGroup title={t('settingsVoice.visual.sharingTitle')} description={t('settingsVoice.visual.sharingDescription')}>
             <SettingAnchor setting={summonShare}>
                 <DropdownMenu
                     testID="settings.voice.visual.summonShare"
@@ -53,8 +68,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                         id,
                         testID: `settings.voice.visual.summonShare:${id}`,
                         title: t(`settingsVoice.visual.${id}`),
-                        subtitle: id === 'whole_display' ? t('settingsVoice.visual.wholeDisplayNote')
-                            : id === 'front_window' ? t('settingsVoice.visual.frontWindowNote') : undefined,
+                        subtitle: t(SUMMON_SHARE_NOTE_KEYS[id]),
                     }))}
                     onSelect={id => {
                         setOpen(null);
@@ -77,7 +91,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                 />
             </SettingAnchor>
         </ItemGroup>
-        <ItemGroup title={t('settingsVoice.visual.observationTitle')}>
+        <ItemGroup title={t('settingsVoice.visual.observationTitle')} description={t('settingsVoice.visual.observationDescription')}>
             <SettingAnchor setting={observationMode}>
                 <DropdownMenu
                     testID="settings.voice.visual.observationMode"
@@ -95,8 +109,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                         id,
                         testID: `settings.voice.visual.observationMode:${id}`,
                         title: t(`settingsVoice.visual.${id}`),
-                        subtitle: id === 'auto' ? t('settingsVoice.visual.autoNote')
-                            : id === 'live_watch' ? t('settingsVoice.visual.liveWatchNote') : undefined,
+                        subtitle: t(OBSERVATION_MODE_NOTE_KEYS[id]),
                     }))}
                     onSelect={id => {
                         setOpen(null);
