@@ -3385,6 +3385,7 @@
 | `./resources` | `ANALYTICS_VIEWS_PLUGIN_ID` | value | any |
 | `./resources` | `ANALYTICS_VIEW_ACTION_IDS` | value | any |
 | `./resources` | `ANALYTICS_VIEW_ARTIFACT_KIND_V1` | value | any |
+| `./resources` | `ASSET_PACK_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `ArtifactAccessActionOutputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionInputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionOutputSchemasV1` | value | any |
@@ -3438,6 +3439,11 @@
 | `./resources` | `PluginTranscriptActivitySnapshotV1Schema` | value | any |
 | `./resources` | `PromptAssetContribution` | type | any |
 | `./resources` | `PublicShareReviewOwnerOpenedCommentsV1Schema` | value | any |
+| `./resources` | `RegistryAssetItemTypeV1` | type | any |
+| `./resources` | `RegistryAssetItemTypeV1Schema` | value | any |
+| `./resources` | `RegistryAssetMediaTypeV1Schema` | value | any |
+| `./resources` | `RegistryAssetPackPayloadV1` | type | any |
+| `./resources` | `RegistryAssetPackPayloadV1Schema` | value | any |
 | `./resources` | `RegistryCopyLineageV1Schema` | value | any |
 | `./resources` | `RegistryItemPointerV1Schema` | value | any |
 | `./resources` | `RegistryItemSummaryV1` | type | any |
@@ -3449,9 +3455,11 @@
 | `./resources` | `ResourcesService` | type | any |
 | `./resources` | `StoreCopyUpdateStatusV1` | type | any |
 | `./resources` | `StoredContentPublicSharesListResponseV1Schema` | value | any |
+| `./resources` | `TarEntryV1` | type | any |
 | `./resources` | `classifyStoreCopyReadFailureV1` | value | any |
 | `./resources` | `createCloudSavedEnvironmentOptionsResource` | value | any |
 | `./resources` | `createDeploymentTargetOptionsResource` | value | any |
+| `./resources` | `decodeRegistryAssetPackBodyV1` | value | any |
 | `./resources` | `evaluateStoreCopyUpdateV1` | value | any |
 | `./resources` | `hasResourceAccessLevelV1` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
@@ -3459,7 +3467,9 @@
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
 | `./resources` | `readDesignPreviewPhotoDeliveryV1` | value | any |
+| `./resources` | `readIconifyJsonV1` | value | any |
 | `./resources` | `readSkillFrontmatterV1` | value | any |
+| `./resources` | `readTarGzipEntriesV1` | value | any |
 | `./resources` | `writeZipEntriesV1` | value | any |
 | `./reviews` | `CreateReviewCommentFingerprintInput` | type | any |
 | `./reviews` | `REVIEW_ARTIFACT_KIND_V1` | value | daemon |
