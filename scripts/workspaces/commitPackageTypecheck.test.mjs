@@ -69,7 +69,7 @@ case "$1" in
         exit 64 ;;
       configuration) exit 1 ;;
     esac
-    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl4 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner ;;
+    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl4 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner nl2 fixture-nl2 /dev/null /tmp /usr/bin 0 20000000000 /nl2/runner ;;
   --select-git-worker)
     case "$*" in
       *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
@@ -125,6 +125,12 @@ esac
       status: 64, stderr: '[preferred-execution] runtime build dispatch requires --control-stdin\n',
     });
     assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('the configured nl2 worker can take a scoped exact-tree submission', async () => {
+    const submission = await prepareExactTreeSubmission({
+      ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' },
+    });
+    assert.deepEqual(submission.selection?.workers.map(worker => worker.name), ['nl2']);
   });
   await t.test('scoped inventory reaches the primary launcher from linked tooling without an installation', async () => {
     // The test process has workspace packages and a source loader. A sparse
