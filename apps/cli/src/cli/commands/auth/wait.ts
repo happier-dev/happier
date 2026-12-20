@@ -292,7 +292,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
 
   try {
     if (target.descriptor) {
-      const initialSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
+      const initialSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
       verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: initialSnapshot, phase: 'first_contact' });
     }
     while (true) {

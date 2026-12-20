@@ -94,7 +94,7 @@ describe('remote enrollment carrier composition', () => {
         carrierFailure: { attemptedCarrier: 'https', reason: 'identity_mismatch',
           irohAttempt: { outcome: 'unavailable', reason: 'home_unreachable' } } });
       expect(paired).toBe(identityMatches);
-      expect(fetchBoundary).toHaveBeenCalledTimes(path === 'relay' || !identityMatches ? 1 : 2);
+      expect(fetchBoundary).toHaveBeenCalledTimes(1);
       expect(post).toHaveBeenCalledTimes(identityMatches ? 1 : 0);
       if (identityMatches) expect(String(post.mock.calls[0]?.[0])).toBe(`${path === 'relay' ? 'http://127.0.0.1:48123' : normalizeServerHttpBaseUrl(origin)}/v1/auth/request`);
       expect(addon.ensureHomeTunnel).toHaveBeenCalledOnce();
@@ -102,7 +102,7 @@ describe('remote enrollment carrier composition', () => {
     });
   });
 
-  it.each(['acquisition', 'fallback', 'https', 'iroh'] as const)('preserves the failed carrier through the actual guest CLI and controller without re-polling (%s)', async carrier => {
+  it.each(['acquisition', 'fallback', 'iroh'] as const)('preserves the failed carrier through the actual guest CLI and controller without re-polling (%s)', async carrier => {
     await withTempDir('happier-enrollment-carrier-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: origin, HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
       vi.resetModules();
@@ -118,8 +118,6 @@ describe('remote enrollment carrier composition', () => {
       };
       nativeBoundary.addon = addon;
       const fetchBoundary = vi.fn<typeof fetch>(async () => { throw new TypeError('private-network-detail'); });
-      if (carrier === 'https') fetchBoundary.mockResolvedValueOnce(Response.json({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }));
       vi.stubGlobal('fetch', fetchBoundary);
       vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {
         yield Buffer.from(JSON.stringify({ kind: 'descriptor', descriptor, authority: 'trusted_enrollment' }));
@@ -134,9 +132,9 @@ describe('remote enrollment carrier composition', () => {
         rawArgv: [], terminalRuntime: null })).rejects.toThrow('test_exit');
       const envelope = JSON.parse(chunks.join(''));
       const code = carrier === 'acquisition' || carrier === 'fallback' ? 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE' : 'HOME_FEATURES_NETWORK';
-      const attemptedCarrier = carrier === 'https' || carrier === 'fallback' ? 'https' : 'iroh';
+      const attemptedCarrier = carrier === 'fallback' ? 'https' : 'iroh';
       const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'unavailable' : 'transport';
-      const irohAttempt = carrier === 'https' || carrier === 'fallback'
+      const irohAttempt = carrier === 'fallback'
         ? { outcome: 'unavailable', reason: 'home_unreachable' } : undefined;
       expect(envelope).toMatchObject({ ok: false, error: { code, carrierFailure: { attemptedCarrier, reason,
         ...(irohAttempt ? { irohAttempt } : {}) } } });
@@ -164,7 +162,7 @@ describe('remote enrollment carrier composition', () => {
       expect(ActionOperationFailureV1Schema.parse({ errorCode: presented?.code, error: presented?.message }).error).toBe(result.message);
       expect(addon.ensureHomeTunnel).toHaveBeenCalledOnce();
       expect(addon.shutdownEndpoint).toHaveBeenCalledOnce();
-      expect(fetchBoundary).toHaveBeenCalledTimes(carrier === 'acquisition' ? 0 : carrier === 'https' ? 2 : 1);
+      expect(fetchBoundary).toHaveBeenCalledTimes(carrier === 'acquisition' ? 0 : 1);
     });
   });
 });

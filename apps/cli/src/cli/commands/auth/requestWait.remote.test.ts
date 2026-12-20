@@ -49,10 +49,14 @@ describe('buffered normal auth request/wait', () => {
         return true;
       };
       vi.spyOn(process.stdout, 'write').mockImplementation(writePipe);
-      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => new Response(JSON.stringify({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
-        ...(String(url).endsWith('/v1/features/authenticated') ? { homeConnectionDescriptor: descriptor } : {}),
-      }), { status: 200 })));
+      let publicFeatureReads = 0;
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+        if (String(url).endsWith('/v1/features')) publicFeatureReads += 1;
+        return new Response(JSON.stringify({ features: {},
+          capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+          ...(String(url).endsWith('/v1/features/authenticated') ? { homeConnectionDescriptor: descriptor } : {}),
+        }), { status: 200 });
+      }));
       let response = '';
       let statusReads = 0;
       let registration: unknown;
@@ -103,6 +107,7 @@ describe('buffered normal auth request/wait', () => {
       expect(installationCandidate).toMatchObject({ machineId: request.machineId, installationId: request.installationId });
       expect(request.machineId).toEqual(expect.any(String));
       expect(request.installationId).toEqual(expect.any(String));
+      expect(publicFeatureReads).toBe(1);
       response = Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
         terminalEphemeralPublicKey: Buffer.from(request.publicKey, 'base64'),
         pairingSecret: Buffer.from(request.pairing.secretB64Url, 'base64url'),
@@ -166,6 +171,7 @@ describe('buffered normal auth request/wait', () => {
           ...('source' in enrollment ? { deploymentApp: deploymentAppBinding } : {}) });
       }
       expect((await readdir(homeDir, { recursive: true })).some((path) => /(?:^|[\\/])access\.key$/u.test(path))).toBe(admission === 'current');
+      expect(publicFeatureReads).toBe(2);
       expect(outputs.join('')).not.toContain('full-account-bearer');
     });
   });

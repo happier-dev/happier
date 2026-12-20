@@ -77,7 +77,7 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
   if (!acquired.ok) throw Object.assign(new Error('Unable to acquire the selected Home enrollment carrier', { cause: acquired.error }),
     { code: 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', carrierFailure: acquired.carrierFailure });
   try {
-    const featuresSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
+    const featuresSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
     const verified = verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: featuresSnapshot, phase: 'first_contact' });
     const serverIdentityId = verified.homeServerIdentityId;
 

@@ -175,7 +175,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
 
   try {
     throwIfStopped(params.signal, deadlineMs);
-    const initialSnapshot = await fetchServerFeaturesSnapshot({
+    const initialSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
       serverUrl: acquired.runtime.runtimeOrigin,
       timeoutMs: remainingMs(deadlineMs),
       signal: params.signal,
