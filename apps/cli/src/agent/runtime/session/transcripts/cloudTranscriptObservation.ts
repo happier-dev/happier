@@ -30,17 +30,17 @@ export function createCloudTranscriptObservation(input: Readonly<{
         const signal = demand ? AbortSignal.any([demand, input.lifetime]) : input.lifetime;
         if (signal.aborted) return unavailable;
         try {
-            if (!hasBaseline && input.loadCommittedLocalIds) {
+            const result = await input.readCloudTranscript({ after: cursor, signal });
+            if (signal.aborted) return unavailable;
+            if (result.status !== 'replay') return { status: result.status, code: result.diagnostic.code };
+            if (result.events.length > 0 && !hasBaseline && input.loadCommittedLocalIds) {
                 const baseline = await input.loadCommittedLocalIds({ signal });
-                if (!baseline.complete) return unavailable;
+                if (signal.aborted || !baseline.complete) return unavailable;
                 if (baseline.localIds !== committed) {
                     for (const localId of baseline.localIds) committed.add(localId);
                 }
                 hasBaseline = true;
             }
-            const result = await input.readCloudTranscript({ after: cursor, signal });
-            if (signal.aborted) return unavailable;
-            if (result.status !== 'replay') return { status: result.status, code: result.diagnostic.code };
             for (const event of result.events) {
                 // Replay may use stable native IDs, but it never stamps a host Turn.
                 const { turnId: _turnId, ...historical } = event;

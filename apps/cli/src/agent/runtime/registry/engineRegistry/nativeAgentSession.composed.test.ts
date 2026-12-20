@@ -253,7 +253,7 @@ import { createBoundedAgentExternalSessionsContribution } from '@/session/extern
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import { resolveExternalSessionSourceFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity } from '@/usage/collector/nativeUsageAccountingIdentity';
-import { loadCommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -3809,20 +3809,57 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it('observes history through the admitted Cloud runtime and its replacement', async () => {
+    it('reads Cloud replay once per binding and recognizes a same-sequence alias committed after resume', async () => {
         const agentId = 'acme-cloud-observer';
         const { agent, backend } = createExternalContributionFixtures(agentId);
         const runtimeDescriptorV1 = { v: 1, agentId, agent: { source: 'cloud' } } as const;
         const directory = '/tmp/acme-cloud-observer';
         const binding = buildPluginSessionBindingInput({ credentials, directory, startedBy: 'terminal' });
-        const read = vi.fn(async () => ({
-            status: 'unavailable' as const,
-            diagnostic: { code: 'vendor_history_not_entitled', severity: 'error' as const },
-        }));
-        const replacementRead = vi.fn(async () => ({
-            status: 'unavailable' as const,
-            diagnostic: { code: 'vendor_history_absent', severity: 'error' as const },
-        }));
+        const sessionId = 'cloud-observer';
+        const messageCount = 6_001;
+        let baselinePages = 0;
+        let resumeAliasCommitted = false;
+        const delivered: string[] = [];
+        const sessionPort: ReturnType<typeof createNativeSessionClientTestPort> = createNativeSessionClientTestPort(sessionId, {
+            fetchCommittedTranscriptLocalIdBaseline: options => loadCommittedTranscriptLocalIdBaseline({
+                ...options,
+                localIds: getSessionCommittedTranscriptLocalIds(sessionPort),
+                async fetchPage({ limit, beforeSeq }) {
+                    baselinePages++;
+                    const newest = (beforeSeq ?? messageCount + 1) - 1;
+                    const count = Math.min(newest, limit);
+                    const messages = Array.from({ length: count }, (_row, index) => {
+                        const seq = newest - index;
+                        const localId = seq === 1 ? 'native-1' : `segment-${seq}`;
+                        return {
+                            seq, localId,
+                            ...(seq === 6 && resumeAliasCommitted ? {
+                                meta: {
+                                    happierStreamSegmentV1: {
+                                        v: 1, segmentKind: 'assistant', segmentState: 'complete',
+                                        segmentLocalId: localId, sourceMessageId: 'native-6',
+                                    },
+                                },
+                            } : {}),
+                        };
+                    });
+                    const hasMore = newest > count;
+                    return { messages, hasMore, nextBeforeSeq: hasMore ? newest - count + 1 : null };
+                },
+            }),
+            enqueueAgentMessageCommitted: async (_provider, _body, { localId }) => {
+                delivered.push(localId);
+                return { persisted: true, delivered: true, committedSequence: messageCount + 1 };
+            },
+        } satisfies Pick<SessionClientPort, 'fetchCommittedTranscriptLocalIdBaseline' | 'enqueueAgentMessageCommitted'>);
+        const replay = (...sequences: number[]) => ({
+            status: 'replay' as const,
+            events: sequences.map(seq => ({
+                kind: 'transcript-message-committed' as const, role: 'assistant' as const,
+                sequence: seq, sessionId, messageId: `native-${seq}`, text: `provider row ${seq}`, emittedAtMs: 1,
+            })),
+            nextCursor: sequences.length ? `provider-${sequences.at(-1)}` : null,
+        });
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { async open(request) {
                 expect(request.runtimeDescriptorV1).toEqual(runtimeDescriptorV1);
@@ -3830,7 +3867,10 @@ describe('native Agent session host adapter', () => {
                     send: async () => ({ status: 'admitted' }),
                     watch: () => ({ dispose() {} }),
                     dispose() {},
-                    readCloudTranscript: request.kind === 'resume' ? replacementRead : read,
+                    readCloudTranscript: async () => {
+                        if (request.kind !== 'resume') return replay(1);
+                        return resumeAliasCommitted ? replay(6, messageCount + 1) : replay();
+                    },
                 };
             } } },
             lease: createLease(agentId), agent, backend,
@@ -3840,20 +3880,27 @@ describe('native Agent session host adapter', () => {
         if (!plan.config.createSessionRuntime) throw new Error('expected runtime factory');
         const created = await plan.config.createSessionRuntime({
             directory, metadata: { runtimeDescriptorV1 }, machineId: 'machine-1',
-            session: createNativeSessionClientTestPort('cloud-observer'),
+            session: sessionPort,
             transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
             getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
         } as never);
         try {
             const observe = created.nativeRuntime?.observeCloudTranscript;
             if (!observe) throw new Error('Cloud observation did not reach the bound host runtime');
-            await expect(observe()).resolves.toEqual({ status: 'unavailable', code: 'vendor_history_not_entitled' });
+            expect(baselinePages).toBe(0);
+            await expect(observe()).resolves.toEqual({ status: 'observed' });
+            expect({ baselinePages, delivered }).toEqual({ baselinePages: 13, delivered: [] });
             await created.operations.resetOrDisposeRuntime('runtime_recovery', {
                 kind: 'resume', providerSessionId: 'exact-provider-session', importHistory: false,
             });
-            await expect(observe()).resolves.toEqual({ status: 'unavailable', code: 'vendor_history_absent' });
-            expect(read).toHaveBeenCalledOnce();
-            expect(replacementRead).toHaveBeenCalledOnce();
+            await expect(observe()).resolves.toEqual({ status: 'observed' });
+            const pagesBeforeResumedReplay = baselinePages;
+            // The finalizer adds a native ID to the existing durable row. Its sequence stays 6.
+            resumeAliasCommitted = true;
+            await expect(observe()).resolves.toEqual({ status: 'observed' });
+            expect({ pagesBeforeResumedReplay, baselinePages, delivered }).toEqual({
+                pagesBeforeResumedReplay: 13, baselinePages: 26, delivered: ['native-6002'],
+            });
         } finally {
             await created.operations.resetOrDisposeRuntime('runtime_recovery');
         }

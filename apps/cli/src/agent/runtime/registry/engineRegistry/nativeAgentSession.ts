@@ -6312,9 +6312,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 assertGenerationCurrent();
                 await attestOpenOutcome('prepare');
                 assertGenerationCurrent();
-                // Native resume can publish history during open, before source
-                // follow binds. Hydrate the same durable identity owner first.
-                if (openRequest?.kind === 'resume' && fetchCommittedTranscriptLocalIdBaseline) {
+                // Native history can publish during open. Ordinary Cloud resume
+                // reconciles history on first demand, when the observer can read
+                // aliases committed to an existing row after open.
+                if (openRequest?.kind === 'resume' && fetchCommittedTranscriptLocalIdBaseline
+                    && (openRequest.runtimeDescriptorV1?.agent.source !== 'cloud'
+                        || (openIntent.kind === 'resume' && openIntent.importHistory))) {
                     await fetchCommittedTranscriptLocalIdBaseline.call(hostRuntimeParams.session, { signal });
                 }
                 const openNativeSession = async (): Promise<AgentSessionRuntime> => {
