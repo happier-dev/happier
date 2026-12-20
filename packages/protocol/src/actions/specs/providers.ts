@@ -2,7 +2,7 @@ import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import { readApprovalConnectedAccountTarget, readApprovalAgentReference } from '../actionApprovalValueReferences.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 as inputs, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
-  isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
+  isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, readRequesterProviderMachineCatalogDemandV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction } from '../../providers/providerActionIdsV1.js';
@@ -226,13 +226,8 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
 type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec & Readonly<{
   id: Id; inputSchema: (typeof inputs)[Id]; outputSchema: (typeof outputs)[Id];
 }>;
-const machineProviderCatalogContentDemand: NonNullable<PreNormalizedActionSpec['requesterAccountContentDemandForInput']> = (input, context) => {
-  const target = context.externalActionTarget;
-  return target?.kind === 'machine' && input !== null && typeof input === 'object'
-    && 'machineId' in input && input.machineId === target.machineId ? 'own-account' : false;
-};
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean; machineAccountCatalog?: true;
+  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
   return {
@@ -247,7 +242,10 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     } } : {}),
     returnsContent: 'none',
     sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write',
-    ...(options.machineAccountCatalog ? { requesterAccountContentDemandForInput: machineProviderCatalogContentDemand } : {}),
+    requesterAccountContentDemandForInput: (input, context) => {
+      const target = context.externalActionTarget;
+      return target?.kind === 'machine' && readRequesterProviderMachineCatalogDemandV1(id, input, target.machineId);
+    },
     requiredAuthority: 'account_automation', executionPlacement: isProviderActionMachineRequiredV1({ actionId: id }) ? 'machine' : 'account', placements: [],
     executionPlacementForInput: input => isProviderActionMachineRequiredV1(parseProviderActionRequestV1(id, input)) ? 'machine' : 'account',
     executionPlacements: resolveProviderActionExecutionPlacementsV1(id),
@@ -280,7 +278,7 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.gateways.choose', 'Choose a gateway contribution',
     'Choose an admitted gateway contribution without creating a connection. Several candidates require an explicit qualified contribution key.', { read: true }),
   providerSpec('providers.connections.describe', 'List Provider connections',
-    'See saved Account Providers, with optional setup and readiness on a machine.', { read: true, machineAccountCatalog: true }),
+    'See saved Account Providers, with optional setup and readiness on a machine.', { read: true }),
   providerSpec('providers.connections.create_contribution', 'Add Provider from a plugin',
     'Connect a Provider that an installed plugin offers.', { danger: true }),
   providerSpec('providers.connections.create_custom', 'Add custom Provider',
@@ -302,9 +300,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.connections.secrets.bind', 'Choose Provider credential',
     'Choose which saved secret a Provider connection signs in with.', { danger: true }),
   providerSpec('providers.models.list', 'List Provider models',
-    'See the models a Provider connection offers.', { read: true, machineAccountCatalog: true }),
+    'See the models a Provider connection offers.', { read: true }),
   providerSpec('providers.models.projection', 'Read models in the model picker',
-    'See the models the model picker shows for an agent, across its Providers.', { read: true, machineAccountCatalog: true }),
+    'See the models the model picker shows for an agent, across its Providers.', { read: true }),
   providerSpec('providers.models.refresh', 'Refresh Provider models',
     'Ask a Provider for its current list of models.', { danger: true, external: true }),
   providerSpec('providers.models.manual.add', 'Add Provider models by name',
@@ -322,9 +320,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.models.experimental.confirm', 'Allow experimental Provider model',
     'Confirm that a model not yet known to work with an agent may be used with it.', { danger: true, confirm: true }),
   providerSpec('providers.models.load', 'Load Provider model',
-    'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true, machineAccountCatalog: true }),
+    'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true }),
   providerSpec('providers.models.cancel_load', 'Cancel Provider model loading',
-    'Stop loading a model on a local Provider.', { danger: true, external: true, machineAccountCatalog: true }),
+    'Stop loading a model on a local Provider.', { danger: true, external: true }),
   providerSpec('providers.models.unload', 'Unload Provider model instance',
     'Remove a loaded instance from a local Provider by its exact instance ID.', { danger: true, external: true }),
   providerSpec('providers.probe', 'Test Provider connection',

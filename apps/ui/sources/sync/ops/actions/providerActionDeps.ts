@@ -2,7 +2,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
-import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { applyProviderDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountProviderDeclarations, readAccountAgentProviderRequirements, readProviderDeclarationPluginIds } from '@/providers/catalog/accountProviderDeclarations';

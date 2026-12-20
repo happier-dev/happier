@@ -1,4 +1,5 @@
 import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -1334,6 +1335,9 @@ export async function bootstrapMachineSyncRuntime(
         }
         if (request.actionId === 'providers.probe') {
           return await providerRuntimeServices.probeForAccount({ ...request.input, machineId: params.machineId }, context);
+        }
+        if (request.actionId === PROVIDER_USAGE_REFRESH_ACTION_ID_V1) {
+          return await providerRuntimeServices.refreshUsage(request.input, { signal: context.signal }, createProviderAccountOperationScope(context));
         }
         if (request.actionId === 'providers.binding.status') {
           return await providerRuntimeServices.resolveBindingStatusForAccount({ ...request.input, machineId: params.machineId }, context);

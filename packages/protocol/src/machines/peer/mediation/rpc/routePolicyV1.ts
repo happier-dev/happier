@@ -29,7 +29,8 @@ import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../../.
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '../../../../connect/configurationActionIdsV1.js';
 import { isApprovalDecisionReviewerBindingV1 } from '../../../../actions/externalActionBindingAuthority.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../../../../bots/templates/botTemplateActionIdsV1.js';
-import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
+import { isProviderActionIdV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
+import { readRequesterProviderMachineActionRoleV1 } from '../../../../providers/providerActionsV1.js';
 import { PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '../../../../actions/specs/projectWorkersActionIdsV1.js';
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 

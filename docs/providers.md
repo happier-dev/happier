@@ -719,6 +719,12 @@ background polling, Session ledger or Account-settings observation writer is add
 The shared Action classifies this as a safe read on every surface, without default
 approval. Explicit approval preferences still apply to a person's Refresh action.
 
+In 0.3 development, a requester with Use access to a shared Machine can refresh
+usage for their own saved Provider connection there. The Provider Action owner
+supplies the signed Machine placement and requester Account catalog demand for
+usage, saved probe, binding status, and model listing. The Machine reads usage
+with the requester's admitted connection and credential bindings.
+
 The Z.AI connection uses its saved key to read the personal Coding Plan's five-hour
 and weekly quotas. The usage probe uses the authorization format published by
 Z.AI's usage-query plugin. Each window preserves the vendor-reported percentage

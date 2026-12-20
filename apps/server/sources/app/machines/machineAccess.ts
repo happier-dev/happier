@@ -30,7 +30,8 @@ import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
-import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { isProviderActionIdV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';

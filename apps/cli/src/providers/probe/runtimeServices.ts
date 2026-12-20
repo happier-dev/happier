@@ -229,7 +229,8 @@ export type RuntimeProviderServices = Readonly<{
     scope: Omit<RuntimeProviderOperationScope, 'lifetime'>,
     signal: AbortSignal,
   ): Promise<ProviderBatchResultV1>;
-  refreshUsage(request: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime): Promise<DaemonProviderUsageRefreshResponseV1>;
+  refreshUsage(request: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime,
+    accountScope?: Omit<RuntimeProviderOperationScope, 'lifetime'>): Promise<DaemonProviderUsageRefreshResponseV1>;
   probe(
     rawInput: unknown,
     trigger?: 'manual_refresh' | 'enable',
@@ -1552,13 +1553,14 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
 
   async function refreshUsage(request: DaemonProviderUsageRefreshRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
+    accountScope?: Omit<RuntimeProviderOperationScope, 'lifetime'>,
   ): Promise<DaemonProviderUsageRefreshResponseV1> {
     const identity = 'connectionId' in request ? request : { machineId: request.machineId };
     if (!isProviderFeatureEnabled()) return { status: 'error',
       error: createProviderErrorV1('provider_feature_disabled', identity) };
     if (identity.machineId !== input.machineId) return { status: 'error',
       error: createProviderErrorV1('provider_not_enabled_on_machine', identity) };
-    const scope = withOperationLifetime(undefined, waiterLifetime?.signal);
+    const scope = { ...withOperationLifetime(undefined, waiterLifetime?.signal), ...accountScope };
     if ('connectedAccountSource' in request) {
       return readConnectedAccountProviderUsage({ selected: request.connectedAccountSource, machineId: request.machineId,
         authority: input.connectedAccountUsage, resolveRegistry, resolveParsers: resolveContributedUsageParsers, client,
@@ -1566,7 +1568,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         isCurrent: () => waiterLifetime?.isCurrent?.() !== false });
     }
     const identityForConnection = request;
-    const unavailable = await refreshAmbientCatalog(identityForConnection, scope.lifetime);
+    const unavailable = scope.getAccountSettingsSnapshot ? null : await refreshAmbientCatalog(identityForConnection, scope.lifetime);
     if (unavailable) return { status: 'error', error: unavailable };
     const context = await resolveConnectionContext(identityForConnection, scope);
     if (!context.ok) return { status: 'error', error: context.error };
@@ -1589,6 +1591,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         if (!snapshot) return { ok: false, error: authorizationChanged(identityForConnection, 'account_snapshot_unavailable') };
         return admitRuntimeProviderSavedSecret({ connection, providerSettings, snapshot,
           getAccountSettingsSnapshot: context.value.readSnapshot, lifetime: scope.lifetime, usageSourceId,
+          ...(scope.getAccountSettingsSnapshot ? { operationContext: scope.savedSecretOperationContext ?? null } : {}),
         });
       },
     });

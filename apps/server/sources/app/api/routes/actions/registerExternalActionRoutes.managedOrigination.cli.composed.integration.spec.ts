@@ -783,6 +783,8 @@ describe('ordinary Account managed Action origination', () => {
         ['agent Session', 'providers.connections.enabled.set'],
         ['Account', 'providers.models.list'],
         ['agent Session', 'providers.models.list'],
+        ['Account', 'providers.usage.refresh'],
+        ['agent Session', 'providers.usage.refresh'],
         ['Account', 'providers.probe'],
         ['agent Session', 'providers.probe'],
         ['Account', 'providers.binding.status'],
@@ -797,24 +799,24 @@ describe('ordinary Account managed Action origination', () => {
         const principal = { kind: 'account' as const, accountId: requester.account.id };
         const grantTarget = { actorAccountId: selected.account.id, machineId: target.machineId, principal };
         const instance = await app(async () => { throw new Error('Minting cannot run the effect'); }, undefined, source);
-        const mint = async () => {
+        const mint = async (actor = requester) => {
             const requestId = crypto.randomUUID();
             const operand = { machineId: target.machineId, connectionId: 'pc_main' };
             const input = actionId === 'providers.connections.enabled.set'
                 ? { ...operand, action: 'setEnabled', enabled: true, scope: 'machine' }
                 : ownedSession ? { machineId: target.machineId, sessionId: ownedSession.session.id } : operand;
             const envelope = { v: 1 as const, requestId, target, input };
-            const origin = source && SessionActionRpcOriginV1Schema.parse({ v: 1,
+            const origin = actor === requester && source ? SessionActionRpcOriginV1Schema.parse({ v: 1,
                 caller: { kind: 'session', sessionId: source.session.id, starterDepth: 0, turnDepth: 1 },
-                sourceTurnId: 'provider-action-turn', callerPermissionMode: 'default', requestId });
-            const installationProof = origin && signMachineInstallationProof({ privateKey: requester.keys.secretKey,
-                payload: { version: 1, accountId: requester.account.id, ...requester.controller,
+                sourceTurnId: 'provider-action-turn', callerPermissionMode: 'default', requestId }) : undefined;
+            const installationProof = origin && signMachineInstallationProof({ privateKey: actor.keys.secretKey,
+                payload: { version: 1, accountId: actor.account.id, ...actor.controller,
                     externalActionOrigin: { homeId, actionId, requestId,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
             const response = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                headers: { authorization: `Bearer ${requester.token}` },
+                headers: { authorization: `Bearer ${actor.token}` },
                 payload: { v: 1, machineId: target.machineId, envelope,
-                    ...(origin ? { sessionActionOrigin: origin, sessionActionSource: requester.controller, installationProof } : {}) } });
+                    ...(origin ? { sessionActionOrigin: origin, sessionActionSource: actor.controller, installationProof } : {}) } });
             return { response, origin };
         };
         try {
@@ -823,6 +825,11 @@ describe('ordinary Account managed Action origination', () => {
             expect(outside.response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
 
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grantTarget, level: 'view' }));
+            if (actionId === 'providers.usage.refresh') {
+                const unrelated = await mint(await fixture(true));
+                expect(unrelated.response.statusCode, unrelated.response.body).toBe(409);
+                expect(unrelated.response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+            }
             const accepted = await mint();
             expect(accepted.response.statusCode, accepted.response.body).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(accepted.response.json());

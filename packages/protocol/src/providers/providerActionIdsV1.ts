@@ -44,6 +44,7 @@ export const PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 = 'providers.connections.
 export const PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 = 'providers.connections.delete' as const satisfies ProviderActionIdV1;
 export const PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 = 'providers.models.projection' as const satisfies ProviderActionIdV1;
 export const PROVIDER_MODEL_REFRESH_ACTION_ID_V1 = 'providers.models.refresh' as const satisfies ProviderActionIdV1;
+export const PROVIDER_USAGE_REFRESH_ACTION_ID_V1 = 'providers.usage.refresh' as const satisfies ProviderActionIdV1;
 export function selectedProviderConnectionInputKeyV1(actionId: string): 'connectionId' | 'sourceConnectionId' | undefined {
   if (actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1) return 'sourceConnectionId';
   if (actionId === 'providers.models.list' || actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load) return 'connectionId';
@@ -53,23 +54,6 @@ export function isProviderActionIdV1(value: string): value is ProviderActionIdV1
   return (PROVIDER_ACTION_IDS_V1 as readonly string[]).includes(value);
 }
 
-/** Signed Machine roots that the receiver can run with the requester's Account catalog. */
-export function readRequesterProviderMachineActionRoleV1(actionId: string | undefined): 'use' | 'manage' | undefined {
-  switch (actionId) {
-    case 'providers.connections.describe':
-    case 'providers.connections.enabled.set':
-    case 'providers.models.list':
-    case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load:
-    case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel:
-    case 'providers.probe':
-    case 'providers.batch.submit':
-    case 'providers.batch.status':
-    case 'providers.batch.results':
-    case 'providers.batch.cancel':
-    case 'providers.binding.status': return 'use';
-    default: return undefined;
-  }
-}
 type ProviderAccountActionIdV1 = 'providers.defaults.set' | 'providers.models.source_visibility.set' | 'providers.gateways.choose';
 type ProviderActionRpcRouteV1 = Readonly<{ method: string; mutation: boolean }>;
 export function resolveProviderActionRpcRouteV1(actionId: Exclude<ProviderActionIdV1, ProviderAccountActionIdV1>): ProviderActionRpcRouteV1;
