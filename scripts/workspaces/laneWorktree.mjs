@@ -15,7 +15,7 @@ import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../..
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
-import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from './workspaceBundleLock.mjs';
 
 const exec = promisify(execFile);
 const advisoryBytes = 2 * CONTROLLER_DISK_FLOOR_BYTES;
@@ -354,7 +354,12 @@ async function* untrackedPaths(path, env, ignored) {
   }
 }
 
-async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned }) {
+async function checkIdle(path, isInUse) {
+  await verifyNoMounts(path);
+  if (await isInUse(path)) throw new Error('registered lane worktree is in use');
+}
+
+async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned, inspected }) {
   const { path } = record;
   const parent = dirname(path);
   const legacyParent = parent === legacyLaneRoot(main);
@@ -368,8 +373,7 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
   if (!fields?.includes('detached') || fields.some(field => /^(?:locked|prunable)(?: |$)/u.test(field))) {
     throw new Error('registered lane must have an unlocked detached Git worktree');
   }
-  await verifyNoMounts(path);
-  if (await isInUse(path)) throw new Error('registered lane worktree is in use');
+  if (!inspected) await checkIdle(path, isInUse);
 
   const head = fields.find(field => field.startsWith('HEAD '))?.slice(5);
   if (!head || !(await git(['for-each-ref', '--count=1', `--contains=${head}`, 'refs/heads', 'refs/tags'], main)).trim()) {
@@ -538,7 +542,9 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   }
 
   const lockPath = `${registry}.lock`;
-  const result = await withWorkspaceBundleLock(async ({ assertOwned }) => {
+  const held = [];
+  const retain = ({ lane, path }, error) => held.push({ lane, path, reason: error.message });
+  const transact = candidate => withWorkspaceBundleLock(async ({ assertOwned }) => {
     const saved = await loadRegistry(registry, main);
     const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
     const current = saved.filter(record => linked.has(record.path));
@@ -547,42 +553,36 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       await publishRegistry(registry, current);
     }
     if (operation !== 'create') {
-      let selected = operation === 'sweep' ? current.filter(record => record.releasedAt)
+      // Another lane may have reused the same path during the unlocked scan.
+      const selected = operation === 'sweep'
+        ? current.filter(item => candidate && item.path === candidate.path && item.createdAt === candidate.createdAt
+          && item.releasedAt === candidate.releasedAt && item.base === candidate.base)
         : current.filter(record => record.path === normalize(lane) || record.lane === lane);
-      if (operation !== 'sweep' && selected.length !== 1) throw new Error('not a registered lane worktree');
+      if (operation === 'sweep' && !selected.length) return;
+      if (selected.length !== 1) throw new Error('not a registered lane worktree');
+      let [record] = selected;
       if (operation === 'release') {
-        const [record] = selected;
         const released = { ...record, releasedAt: record.releasedAt ?? now().toISOString() };
         assertOwned();
         await publishRegistry(registry, current.map(item => item === record ? released : item));
-        selected = [released];
+        record = released;
       }
-      const removed = [];
-      const held = [];
-      let remaining = current;
-      for (const record of selected) {
-        // A sweep owns no priority scope. Finish each closeout atomically,
-        // then let a waiting lane proceed before another open-handle scan.
-        if (operation === 'sweep' && readWorkspaceBundleLockPriorityState(lockPath).firstScopeId) break;
-        assertOwned();
-        let result;
-        try {
-          result = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned });
-        } catch (error) {
-          if (operation === 'remove') throw error;
-          held.push({ lane: record.lane, path: record.path, reason: error.message });
-          continue;
+      assertOwned();
+      let removed;
+      try {
+        removed = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned, inspected: operation === 'sweep' });
+      } catch (error) {
+        if (operation === 'sweep') {
+          retain(record, error);
+          return;
         }
-        assertOwned();
-        remaining = remaining.filter(item => item.path !== record.path);
-        await publishRegistry(registry, remaining);
-        removed.push(result);
+        if (operation !== 'release') throw error;
+        write(`Released lane ${lane} retained (${error.message}); sweep will retry`);
+        return record;
       }
-      if (operation === 'release') {
-        if (held.length) write(`Released lane ${lane} retained (${held[0].reason}); sweep will retry`);
-        return removed[0] ?? selected[0];
-      }
-      return operation === 'remove' ? removed[0] : { inventory, removed, held };
+      assertOwned();
+      await publishRegistry(registry, current.filter(item => item.path !== record.path));
+      return removed;
     }
     const path = siblingLanePath(main, lane);
     if (current.some(record => siblingLanePath(main, record.lane) === path) || await observeDirectory(path)) {
@@ -630,6 +630,29 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     }
     return record;
   }, { lockPath, env, wait: operation !== 'sweep' });
+  if (operation === 'sweep') {
+    const removed = [];
+    if (existing.length !== records.length) await transact();
+    for (const record of existing) {
+      if (!record.releasedAt) continue;
+      if (readWorkspaceBundleLockPriorityState(lockPath).firstScopeId) break;
+      try {
+        await checkIdle(record.path, isInUse);
+      } catch (error) {
+        retain(record, error);
+        continue;
+      }
+      try {
+        const closed = await transact(record);
+        if (closed) removed.push(closed);
+      } catch (error) {
+        if (error.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) break;
+        throw error;
+      }
+    }
+    return await finish({ inventory, removed, held });
+  }
+  const result = await transact();
   if (withInstall) {
     try { await installLaneDependencies(result.path, gitEnv); }
     catch (error) {

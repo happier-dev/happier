@@ -264,8 +264,9 @@ After the lane relinquishes the checkout and all users have exited, run
 `remove <path>` from outside it for immediate closeout or `release <path>` to
 allow a later pressure sweep. The lane owner or coordinating maintainer must make that
 release decision. Age and the absence of open files never confer release.
-When a lane waits for the registry, the background sweep finishes its current
-checkout and yields. Remaining checkouts stay registered for the next sweep.
+The background sweep checks for open handles outside the registry lock, then
+confirms the same release and rechecks handles under the lock before removal.
+It yields between checkouts when a lane waits for the registry.
 Closeout keeps the HEAD, tracked changes and staged changes in the Git common
 directory's `p03-lane-archives/`. It can copy ordinary Markdown and text
 evidence or patches from the released checkout's `.project/tmp/`.

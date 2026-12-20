@@ -390,8 +390,21 @@ test('a waiting lane gets the registry before the sweep inspects another release
   } });
   assert.equal(inspected.length, 1, 'a pending foreground operation must interrupt the batch');
   waiter.dispose();
+  const checks = [];
+  const sweep = () => runLaneWorktreeCommand({ ...repo, args: ['sweep'], write() {}, isInUse: async path => {
+    const locked = await readFile(lockPath).then(() => true, error => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    });
+    checks.push(locked);
+    return locked && path.endsWith('first');
+  } });
+  const raced = await sweep();
+  assert.deepEqual(checks, [false, true, false, true], 'only the final open-handle check needs the registry lock');
+  assert.deepEqual(raced.removed.map(item => item.lane), ['second']);
+  assert.deepEqual(raced.held.map(item => item.lane), ['first']);
   const next = await runLaneWorktreeCommand({ ...repo, args: ['sweep'], write() {}, isInUse: async () => false });
-  assert.deepEqual(next.removed.map(item => item.lane).sort(), ['first', 'second']);
+  assert.deepEqual(next.removed.map(item => item.lane), ['first']);
 });
 
 test('release closes an idle registered worktree immediately and preserves unregistered trees', async t => {
