@@ -1249,13 +1249,22 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             ?? projectLaunchContext?.ingress?.callerInputAuthorization,
           bootstrap: projectLaunchContext?.requester?.bootstrap ?? roundContext?.requesterSessionBootstrap,
         });
+        const canUseInstalledAccount = await canUseLocalRuntimeReviewAccount(
+          roundContext ?? { ...opts, serverId: opts?.serverId ?? params.context.serverId },
+          params.context.runtimeAccountId ?? null, params.context.serverId);
+        const ownerReceipt = roundContext?.rpcSessionAuthorization;
+        const retainedRequester = runState?.requesterWorkAttributionV1;
+        // Home admits a direct Session owner without exporting a new Machine stamp.
+        // This exact Session can continue its saved requester only for its own Account.
+        const sessionOwnerRequester = canUseInstalledAccount && sessionId !== null
+          && ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
+          && ownerReceipt.sessionId === sessionId && retainedRequester?.accountId === params.context.runtimeAccountId
+          && retainedRequester?.serverId === params.context.serverId ? retainedRequester : undefined;
         reviewRoundCustody = {
           requesterReviewPorts,
-          installedReviewCustody: !await canUseLocalRuntimeReviewAccount(
-            roundContext ?? { ...opts, serverId: opts?.serverId ?? params.context.serverId },
-            params.context.runtimeAccountId ?? null, params.context.serverId) ? 'refused' : undefined,
+          installedReviewCustody: canUseInstalledAccount ? undefined : 'refused',
           requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(roundContext, params.context.serverId)
-            ?? opts?.requesterWorkAttributionV1,
+            ?? opts?.requesterWorkAttributionV1 ?? sessionOwnerRequester,
         };
       }
       const reviewRoundCapture = roundContext ? {
