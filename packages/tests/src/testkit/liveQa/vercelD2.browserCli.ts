@@ -161,25 +161,20 @@ async function replay(config: ReturnType<typeof configuration>) {
         }
         await assertZeroMachines();
 
-        stage = 'cold Browser paste and Vercel Connect';
+        stage = 'cold Browser paste and Vercel Where selection';
         browser = await chromium.launch();
         const page = await browser.newPage({ locale: 'en-US' });
         await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
             serverUrl: config.homeUrl, credentials: buildTestAccountCliAuthCredentials(account),
             storageScope: config.storageScope, serverIdentityId: config.homeId,
         }));
-        await page.goto(`${config.bedUrl}/projects/new-app`, { waitUntil: 'domcontentloaded' });
+        await page.goto(`${config.bedUrl}/projects/new-app`, { waitUntil: 'domcontentloaded', timeout: 300_000 });
         const address = page.getByTestId('newApp.code.address');
-        await address.fill(`https://github.com/${config.repository}`);
+        await address.fill(`https://github.com/${config.repository}`, { timeout: 300_000 });
         await address.press('Enter');
+        await page.getByTestId('newApp.code:pasted').waitFor();
         await page.getByTestId('newApp.continue').click();
-        await page.getByRole('radio', { name: /Vercel/i }).click();
-        await page.getByTestId('project-deployments.platform.connect.add').click();
-        await page.getByTestId('connected-service-setup:method:token').click();
-        await page.getByTestId('connected-account-configuration:teamId').fill(config.teamId);
-        await page.getByTestId('connected-account-configuration:projectId').fill(config.projectId);
-        await page.getByTestId('connected-account-manual:token').fill(token);
-        stage = 'hosted Check and confirmation';
+        await page.getByTestId('project-deployments.draft.target:happier.deploy.vercel/runtime').click();
         const checked = page.waitForResponse(async response => {
             const url = new URL(response.url());
             if (url.origin !== config.homeUrl || url.pathname !== DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1
@@ -190,11 +185,15 @@ async function replay(config: ReturnType<typeof configuration>) {
             return check.success && check.data.kind === 'ready'
                 && check.data.provider.providerIdentity.providerResourceId === config.projectId
                 && check.data.provider.providerIdentity.providerAccountId === config.teamId
-                && check.data.provider.providerIdentity.providerEnvironment === 'production';
+                && check.data.provider.providerEnvironment.selection.kind === 'production';
         });
-        // The configured Team and project can be selected automatically when theirs are the only options.
         void checked.catch(() => undefined);
-        await page.getByTestId('connected-account-manual:submit').click();
+        stage = 'save scoped Vercel token for Home deploy';
+        await page.getByTestId('project-deployments.platform.homeToken.form').locator('input').fill(token);
+        await page.getByTestId('project-deployments.platform.homeToken.information').waitFor();
+        await page.getByTestId('project-deployments.platform.homeToken.save').click();
+        stage = 'hosted Check and confirmation';
+        // The approved Team and project can be selected automatically when theirs are the only options.
         async function selectIfNeeded(field: string, label: string) {
             const row = page.getByTestId(`project-deployments.platform.row:${field}`);
             await row.waitFor();
