@@ -21,6 +21,61 @@ afterEach(async () => {
 });
 
 describe('shared Socket.IO transport', () => {
+  it('cancels a connection whose token is still resolving before it dials', async () => {
+    const endpoint = await start();
+    let notifyEntered!: () => void;
+    const entered = new Promise<void>(resolve => { notifyEntered = resolve; });
+    let deliverToken!: (token: string) => void;
+    const token = new Promise<string>(resolve => { deliverToken = resolve; });
+    let gatewayRequests = 0;
+    http.prependListener('request', () => { gatewayRequests++; });
+    const { transport } = createHappierSocket({
+      endpoint, token: 'test', clientType: 'user-scoped', transports: ['polling'], resolveToken: () => {
+        notifyEntered();
+        return token;
+      },
+    });
+    disposers.push(() => transport.destroy());
+    const connection = expect(transport.connect()).rejects.toMatchObject({ code: 'socket_disconnected_before_connect' });
+    await entered;
+    await transport.disconnect();
+    deliverToken('test');
+    await connection;
+    expect(gatewayRequests).toBe(0);
+  });
+
+  it('refuses a polling redirect without contacting the other peer', async () => {
+    let redirectedRequests = 0;
+    const otherPeer = createServer((_request, response) => {
+      redirectedRequests++;
+      response.writeHead(400).end();
+    });
+    await new Promise<void>(resolve => otherPeer.listen(0, '127.0.0.1', resolve));
+    const otherAddress = otherPeer.address();
+    if (!otherAddress || typeof otherAddress === 'string') throw new Error('No bound address');
+    let gatewayRequests = 0;
+    const gateway = createServer((request, response) => {
+      gatewayRequests++;
+      response.writeHead(307, { Location: `http://127.0.0.1:${otherAddress.port}${request.url}` }).end();
+    });
+    await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+    const gatewayAddress = gateway.address();
+    if (!gatewayAddress || typeof gatewayAddress === 'string') throw new Error('No bound address');
+    const { transport } = createHappierSocket({
+      endpoint: `http://127.0.0.1:${gatewayAddress.port}/qa`, token: 'test',
+      clientType: 'user-scoped', transports: ['polling'],
+      resolveSocketTransport: async () => ({ pollingFetch: fetch }),
+    });
+    try {
+      await expect(transport.connect()).rejects.toBeInstanceOf(Error);
+      expect(gatewayRequests).toBe(1);
+      expect(redirectedRequests).toBe(0);
+    } finally {
+      await transport.destroy();
+      await Promise.all([gateway, otherPeer].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    }
+  });
+
   it('connects scoped RPC to the configured Home prefix through polling', async () => {
     const prefix = '/qa/owned-home';
     const origin = await start({ path: `${prefix}/v1/updates/` }, (_request, response) => {
@@ -32,11 +87,47 @@ describe('shared Socket.IO transport', () => {
     });
     const { socket, transport } = createHappierSocket({
       endpoint: `${origin}${prefix}/`, token: 'test', clientType: 'user-scoped', clientPurpose: 'scoped-rpc',
-      transports: ['polling'],
+      transports: ['polling'], resolveSocketTransport: async () => ({ pollingFetch: fetch }),
     });
     disposers.push(() => transport.destroy());
     await transport.connect();
     expect(await socket.emitWithAck('fixture-echo', 'exact Home')).toBe('exact Home');
+  });
+
+  it('uses the scoped WebSocket factory for the upgrade after protected polling', async () => {
+    const endpoint = await start({
+      allowRequest: (request, callback) => {
+        const url = new URL(request.url ?? '/', endpoint);
+        callback(null, url.searchParams.get('transport') === 'polling');
+      },
+    });
+    let acceptedUpgrade = false;
+    http.prependListener('upgrade', (request, connection) => {
+      const url = new URL(request.url ?? '/', endpoint);
+      acceptedUpgrade = url.searchParams.get('factory') === 'scoped';
+      if (!acceptedUpgrade) connection.destroy();
+    });
+    server.on('connection', socket => socket.on('fixture-echo', (input, ack) => ack(input)));
+    const { socket, transport } = createHappierSocket({
+      endpoint, token: 'test', clientType: 'user-scoped', transports: ['polling', 'websocket'],
+      resolveSocketTransport: async () => ({
+        pollingFetch: fetch,
+        websocketFactory: uri => {
+          const url = new URL(uri);
+          url.searchParams.set('factory', 'scoped');
+          return new WebSocket(url);
+        },
+      }),
+    });
+    disposers.push(() => transport.destroy());
+    const upgrade = new Promise<string>(resolve => socket.io.once('open', () => {
+      socket.io.engine.once('upgrade', () => resolve('websocket'));
+      socket.io.engine.once('upgradeError', () => resolve('failed'));
+    }));
+    await transport.connect();
+    expect(await upgrade).toBe('websocket');
+    expect(acceptedUpgrade).toBe(true);
+    expect(await socket.emitWithAck('fixture-echo', 'after upgrade')).toBe('after upgrade');
   });
 
   it('keeps all settled UI purposes on WebSocket with zero polling or connection churn for an idle minute', async () => {

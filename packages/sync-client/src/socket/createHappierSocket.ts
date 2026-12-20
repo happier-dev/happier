@@ -1,6 +1,7 @@
-import { io, type Socket } from 'socket.io-client';
+import { io, NodeWebSocket, type Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { createSocketTransportAdapter } from './socketTransportAdapter.js';
+import { scopedPollingTransport } from './scopedPollingTransport.js';
 import { websocketFactoryTransport, type HappierWebSocketFactory } from './websocketFactoryTransport.js';
 
 export type HappierSocket = Socket;
@@ -16,6 +17,12 @@ export type CreateHappierSocketParams = HappierSocketRole & Readonly<{
   websocketFactory?: HappierWebSocketFactory;
   withCredentials?: boolean;
   engineOptions?: Readonly<Record<string, unknown>>;
+  resolveSocketTransport?: (signal: AbortSignal) => Promise<Readonly<{
+    agent?: unknown;
+    pollingFetch?: (url: string, init: RequestInit) => Promise<Response>;
+    /** Supplies the upgrade socket for the scoped polling transport. */
+    websocketFactory?: HappierWebSocketFactory;
+  }> | undefined>;
   connectTimeoutMs?: number;
 }>;
 export function createHappierSocket(params: CreateHappierSocketParams): Readonly<{ socket: HappierSocket; transport: ManagedConnectionTransport }> {
@@ -44,14 +51,32 @@ export function createHappierSocket(params: CreateHappierSocketParams): Readonly
   // Manager.timeout supports false; constructor options only type numbers.
   // autoConnect is disabled, so configure the caller's bound before any attempt.
   socket.io.timeout(params.connectTimeoutMs ?? false);
-  const socketTransport = createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs });
   const resolveToken = params.resolveToken;
-  const transport: ManagedConnectionTransport = resolveToken ? {
-    ...socketTransport,
-    async connect() {
-      socket.auth = { ...auth, token: await resolveToken() };
-      await socketTransport.connect();
-    },
-  } : socketTransport;
+  const resolveSocketTransport = params.resolveSocketTransport;
+  const originalAgent = socket.io.opts.agent;
+  const originalTransports = socket.io.opts.transports;
+  const prepareConnect = resolveToken || resolveSocketTransport ? async (signal: AbortSignal) => {
+    const currentToken = resolveToken ? await resolveToken() : undefined;
+    signal.throwIfAborted();
+    if (resolveSocketTransport) {
+      const resolved = await resolveSocketTransport(signal);
+      signal.throwIfAborted();
+      socket.io.opts.agent = (resolved?.agent ?? originalAgent) as typeof originalAgent;
+      if (resolved?.pollingFetch) {
+        const polling = scopedPollingTransport(resolved.pollingFetch);
+        const factory = params.websocketFactory ?? resolved.websocketFactory;
+        const websocket = factory ? websocketFactoryTransport(factory)[0]! : NodeWebSocket;
+        socket.io.opts.transports = (params.websocketFactory ? ['websocket'] : params.transports ?? ['polling', 'websocket']).map(name => {
+          if (name === 'polling') return polling;
+          if (name === 'websocket') return websocket;
+          throw new Error('Unsupported Home socket transport');
+        });
+      } else {
+        socket.io.opts.transports = originalTransports;
+      }
+    }
+    if (currentToken !== undefined) socket.auth = { ...auth, token: currentToken };
+  } : undefined;
+  const transport = createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs, prepareConnect });
   return { socket, transport };
 }
