@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { renderScreen } from '@/dev/testkit';
 import { describe, expect, it } from 'vitest';
 
 import { HAPPIER_SERIES_RAMP_ALPHAS as USAGE_SERIES_RAMP_ALPHAS } from '@happier-dev/plugin-ui/presentation';
@@ -5,6 +7,10 @@ import { HAPPIER_SERIES_RAMP_ALPHAS as USAGE_SERIES_RAMP_ALPHAS } from '@happier
 import { getAgentIdentityColor, getNeutralAgentIdentityColor } from '@/agents/catalog/catalog';
 import {
     createUsageAgentSeriesColor,
+    type UsageAgentPopulationMember,
+    UsageAgentColorProvider,
+    useUsageAgentColor,
+    useUsageAgentSeriesColor,
     usageMeterFill,
     usageSeriesColor,
     usageSignatureAccent,
@@ -142,5 +148,43 @@ describe('Agent series colours', () => {
             expect(read('codex')).toBe(getAgentIdentityColor(theme, 'codex'));
             for (const id of tail) expect(chroma(read(id))).toBeLessThan(48);
         });
+    }
+});
+
+it('renders palette consumers only when the page publishes changed palette inputs', async () => {
+    const theme = { ...lightTheme, dark: false };
+    const leading = { agentId: 'acme-one', weight: 20 };
+    const following = { agentId: 'acme-three', weight: 10 };
+    let renders = 0;
+    const observed: string[] = [];
+    const Chart = React.memo(function Chart({ agentId }: Readonly<{ agentId: string }>) {
+        const color = useUsageAgentColor();
+        renders += 1;
+        observed.push(color(agentId));
+        return null;
+    });
+    function Page({ population }: Readonly<{ population: readonly UsageAgentPopulationMember[] }>) {
+        const color = useUsageAgentSeriesColor(theme, population);
+        return React.createElement(UsageAgentColorProvider, { value: color },
+            React.createElement(Chart, { agentId: leading.agentId }),
+            React.createElement(Chart, { agentId: following.agentId }));
+    }
+
+    const screen = await renderScreen(React.createElement(Page, { population: [leading, following] }));
+    try {
+        expect(renders).toBe(2);
+        expect(observed[0]).not.toBe(observed[1]);
+        const original = [...observed];
+        for (let arrival = 0; arrival < 3; arrival += 1) {
+            await screen.update(React.createElement(Page, { population: [{ ...leading }, { ...following }] }));
+        }
+        expect(renders).toBe(2);
+        await screen.update(React.createElement(Page, {
+            population: [leading, { ...following, weight: 30 }],
+        }));
+        expect(renders).toBe(4);
+        expect(observed.slice(-2)).toEqual(original.reverse());
+    } finally {
+        await screen.unmount();
     }
 });

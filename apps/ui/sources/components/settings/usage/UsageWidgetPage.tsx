@@ -48,7 +48,7 @@ import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLa
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
 import { useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
-import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
+import { readUsageChartAgentIds, UsageAgentColorProvider, useUsageAgentSeriesColor } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
@@ -543,9 +543,10 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   }), [admittedFilters, selectPublishedLayout, session]);
   const agentFilterOptions = scopeFilters.find(filter => filter.field === 'agents')?.options;
   const { theme } = useUnistyles();
-  const agentColor = React.useMemo(() => createUsageAgentSeriesColor(theme, [
+  const agentPopulation = React.useMemo(() => [
     ...resultAgents, ...(agentFilterOptions ?? []).filter(option => option.id !== USAGE_SCOPE_FILTER_ALL).map(option => option.id),
-  ]), [theme, resultAgents, agentFilterOptions]);
+  ], [resultAgents, agentFilterOptions]);
+  const agentColor = useUsageAgentSeriesColor(theme, agentPopulation);
 
   const selected = tabs.find((tab) => tab.id === selectedLayoutId) ?? null;
   // Drawn on first paint from the view list's local edited fact, so the line never arrives late and pushes the widgets.
