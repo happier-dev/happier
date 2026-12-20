@@ -1396,6 +1396,52 @@ fs.writeFileSync(path.join(a[a.indexOf('--profile')+1],'DevToolsActivePort'),${J
   assert.deepEqual(await readFile(source), wav);
 });
 
+test('unpacked extension reaches the remote worker and loads in the managed profile', { skip: process.platform === 'win32' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-extension-' });
+  const extensionPath = join(root, "unpacked extension's path");
+  await mkdir(extensionPath);
+  const manifest = join(extensionPath, 'manifest.json');
+  await writeFile(manifest, JSON.stringify({ manifest_version: 3, name: 'Bridge fixture', version: '1.0' }));
+  const chromePort = await fakeChromeCommandLine(t);
+  const observed = join(root, 'observed.json');
+  const { binDir } = writeFakeBin({ root, name: 'agent-browser', content: `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('open')) {
+  const profile = args[args.indexOf('--profile') + 1];
+  if (args.includes('--executable-path')) {
+    const option = args.indexOf('--extension');
+    fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ profile, extension: option < 0 ? null : args[option + 1] }));
+  }
+  fs.writeFileSync(path.join(profile, 'DevToolsActivePort'), ${JSON.stringify(`${chromePort}\n/devtools/browser/fixture-browser\n`)});
+}
+` });
+  const signals = new EventEmitter();
+  let resolveTunnel, ready;
+  const tunnel = { completion: new Promise(resolve => { resolveTunnel = resolve; }) };
+  await runQaBrowserSession({
+    target: { name: 'absent', platform: 'posix', ssh: 'fixture',
+      repoDir: fileURLToPath(new URL('../../../../../', import.meta.url)), cliHomeDir: root,
+      remotePath: [binDir, dirname(process.execPath)] },
+    stackName: 'agent-qa-browser', stackBaseDir: root, sessionName: 'extension-fixture',
+    url: 'http://localhost:3025', extensionPath, env: { ...process.env, TMPDIR: root },
+    onReady: value => { ready = value; signals.emit('SIGINT'); },
+  }, {
+    signalSource: signals, capture: captureReadyRemote,
+    spawnProcess: (label, _command, args, env, options) => label.startsWith('browser-forward:')
+      ? tunnel : spawnProc(label, '/bin/bash', ['-c', args.at(-1)], env, options),
+    stopProcess: async child => {
+      assert.equal(child, tunnel);
+      resolveTunnel({ code: 0 });
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture-browser' }) }),
+  });
+  assert.deepEqual(JSON.parse(await readFile(observed, 'utf8')), { profile: ready.profile, extension: extensionPath });
+  await assert.rejects(access(ready.profile), { code: 'ENOENT' });
+  await access(manifest);
+});
+
 test('unreadable fake-audio file fails before any remote browser allocation', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-audio-missing-' });
   let remoteCalls = 0;

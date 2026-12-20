@@ -1,6 +1,6 @@
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -161,6 +161,13 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
 }, { capture = runCaptureResult, signalSource = process } = {}) {
   requireSessionName(sessionName);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl ?? env.HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL);
+  const extensionPath = env.HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH;
+  if (extensionPath !== undefined) {
+    if (!isAbsolute(extensionPath)) throw new Error('[dev-targets] browser --extension requires an absolute worker directory');
+    try { await access(join(extensionPath, 'manifest.json')); }
+    catch { throw new Error('[dev-targets] browser --extension requires an unpacked extension with manifest.json on the worker'); }
+  }
+  const headedArgs = gpu || extensionPath ? ['--headed'] : [];
   await reclaimScratchBeforeAllocation(tmpdir());
   const profile = allocateRegisteredScratch('hstack-qa-browser');
   // Keep the IPC identity bounded independently of the human-readable lane
@@ -224,7 +231,7 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     // session keeps that daemon's later teardown away from the serving session.
     // Both launches stay in this worker's owned profile and cleanup lifecycle.
     const discoveryEnv = { ...browserEnv, AGENT_BROWSER_SESSION: discoverySession };
-    const discovery = await capture('agent-browser', ['--session', discoverySession, '--profile', profile, ...(gpu ? ['--headed'] : []),
+    const discovery = await capture('agent-browser', ['--session', discoverySession, '--profile', profile, ...headedArgs,
       '--args', [...launchArgs, '--enable-automation'].join(','), 'open', 'about:blank'], { env: discoveryEnv });
     if (!discovery.ok) throw new Error(`[dev-targets] QA browser launch failed: ${discovery.err || discovery.error?.message || discovery.exitCode}`);
     if (lifetimeAbort.signal.aborted) return;
@@ -246,7 +253,8 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     await writeFile(wrapper, `#!/bin/sh\nexec ${quote(executable)} "$@" ${executableArgs.map(quote).join(' ')}\n`, { mode: 0o700 });
     if (lifetimeAbort.signal.aborted) return;
     openedSession = session;
-    const launch = await capture('agent-browser', ['--session', session, '--profile', profile, ...(gpu ? ['--headed'] : []),
+    const launch = await capture('agent-browser', ['--session', session, '--profile', profile, ...headedArgs,
+      ...(extensionPath ? ['--extension', extensionPath] : []),
       '--executable-path', wrapper, '--args', launchArgs.join(','), 'open', 'about:blank'], { env: browserEnv });
     if (!launch.ok) throw new Error(`[dev-targets] QA browser launch failed: ${launch.err || launch.error?.message || launch.exitCode}`);
     const { port, debuggerPath } = await readQaBrowserEndpoint(profile);
@@ -336,7 +344,7 @@ export async function runQaBrowserSession(input, boundaries = {}) {
   }
 }
 
-async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionName, url, extraUrls = [], workerLoopbackUrl, trustCertPath, fakeAudio = false, gpu = false,
+async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionName, url, extraUrls = [], workerLoopbackUrl, trustCertPath, fakeAudio = false, gpu = false, extensionPath,
   env = process.env, onReady,
 }, { signalSource = process, capture = runCaptureResult, spawnProcess = spawnProc,
   stopProcess = child => killProcessTree(child, 'SIGINT', { graceMs: 2_000 }),
@@ -408,6 +416,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const workerEnv = { HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: paths.stackEnvPath,
     HAPPIER_STACK_PROCESS_KIND: 'browser',
+    ...(extensionPath !== undefined ? { HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH: extensionPath } : {}),
     ...(localOrigin ? { HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL: localOrigin } : {}) };
   const onLine = ({ line }) => {
     if (!line.startsWith(READY_MARKER)) { process.stderr.write(`${line}\n`); return; }
