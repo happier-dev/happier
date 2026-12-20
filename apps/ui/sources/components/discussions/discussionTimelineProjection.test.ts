@@ -23,6 +23,20 @@ describe('readDiscussionMessagePreview', () => {
             .toBe('Release checklist Review status and check Release notes with @Reviewer');
     });
 
+    it('keeps reference markers literal while formatting authored Markdown around them', () => {
+        const id = '762847e4-14cb-45c2-9e3a-06db902a417a';
+        const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+            { t: 'text', text: '## Release checklist\n\n**Review `status` with ' },
+            { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } },
+            { t: 'text', text: '** and check [Release notes](https://example.com/).' },
+            { t: 'attachment', attachment: { kind: 'file', id, name: 'reports/[A](B).md', file: {
+                blobId: id, mime: 'text/markdown', sizeBytes: 3, sha256: 'a'.repeat(64),
+            } } },
+        ] });
+        expect(readDiscussionMessagePreview(content, { session: () => 'Build*Ops*' }))
+            .toBe('Release checklist Review status with @Build*Ops* and check Release notes. [File: reports/[A](B).md]');
+    });
+
     it('projects an identity-only entry without disclosing the raw identity', () => {
         const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('private-task-id', 'other-account') };
         const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'triage_entry', entry }] });

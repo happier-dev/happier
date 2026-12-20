@@ -306,8 +306,10 @@ export function readDiscussionMessagePreview(
   }> = {},
 ): string | null {
   if (!content) return null;
-  const { readableText } = projectDiscussionMessageReferences(content, labels, 'preview');
-  const text = stripMarkdown(readableText);
+  const { inline, parts, readableText } = projectDiscussionMessageReferences(content, labels, 'preview');
+  const text = stripMarkdown(inline.size === 0
+    ? readableText
+    : parts.map(part => typeof part === 'string' ? part : { literal: part.marker }));
   if (isDiscussionDocEditProposalContentV1(content)) {
     const title = t('artifacts.browser.proposal.title');
     return text ? `${title} · ${text}` : title;

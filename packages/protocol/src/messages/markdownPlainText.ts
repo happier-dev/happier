@@ -1,5 +1,5 @@
-/** Canonical Markdown-to-plain preview, shared by transcript previews and Run summaries. */
-export function stripMarkdown(text: string, options?: Readonly<{
+/** Canonical Markdown-to-plain preview. Structured reference labels are already literal text. */
+export function stripMarkdown(input: string | readonly (string | Readonly<{ literal: string }>)[], options?: Readonly<{
   /** Indexed conversation snippets prefix original message bodies with these roles. */
   omitRolePrefixes?: boolean;
   /** Search can match the number itself; previews must retain that searchable text. */
@@ -10,20 +10,27 @@ export function stripMarkdown(text: string, options?: Readonly<{
     literals.push(literal);
     return `\u0000${literals.length - 1}\u0000`;
   };
+  const restoreLiterals = (text: string) => text.replace(/\u0000(\d+)\u0000/g, (_match, index: string) => literals[Number(index)]!);
+
+  const text = typeof input === 'string' ? input : input.map(part => (
+    typeof part === 'string' ? part.replace(/\u0000/g, protectLiteral) : protectLiteral(part.literal)
+  )).join('');
 
   // Code contents are literal, including pipes and Markdown emphasis/link syntax.
   // Protect input NULs too: formatting can join them into a restoration token.
   let literalPattern = /(^|[^`])(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g;
-  if (text.includes('\u0000')) literalPattern = new RegExp(`${literalPattern.source}|\\u0000`, 'g');
+  const protectSourceNul = typeof input === 'string' && text.includes('\u0000');
+  if (protectSourceNul) literalPattern = new RegExp(`${literalPattern.source}|\\u0000`, 'g');
   const protectedText = text.replace(literalPattern,
     (_match, prefix: string, _delimiter: string, code: string | undefined) => {
       if (code === undefined) return protectLiteral('\u0000');
-      return `${prefix === '\u0000' ? protectLiteral(prefix) : prefix}${protectLiteral(code)}`;
+      const start = protectSourceNul && prefix === '\u0000' ? protectLiteral(prefix) : prefix;
+      return `${start}${protectLiteral(typeof input === 'string' ? code : restoreLiterals(code))}`;
     });
   const previewText = options?.omitRolePrefixes
     ? protectedText.replace(/^(?:User|Assistant):[ \t]+/gm, '')
     : protectedText;
-  return previewText
+  const withoutMarkdown = previewText
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '')
     .replace(/\|/g, ' ')
@@ -36,10 +43,8 @@ export function stripMarkdown(text: string, options?: Readonly<{
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/^---+$/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, (marker) => options?.preserveOrderedListNumbers ? marker : '')
-    .replace(/\u0000(\d+)\u0000/g, (_match, index: string) => literals[Number(index)]!)
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/^\s*\d+\.\s+/gm, (marker) => options?.preserveOrderedListNumbers ? marker : '');
+  return restoreLiterals(withoutMarkdown).replace(/\s+/g, ' ').trim();
 }
 
 /** First prose paragraph, without headings or fenced code; the consuming surface owns truncation. */
