@@ -1,5 +1,6 @@
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { onTestFinished } from 'vitest';
 
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopeKeySuffix, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -112,6 +113,16 @@ export function readMachineAdministrationTargetPreferencesFixture(
         const key = selectionKeyFromScopedResourceKey(scope, resourceKey);
         return key === null ? [] : [[key, target] as const];
     }));
+}
+
+/** Restore choices for the mounted Account even if the Home disconnects before test cleanup. */
+export function bindMachineAdministrationTargetPreferencesFixture(scope: ServerAccountScope) {
+    const read = () => readMachineAdministrationTargetPreferencesFixture(scope);
+    const replace = (targets: Readonly<Record<string, MachineAdministrationTargetV1>>) =>
+        replaceMachineAdministrationTargetPreferencesFixture(scope, targets);
+    const previous = read();
+    onTestFinished(() => replace(previous));
+    return { read, replace };
 }
 
 /** Real Administration selection/inventory state for screen subscription tests. */
