@@ -113,7 +113,7 @@ import { createMergedContributionRegistry, createResolvedContributionRegistry } 
 import { resolveMergedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentAcpCatalogPreflight, projectManifestAgentContribution } from '../projection/registry/projectManifestAgentContribution';
 import { projectNativeAgentCliRuntimeDescriptor } from '../projection/registry/agentCliMetadata';
-import { resolveAgentContributionQualifiedId } from '../projection/registry/agentRoutingIdentity';
+import { resolveAgentContributionQualifiedId, resolveAgentRoutingId } from '../projection/registry/agentRoutingIdentity';
 import {
     projectAgentCliAuthCatalogEntry,
     projectAgentCliSessionCommandCatalogEntry,
@@ -8992,8 +8992,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             },
         } : {}),
         async resolvePromptAssetBlocks(promptParams) {
+            const routingId = resolveAgentRoutingId(promptParams.agentId, authoritativeContributes.agents);
+            if (routingId === null) return Object.freeze([]);
             const agents = authoritativeContributes.agents.filter((agent) => (
-                agent.id === promptParams.agentId && agent.pluginId
+                agent.id === routingId && agent.pluginId
             ));
             if (agents.length === 0) return Object.freeze([]);
             if (agents.length !== 1) {
@@ -9025,7 +9027,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 facts: {
                     'plugin.enabled': true,
                     'session.exists': Boolean(promptParams.sessionId),
-                    'session.agentId': promptParams.agentId,
+                    'session.agentId': routingId,
                     'project.exists': Boolean(promptParams.projectId),
                     'browser.exists': false,
                     'host.platform': 'desktop',

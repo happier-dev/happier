@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     accountSettingsParse,
     PluginManifestV2Schema,
@@ -2337,6 +2339,9 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-development-prompt-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-development-prompt-source-'));
         const pluginId = 'acme.development-prompt';
+        const bundledIdentity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude;
+        const bundledRoutingId = resolveContributedAgentRoutingId({ ...bundledIdentity, provenance: 'first_party' });
+        const bundledAddress = buildQualifiedPluginContributionKey(bundledIdentity);
         let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
         try {
             await mkdir(join(pluginRoot, '.happier-plugin'));
@@ -2347,8 +2352,12 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     agents: [{ id: 'reviewer', title: 'Reviewer', runtime: { kind: 'custom' }, primary: 'sessions',
                         capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
                     resources: [{ id: 'instructions', kind: 'prompt', path: './prompt.md', contentType: 'text/markdown' }],
-                    promptAssets: [{ id: 'review', kind: 'systemPrompt', resource: 'instructions',
-                        target: { kind: 'agent', agent: 'reviewer' } }],
+                    promptAssets: [
+                        { id: 'review', kind: 'systemPrompt', resource: 'instructions',
+                            target: { kind: 'agent', agent: 'reviewer' } },
+                        { id: 'bundled-review', kind: 'systemPrompt', resource: 'instructions',
+                            target: { kind: 'agent', agent: bundledIdentity } },
+                    ],
                     hooks: [{
                         id: 'review-context', on: 'agent.composition.resolve',
                         category: 'augmentation', scope: 'agent', executionKind: 'augment',
@@ -2361,8 +2370,12 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             await writeFile(join(pluginRoot, 'daemon.mjs'), `export function activate(api) {
                 api.agents.register('reviewer', () => { throw new Error('Agent execution is not part of prompt preparation'); });
                 api.hooks.register('review-context', (payload) => {
-                    if (!payload.declaredPromptAssetIds.includes('review')) return { enabledPromptAssetIds: [] };
-                    return { enabledPromptAssetIds: ['review'], additionalInstructions: 'Use the checkout evidence.' };
+                    const enabledPromptAssetIds = payload.declaredPromptAssetIds.filter(
+                        id => id === 'review' || id === 'bundled-review',
+                    );
+                    return enabledPromptAssetIds.length
+                        ? { enabledPromptAssetIds, additionalInstructions: 'Use the checkout evidence.' }
+                        : { enabledPromptAssetIds };
                 });
             }`);
             const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
@@ -2383,7 +2396,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     state: { enabled: true },
                 }),
             })).resolves.toMatchObject({ transaction: { status: 'committed' } });
-            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [pluginId] });
+            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [pluginId, bundledIdentity.pluginId] });
             await runtime.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'reviewer' }]);
             const agentId = resolveContributedAgentRoutingId({ pluginId, localId: 'reviewer', provenance: 'external' });
             const expectedPrompt = {
@@ -2394,10 +2407,14 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             })).resolves.toEqual([expectedPrompt]);
 
             const admittedRuntime = runtime;
-            const composeFor = (routingId: string) => resolveAgentCompositionThroughRuntimeRegistry(admittedRuntime, {
-                sessionId: 'session-1', agentId: routingId, runtimeFamily: 'hostSession',
+            const composeFor = (routingId: string, runtimeFamily: 'hostSession' | 'acpSession' = 'hostSession') =>
+                resolveAgentCompositionThroughRuntimeRegistry(admittedRuntime, {
+                    sessionId: 'session-1', agentId: routingId, runtimeFamily,
+                });
+            const unrelatedSameLocalId = buildQualifiedPluginContributionKey({
+                pluginId: 'acme.unrelated', localId: 'reviewer',
             });
-            for (const unrelatedAgentId of ['reviewer', 'claude']) {
+            for (const unrelatedAgentId of ['reviewer', unrelatedSameLocalId]) {
                 await expect(composeFor(unrelatedAgentId)).resolves.toMatchObject({
                     promptAssetBlocks: [],
                     additionalInstructions: [],
@@ -2410,6 +2427,19 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 promptAssetBlocks: [expectedPrompt],
                 additionalInstructions: [{ pluginId, text: 'Use the checkout evidence.' }],
             });
+
+            expect(bundledRoutingId).not.toBe(bundledAddress);
+            const expectedBundledPrompt = { ...expectedPrompt, id: `plugin_prompt_asset.${pluginId}/bundled-review` };
+            const catalogComposition = await composeFor(bundledRoutingId);
+            expect(catalogComposition.promptAssetBlocks).toEqual([expectedBundledPrompt]);
+            const qualifiedComposition = await composeFor(bundledAddress, 'acpSession');
+            expect(qualifiedComposition).toMatchObject({
+                promptAssetBlocks: [expectedBundledPrompt],
+                additionalInstructions: catalogComposition.additionalInstructions,
+            });
+            await expect(runtime.resolvePromptAssetBlocks({
+                agentId: bundledAddress, selectedAsset: { pluginId, localId: 'bundled-review' },
+            })).resolves.toEqual([expectedBundledPrompt]);
         } finally {
             await runtime?.dispose();
             await rm(happyHomeDir, { recursive: true, force: true });
