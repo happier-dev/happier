@@ -2270,7 +2270,7 @@ describe('DocumentShareSheet', () => {
         await modalScreen.unmount();
     });
 
-    it('shows the served publication revision and only uses Work versions for the count of private edits', async () => {
+    it('uses the frozen Work revision for the label and private-edit count on Home and Cloud', async () => {
         // The host serves its one Artifact; here it is the frozen Home copy the Work's link points at, stamped by its publish.
         const homeCopy = (version: number, at: number) => ({
             header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded', sourceVersion: version, frozenAt: at }, body: '{}' });
@@ -2310,21 +2310,21 @@ describe('DocumentShareSheet', () => {
         let screen = await renderScreen(<WorkLink />);
         try {
             await settle();
-            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(4, Date.UTC(2026, 11, 14, 9, 30)));
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(14, Date.UTC(2026, 11, 14, 9, 30)));
             expect(text(screen, 'document-share-public-link-frozen')).toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
             expect(text(screen, 'document-share-public-link-served')).toContain(t('shareSheet.publicLink.servedBy', { name: home }));
 
             await pressUpdate(screen);
             expect(refresh).toHaveBeenCalledTimes(1);
             expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
-            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(5, Date.UTC(2026, 11, 15, 10, 0)));
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
             expect(text(screen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
 
             // Reopening the same link reads the same frozen copy, and the URL stays the one already issued.
             await screen.unmount();
             screen = await renderScreen(<WorkLink />);
             await settle();
-            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(5, Date.UTC(2026, 11, 15, 10, 0)));
+            expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
             expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
         } finally {
             await screen.unmount();
@@ -2381,7 +2381,7 @@ describe('DocumentShareSheet', () => {
 
             // The first successful refresh stamps Cloud's copy, and the open sheet shows it without reopening.
             await pressUpdate(cloudScreen);
-            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(2, Date.UTC(2026, 11, 13, 8, 0)));
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0)));
             expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
 
             // A refused update leaves Cloud's copy; reopened, the sheet still reports it rather than the Home preview.
@@ -2389,11 +2389,11 @@ describe('DocumentShareSheet', () => {
             await cloudScreen.unmount();
             cloudScreen = await renderScreen(<CloudLink />);
             await settle();
-            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(2, Date.UTC(2026, 11, 13, 8, 0)));
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0)));
 
             await pressUpdate(cloudScreen);
             expect(cloudRefresh).toHaveBeenCalledTimes(3);
-            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(3, Date.UTC(2026, 11, 15, 10, 0)));
+            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
             expect(text(cloudScreen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
         } finally {
             await cloudScreen.unmount();

@@ -156,7 +156,9 @@ export function DocumentPublicLinkSection(props: Readonly<{
         && parseActionExecuteFailure(comments.failure)?.errorCode === 'public_share_review_key_required';
     const auditIssue = audit.failed ? link.presentFailure(audit.failure, 'recipient') : null;
     const publishedVersion = link.publishedVersion;
-    const shownVersion = publishedVersion?.kind === 'home' ? publishedVersion.revision.bodyVersion : publishedVersion?.bodyVersion;
+    const shownVersion = frozen?.version ?? (publishedVersion?.kind === 'home'
+        ? publishedVersion.revision.bodyVersion
+        : publishedVersion?.bodyVersion);
     return <View testID={`${idPrefix}document-share-public-link-controls`}>
         {props.destination ? <SegmentedChoiceItem<LinkDestination>
             testID={`${idPrefix}document-share-link-destination`} testIDPrefix={`${idPrefix}document-share-link-destination`}
