@@ -475,7 +475,7 @@ async function finalizeAdmittedCommit({
   const changedPaths = changedRows.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
-    isRollingDeferredProductOutput,
+    isRollingDeferredProductOutput, WEBSITE_PLUGIN_SCHEMA,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
     || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
@@ -533,6 +533,12 @@ async function finalizeAdmittedCommit({
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
     const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
+    // The minified schema cannot merge line by line. Keep the parent copy until
+    // its registered writer renders both authors' source changes together.
+    const regenerateSchema = head !== base && suppliedProducts.includes(WEBSITE_PLUGIN_SCHEMA)
+      && changedRows.some(row => row.path === WEBSITE_PLUGIN_SCHEMA && row.status === 'M')
+      && git(['diff', '--name-only', '--no-renames', '--diff-filter=M', base, head, '--', WEBSITE_PLUGIN_SCHEMA]).length > 0;
+    if (regenerateSchema) exclude.push(WEBSITE_PLUGIN_SCHEMA);
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -633,7 +639,8 @@ async function finalizeAdmittedCommit({
             unverifiable.map(path => `${path}: no owning renderer verified this change`)) };
           const repaired = replaceOutputs(inlineTree, projectedEntries, env);
           const changed = new Set(commitChangedPaths({ repo, base: tree, tree: repaired }).map(({ path }) => path));
-          const staleProducts = suppliedProducts.filter(path => changed.has(path));
+          const staleProducts = suppliedProducts.filter(path => changed.has(path)
+            && !(regenerateSchema && path === WEBSITE_PLUGIN_SCHEMA));
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);

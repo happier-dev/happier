@@ -1641,6 +1641,39 @@ for (const [family, entry, input, outputs, dependencies] of standaloneProductFix
   });
 }
 
+test('publication regenerates a conflicting website plugin schema from both authors and preserves source conflicts', async t => {
+  allowFixtureCapture(t);
+  const schema = 'apps/website/public/schemas/plugin-manifest-v2.json';
+  const first = 'packages/protocol/src/plugins/manifest/first.ts';
+  const second = 'packages/protocol/src/plugins/manifest/second.ts';
+  const { repo, git, base, commit } = fixture(t, {
+    'apps/website/scripts/generate-plugin-manifest-schema.mjs': `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      writeFileSync('${schema}', JSON.stringify(['${first}', '${second}'].map(path => Number(readFileSync(path, 'utf8')))));
+    `,
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    [first]: '0', [second]: '0', [schema]: '[0,0]',
+  });
+  const ref = 'refs/heads/v0.3';
+  commit(first, '1');
+  const candidate = commit(schema, '[1,0]');
+  const stale = commit(schema, '[9,9]');
+  commit(first, '0');
+  commit(second, '2');
+  const parent = commit(schema, '[0,2]');
+  git('update-ref', ref, parent);
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('show', result.commit + ':' + schema), '[1,2]');
+  const conflict = commit(first, '3');
+  assert.equal((await finalizeFrozenCommit({ repo, candidate: conflict, ref })).gate?.check, 'stale_base');
+  git('update-ref', ref, base);
+  assert.equal((await finalizeFrozenCommit({ repo, candidate: stale, ref })).gate?.check, 'runtime generated outputs');
+});
+
 test('Website i18n publication verifies the English catalogue and existing translated slices', async t => {
   allowFixtureCapture(t);
   const website = 'apps/website';

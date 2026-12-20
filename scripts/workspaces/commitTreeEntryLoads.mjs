@@ -1300,7 +1300,12 @@ const websiteSliceRoot = `${websiteI18n}/generated/slices/`;
 const websiteOverlayRoot = `${websiteI18n}/messages/overlays/`;
 const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
 
+export const WEBSITE_PLUGIN_SCHEMA = 'apps/website/public/schemas/plugin-manifest-v2.json';
+
 const standaloneProductProjections = [
+  { entry: 'apps/website/scripts/generate-plugin-manifest-schema.mjs', args: [],
+    outputs: [WEBSITE_PLUGIN_SCHEMA], requiresFeaturePolicies: true,
+    inputs: ['packages/protocol/src/plugins/manifest', websiteWriteChangedFile], capture: ['apps/website/package.json'] },
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
   { entry: 'packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs', args: [],
     outputs: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'],
