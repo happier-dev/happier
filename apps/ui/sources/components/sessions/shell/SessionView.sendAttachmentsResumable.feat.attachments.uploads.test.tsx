@@ -1502,6 +1502,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 ensureSessionRuntimeForPendingInputSpy.mock.invocationCallOrder[0]!,
             );
 
+            expect(uploadSpy.mock.calls[0]?.[0]?.messageLocalId).toBeTruthy();
+            expect(enqueuePendingMessageSpy.mock.calls[0]?.[4]?.localId, 'scoped upload identity').toBe(uploadSpy.mock.calls[0]?.[0]?.messageLocalId);
             const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = enqueuePendingMessageSpy.mock.calls[0] ?? [];
             expect(sentSessionId).toBe('s1');
             expect(String(sentText)).toContain('[attachments]');
@@ -2100,6 +2102,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await pendingFireAndForget[0];
 
             expect(sendMessageSpy).toHaveBeenCalledTimes(1);
+            expect(uploadSpy.mock.calls[0]?.[0]?.messageLocalId).toBeTruthy();
+            expect(sendMessageSpy.mock.calls[0]?.[4]?.localId, 'scoped upload identity').toBe(uploadSpy.mock.calls[0]?.[0]?.messageLocalId);
             const [sentSessionId, sentText, sentDisplayText, sentMetaOverrides] = sendMessageSpy.mock.calls[0] ?? [];
             expect(sentSessionId).toBe('s1');
             expect(String(sentText)).toContain('Review comments:');
