@@ -108,10 +108,12 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // with no blanket margin. Three loaded deployment-protocol suite runs
   // peaked at 1,825,056 KiB; validation-floor-sizing-1104/measurements.json.
   validation: { memoryKiB: 2 * 1024 * 1024, cpuCores: 3, diskClass: 'validation' },
-  // S1b 2026-12-17 02:01Z: UI Playwright with its own Expo needs at least
-  // 8 GiB. Keep that demand through startup and learn larger scoped peaks.
+  // Browser-owned Expo keeps at least 8 GiB through startup. On nl4 an
+  // inherited compiler drove the outer slot to 102 GiB, above its 12.5 GiB
+  // learned estimate. Reserve the largest retained class sample on each host.
   [PLAYWRIGHT_UI_ADMISSION_CLASS]: { memoryKiB: PLAYWRIGHT_UI_MEMORY_KIB,
-    minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation', reservesSetupMemory: true },
+    minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
+    reservesSetupMemory: true, reservesMeasuredClassPeak: true },
   // 2026-11-04 loaded Linux workers, focused UI/CLI/server/package files:
   // largest successful sampled tree RSS 779,072 KiB, rounded without margin.
   // validation-floor-sizing-1104/measurements.json retains all run peaks.

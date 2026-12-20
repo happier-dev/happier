@@ -1962,6 +1962,40 @@ test('the admitted task opens measured capacity from inside its real payload', l
   assert.equal(result, 0);
 });
 
+test('Playwright reserves the largest measured peak in its class before setup grows', linux, async t => {
+  const gib = 1024 * 1024;
+  const peak = 107005496;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 185 * gib, totalMemoryKiB: 185 * gib }),
+    readSlotWorkingSetKiB: () => 4 * gib,
+  });
+  const resourceClass = 'playwright-ui';
+  const identity = { className: resourceClass, resourceClass, component: 'packages/tests', projects: ['.'] };
+  const entry = 'node playwright ui.mjs';
+  const key = command => JSON.stringify([resourceClass, identity.component, command, identity.projects]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [key(entry)]: [...Array(19).fill(12.5 * gib), peak],
+    [key('node playwright voice.mjs')]: [9 * gib],
+    [JSON.stringify(['package-dist', identity.component, entry, identity.projects])]: [160 * gib],
+  }));
+
+  const first = await (await acquire(root, 8 * gib, t, { ...identity, entry, pid: 23111 })).admit();
+  assert.equal(first.reserved.floorKiB, 102.5 * gib);
+  await sampleHolderWorkingSet(root, t, 4 * gib);
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, peak);
+  const second = await acquire(root, 8 * gib, t, {
+    ...identity, entry: 'node playwright voice.mjs', pid: 23112, noWait: true,
+  });
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY');
+  await first.release();
+
+  const ready = await (await acquire(root, 8 * gib, t, {
+    ...identity, entry: 'node playwright fresh.mjs', pid: 23113,
+  })).admit();
+  assert.equal(ready.reserved.floorKiB, 102.5 * gib);
+  await ready.release();
+});
+
 test('focused setup keeps the measured scope peak for concurrent esbuild growth and releases it after use', linux, async t => {
   const gib = 1024 * 1024;
   const peak = 5.25 * gib;

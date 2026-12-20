@@ -513,12 +513,23 @@ export function createAdmissionBroker({ root,
   // A caller's run estimate takes precedence. Only the identity fallback changes while queued.
   const projectedDuration = item => item.p99DurationMs === undefined && item.identityDuration ? item.identityDuration : item;
   const roundPeak = peakKiB => Math.ceil(peakKiB / IDENTITY_FLOOR_ROUNDING_KIB) * IDENTITY_FLOOR_ROUNDING_KIB;
+  function recordedClassPeakKiB(resourceClass) {
+    if (!HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.reservesMeasuredClassPeak) return undefined;
+    let peak = 0;
+    for (const [key, peaks] of recordedIdentityPeaks()) {
+      if (JSON.parse(key)[0] === resourceClass) peak = Math.max(peak, ...peaks);
+    }
+    return peak || undefined;
+  }
   function recordedIdentityPeakKiB(item) {
+    const resourceClass = item.resourceClass ?? item.className;
+    const classPeak = recordedClassPeakKiB(resourceClass);
+    if (classPeak !== undefined) return classPeak;
+
     const key = identityKey(item);
     const own = recordedIdentityPeaks().get(key);
     if (own) return nearestRank(own, 0.95);
 
-    const resourceClass = item.resourceClass ?? item.className;
     const normalizedEntry = normalizeIdentityEntry(identityEntry(item));
     // A proven host-only preparation and an unproven CLI command must never
     // size each other's cold runs through the class-level fallback.
@@ -2424,7 +2435,9 @@ export function createAdmissionBroker({ root,
             slot.identityDuration = recordedIdentityDuration(key);
           }
           const peaks = recordedIdentityPeaks().get(key);
-          const peak = peaks && nearestRank(peaks, 0.95);
+          const peak = slot.recovered
+            ? recordedClassPeakKiB(metadata.resourceClass ?? metadata.className) ?? (peaks && nearestRank(peaks, 0.95))
+            : undefined;
           if (slot.recovered && reservesSetupMemory(slot.resourceClass ?? slot.className)) {
             slot.setupPeakKiB = peak ?? recordedIdentityPeakKiB(metadata);
           }

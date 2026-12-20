@@ -16,7 +16,7 @@ test('App seat placement prefers a roomy worker and preserves explicit targeting
   const bin = join(root, 'bin');
   mkdirSync(bin);
   for (const [command, body] of Object.entries({
-    ssh: `for arg; do case "$arg" in nl1|nl3|nl4|extra) host=$arg;; esac; command=$arg; done
+    ssh: `for arg; do case "$arg" in nl1|nl3|nl4|nl2) host=$arg;; esac; command=$arg; done
 if [ "\${TEST_FALLBACK:-}" = yes ] && [ "$host" != nl4 ]; then exit 1; fi
 export TEST_HOST=$host
 while IFS= read -r line; do
@@ -27,9 +27,10 @@ EOF
 case "$host" in
   nl1) printf 'linux\n134217728\n83886080\nnl1.test\n'; jobs=103079215104; load=.3;;
   nl3) printf 'linux\n268435456\n125829120\nnl3.test\n'; jobs=206158430208; load=.2;;
-  nl4) printf 'linux\n524288000\n314572800\nnl4.test\n'; jobs=429496729600; load=1.2;;
-  extra) [ "\${TEST_OTHER:-}" = yes ] || exit 1
-    printf 'linux\n201326592\n167772160\nextra.test\n'; jobs=137438953472; load=.1;;
+  nl4) printf 'linux\n524288000\n314572800\nnl4.test\n'; jobs=429496729600; load=1.2
+    if [ "\${TEST_CONTROLLER_FIRST:-}" = yes ]; then jobs=111669149696; load=.1; fi;;
+  nl2) [ "\${TEST_OTHER:-}" = yes ] || exit 1
+    printf 'linux\n201326592\n167772160\nnl2.test\n'; jobs=137438953472; load=.1;;
   *) exit 2;;
 esac
 case "\${TEST_SEAT_PRESSURE:-none}:$host" in
@@ -38,7 +39,12 @@ case "\${TEST_SEAT_PRESSURE:-none}:$host" in
   all:nl3) echo 50465865728;;
   *) echo 8589934592;;
 esac
-printf 'MemoryHigh=%s\nMemoryMax=infinity\n%s-worker.test\n%s\n' "$jobs" "$host" "$load"`,
+if [ "\${TEST_CONTROLLER_FIRST:-}:$host" = yes:nl4 ]; then
+  printf 'MemoryHigh=%s\nMemoryMax=%s\n%s\n%s\n' "$jobs" "$jobs" "$TEST_HOSTNAME" "$load"
+else
+  printf 'MemoryHigh=%s\nMemoryMax=infinity\n%s-worker.test\n%s\n' "$jobs" "$host" "$load"
+fi`,
+    systemctl: 'echo MemoryMax=77309411328',
     df: `free=30000000
 if [ "\${TEST_DISK_PRESSURE:-}" = yes ]; then
   case "$TEST_HOST" in nl1) free=19531250;; nl3) free=19531249;; esac
@@ -46,7 +52,7 @@ fi
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000000 0 %s 0%% /\n' "$free"`,
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
   const config = join(root, 'dev-targets.json');
-  writeFileSync(config, JSON.stringify({ version: 3, targets: ['nl1', 'nl3', 'nl4', 'extra'].map(name => ({
+  writeFileSync(config, JSON.stringify({ version: 3, targets: ['nl1', 'nl3', 'nl4', 'nl2'].map(name => ({
     name, platform: 'posix', ssh: name, repoDir: new URL('../../../../', import.meta.url).pathname,
     cliHomeDir: join(root, name), hostDiskFloorBytes: 20_000_000_000,
   })) }));
@@ -71,7 +77,14 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000
   assert.notEqual(flow('--target=nl1').status, 0);
   delete env.TEST_FALLBACK;
   env.TEST_OTHER = 'yes';
-  assert.equal(flow().stdout.trim(), 'extra');
+  assert.equal(flow().stdout.trim(), 'nl2');
+  delete env.TEST_OTHER;
+  env.TEST_HOSTNAME = execFileSync('hostname', { encoding: 'utf8' }).trim();
+  env.TEST_CONTROLLER_FIRST = 'yes';
+  assert.equal(flow().stdout.trim(), 'nl3', 'an eligible dedicated worker precedes nl4 even when nl4 is less loaded');
+  assert.equal(flow('--target=nl4').stdout.trim(), 'nl4');
+  env.TEST_FALLBACK = 'yes';
+  assert.equal(flow().stdout.trim(), 'nl4');
 });
 
 test('seat admission spends the residual host budget after both jobs slices and the controller reserve', t => {
@@ -82,11 +95,11 @@ test('seat admission spends the residual host budget after both jobs slices and 
   mkdirSync(bin);
   for (const [command, body] of Object.entries({
     git: 'if [ "$1" = ls-remote ]; then printf "%040d refs/heads/v0.3\\n" 1; else exec "$TEST_GIT" "$@"; fi',
-    systemctl: 'printf "MemoryHigh=103079215104\\nMemoryMax=%s\\n" "$CONTROLLER_MAX"',
+    systemctl: 'printf "MemoryHigh=60129542144\\nMemoryMax=%s\\n" "$CONTROLLER_MAX"',
     ssh: [
       'for arg; do last=$arg; done',
       'case "$last" in',
-      '  *" app-seat memory-current"*) printf "linux\\n524288000\\n209715200\\nnl4.test\\n%s\\nMemoryHigh=171798691840\\nMemoryMax=206158430208\\n%s\\n1.2\\n" "$SEAT_CURRENT" "$CONTROLLER_HOST";;',
+      '  *" app-seat memory-current"*) printf "linux\\n524288000\\n209715200\\nnl4.test\\n%s\\nMemoryHigh=94489280512\\nMemoryMax=111669149696\\n%s\\n1.2\\n" "$SEAT_CURRENT" "$CONTROLLER_HOST";;',
       '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
       '  *" app-seat \'prepare\' "*) printf "%s\\n" "$last" > "$TEST_PREPARE";;',
       '  *" app-seat \'fetch-base\' "*) :;;',
@@ -105,7 +118,7 @@ test('seat admission spends the residual host budget after both jobs slices and 
     ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
     TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
     CONTROLLER_HOST: execFileSync('hostname', { encoding: 'utf8' }).trim(),
-    CONTROLLER_MAX: '137438953472', SEAT_CURRENT: '27917287424', TEST_PREPARE: prepare,
+    CONTROLLER_MAX: '77309411328', SEAT_CURRENT: '27917287424', TEST_PREPARE: prepare,
     TEST_FINITE_START: join(root, 'finite-start'),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args], { cwd: root, env, encoding: 'utf8' });
@@ -114,7 +127,7 @@ test('seat admission spends the residual host budget after both jobs slices and 
   assert.equal(existsSync(prepare), false, 'seat preparation must happen inside the finite startup grant');
   const command = readFileSync(env.TEST_FINITE_START, 'utf8').trimEnd();
   assert.match(command, /-- '\/mirror' '8600000000'/);
-  assert.match(command, /'37044092928' '49392123904'$/);
+  assert.match(command, /'36238786560' '48318382080'$/);
   env.SEAT_CURRENT = '33285996544';
   assert.match(flow('placement').stderr, /insufficient QA seat headroom/);
   env.SEAT_CURRENT = '27917287424';

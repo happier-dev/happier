@@ -95,8 +95,9 @@ Metro seat. Room is the smaller of available host memory above the target's
 reserve and space below the calculated QA slice throttle. The worker disk
 budget checks the target's configured disk floor for the seat's write
 filesystems before selection. If every worker refuses, the launcher exits
-with the reasons. It does not queue a seat request. Placement prefers
-workers with load below one per CPU, then ranks by room. Use
+with the reasons. It does not queue a seat request. Placement tries eligible
+dedicated workers before the controller host. Among dedicated workers it
+prefers load below one per CPU, then ranks by room. Use
 `--target=<target>` to pin a seat to an eligible worker or restrict listing and
 stopping to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
 when pairing it with an existing App. Use `start --only=app --home=<origin>` for a
@@ -120,8 +121,9 @@ memory left after the existing jobs limit (the hard cap, or the throttle on
 workers configured with a throttle only). On the controller host both jobs
 slices must have hard caps. The QA budget also leaves the broker's host margin
 and 84 GiB for controller sessions, based on the 65 GiB daemon and 18.1 GiB
-tmux cgroup peaks from the December 19 incident. The QA throttle is three
-quarters of the hard limit. Admission uses current cgroup memory, so a failed
+tmux cgroup peaks from the December 19 incident. The controller QA hard limit
+is at most 45 GiB so reductions in jobs caps preserve space for other work.
+The QA throttle is three quarters of the hard limit. Admission uses current cgroup memory, so a failed
 unit with no remaining charge consumes no seat room. List reports the lane's seats, HTTPS origins, and time since the most recent
 Home server or Metro journal entry, or `unknown` when neither has an entry.
 Use journal age as a review cue and verify ownership before deciding to stop a seat.

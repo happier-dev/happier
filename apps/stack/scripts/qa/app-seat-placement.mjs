@@ -46,6 +46,9 @@ const gib = 1024 ** 3;
 // Outside the jobs slices, FLEET-LOAD-1219 measured a 65 GiB controller
 // daemon cgroup and an 18.1 GiB tmux scope during the crash window.
 const controllerSessionReserve = 84 * gib;
+// Keep the measured nl4 QA hard ceiling (45.12 GiB, rounded down) when
+// smaller jobs caps free room for workloads outside jobs and QA.
+const controllerSeatCeiling = 45 * gib;
 
 function jobsLimit(observation, property) {
   const match = new RegExp(`^${property}=(\\d+)$`, 'm').exec(observation);
@@ -66,7 +69,8 @@ async function seatBudget(totalKiB, workerLimits, onController) {
   if (workerMax === null || controllerMax === null) {
     throw new Error('worker and controller jobs slices require a hard memory cap on the shared host');
   }
-  return remaining - controllerMax - controllerSessionReserve - hostMemoryMarginKiB(totalKiB) * 1024;
+  const residual = remaining - controllerMax - controllerSessionReserve - hostMemoryMarginKiB(totalKiB) * 1024;
+  return Math.min(residual, controllerSeatCeiling);
 }
 
 async function probe(target) {
@@ -110,7 +114,7 @@ async function probe(target) {
       const roomMiB = Math.max(0, Math.floor(headroom / 1024));
       throw new Error(`insufficient QA seat headroom (${roomMiB} MiB free, ${minimumSeatHeadroomKiB / 1024} MiB required)`);
     }
-    return { target, available, headroom, load, dns: dns.replace(/\.$/, ''), memoryHigh, memoryMax };
+    return { target, onController, available, headroom, load, dns: dns.replace(/\.$/, ''), memoryHigh, memoryMax };
   } catch (error) {
     console.error(`App seat target ${target.name} unavailable: ${error.stderr?.trim() || (error.cmd ? `probe command exited with ${error.code}` : error.message)}`);
     return null;
@@ -121,7 +125,8 @@ if (operation === 'configured') {
   for (const target of targets) console.log(fields(target).join('\t'));
 } else {
   const [selected] = (await Promise.all(targets.map(probe))).filter(Boolean)
-    .sort((a, b) => Number(a.load >= 1) - Number(b.load >= 1)
+    .sort((a, b) => Number(a.onController) - Number(b.onController)
+      || Number(a.load >= 1) - Number(b.load >= 1)
       || b.headroom - a.headroom || a.load - b.load || b.available - a.available);
   if (!selected) throw new Error('No eligible App seat worker');
   const { target, dns, memoryHigh, memoryMax } = selected;
