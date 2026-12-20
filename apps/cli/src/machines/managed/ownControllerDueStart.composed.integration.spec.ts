@@ -1,3 +1,15 @@
+import Fastify from 'fastify';
+import rawAxios from 'axios';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
+import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import axios from '@/api/client/credentialAxios';
+import { configuration } from '@/configuration';
+import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
+import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { verifyMachineInstallationBindingForRegistration } from '../../../../server/sources/app/machines/installationProof';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -147,6 +159,7 @@ describe('own-controller cold Restricted enrollment', () => {
         contentPublicKey: Buffer.from(locator.publicKey),
         contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({ accountSigningSecretKey: locator.secretKey, contentPublicKey: locator.publicKey })),
         pqRecoveryRotationProofV1: accountBinding,
+        accountScopedWriteV2At: new Date(),
       },
     });
     const prepared = await prepareAutomationArmingGrantV1({ kind: 'personal-device', material: deviceMaterial,
@@ -224,6 +237,31 @@ describe('own-controller cold Restricted enrollment', () => {
       managedId: placement.managedId, runId: placement.runId, registration: delivery,
     }))).rejects.toMatchObject({ code: 'permission_denied' });
 
+    const enrollment = { homeId: scope.homeId, managedId: placement.managedId, requestId: placement.runId,
+      expectedIntentRevision: 1, controller: { machineId: installation.machineId, installationId: installation.installationId } };
+    const registration = { ...delivery, token: issued.token, managedId: placement.managedId,
+      installationId: guestInstallation.installationId, accountMlDsa65Pk: binding.mlDsa65Pk,
+      accountXWingPk: binding.xWingDraft11Pk };
+    const guestIdentity = { version: 1 as const, installationId: guestInstallation.installationId,
+      publicKey: guestInstallation.installationEd25519Pk,
+      privateKey: encodeBase64(deriveEd25519KeyPair(guestSeed).secretKey, 'base64url'), createdAt: 1 };
+    vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(guestIdentity);
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExists').mockResolvedValue(guestIdentity);
+    vi.mocked(installationXWing.readInstallationXWingPublicKey).mockResolvedValue(guestInstallation.installationXWingPk);
+    await expect(verifyRestrictedBootstrapEnrollment({ registration: { ...registration,
+      installationBinding: { ...registration.installationBinding, accountId: 'another-account' } }, enrollment }))
+      .rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+    const verifyingGuest = verifyRestrictedBootstrapEnrollment({ registration, enrollment });
+    await expect(verifyingGuest).resolves.toMatchObject({ kind: 'direct' });
+    const verifiedGuest = await verifyingGuest;
+    expect(verifiedGuest.kind).toBe('direct');
+    await expect(verifyRestrictedBootstrapEnrollment({ registration: { ...registration,
+      installationBinding: { ...registration.installationBinding, delegateSignature: encodeBase64(new Uint8Array(3309), 'base64url') } }, enrollment }))
+      .rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+    await expect(verifyRestrictedBootstrapEnrollment({ registration, enrollment: { ...enrollment,
+      controller: { ...enrollment.controller, machineId: 'untrusted-controller' } } }))
+      .rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+
     // Composed Server consumer: own-controller V2 delegated grant verifies across claim, snapshot, and initialize.
     const recipeWithPreset = {
       ...recipe,
@@ -239,16 +277,6 @@ describe('own-controller cold Restricted enrollment', () => {
         installationBinding: installationBinding!,
       },
     });
-    await db.machine.create({
-      data: {
-        id: placement.machineId, accountId: account.id, accessClass: 'restricted', metadata: '{}',
-        signInId: 'signin-guest-1', active: true,
-        installationId: guestInstallation.installationId,
-        installationPublicKey: Buffer.from(decodeBase64(guestInstallation.installationEd25519Pk, 'base64url')),
-        installationXWingPublicKey: Buffer.from(decodeBase64(guestInstallation.installationXWingPk, 'base64url')),
-        installationBinding: delivery.installationBinding,
-      },
-    });
     await db.automation.create({
       data: {
         id: scope.automationId, accountId: account.id, name: 'Own-controller due workflow', enabled: true,
@@ -262,8 +290,9 @@ describe('own-controller cold Restricted enrollment', () => {
         id: placement.managedId, homeId: scope.homeId, custodianAccountId: account.id,
         controllerMachineId: installation.machineId, controllerInstallationId: installation.installationId,
         admittedActionRequestId: placement.runId, admittedInput: {}, presetId: scope.presetId,
-        launch: {}, allocation: 'bound', creationState: 'active', enrolledMachineId: placement.machineId,
-        retention: {}, wakeOnAcceptedMessage: false,
+        launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Test' } }, recipients: [] },
+        presetRevision: 1, intentRevision: 1, allocation: 'bound', creationState: 'active', enrolledMachineId: null,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
       },
     });
     const now = new Date();
@@ -287,6 +316,81 @@ describe('own-controller cold Restricted enrollment', () => {
         },
       },
     });
+
+    const delegate = delivery.installationBinding.delegation.delegate;
+    if (delegate.kind !== 'teamController') throw new Error('Expected controller delegate');
+    const { mlDsa65Pk: _delegateKey, ...selector } = delegate;
+    const delegated = { currentArm: grant, presetId: scope.presetId, delegate: selector,
+      scope: { homeId: scope.homeId, accountId: account.id, automationId: scope.automationId,
+        templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, ...placement, ...guestInstallation } };
+    const registrationInput = { binding: delivery.installationBinding,
+      homeId: scope.homeId, accountId: account.id, machineId: placement.machineId,
+      accountSigningPublicKey: decodeBase64(binding.mlDsa65Pk, 'base64url'), delegated,
+      identity: { installationId: guestInstallation.installationId,
+        installationPublicKey: decodeBase64(guestInstallation.installationEd25519Pk, 'base64url'),
+        installationXWingPublicKey: decodeBase64(guestInstallation.installationXWingPk, 'base64url'),
+        contentPublicKeyFingerprint: null, replacesMachineId: null } };
+    expect(await verifyMachineInstallationBindingForRegistration(registrationInput)).toEqual(delivery.installationBinding);
+    expect(await verifyMachineInstallationBindingForRegistration({ ...registrationInput, accountId: 'another-account' })).toBeNull();
+    expect(await verifyMachineInstallationBindingForRegistration({ ...registrationInput,
+      binding: { ...delivery.installationBinding, machineId: 'tampered' } })).toBeNull();
+    const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    machinesRoutes(app);
+    await app.ready();
+    onTestFinished(() => app.close());
+    const post = async (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/machines',
+      headers: { authorization: `Bearer ${issued!.token}`, 'x-happier-machine-access-class': '1' }, payload });
+    // Axios is the network boundary. Production guest code builds the complete request;
+    // the real Fastify route, authentication and SQLite mutation consume it.
+    vi.mocked(rawAxios.post).mockRestore();
+    vi.mocked(rawAxios.get).mockRestore();
+    const previousAdapter = axios.defaults.adapter;
+    onTestFinished(() => { axios.defaults.adapter = previousAdapter; });
+    axios.defaults.adapter = async config => {
+      let response;
+      if (config.method === 'post') {
+        const payload: unknown = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Expected registration body');
+        expect(await db.machine.findUnique({ where: { id: placement.machineId } })).toBeNull();
+        const tampered = { ...payload, installationBinding: { ...delivery!.installationBinding, machineId: 'tampered' } };
+        expect((await post(tampered)).statusCode).toBe(400);
+        await db.machine.update({ where: { id: installation.machineId }, data: { revokedAt: new Date() } });
+        expect((await post({ ...payload })).statusCode).toBe(400);
+        await db.machine.update({ where: { id: installation.machineId }, data: { revokedAt: null } });
+        // Storage admission must still reject Plain and incomplete PQ-upgrade Accounts.
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'plain' } });
+        const plain = await post({ ...payload });
+        expect(plain.statusCode).toBe(400);
+        expect(plain.json()).toMatchObject({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee', accountScopedWriteV2At: null } });
+        const incompleteUpgrade = await post({ ...payload });
+        expect(incompleteUpgrade.statusCode).toBe(400);
+        expect(incompleteUpgrade.json()).toMatchObject({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
+        expect(await db.machine.findUnique({ where: { id: placement.machineId } })).toBeNull();
+        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: new Date() } });
+        response = await post({ ...payload });
+      } else {
+        response = await app.inject({ method: 'GET', url: `/v1/machines/${placement.machineId}`,
+          headers: { authorization: `Bearer ${issued!.token}`, 'x-happier-machine-access-class': '1' } });
+      }
+      expect(response.statusCode, response.body).toBe(200);
+      return { data: response.json(), status: response.statusCode, statusText: '', headers: {}, config };
+    };
+    await expect(registerAndPersistRestrictedBootstrapEnrollment({ verified: verifiedGuest,
+      runtimeOrigin: 'http://localhost', serverId: configuration.activeServerId, timeoutMs: () => 10_000 }))
+      .resolves.toEqual({ machineId: placement.machineId, encryptionType: 'tokenOnly' });
+    const restrictedScope = readRestrictedMachineCredentialScope(issued.token);
+    if (!restrictedScope) throw new Error('Expected restricted scope');
+    expect(await readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token: issued.token }))
+      .toMatchObject({ accountId: account.id, installation: guestIdentity });
+    await updateMachineRegistration(current => ({ ...current, installationBindingByMachineId: {
+      [placement.machineId]: { ...delivery!.installationBinding, machineId: 'tampered' } } }));
+    expect(await readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token: issued.token })).toBeNull();
+    await updateMachineRegistration(current => ({ ...current,
+      installationBindingByMachineId: { [placement.machineId]: delivery!.installationBinding } }));
 
     const armDiag = await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, {
       homeId: scope.homeId, accountId: account.id, automationId: scope.automationId,

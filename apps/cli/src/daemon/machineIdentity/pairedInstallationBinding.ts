@@ -197,6 +197,21 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
         // Only the authenticated Home registration receipt may populate this
         // entry. The subsequent scoped Home read enforces live credential state.
         const facts = hosted.data;
+        if (facts.delegation.delegate.kind === 'teamController') {
+            const run = registration.restrictedRunGrant;
+            const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
+            if (!accountMlDsa65Pk || !run || !scope.managedEnrollment
+                || delegate.accountId !== accountId || run.managedId !== scope.managedEnrollment.managedId
+                || run.runId !== scope.managedEnrollment.requestId || run.automationRunId !== run.runId) return null;
+            const { v: _version, originProof: _proof, sealedContent: _content, ...runScope } = run;
+            const verified = await verifyMachineInstallationBindingV1({ binding: facts, accountMlDsa65Pk,
+                expected: { v: 1, homeId: scope.homeId, accountId, machineId: scope.machineId,
+                    installationId: scope.installationId, installationEd25519Pk: installation.publicKey, installationXWingPk },
+                delegated: { scope: { ...runScope, installationEd25519Pk: installation.publicKey, installationXWingPk },
+                    currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
+                    presetId: facts.delegation.presetId, delegate } });
+            return verified ? { accountId, installation, hostedDelegation: facts.delegation } : null;
+        }
         return scope.managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)

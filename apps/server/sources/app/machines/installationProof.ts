@@ -63,7 +63,7 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
     /** Account-signed binding of exactly these keys, verified by the registration route. */
-    installationBinding?: MachineInstallationBindingV1 | null;
+    installationBinding?: MachineInstallationBindingV1 | MachineInstallationBindingV2 | null;
     installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
 }>;
 
@@ -107,11 +107,13 @@ export async function verifyMachineInstallationBindingForRegistration(input: Rea
     accountId: string;
     machineId: string;
     accountSigningPublicKey: Uint8Array | null;
-}>): Promise<MachineInstallationBindingV1 | null> {
+    delegated?: RestrictedArmingDelegationContextV1;
+}>): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
     const { identity } = input;
     if (!identity?.installationXWingPublicKey || !input.accountSigningPublicKey) return null;
     return await verifyMachineInstallationBindingV1({
         binding: input.binding,
+        delegated: input.delegated,
         expected: {
             v: 1,
             homeId: input.homeId,

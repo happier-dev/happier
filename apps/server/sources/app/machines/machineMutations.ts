@@ -40,7 +40,7 @@ import {
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
 import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, verifyMachineInstallationBindingForRegistration, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { machineRecoveryNoticeRequestKey } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
 import { consumedMaintenanceOccurrenceKey } from "./machineMaintenancePolicy";
@@ -337,11 +337,9 @@ export async function createMachineWithInstallationIdentityInTx(
                     throw new MachineStorageModeMismatchError();
                 }
                 const recipient = await readAccountSealRecipientInTx(tx, params.accountId);
-                const current = await readCurrentAccountPqBindingInTx(tx, params.accountId);
-                if (recipient.kind !== 'other' || !current || params.installationIdentity?.contentPublicKeyFingerprint !== accountSealRecipientFingerprint(recipient)
-                    || !await verifyMachineInstallationBindingForRegistration({ binding: params.installationIdentity?.installationBinding,
-                        identity: params.installationIdentity, homeId: restricted.homeId, accountId: params.accountId,
-                        machineId: params.machineId, accountSigningPublicKey: decodeBase64(current.binding.mlDsa65Pk, 'base64url') })) {
+                // The registration route verified this binding with its delegated context.
+                if (recipient.kind !== 'other' || !params.installationIdentity?.installationBinding
+                    || params.installationIdentity.contentPublicKeyFingerprint !== accountSealRecipientFingerprint(recipient)) {
                     throw new MachineStorageModeMismatchError();
                 }
             } else if (account?.pqRecoveryRotationProofV1 !== null) {

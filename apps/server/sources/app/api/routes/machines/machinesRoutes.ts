@@ -1,3 +1,5 @@
+import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
+import type { RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { isPersistentMachine } from "@happier-dev/protocol/machines/machineKind";
@@ -789,6 +791,33 @@ export function machinesRoutes(app: Fastify) {
             return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
         }
         const bindingHomeId = installationBinding === undefined ? undefined : await getOrCreateServerIdentityId(process.env);
+        let delegated: RestrictedArmingDelegationContextV1 | undefined;
+        const delegatedBinding = MachineInstallationBindingV2Schema.safeParse(installationBinding);
+        if (delegatedBinding.success && restricted?.managedEnrollment && managedEnrollment
+            && 'managedId' in managedEnrollment && managedEnrollment.controller && bindingHomeId) {
+            const installationBinding = delegatedBinding.data;
+            const { delegation } = installationBinding;
+            const current = await inReadSnapshot(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, {
+                homeId: bindingHomeId, accountId: userId, automationId: delegation.automationId,
+                templateVersion: delegation.templateVersion, presetId: delegation.presetId,
+                runId: managedEnrollment.requestId, automationRunId: managedEnrollment.requestId,
+                controllerMachineId: managedEnrollment.controller!.machineId,
+                controllerInstallationId: managedEnrollment.controller!.installationId,
+            }));
+            if (current.status === 'available' && current.teamController) {
+                const controller = current.teamController.installation;
+                delegated = { currentArm: current.grant, presetId: current.teamController.presetId,
+                    delegate: { kind: 'teamController', accountId: controller.accountId,
+                        machineId: controller.machineId, installationId: controller.installationId },
+                    scope: { homeId: bindingHomeId, accountId: userId, machineId: id,
+                        installationId: installationBinding.installationId,
+                        installationEd25519Pk: installationBinding.installationEd25519Pk,
+                        installationXWingPk: installationBinding.installationXWingPk,
+                        automationId: current.grant.automationId, templateVersion: current.grant.templateVersion,
+                        armingGrantId: current.grant.armingGrantId, managedId: managedEnrollment.managedId,
+                        runId: managedEnrollment.requestId, automationRunId: managedEnrollment.requestId } };
+            }
+        }
         const verifiedInstallationBinding = bindingHomeId === undefined ? undefined : await verifyMachineInstallationBindingForRegistration({
             binding: installationBinding,
             identity: installationRegistration.identity,
@@ -796,6 +825,7 @@ export function machinesRoutes(app: Fastify) {
             accountId: userId,
             machineId: id,
             accountSigningPublicKey: accountStorageState.pqSigningPublicKey,
+            delegated,
         });
         const mayDiscardStaleBinding = (current: NonNullable<typeof machine>): boolean => {
             const identity = installationRegistration.identity;
