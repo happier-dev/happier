@@ -5,8 +5,9 @@ import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/prot
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { admitAccountWritePolicy, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -15,7 +16,7 @@ import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionF
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { AUTHORING_MEMORY_ROUTE_V1, buildProjectLastOpenedMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
+import { AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, AUTHORING_MEMORY_ROUTE_V1, buildProjectLastOpenedMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
 import { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
@@ -252,6 +253,51 @@ it('reads the original Plain MCP requester’s Project recency through its signe
     });
   } finally { custody?.dispose(); release(); }
   await expect(read()).rejects.toMatchObject({ code: 'authoring_memory_unavailable' });
+});
+
+it('reads Project recency through a consented E2EE MCP requester’s signed Account transport', async () => {
+  const contentRoot = new Uint8Array(32).fill(17);
+  const material = { type: 'contentRoot', contentRoot } as const;
+  const { authorization, release } = createTokenRoot({
+    actionId: 'projects.list',
+    grant: {
+      ...API_TOKEN_FULL_GRANT_V1,
+      oauth: {
+        resource: 'https://token.test/mcp', scope: 'mcp:tools', encryptedContent: 'via_home',
+        encryptedContentProof: createRemoteAssistantConsentProofV1({
+          accountContentRoot: contentRoot, serverIdentityId: 'srv_home', accountId, tokenId,
+        }),
+      },
+    },
+  });
+  release();
+  authorization.binding = { ...authorization.binding, homeMcp: true };
+  const key = buildProjectLastOpenedMemoryKeyV1({ serverId: 'srv_home', projectKey: 'requester-project' });
+  const ciphertext = sealAccountScopedBlobCiphertext({
+    kind: AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, material,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    payload: { key, value: 42 }, randomBytes: tweetnacl.randomBytes,
+  });
+  const readRows = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+    expect(url).toBe(`https://token.test${AUTHORING_MEMORY_ROUTE_V1}`);
+    expect(options?.headers).toMatchObject({ 'x-test-root': 'signed' });
+    expect(options?.headers).not.toHaveProperty('Authorization');
+    return { status: 200, data: { rows: [{ key, revision: 1, content: { t: 'encrypted', c: ciphertext } }] } };
+  });
+  const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
+    resolveEncryption: async () => ({
+      serverIdentityId: 'srv_home', material,
+      accountContentEncryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) },
+      resolveAuthenticatedOwnAccountId: async () => accountId,
+    }),
+  });
+  const read = () => readProjectLastOpenedMemoryMap({ authorization, effectActionId: 'projects.list' });
+  try {
+    expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(true);
+    await expect(read()).resolves.toEqual(new Map([[key, 42]]));
+  } finally { custody?.dispose(); }
+  await expect(read()).rejects.toMatchObject({ code: 'authoring_memory_unavailable' });
+  expect(readRows).toHaveBeenCalledTimes(1);
 });
 
 it('keeps metadata-only MCP custody out of credential-backed content callers', async () => {

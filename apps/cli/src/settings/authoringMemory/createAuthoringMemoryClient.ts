@@ -43,16 +43,16 @@ export type AuthoringMemoryClient = Readonly<{
   openRows: AuthoringMemoryRowCipher['openRows'];
 }>;
 
-/** The Account owns write admission and supplies recovery history when a retained row needs it. */
+/** Only full Account storage custody can supply write admission or recovery history. */
 export function createAuthoringMemoryRowCipher(input: Readonly<
   { accountMode: 'plain'; material: null }
-  | { accountMode: 'e2ee'; material: AccountScopedContentCryptoMaterial; resolveStorage(): Promise<AccountContentStorage> }
+  | { accountMode: 'e2ee'; material: AccountScopedContentCryptoMaterial; resolveStorage?(): Promise<AccountContentStorage> }
 >): AuthoringMemoryRowCipher {
   return {
     openRows: async rows => {
       const reader = input.accountMode === 'e2ee' ? createAccountScopedBlobHistoryReader(async () => {
-        const storage = await input.resolveStorage();
-        return storage.mode === 'e2ee' ? await storage.readPredecessorHistory?.() ?? null : null;
+        const storage = await input.resolveStorage?.();
+        return storage?.mode === 'e2ee' ? await storage.readPredecessorHistory?.() ?? null : null;
       }) : null;
       const values: AuthoringMemoryValueV1[] = [];
       try {
@@ -79,8 +79,8 @@ export function createAuthoringMemoryRowCipher(input: Readonly<
     seal: async (key, value) => {
       const validated = assertAuthoringMemoryValueForKeyV1(key, value);
       if (input.accountMode === 'plain') return { t: 'plain', v: validated };
-      const storage = await input.resolveStorage();
-      if (storage.mode !== 'e2ee') throw new AuthoringMemoryReadUnavailableError();
+      const storage = await input.resolveStorage?.();
+      if (storage?.mode !== 'e2ee') throw new AuthoringMemoryReadUnavailableError();
       return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
         writePolicy: storage.admittedWritePolicy,
         kind: AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, material: storage.material,

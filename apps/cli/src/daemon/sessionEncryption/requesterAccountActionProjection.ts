@@ -168,6 +168,19 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
 
 const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required', effectAttempted: false } as const;
 
+async function createRequesterAuthoringMemoryRowCipher(
+  accountMode: 'plain' | 'e2ee',
+  material: ReturnType<typeof resolveCliAccountScopedCryptoMaterial>,
+  resolveStorage?: () => ReturnType<typeof resolveCliAccountContentStorageContext>,
+): Promise<ExternalActionRequesterAccountProjectionV1['authoringMemoryRowCipher']> {
+  const input = accountMode === 'plain'
+    ? { accountMode, material: null } as const
+    : material ? { accountMode, material, resolveStorage } as const : undefined;
+  if (!input) return undefined;
+  const { createAuthoringMemoryRowCipher } = await import('@/settings/authoringMemory/createAuthoringMemoryClient');
+  return createAuthoringMemoryRowCipher(input);
+}
+
 /** Whether the signed grant records the person's consent for this remote assistant, on their own Machine.
  * Home can't forge the consent: with this Machine's Account key, `hasRemoteAssistantContentConsent` also
  * recomputes the proof only the person's app could write for this token. */
@@ -369,9 +382,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       } });
     const projection: TokenProjection = {
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
-      authoringMemoryRowCipher: mode === 'plain'
-        ? (await import('@/settings/authoringMemory/createAuthoringMemoryClient')).createAuthoringMemoryRowCipher({ accountMode: 'plain', material: null })
-        : undefined,
+      authoringMemoryRowCipher: await createRequesterAuthoringMemoryRowCipher(mode, material),
       projectAccountRowCipher: mode === 'e2ee' && !material ? {
         open: (rowKey, content) => {
           if (contentRefusal) throw createActionExecuteFailureError(contentRefusal);
@@ -647,7 +658,6 @@ async function projectAdmittedAccountCustody(
     phase = 'requester_projection_ports';
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     const artifacts = createCredentialedAccountArtifactStore(bootstrap.credentials, { serverIdentityId: input.serverIdentityId });
-    const { createAuthoringMemoryRowCipher } = await import('@/settings/authoringMemory/createAuthoringMemoryClient');
     const { projectAccountArtifactToPromptLibraryStoredArtifact } = await import('@/session/actions/approvals/artifactStore');
     const projection: ExternalActionRequesterAccountProjectionV1 = {
       accountId: stamp.accountId, serverId: stamp.serverId,
@@ -660,15 +670,11 @@ async function projectAdmittedAccountCustody(
         return createProjectSetupTrustRowCipher({ mode: admitted.mode, material: admitted.material,
           writePolicy: admitted.admittedWritePolicy });
       },
-      authoringMemoryRowCipher: currentness.mode === 'plain'
-        ? createAuthoringMemoryRowCipher({ accountMode: 'plain', material: null })
-        : material ? createAuthoringMemoryRowCipher({
-          accountMode: 'e2ee', material,
-          resolveStorage: () => resolveCliAccountContentStorageContext({
-            credentials: bootstrap.credentials, serverBaseUrl: bootstrap.serverHttpBaseUrl,
-            signal: input.signal, shouldContinue: isCustodyLive,
-          }),
-        }) : undefined,
+      authoringMemoryRowCipher: await createRequesterAuthoringMemoryRowCipher(currentness.mode, material,
+        () => resolveCliAccountContentStorageContext({
+          credentials: bootstrap.credentials, serverBaseUrl: bootstrap.serverHttpBaseUrl,
+          signal: input.signal, shouldContinue: isCustodyLive,
+        })),
       // Signed retained effects use the target Session custody at the next hop.
       sealRequesterAccountContext: isForeignRetainedSessionAction(parsed.data.binding) ? undefined : async request => {
         if (request.authorization.binding.accountId !== stamp.accountId
