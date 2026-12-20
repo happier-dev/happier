@@ -3276,6 +3276,7 @@
 | `./providers` | `OPENAI_RESPONSES_BEARER_TRANSPORT_V1` | value | any |
 | `./providers` | `PROVIDER_REASONING_EFFORT_LEVELS_V1` | value | any |
 | `./providers` | `PROVIDER_REASONING_EFFORT_OPTION_ID` | value | any |
+| `./providers` | `PROVIDER_REQUEST_ROUTING_FORMATS_V1` | value | any |
 | `./providers` | `ProviderApiKeyCredentialRequirementV1` | type | any |
 | `./providers` | `ProviderBatchHandler` | type | any |
 | `./providers` | `ProviderBatchJobSchema` | value | any |
