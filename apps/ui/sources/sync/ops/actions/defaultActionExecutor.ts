@@ -1554,8 +1554,10 @@ function deferActionPort<T>(create: () => T): () => T {
   const readAgentCatalogInventory = async (args: AgentsBackendsListArgs, defaultTargetPolicy?: 'account-preference') => {
     const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args;
     if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
-    const preferences = settingsParse(await accountContext.readRawSettings());
-    const { catalog } = await readAcpCatalogInContext(accountContext);
+    const [rawSettings, { catalog }] = await Promise.all([
+      accountContext.readRawSettings(), readAcpCatalogInContext(accountContext),
+    ]);
+    const preferences = settingsParse(rawSettings);
     accountContext.assertCurrent();
     return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey,
       serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
