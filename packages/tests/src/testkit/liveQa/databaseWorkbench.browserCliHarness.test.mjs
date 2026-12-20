@@ -3,6 +3,7 @@ import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -118,6 +119,42 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
     await assert.rejects(attestDatabaseWorkbenchRuntime({
         ...config, values: { ...config.values, 'app-asset-sri': 'sha256-' + 'A'.repeat(43) + '=' },
     }), /App entry script content mismatch/);
+
+    await t.test('rejects a missing hashed App script before enrolling an Account', async assetTest => {
+        const hashedAsset = '/entry-' + 'c'.repeat(32) + '.js';
+        let assetStatus = 404;
+        let assetRequests = 0;
+        const app = createServer((request, response) => {
+            if (request.url === '/') {
+                response.end(`<script src="${hashedAsset}"></script>`);
+            } else if (request.url === hashedAsset) {
+                assetRequests += 1;
+                response.writeHead(assetStatus);
+                response.end(assetStatus === 200 ? appSource : 'missing');
+            } else {
+                response.writeHead(404);
+                response.end();
+            }
+        });
+        app.listen(0, '127.0.0.1');
+        assetTest.after(() => new Promise(resolve => app.close(resolve)));
+        await once(app, 'listening');
+        const hashedConfig = {
+            ...config,
+            app: 'http://127.0.0.1:' + app.address().port,
+            values: { ...config.values, 'app-asset': hashedAsset, 'app-asset-sri': undefined },
+        };
+
+        await writeFile(enrollmentLog, '');
+        await assert.rejects(withDatabaseWorkbenchAccount(hashedConfig, () => assert.fail('Unexpected replay')),
+            /Expected the attached App entry script/);
+        assert.equal(assetRequests, 1);
+        assert.equal(await readFile(enrollmentLog, 'utf8'), '');
+
+        assetStatus = 200;
+        assert.equal(await attestDatabaseWorkbenchRuntime(hashedConfig), homeId);
+        assert.equal(assetRequests, 2);
+    });
 
     await stopHome();
     assert.equal((await startHome(replacement)).origin, origin);

@@ -64,12 +64,14 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     assert.ok(page.ok, 'Expected a live App');
     const scripts = (await page.text()).matchAll(/<script\s[^>]*?\bsrc\s*=\s*(["'])(.*?)\1/giu);
     assert.ok([...scripts].some(([, , src]) => new URL(src.replaceAll('&amp;', '&'), app).href === asset.href), 'App entry script mismatch');
+    const bundle = await fetch(asset, fetchOptions);
+    assert.ok(bundle.ok && bundle.body, 'Expected the attached App entry script');
     if (integrity) {
-        const bundle = await fetch(asset, fetchOptions);
-        assert.ok(bundle.ok && bundle.body, 'Expected the attached App entry script');
         const hash = createHash('sha256');
         for await (const chunk of bundle.body) hash.update(chunk);
         assert.equal('sha256-' + hash.digest('base64'), integrity, 'App entry script content mismatch');
+    } else {
+        await bundle.body.cancel();
     }
     const homeId = (await baseline.json()).capabilities?.serverIdentity?.serverIdentityId;
     assert.ok(homeId);
