@@ -1,0 +1,172 @@
+/**
+ * Live signed Connection and Universal Search replay on a paired DBW bed.
+ *
+ * ./apps/stack/bin/hstack-exec --allow-target --target=WORKER -- \
+ *   env HAPPIER_STACK_STORAGE_DIR=/worker/stack-state node \
+ *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+ *   packages/tests/src/testkit/liveQa/databaseWorkbench.namedConnection.browserCli.mjs \
+ *   --bed-url=https://APP --home-url=https://HOME --home-id=srv_ID --loaded-sha=OBSERVED_SHA \
+ *   --home-stack=APP_SEAT_STACK --daemon-stack=/worker/daemon-stack \
+ *   --app-asset=/path/to/served-entry.js --app-asset-sri=sha256-BASE64
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { expect } from '@playwright/test';
+import {
+    DATABASE_PLUGIN_ID_V1,
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
+    DATABASE_TARGETS_LIST_ACTION_ID_V1,
+    databaseActionLocalIdV1,
+} from '@happier-dev/database-protocol';
+import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { PluginAccountAvailabilityMaterializationsReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+
+import { formatDevAuthKeyBackup } from '../../../../../apps/stack/scripts/utils/auth/dev_key.mjs';
+import { decodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
+import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
+import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres.ts';
+import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+
+function actionResult(value) {
+    return value?.liveExecution?.result ?? value?.execution?.result ?? value?.value ?? value?.result ?? value;
+}
+
+async function openSignedPalette(fixture, page, open) {
+    const response = await open('/restore/manual');
+    assert(response?.ok());
+    const field = page.getByTestId('restore-manual-wizard').locator('input');
+    const recoveryKey = formatDevAuthKeyBackup(Buffer.from(fixture.auth.accountSigningSeed).toString('base64url'));
+    try { await field.fill(recoveryKey); }
+    catch { throw new Error('Restore could not enter the disposable Account recovery key'); }
+    const profile = page.waitForResponse(response => response.ok() && new URL(response.url()).origin === fixture.home
+        && new URL(response.url()).pathname === '/v1/account/profile');
+    const submit = page.getByTestId('restore-manual-submit').click().catch(() => {
+        throw new Error('Restore could not submit the disposable Account');
+    });
+    const [mountedProfile] = await Promise.all([profile, submit]);
+    assert.equal((await mountedProfile.json()).id, fixture.accountId);
+    const skip = page.getByTestId('onboarding-showcase-story-skip');
+    const navigation = page.getByTestId('navigation-sidebar').or(page.getByTestId('main-app-tabbar')).first();
+    await navigation.or(skip).first().waitFor();
+    if (await skip.isVisible()) await skip.click();
+    await navigation.waitFor();
+    await page.keyboard.press('ControlOrMeta+k');
+    return page.getByTestId('universal-search-host').filter({ visible: true });
+}
+
+async function observeCatalogue(search, option) {
+    const sectionId = `plugin-search:${DATABASE_PLUGIN_ID_V1}:${databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)}`;
+    const section = suffix => search.locator(`[data-testid$=":section:${sectionId}:${suffix}"]:visible`);
+    const markers = ['header', 'loading', 'error', 'notFound', 'emptyHint', 'resultHint'];
+    return {
+        scopeControl: await search.getByTestId('universal-search:scope').isVisible(),
+        exactTargetOption: await option.count(),
+        visibleOptionCount: await search.getByRole('option').filter({ visible: true }).count(),
+        ...Object.fromEntries(await Promise.all(markers.map(async marker => [marker, await section(marker).count()]))),
+    };
+}
+
+function observeWorkbenchInventory(page, home) {
+    let inventory;
+    page.on('response', async response => {
+        const url = new URL(response.url());
+        if (url.origin !== home || url.pathname !== '/v1/plugins/availability/materializations/read'
+            || response.request().method() !== 'POST') return;
+        const parsed = PluginAccountAvailabilityMaterializationsReadResponseV1Schema.safeParse(await response.json().catch(() => null));
+        inventory = {
+            status: response.status(),
+            parsed: parsed.success,
+            complete: parsed.success && parsed.data.inventoryComplete,
+            workbenchRows: parsed.success ? parsed.data.snapshots.flatMap(snapshot => snapshot.materializations)
+                .filter(row => row.pluginId === DATABASE_PLUGIN_ID_V1).length : null,
+        };
+    });
+    return () => inventory;
+}
+
+const config = databaseWorkbenchConfiguration();
+if (config.values['check-config']) {
+    console.log(JSON.stringify({ journey: 'named-connection', configuration: 'ok' }));
+} else {
+    await withDatabaseWorkbenchAccount(config, async fixture => {
+        const action = async (id, input, options) => actionResult(await fixture.action(id, input, options));
+        const postgres = await startDatabaseWorkbenchPostgres();
+        let failed = false;
+        try {
+            const password = randomUUID();
+            await postgres.sql('dbw_selected', `CREATE ROLE dbw_reader LOGIN PASSWORD '${password}';
+                GRANT SELECT ON public.sentinel TO dbw_reader;`);
+            const address = new URL(postgres.selectedDatabaseUrl);
+            address.username = 'dbw_reader';
+            address.password = password;
+            const { accountId, homeId, installationId, signed } = fixture;
+            const opened = OpenProjectResultV1Schema.parse(await action('projects.open', {
+                serverId: homeId, machineId: signed.machineId, source: { kind: 'folder', path: fixture.testDir },
+                materialization: { kind: 'attach' },
+            }, { change: true }));
+            assert(opened.kind === 'opened' && opened.facts);
+            await action('actions.policy.set', { actionId: 'secrets.create', audience: 'cli', mode: 'allowed' },
+                { onMachine: false, change: true });
+            const label = 'DBW Own PostgreSQL read Connection';
+            const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+                actionResult(await fixture.cli('create-read-secret', ['secrets', 'create', label, '--kind', 'other', '--server-id', signed.serverId], address.href + '\n')));
+            const { target } = DatabaseDescriptorV1Schema.parse(await action(DATABASE_TARGETS_CONNECT_ACTION_ID_V1, {
+                label, savedSecretRef: secretRef, scope: { kind: 'worktree', accountId, installationId,
+                    projectKey: opened.facts.projectKey, workspace: opened.workspace },
+            }, { change: true }));
+            assert(target.kind === 'connection');
+            assert.equal(target.ownerAccountId, accountId);
+            const result = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+                operation: 'statement.run', target, mode: 'read',
+                statement: { sql: 'SELECT target FROM public.sentinel WHERE id = 1', parameters: [] },
+            }, { change: true }));
+            assert(result.ok && result.operation === 'statement.run');
+            assert.deepEqual(result.results[0]?.rows[0]?.cells[0], { type: 'text', value: 'dbw_selected' });
+            const catalogue = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'catalog' } });
+            const catalogueMatches = catalogue.targets.filter(descriptor => descriptor.target.connectionId === target.connectionId);
+            assert.equal(catalogueMatches.length, 1);
+            assert.equal(catalogueMatches[0].label, label);
+
+            const workbenchPath = `/plugins/${DATABASE_PLUGIN_ID_V1}/${WORKBENCH_PAGE_VIEW_ID}`;
+            await fixture.browserStep(async (page, open) => {
+                const readInventoryObservation = observeWorkbenchInventory(page, fixture.home);
+                const search = await openSignedPalette(fixture, page, open);
+                await search.getByPlaceholder('Search or run a command…', { exact: true }).fill(label);
+                assert.match(target.connectionId, /^[A-Za-z0-9_-]+$/u);
+                const exactOption = search.locator(`[data-testid*=":option:"][data-testid*="${target.connectionId}"]:visible`);
+                try {
+                    await exactOption.getByText(label, { exact: true }).click();
+                } catch (error) {
+                    console.error(JSON.stringify({ stage: 'palette-catalogue',
+                        signedCatalogueExposesDisplayName: (catalogueMatches[0].databaseName ?? label) === label,
+                        workbenchInventory: readInventoryObservation(),
+                        ...(await observeCatalogue(search, exactOption).catch(() => ({ selectionListObservationUnavailable: true }))),
+                    }));
+                    throw error;
+                }
+                const prefix = `${workbenchPath}/`;
+                await page.waitForURL(url => {
+                    if (!url.pathname.startsWith(prefix)) return false;
+                    const selected = decodeWorkbenchSubPath(url.pathname.slice(prefix.length)).target;
+                    return selected?.kind === 'connection' && selected.connectionId === target.connectionId
+                        && selected.ownerAccountId === accountId;
+                });
+                await page.getByRole('button', { name: 'sentinel', exact: true }).filter({ visible: true }).last().click();
+                await expect(page.getByTestId('database-data').getByText('dbw_selected', { exact: true }).first()).toBeVisible();
+                console.log(JSON.stringify({ journey: 'named-connection', result: 'pass' }));
+            }, { restoreAccount: true });
+        } catch (error) {
+            failed = true;
+            throw error;
+        } finally {
+            try { await postgres.stop(); }
+            catch (error) {
+                if (!failed) throw error;
+                console.error('The named Connection PostgreSQL fixture did not retire');
+            }
+        }
+    });
+}

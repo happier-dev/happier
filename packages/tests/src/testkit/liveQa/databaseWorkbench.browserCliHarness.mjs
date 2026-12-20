@@ -144,14 +144,14 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
             return response.data;
         };
         let storage;
-        const browserStep = async operation => {
+        const browserStep = async (operation, { restoreAccount = false } = {}) => {
             const browser = await chromium.launch({ args: ['--renderer-process-limit=3'] });
             try {
                 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US',
-                    ...(storage ? { storageState: storage } : {}) });
+                    ...(storage && !restoreAccount ? { storageState: storage } : {}) });
                 const page = await context.newPage();
                 page.setDefaultTimeout(65_000);
-                if (!storage) {
+                if (!storage && !restoreAccount) {
                     await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
                         serverUrl: home, credentials: buildTestAccountCliAuthCredentials(account),
                         serverIdentityId: homeId, storageScope: values['storage-scope'],
