@@ -2482,6 +2482,12 @@ and original admission time if the agent exits. Exit 0 from the submitting
 command confirms service startup. The `[exact-tree] terminal` journal record
 carries the service's result, exit code type and exit status after it ends.
 
+A bounded Run with a managed child-job endpoint holds its exact-tree submission
+through that terminal event. The Run receives one input with the result and
+journal command. Stopping the Run releases the hold immediately, and a daemon
+restart discards the in-memory hold. The job still records its result in the
+journal.
+
 ```bash
 journalctl --user-unit="$unit"                 # Unit printed at submission
 journalctl "_SYSTEMD_INVOCATION_ID=$invocation" # Invocation printed in the unit journal

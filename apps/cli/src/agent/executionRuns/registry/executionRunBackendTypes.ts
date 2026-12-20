@@ -13,6 +13,8 @@ export type ExecutionRunBackendStartContext = Readonly<{
     onOpened(): void;
     prepareReplay(): Promise<void>;
   }>;
+  /** Occurrence-local child job transport for managed tool launches. */
+  prepareHeldChildJobEnvironment?: () => Promise<Readonly<Record<string, string>>>;
   /** Host-private selected-model fact, read once during runtime preparation. */
   readSelectedModelStructuredOutputSupport?: (signal: AbortSignal) => Promise<boolean>;
   structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;

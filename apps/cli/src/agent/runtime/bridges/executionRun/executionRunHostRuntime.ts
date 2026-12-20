@@ -19,6 +19,8 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     resultContract?: ExecutionRunResultContractV1;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
+    /** A terminal managed job wakes the bounded Run through its native checkpoint. */
+    managedChildJobWake?: true;
 }>;
 
 export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => void;

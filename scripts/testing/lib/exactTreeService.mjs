@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { reportHeldChildJob } from './exactTreeServiceTerminal.mjs';
 import { runCommand } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 
 // Keep the controller's tool, SSH and placement configuration across the
@@ -23,6 +25,14 @@ export async function submitExactTreeService(entry, argv, signal) {
   const env = { ...process.env };
   env.HAPPIER_COMMIT_GATE_ARRIVED_AT ||= String(Date.now());
   const unit = `happier-exact-tree-${randomUUID()}.service`;
+  const socketPath = env.HAPPIER_RUN_CHILD_JOB_SOCKET;
+  const held = socketPath && await reportHeldChildJob(socketPath, unit);
+  if (socketPath && !held) console.error(`[exact-tree] Run hold unavailable for ${unit}`);
+  const terminalScript = fileURLToPath(new URL('./exactTreeServiceTerminal.mjs', import.meta.url));
+  const commandWord = value => JSON.stringify(value.replaceAll('%', '%%').replaceAll('$', '$$'));
+  const terminal = held
+    ? `-${commandWord(process.execPath)} ${commandWord(terminalScript)}`
+    : '-/bin/echo [exact-tree] terminal result=${SERVICE_RESULT} code=${EXIT_CODE} status=${EXIT_STATUS}';
   // Give the caller a handle even if it exits before the manager replies.
   console.log(`[exact-tree] submitting unit=${unit}`);
   const result = await runCommand('systemd-run', [
@@ -32,14 +42,16 @@ export async function submitExactTreeService(entry, argv, signal) {
     '--property=StandardOutput=journal', '--property=StandardError=journal',
     // Collected successful units need an explicit journal record of the
     // manager's result. Ignore failure of this reporting step.
-    '--property=ExecStopPost=-/bin/echo [exact-tree] terminal result=${SERVICE_RESULT} code=${EXIT_CODE} status=${EXIT_STATUS}',
+    `--property=ExecStopPost=${terminal}`,
     `--unit=${unit}`, `--working-directory=${process.cwd()}`,
     ...serviceEnvironment.filter(name => env[name] !== undefined).map(name => `--setenv=${name}`),
     '--setenv=HAPPIER_EXACT_TREE_SERVICE=1',
+    ...(held ? [`--setenv=HAPPIER_RUN_CHILD_JOB_SOCKET=${socketPath}`, `--setenv=HAPPIER_RUN_CHILD_JOB_ID=${unit}`] : []),
     // execArgv can contain the submitter itself (node -e). Start the runner directly.
     '--', process.execPath, entry, '--agent-service', ...argv,
   ], { env, signal, stdio: ['ignore', 'inherit', 'inherit'] });
   if (result.status !== 0) {
+    if (held) await reportHeldChildJob(socketPath, unit, signal?.aborted ? 'cancelled' : 'failed');
     const cause = result.error?.message ?? result.signal ?? `status ${result.status}`;
     throw new Error(`Could not start ${unit} (${cause})`);
   }

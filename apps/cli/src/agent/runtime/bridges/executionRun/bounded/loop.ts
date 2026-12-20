@@ -11,6 +11,7 @@ import type { ExecutionRunState } from '../executionRunTypes';
 import type { ExecutionRunController, ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import {
   readExecutionRunControllerHostBarrier,
+  readExecutionRunControllerHeldChildTerminal,
   raceExecutionRunControllerFailure,
   throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
@@ -130,6 +131,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         resultContract?: import('@happier-dev/protocol').ExecutionRunResultContractV1;
       }>,
       effectiveCallerPermissionMode?: string,
+      managedChildJobWake?: true,
     ): Promise<void> {
       backendCtrl.turnCount += 1;
       backendCtrl.turnEpoch += 1;
@@ -141,12 +143,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const result = await backendCtrl.backend.deliverInput(
         backendCtrl.runtimeId!,
         { ...input, ...(outputSchema ? { outputSchema } : {}) },
-        causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined
+        causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined || managedChildJobWake
           ? {
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(exactInput ? { localId: exactInput.localInputId } : {}),
               ...(exactInput?.resultContract ? { resultContract: exactInput.resultContract } : {}),
               ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}),
+              ...(managedChildJobWake ? { managedChildJobWake } : {}),
             }
           : undefined,
       );
@@ -185,18 +188,21 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    async function runTurnWithLiveInterventions(input: AgentSessionInput): Promise<void> {
+    async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
+      const localInputId = managedChildJobWake ? `managed-job-wake:${randomUUID()}` : params.localInputId;
       const sendPromptPromise = sendTurnPrompt(
         input,
         params.causalPermissionAuthority,
-        params.localInputId
+        localInputId
           ? {
-              localInputId: params.localInputId,
+              localInputId,
               ...(params.resultContract ? { resultContract: params.resultContract } : {}),
             }
           : undefined,
+        undefined,
+        managedChildJobWake,
       );
       let completionPromise: Promise<void> = waitForTurnComplete(sendPromptPromise);
 
@@ -368,7 +374,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    async function waitForRunPromise(): Promise<void> {
+    async function waitForRunPromise(runPromise: Promise<void>): Promise<void> {
       const timeoutMs = args.boundedTimeoutMs;
       if (typeof timeoutMs !== 'number') {
         await runPromise;
@@ -433,7 +439,19 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    await waitForRunPromise();
+    async function consumeHeldChildJobs(): Promise<void> {
+      // The provider inactivity deadline applies to provider turns. Jobs have their own terminal signal.
+      while (backendCtrl.heldChildJobs && !backendCtrl.cancelled) {
+        const job = await readExecutionRunControllerHeldChildTerminal(backendCtrl);
+        if (!job || !isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) return;
+        await waitForRunPromise(runTurnWithLiveInterventions({
+          text: `Managed child job ${job.id} finished with status ${job.status}. Log: ${job.log}`,
+        }, true));
+      }
+    }
+
+    await waitForRunPromise(runPromise);
+    await consumeHeldChildJobs();
 
     if (backendCtrl.cancelled) {
       return;
@@ -472,6 +490,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.turnInFlight = false;
 
       await runTurnWithLiveInterventions({ text: repairPrompt });
+      await consumeHeldChildJobs();
+      if (backendCtrl.cancelled) return;
 
       const repairedRawText = backendCtrl.buffer.trim();
       completion = profile.onBoundedComplete({

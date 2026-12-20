@@ -1086,7 +1086,7 @@ it.each(lifetimes)('recovers only accepted failure, never an unknown-custody inp
 });
 });
 
-it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetime distinct from turn completion', async kind => {
+it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s conversation lifetime and checkpoint', async kind => {
     const sends: AgentSessionSendRequest[] = [];
     const opens: AgentExecutionRunOpenRequest[] = [];
     let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
@@ -1097,7 +1097,7 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         async send(input, options) {
             sends.push(input);
             expect(options).not.toHaveProperty('effectiveCallerPermissionMode');
-            if (kind === 'finite') expect(options).not.toHaveProperty('permissionIntent');
+            if (kind !== 'retained') expect(options).not.toHaveProperty('permissionIntent');
             else expect(options).toMatchObject({ permissionIntent: 'read-only' });
             if (kind === 'retained') expect(readWitness?.()).toMatchObject({
                 inputId: input.inputIds[0], turnId: input.delivery.turnId,
@@ -1105,7 +1105,8 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
                 callerPermissionMode: 'read-only',
             });
             // A delayed duplicate from the previous turn must not settle this one.
-            if (sends.length > 1) listener?.({ kind: 'turn-complete', turnId: sends[0]!.delivery.turnId });
+            if (kind === 'retained' && sends.length > 1) listener?.({ kind: 'turn-complete', turnId: sends[0]!.delivery.turnId });
+            listener?.({ kind: 'provider-session-id', providerSessionId: 'native-held-job-thread' });
             listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
             listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
             listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: `reply-${sends.length}` });
@@ -1129,8 +1130,9 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         lease: { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default', occurrenceId: 'retained-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'detached-lifetime', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
-            start: { intent: 'delegate', runClass: kind === 'retained' ? 'long_lived' : 'bounded', retentionPolicy: 'resumable' } },
-        supportsResume: false,
+            start: { intent: 'delegate', runClass: kind === 'retained' ? 'long_lived' : 'bounded', retentionPolicy: 'resumable',
+                ...(kind === 'held-job-wake' ? { prepareHeldChildJobEnvironment: async () => ({}) } : {}) } },
+        supportsResume: kind === 'held-job-wake',
     });
     const messages: AgentMessage[] = [];
     host.subscribeMessages(message => messages.push(message));
@@ -1140,6 +1142,16 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         if (kind === 'finite') {
             await expect(host.deliverInput('detached-lifetime', { text: 'second' }, { localId: 'second' })).rejects.toThrow('already terminated');
             expect(sends.map(send => send.input.text)).toEqual(['first']);
+        } else if (kind === 'held-job-wake') {
+            const wake = { localId: 'job-terminal', managedChildJobWake: true } as const;
+            await expect(host.deliverInput('detached-lifetime', {
+                text: 'Child succeeded. Log: journalctl --user-unit=job.service',
+            }, wake)).resolves.toMatchObject({ status: 'admitted' });
+            await host.waitForTurnCompletion?.();
+            expect(opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'native-held-job-thread' }]);
+            expect(sends.map(send => send.input.text)).toEqual(['first', 'Child succeeded. Log: journalctl --user-unit=job.service']);
+            expect(sends[1]?.inputIds).toEqual(['job-terminal']);
+            expect(messages.filter(message => message.type === 'model-output').map(message => message.textDelta)).toEqual(['reply-1', 'reply-2']);
         } else {
             for (const text of ['second', 'third']) {
                 await host.deliverInput('detached-lifetime', { text }, { localId: text,
@@ -1153,9 +1165,9 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
             expect(readWitness?.()).toBeNull();
             expect(messages.filter(message => message.type === 'model-output').map(message => message.textDelta)).toEqual(['reply-1', 'reply-2', 'reply-3']);
         }
-        expect(opens).toHaveLength(1);
+        expect(opens).toHaveLength(kind === 'held-job-wake' ? 2 : 1);
     } finally { await host.dispose(); }
-    await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(kind === 'held-job-wake' ? 2 : 1));
 });
 
 it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an idle retained native failure without replaying a completed input (resume=%s)', async resume => {

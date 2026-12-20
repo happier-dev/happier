@@ -1,3 +1,4 @@
+import { request } from 'node:http';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2205,6 +2206,115 @@ describe('startExecutionRun', () => {
       await voiceAgentManager.dispose();
     }
   });
+
+  it.runIf(process.platform === 'linux').each(['terminal', 'stop'] as const)(
+    'holds a bounded Run for its managed child and settles on %s',
+    async (outcome) => {
+      const runs = new Map<string, ExecutionRunState>();
+      const controllers = new Map<string, ExecutionRunController>();
+      const prompts: string[] = [];
+      const afterProviderTurn = Promise.withResolvers<void>();
+      const allowProviderTerminal = Promise.withResolvers<void>();
+      const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+      let socketPath: string | null = null;
+      const childJobId = 'queued-job-1';
+      const finishRun: StartExecutionRunArgs['finishRun'] = async (runId, next) => {
+        runs.set(runId, { ...runs.get(runId)!, ...next });
+      };
+      const childJobEvent = async (kind: 'register' | 'terminal'): Promise<number | null> => {
+        if (!socketPath) return null;
+        return await new Promise((resolve, reject) => {
+          const childJobRequest = request({
+            socketPath,
+            path: '/' + kind,
+            method: 'POST',
+            headers: {
+              'x-happier-child-job-id': childJobId,
+              ...(kind === 'terminal' ? {
+                'x-happier-child-job-status': 'succeeded',
+                'x-happier-child-job-log': 'journal:queued-job-1',
+              } : {}),
+            },
+          }, response => {
+            response.resume();
+            resolve(response.statusCode ?? null);
+          });
+          childJobRequest.once('error', reject);
+          childJobRequest.end();
+        });
+      };
+      try {
+        const started = await startExecutionRun({
+          params: {
+            sessionId: 'parent-session', intent: 'memory_hints',
+            backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+            instructions: 'Submit the managed child.', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          },
+          parentProvider: TEST_BACKEND_ID,
+          sendAcp: async () => {},
+          streamedTranscriptSession: null,
+          createRuntime: ({ start }) => createTestExecutionRunHostRuntime({
+            onSendPrompt: async (_id, prompt) => {
+              prompts.push(prompt);
+              if (prompts.length > 1) return;
+              const readEnvironment = start && Reflect.get(start, 'prepareHeldChildJobEnvironment');
+              if (typeof readEnvironment === 'function') {
+                const environment: Record<string, string> = await readEnvironment();
+                socketPath = environment.HAPPIER_RUN_CHILD_JOB_SOCKET ?? null;
+              }
+              await childJobEvent('register');
+            },
+            onWaitForTurnCompletion: async () => {
+              if (prompts.length === 1) {
+                afterProviderTurn.resolve();
+                await allowProviderTerminal.promise;
+              }
+            },
+          }),
+          getNowMs: () => 1,
+          budgetRegistry: null,
+          runs,
+          controllers,
+          enqueueMarkerWrite: async () => {},
+          writeActivityMarker: async () => {},
+          finishRun,
+          executeBoundedRun: args => executeBoundedBackendRun({
+            ...args, controllers, runs, sendAcp: async () => {},
+            parentProvider: TEST_BACKEND_ID, getNowMs: () => 1, boundedTimeoutMs: null, finishRun,
+          }),
+          send: async () => ({ ok: true }),
+          voiceAgentManager,
+        });
+        await afterProviderTurn.promise;
+        const controller = controllers.get(started.runId)!;
+        allowProviderTerminal.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(runs.get(started.runId)?.status).toBe('running');
+        expect(prompts).toHaveLength(1);
+        if (outcome === 'stop') {
+          await expect(stopExecutionRun({
+            runId: started.runId, runs, controllers, voiceAgentManager, getNowMs: () => 1, finishRun,
+          })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+          await controller.terminalPromise;
+          expect(prompts).toHaveLength(1);
+        } else {
+          await expect(childJobEvent('terminal')).resolves.toBe(204);
+          await controller.terminalPromise;
+          expect(prompts).toHaveLength(2);
+          expect(prompts[1]).toContain('succeeded');
+          expect(prompts[1]).toContain('journal:queued-job-1');
+        }
+      } finally {
+        allowProviderTerminal.resolve();
+        const activeRun = [...runs.values()].find(run => run.status === 'running');
+        if (activeRun) await stopExecutionRun({
+          runId: activeRun.runId, runs, controllers, voiceAgentManager, getNowMs: () => 1, finishRun,
+        });
+        await voiceAgentManager.dispose();
+      }
+    },
+  );
 
   it('streams scm_diff_summary progress while keeping summaryMarkdown buffered as final output', async () => {
     const runs = new Map<string, ExecutionRunState>();

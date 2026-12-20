@@ -1297,6 +1297,29 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
     }
 
+    async function retireNative(): Promise<void> {
+        const previous = await nativeRuntimePromise;
+        await watchDisposable?.dispose();
+        watchDisposable = null;
+        nativeRuntime = null;
+        nativeRuntimePromise = null;
+        await previous?.runtime.dispose();
+        await executionRunContextLease?.dispose();
+        executionRunContextLease = null;
+        nativeContextPromise = null;
+    }
+
+    async function resumeNative(nativeIdentity: string, environment: AgentLaunchEnvironment | undefined): Promise<void> {
+        lastSequence = -1;
+        openRequest = {
+            kind: 'resume', runId, cwd: params.options.cwd, profile,
+            ...boundedOpenInputs,
+            ...(environment ? { launchEnvironment: environment } : {}),
+            checkpointId: nativeIdentity,
+        };
+        await openNative(openRequest);
+    }
+
     async function recoverNativeFailure(
         failure: Extract<AgentExecutionRunEvent, { kind: 'run-failed' | 'run-cancelled' }>,
         nativeIdentity: string,
@@ -1312,27 +1335,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     signal: recoverySignal,
                 },
                 prepare: params.options.prepareRuntimeFailureRecovery!,
-                async retireNative() {
-                    const previous = await nativeRuntimePromise;
-                    await watchDisposable?.dispose();
-                    watchDisposable = null;
-                    nativeRuntime = null;
-                    nativeRuntimePromise = null;
-                    await previous?.runtime.dispose();
-                    await executionRunContextLease?.dispose();
-                    executionRunContextLease = null;
-                    nativeContextPromise = null;
-                },
-                async resumeNative(environment) {
-                    lastSequence = -1;
-                    openRequest = {
-                        kind: 'resume', runId, cwd: params.options.cwd, profile,
-                        ...boundedOpenInputs,
-                        ...(environment ? { launchEnvironment: environment } : {}),
-                        checkpointId: nativeIdentity,
-                    };
-                    await openNative(openRequest);
-                },
+                retireNative,
+                resumeNative: environment => resumeNative(nativeIdentity, environment),
                 async sendContinuation(input) {
                     recovery = null;
                     admittedInputMeta = {
@@ -1691,8 +1695,17 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             let opened: NativeRun;
             const initialTurn = !params.retainedConversation && request.kind === 'create'
                 ? turnInteraction.begin(request.localInputId) : null;
+            const jobEnvironment = bounded && params.supportsResume && savedReviewDocument === undefined
+                ? await params.options.start?.prepareHeldChildJobEnvironment?.() : undefined;
+            assertUsable();
             const admittedRequest = {
                 ...request,
+                ...(jobEnvironment && Object.keys(jobEnvironment).length ? {
+                    launchEnvironment: {
+                        values: { ...request.launchEnvironment?.values, ...jobEnvironment },
+                        unset: (request.launchEnvironment?.unset ?? []).filter(name => !Object.hasOwn(jobEnvironment, name)),
+                    },
+                } : {}),
                 ...(request.kind === 'create' ? {
                     input: withRunSkillIndex(request.input, executionRunContextLease?.skillIndex),
                     ...(initialTurn ? { localInputId: initialTurn.inputId } : {}),
@@ -1895,7 +1908,20 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 throw new Error(`Native Agent execution run '${runId}' is not provisioned for runtime '${runtimeId}'`);
             }
             await provisionPromise;
-            if (terminal) throw new Error(`Native Agent execution run '${runId}' has already terminated`);
+            if (terminal) {
+                if (!meta?.managedChildJobWake || !turnSettled || !checkpointId || !params.supportsResume
+                    || !bounded || !params.options.start?.prepareHeldChildJobEnvironment) {
+                    throw new Error(`Native Agent execution run '${runId}' has already terminated`);
+                }
+                const nativeIdentity = checkpointId;
+                const environment = openRequest?.launchEnvironment;
+                await retireNative();
+                assertUsable();
+                terminal = false;
+                turnSettled = false;
+                resetTurnCompletion();
+                await resumeNative(nativeIdentity, environment);
+            }
             const localId = meta?.localId ?? params.options.start?.localInputId ?? `${runId}-input`;
             // Only deferred creation may use the Start payload. An opened
             // conversation, including a resume, consumes this input's payload.

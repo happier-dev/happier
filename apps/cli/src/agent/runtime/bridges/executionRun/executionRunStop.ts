@@ -73,6 +73,7 @@ export async function stopExecutionRun(args: Readonly<{
       reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
     })?.occurrenceId;
     ctrl.cancelled = true;
+    if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
     if (ctrl.kind === 'backend' && ctrl.currentInputTurn) {
       ctrl.lastInputTurn = { ...ctrl.currentInputTurn, state: 'cancelled' };
       // Retain the exact interaction binding until controller settlement

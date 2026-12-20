@@ -55,6 +55,7 @@ export async function settleExecutionRunController(args: Readonly<{
       }
       const processStop = requestExecutionRunOwnedProcessStop(args);
       if (args.controller.kind === 'backend') {
+        args.controller.heldChildJobs?.close();
         args.controller.currentInputPermissionRequestStore?.releaseResponseTarget();
         const liveInterventionRetired = createExecutionRunCodedError(
           'execution_run_not_allowed',

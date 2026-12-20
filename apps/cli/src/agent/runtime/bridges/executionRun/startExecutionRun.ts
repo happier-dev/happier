@@ -1,3 +1,4 @@
+import { createExecutionRunHeldChildJobs } from '@/agent/executionRuns/controllers/heldChildJobs';
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createHash, randomUUID } from 'node:crypto';
@@ -933,6 +934,9 @@ async function startAdmittedExecutionRunInWorkspace(
       if (preparedBackend) return preparedBackend;
       let ctrl: ExecutionRunBackendController | null = null;
       let backendStartContext!: ExecutionRunBackendStartContext;
+      const heldChildJobs = args.params.runClass === 'bounded' && process.platform === 'linux'
+        ? createExecutionRunHeldChildJobs(controllerOccurrenceId)
+        : undefined;
       const backend = args.createRuntime({
         runId,
         ...(backgroundTaskDirect ? { backgroundTaskDirect: true } : {}),
@@ -977,6 +981,7 @@ async function startAdmittedExecutionRunInWorkspace(
         ...(projectContext ? { projectContext } : {}),
         start: backendStartContext = {
           ...startParams,
+          ...(heldChildJobs ? { prepareHeldChildJobEnvironment: heldChildJobs.prepareEnvironment } : {}),
           ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
           ...(args.params.intent === 'review' ? {
             readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined
@@ -1060,6 +1065,7 @@ async function startAdmittedExecutionRunInWorkspace(
         lastMarkerWriteAtMs: 0,
         failureSignal: failureSignal(),
         pendingHostBarrier: Promise.resolve(),
+        ...(heldChildJobs ? { heldChildJobs } : {}),
         ...(args.params.workflowObservationSink && args.params.localInputId
           ? {
               workflowObservation: {

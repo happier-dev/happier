@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { promisify } from 'node:util';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -127,4 +130,48 @@ linuxTest('a refused service start is a failure with its own cancellation and jo
   assert.ok(result.stderr.includes(unit), result.stderr);
   const arrivedAt = Number(settings.HAPPIER_COMMIT_GATE_ARRIVED_AT);
   assert.ok(arrivedAt >= before && arrivedAt <= Date.now(), 'capture a fresh arrival before starting the service');
+});
+
+linuxTest('managed submission registers its unit before acknowledgement and passes the correlation to terminal reporting', async t => {
+  const { cwd, env } = fixture(t);
+  const socketPath = join(env.HOME, 'held.sock');
+  const heldIds = [];
+  const terminal = [];
+  const server = createServer((request, response) => {
+    if (request.method === 'POST' && request.url === '/register') {
+      heldIds.push(request.headers['x-happier-child-job-id']);
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/terminal') {
+      terminal.push(request.headers);
+      response.writeHead(204).end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  t.after(() => server.close());
+  server.listen(socketPath);
+  await once(server, 'listening');
+  const { stdout } = await promisify(execFile)(process.execPath, [runner, '--component', '.'], {
+    cwd,
+    env: { ...env, CODEX_TOOL_CALL_ID: 'managed-tool-call', HAPPIER_RUN_CHILD_JOB_SOCKET: socketPath },
+  });
+  const { args, settings } = JSON.parse(stdout.split('\n').find(line => line.startsWith('{')));
+  const unit = args.find(arg => arg.startsWith('--unit=')).slice('--unit='.length);
+  assert.deepEqual(heldIds, [unit]);
+  assert.equal(settings.HAPPIER_RUN_CHILD_JOB_SOCKET, socketPath);
+  assert.equal(settings.HAPPIER_RUN_CHILD_JOB_ID, unit);
+  assert.ok(stdout.includes(`submitted unit=${unit}`));
+  const stop = args.find(arg => arg.startsWith('--property=ExecStopPost='));
+  const [node, notifier] = Array.from(stop.matchAll(/"([^"]+)"/gu), match => match[1]);
+  const { stdout: journal } = await promisify(execFile)(node, [notifier], {
+    cwd,
+    env: { ...env, ...settings, SERVICE_RESULT: 'exit-code', EXIT_CODE: 'exited', EXIT_STATUS: '130' },
+  });
+  assert.match(journal, /\[exact-tree\] terminal result=exit-code code=exited status=130/u);
+  assert.equal(terminal.length, 1);
+  assert.equal(terminal[0]['x-happier-child-job-status'], 'cancelled');
+  assert.equal(terminal[0]['x-happier-child-job-id'], unit);
+  assert.equal(terminal[0]['x-happier-child-job-log'], `journalctl --user-unit=${unit}`);
 });
