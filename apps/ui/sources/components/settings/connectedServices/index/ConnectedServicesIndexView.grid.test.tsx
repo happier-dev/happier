@@ -3,7 +3,7 @@ import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
-import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import { measureMountedCollections, renderScreen } from '@/dev/testkit';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
@@ -33,13 +33,15 @@ function entry(
 const CODEX_AGENT = [{ agentId: 'codex', title: 'Codex', services: [CODEX], defaults: [] }] as const;
 
 function model(projectionStatus?: 'loading', accountIds: readonly string[] = ['work'],
-  agentUses: ReadonlyArray<Readonly<{ agentId: string; title: string; services: readonly (typeof CODEX)[]; defaults: readonly never[] }>> = CODEX_AGENT) {
+  agentUses: ReadonlyArray<Readonly<{ agentId: string; title: string; services: readonly (typeof CODEX)[]; defaults: readonly never[] }>> = CODEX_AGENT,
+  qualifiedGroups: readonly QualifiedConnectedAccountGroupV4[] = [],
+  accountStatuses: Readonly<Partial<Record<string, QualifiedConnectedAccountProfileV4['status']>>> = {}) {
   return buildConnectedServicesIndexModel({
     transport: 'advertised-v4',
     entries: [entry('ChatGPT', projectionStatus)],
     qualifiedAccounts: accountIds.map((accountId) => ({
         ref: { service: CODEX, accountId },
-        status: 'connected',
+        status: accountStatuses[accountId] ?? 'connected',
         authenticationModeId: 'oauth',
         revisionSemantics: 'revisioned',
         credentialRevision: 'r',
@@ -48,7 +50,7 @@ function model(projectionStatus?: 'loading', accountIds: readonly string[] = ['w
         scopes: [],
         providerIdentity: { email: accountId === 'work' ? 'codex@company.com' : `${accountId}@company.com` },
       } as unknown as QualifiedConnectedAccountProfileV4)),
-    qualifiedGroups: [],
+    qualifiedGroups,
     legacyServices: [],
     defaultAccountByServiceKey: {},
     resolveLabel: (candidate) => String(candidate?.projectedTitle ?? ''),
@@ -313,29 +315,50 @@ describe('ConnectedServicesIndexView grid', () => {
     await screen.unmount();
   });
 
-  it('draws a phone\'s Needs-you account as one card across the row, its Sign in at the trailing edge (R7 p4-creds)', async () => {
-    const kinds = model(undefined, ['work', 'expired']);
-    const signedOut = { ...kinds, sheets: kinds.sheets.map((sheet) => ({ ...sheet, canAdd: true, accounts: sheet.accounts.map((account) =>
-      account.kind === 'qualified' && account.accountId === 'expired' ? { ...account, status: 'needs_reauth' } : account) })) };
-    const screen = await render(undefined, { model: signedOut as typeof kinds, presentation: 'grid', compact: true,
-      summary: { needsYouCount: 1, asOf: null } });
+  it('names the pool using the account now first on its card, never under "+N"', async () => {
+    // Only the last of the three pools uses this account now.
+    const pools = ['Night', 'Work', 'Spare'].map((displayName) => ({
+      v: 1, ref: { service: CODEX, groupId: displayName }, displayName, activeConnectedAccountId: displayName === 'Spare' ? 'work' : null,
+      policy: { strategy: 'least_limited', autoSwitch: true }, members: [{ connectedAccountId: 'work', priority: 0, enabled: true }],
+    }) as unknown as QualifiedConnectedAccountGroupV4);
+    const screen = await render(undefined, { model: model(undefined, ['work'], undefined, pools), presentation: 'grid' });
+    expect(screen.getTextContent()).toContain('Spare · in use · Night · +1');
+    await screen.unmount();
+  });
+
+  it('draws a phone\'s Needs-you accounts as the one Collection card, each across the row: Sign in top right, the reason in the band', async () => {
+    const signedOut = model(undefined, ['work', 'expired', 'lapsed'], undefined, [], {
+      expired: 'needs_reauth',
+      lapsed: 'needs_reauth',
+    });
+    expect(signedOut.sheets[0]?.canAdd).toBe(true);
+    const screen = await render(undefined, { model: signedOut, presentation: 'grid', compact: true,
+      summary: { needsYouCount: 2, asOf: null } });
+    await measureMountedCollections(screen, { width: 390 });
     const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
-    const { CardGrid } = await import('@/components/ui/cardGrid/CardGrid');
-    const testID = `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:expired`;
-    // One card per item, alone on its row of the page's card grid (the lab's wide card); the kinds keep two per row.
-    const grids = screen.findAllByType(CardGrid);
-    const wide = grids.filter((grid) => grid.props.columns === 1);
-    expect(wide).toHaveLength(1);
-    expect(wide[0]!.findAll((node) => node.props?.testID === testID).length).toBeGreaterThan(0);
-    const card = screen.findAllByType(WidgetFrame).filter((frame) => frame.props.testID === testID);
-    expect(card).toHaveLength(1);
-    expect(card[0]!.props.frameStyle).toBe('card');
-    // Sign in ends the card's one line (its trailing control), not a second line under the reason.
-    const trailing = card[0]!.findAll((node) => node.props?.testID === `${testID}:sign-in-again`);
-    expect(trailing.length).toBeGreaterThan(0);
-    // The card says everything on its header line: no body under it, Sign in in the line's end slot.
-    expect(card[0]!.props.body).toBeUndefined();
-    expect(card[0]!.props.menu).toBeTruthy();
+    const cardID = (id: string) => `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:${id}`;
+    const has = (node: ReturnType<typeof screen.findHostByTestId>, testID: string) => node!.findAll((child) => child.props?.testID === testID).length > 0;
+    const needsYou = screen.findHostByTestId('connected-services-index:needs-you');
+    for (const id of ['expired', 'lapsed']) {
+      const testID = cardID(id);
+      expect(screen.findAllByType(WidgetFrame).filter((frame) => frame.props.testID === testID)).toHaveLength(0);
+      expect(has(needsYou, `${testID}:chrome`)).toBe(true);
+      const chrome = screen.findHostByTestId(`${testID}:chrome`);
+      const band = screen.findHostByTestId(`${testID}:chrome.body`);
+      // Sign in is the card's right slot, never inside the band, where a native press cannot reach it.
+      expect(has(chrome, `${testID}:sign-in-again`)).toBe(true);
+      expect(band!.findAll((node) => typeof node.props?.onPress === 'function')).toHaveLength(0);
+      expect(has(band, `${testID}:sign-in-reason`)).toBe(true);
+      expect(has(chrome, `${testID}:agent:codex`)).toBe(false);
+    }
+    // One primary per view: only the first fix is filled.
+    const display = (id: string) => screen.findAll((node) => node.props?.testID === `${cardID(id)}:sign-in-again` && node.props.display !== undefined)[0]?.props.display;
+    expect(['expired', 'lapsed'].map(display)).toEqual(['default', 'secondary']);
+    // Across the row on a phone, while the kinds below keep two per row.
+    const width = (id: string) => ([screen.findHostByTestId(`${cardID(id)}:card`)!.props.style].flat(Infinity) as Array<{ width?: unknown } | null>)
+      .reduce<number>((found, style) => typeof style?.width === 'number' ? style.width : found, 0);
+    expect(width('expired')).toBeGreaterThan(300);
+    expect(width('work')).toBeLessThan(195);
     await screen.unmount();
   });
 });

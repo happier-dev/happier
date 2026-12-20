@@ -19,7 +19,6 @@ import {
     type ConnectedAccountIndexFacts,
 } from './ConnectedAccountIndexRow';
 import { useConnectedAccountIndexUsage } from './ConnectedServicesSummaryLine';
-import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -80,7 +79,7 @@ function ConnectedAccountCardBand(props: Readonly<{ item: ConnectedAccountCardIt
     return (
         <View style={styles.band}>
             <ConnectedAccountIndexStatusLines testID={item.testID} facts={facts} now={now} passive />
-            {item.signedOut ? <ConnectedAccountSignInReason reason={item.signedOut.reason} />
+            {item.signedOut ? <ConnectedAccountSignInReason testID={item.testID} reason={item.signedOut.reason} />
                 : facts.usage.kind === 'none' ? null
                 : <ConnectedAccountIndexUsageBlock testID={item.testID} usage={facts.usage} size="card" passive />}
         </View>
@@ -108,16 +107,17 @@ const readConnectedAccountCardKey = (item: ConnectedAccountCardItem) => item.tes
  * service's mark, the account, its name and plan; the marks of the agents that use it in the right slot (at
  * most four, then "+N"), or its Sign in when it needs one; its usage as the card's one band; the pools it is in
  * on the facts line, ★ and ↻ at its end. Resets live one press away, on the account. A phone's two-per-row card
- * (R7, lab phone-system `p4-creds`) keeps the mark, the account, its kind and its agents' marks.
+ * (R7, lab phone-system `p4-creds`) keeps the mark, the account, its kind and its agents' marks; its Needs-you card
+ * stands across the row with why in the band and Sign in in the right slot.
  */
 export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(props: Readonly<{
     testID: string;
     /** The section's title: the grid's accessible name. */
     accessibilityLabel: string;
     items: readonly ConnectedAccountCardItem[];
-    /** A phone's compact card: no band, no facts line. */
+    /** A phone's card: its kind under the account, no facts line. */
     compact: boolean;
-    /** The section's accounts report usage or can need a sign-in: their cards keep the band. */
+    /** The section's accounts report usage or need a sign-in: their cards keep the band. */
     band: boolean;
     now: number;
 }>) {
@@ -155,8 +155,8 @@ export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(p
                     render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardControls item={item} />,
                     heightAtNormalText: CONNECTED_ACCOUNT_CARD_CONTROLS_HEIGHT_PX,
                 },
-                ...(band ? { body: { render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardBand item={item} /> } } : {}),
             }),
+            ...(band ? { body: { render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardBand item={item} /> } } : {}),
         },
     }), [band, compact, now, props.accessibilityLabel]);
     // The grid draws its own gutter inside the section's content: pull it back out so the cards stand on the page's edge.
@@ -177,7 +177,8 @@ export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(p
                         minListWidth={CARD_GRID.minColumnWidthPx}
                         minDetailWidth={0}
                         preferredListRatio={1}
-                        {...(compact ? { minCardWidth: CARD_GRID.compactMinColumnWidthPx } : {})}
+                        // Two bandless cards fit a phone's row; a card with a band takes the Collection's own width (the whole row).
+                        {...(compact && !band ? { minCardWidth: CARD_GRID.compactMinColumnWidthPx } : {})}
                     />
                 </PluginUiScrollActivityProvider>
             </CoreCollectionScope>
@@ -187,44 +188,7 @@ export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(p
 
 const passThroughScroller = (children: React.ReactNode) => children;
 
-/**
- * A phone's Needs-you account (R7, lab phone-system `p4-creds` `cr cwide`): one card across the row, the
- * service mark, the account with why it needs you beneath it, and its Sign in at the trailing edge.
- */
-export const ConnectedAccountNeedsYouCardView = React.memo(function ConnectedAccountNeedsYouCardView(props: ConnectedAccountIndexEntry & Readonly<{
-    signedOut: NonNullable<ConnectedAccountIndexEntry['signedOut']>;
-    legacyServiceMarkId: string | null;
-}>) {
-    return (
-        <WidgetFrame
-            testID={props.testID}
-            accessibilityLabel={props.title}
-            onOpen={props.onOpen}
-            frameStyle="card"
-            placement="home"
-            bodyHeight="content"
-            rows={0}
-            mark={<ConnectedServiceMark service={props.service} legacyServiceId={props.legacyServiceMarkId} pluginId={props.pluginId} size="column" />}
-            // The account and why it needs you are one text column beside the mark (lab `cwide`), not a second row.
-            title={<View style={styles.needsYouText}>
-                <ConnectedAccountIdentityText value={props.title} style={styles.title} numberOfLines={2} />
-                <Text style={[styles.subtitle, styles.attention]} numberOfLines={2}>{props.signedOut.reason}</Text>
-            </View>}
-            menu={<ConnectedAccountSignInAction testID={props.testID} signedOut={props.signedOut}
-                onOpen={props.onOpen} prominence={props.fixProminence} />}
-        />
-    );
-});
-
 const styles = StyleSheet.create((theme) => ({
-    title: {
-        ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.text.primary,
-    },
-    subtitle: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-    },
     description: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
@@ -239,13 +203,5 @@ const styles = StyleSheet.create((theme) => ({
     },
     cards: {
         marginHorizontal: -HAPPIER_PAGE_METRICS.sheetInsetPx,
-    },
-    needsYouText: {
-        flexShrink: 1,
-        minWidth: 0,
-    },
-    // "Needs you" words take the warning text role, as the sign-in line on the account's other surfaces.
-    attention: {
-        color: theme.colors.state.warning.textForeground,
     },
 }));
