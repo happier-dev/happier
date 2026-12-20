@@ -16,6 +16,7 @@ import {
 import { redactHarnessLogText } from '../process/harnessLogRedaction';
 import { spawnLoggedProcess, type SpawnedProcess } from '../process/spawnProcess';
 import {
+  resolveBorrowedSourceCliDependencyEnv,
   resolveCliTestLaunchSpec,
   resolveCliTestLaunchSpecOrOverride,
   shouldUseCliSourceEntrypoint,
@@ -1086,16 +1087,19 @@ export async function startTestDaemon(params: {
       command: cliLaunchSpec.command,
       args: [...cliLaunchSpec.args, 'daemon', 'start-sync'],
       cwd: cliLaunchSpec.cwd ?? repoRootDir(),
-      env: sanitizeDaemonEnvForSpawn({
-        ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
-        ...resolveDaemonSourceSnapshotEnv(cliLaunchSpec),
-        ...(cliLaunchSpec.env ?? {}),
-        ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
-        ...resolveDaemonChildDiagnosticsEnv({ cliLaunchSpec, env: params.env }),
-        CI: '1',
-        HAPPIER_HOME_DIR: params.happyHomeDir,
-        HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
-      }),
+      env: {
+        ...sanitizeDaemonEnvForSpawn({
+          ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
+          ...resolveDaemonSourceSnapshotEnv(cliLaunchSpec),
+          ...(cliLaunchSpec.env ?? {}),
+          ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
+          ...resolveDaemonChildDiagnosticsEnv({ cliLaunchSpec, env: params.env }),
+          CI: '1',
+          HAPPIER_HOME_DIR: params.happyHomeDir,
+          HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
+        }),
+        ...resolveBorrowedSourceCliDependencyEnv(cliLaunchSpec),
+      },
       stdoutPath,
       stderrPath,
       cleanupDescendantsOnExit: params.cleanupDescendantsOnExit,
@@ -1265,14 +1269,17 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
       command: cliLaunchSpec.command,
       args: [...cliLaunchSpec.args, 'daemon', 'start-sync', '--takeover'],
       cwd: cliLaunchSpec.cwd ?? repoRootDir(),
-      env: sanitizeDaemonEnvForSpawn({
-        ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
-        ...(cliLaunchSpec.env ?? {}),
-        ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
-        CI: '1',
-        HAPPIER_HOME_DIR: params.happyHomeDir,
-        HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
-      }),
+      env: {
+        ...sanitizeDaemonEnvForSpawn({
+          ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
+          ...(cliLaunchSpec.env ?? {}),
+          ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
+          CI: '1',
+          HAPPIER_HOME_DIR: params.happyHomeDir,
+          HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
+        }),
+        ...resolveBorrowedSourceCliDependencyEnv(cliLaunchSpec),
+      },
       stdoutPath,
       stderrPath,
       cleanupDescendantsOnExit: params.cleanupDescendantsOnExit,

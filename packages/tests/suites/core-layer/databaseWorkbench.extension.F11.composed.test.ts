@@ -72,6 +72,7 @@ it('F11-known-good-contributed-engine lists describes and reads a native SQLite 
     const sqlite = openSqliteDatabaseSync(filePath);
     try { sqlite.exec("CREATE TABLE sentinel (id INTEGER PRIMARY KEY, target TEXT NOT NULL); INSERT INTO sentinel VALUES (1, 'external-native-sqlite');"); }
     finally { sqlite.close(); }
+    const installStarted = performance.now();
     const installed = await runCliJson({
       testDir,
       cliHomeDir: fixture.machine.homeDir,
@@ -85,6 +86,11 @@ it('F11-known-good-contributed-engine lists describes and reads a native SQLite 
       timeoutMs: null,
       acceptedExitCodes: [1],
     });
+    const error = 'error' in installed ? installed.error : undefined;
+    const errorCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+      && /^[A-Za-z0-9_]+$/.test(error.code) ? error.code : undefined;
+    console.info('DBW F11 dev install', { elapsedMs: Math.round(performance.now() - installStarted),
+      cliInvocations: 1, ok: installed.ok, errorCode });
     expect(installed).toMatchObject({ ok: true, kind: 'plugins_install' });
     const installResult = await consumeDeferredCliApprovalResult({ ok: true, result: installed.data }, {
       onApprovalRequested: (artifactId, signal) => fixture.owner.withPersonActionClient(
@@ -102,23 +108,24 @@ it('F11-known-good-contributed-engine lists describes and reads a native SQLite 
     if (!saved.ok) throw new Error(`F11 Saved Secret refused (${saved.errorCode})`);
     const secret = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(saved.result);
     const { source: _source, ...scope } = fixture.targets.selected;
-    const connected = await fixture.executeDatabase(DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
+    const connected = await fixture.executeDatabaseAsPerson(DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
       { scope, savedSecretRef: secret.secretRef, label: 'Contributed native SQLite' });
     expect(connected.ok, JSON.stringify(connected)).toBe(true);
     if (!connected.ok) throw new Error(`F11 Connect refused (${connected.errorCode})`);
     const descriptor = DatabaseTargetsConnectResultV1Schema.parse(connected.result);
     expect(descriptor.engine).toBe(engineId);
-    const listed = await fixture.executeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope });
+    const listed = await fixture.executeDatabaseAsPerson(DATABASE_TARGETS_LIST_ACTION_ID_V1,
+      { scope: { kind: 'catalog', projectKey: scope.projectKey } });
     expect(listed).toMatchObject({ ok: true, result: { targets: expect.arrayContaining([
       expect.objectContaining({ target: descriptor.target, engine: engineId }),
     ]) } });
-    const described = await fixture.executeDatabase(DATABASE_DESCRIBE_ACTION_ID_V1,
+    const described = await fixture.executeDatabaseAsPerson(DATABASE_DESCRIBE_ACTION_ID_V1,
       { operation: 'describe', target: descriptor.target });
     expect(described).toMatchObject({ ok: true, result: { ok: true, descriptor: { engine: engineId } } });
     const input = { operation: 'statement.run', mode: 'read', target: descriptor.target,
       statement: { sql: 'SELECT id, target FROM sentinel WHERE id = 1', parameters: [] } };
     async function readControl() {
-      const read = await fixture.executeDatabase(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input);
+      const read = await fixture.executeDatabaseAsPerson(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input);
       expect(read.ok, JSON.stringify(read)).toBe(true);
       if (!read.ok) throw new Error(`F11 contributed read refused (${read.errorCode})`);
       expect(DatabaseOperationResultV1Schema.parse(read.result)).toMatchObject({ ok: true, operation: 'statement.run',
@@ -131,17 +138,19 @@ it('F11-known-good-contributed-engine lists describes and reads a native SQLite 
     expect(active).toContain('open\n');
     expect(active).toContain('close\n');
     const lifecycle = { pluginId, machineId: fixture.machine.target.machineId, scope: 'machine' };
-    const disabled = await fixture.owner.executeReviewed('plugins.disable', lifecycle);
+    const cli = await fixture.owner.actionsFromEnrolledCli(fixture.machine);
+    const externalActionTarget = { kind: 'machine' as const, machineId: lifecycle.machineId };
+    const disabled = await cli.executeReviewed('plugins.disable', lifecycle, { externalActionTarget });
     expect(disabled).toMatchObject({ ok: true, result: { ok: true, change: { kind: 'committed' } } });
     const retired = await readFile(journal, 'utf8');
     const oldPid = fixture.machine.daemon.state.pid;
     await fixture.machine.restart();
     const newPid = fixture.machine.daemon.state.pid;
     expect(newPid).not.toBe(oldPid);
-    expect(await fixture.executeDatabase(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input))
+    expect(await fixture.executeDatabaseAsPerson(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input))
       .toMatchObject({ ok: false, errorCode: 'plugin_service_unavailable' });
     expect(await readFile(journal, 'utf8')).toBe(retired);
-    const enabled = await fixture.owner.executeReviewed('plugins.enable', lifecycle);
+    const enabled = await cli.executeReviewed('plugins.enable', lifecycle, { externalActionTarget });
     expect(enabled).toMatchObject({ ok: true, result: { ok: true, change: { kind: 'committed' } } });
     await readControl();
     const reactivated = (await readFile(journal, 'utf8')).slice(retired.length).trim().split('\n');

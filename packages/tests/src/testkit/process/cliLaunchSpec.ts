@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -60,6 +60,22 @@ type CliLaunchRequestOptions = Omit<CliLaunchOptions, 'snapshotDir'> & { snapsho
 
 function resolveCliSourceEntrypoint(rootDir: string): string {
   return resolve(rootDir, 'apps', 'cli', 'src', 'index.ts');
+}
+
+export function resolveBorrowedSourceCliDependencyEnv(launch: CliTestLaunchSpec): NodeJS.ProcessEnv {
+  const rootDir = repoRootDir();
+  const installDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+  if (process.env.HAPPIER_ROUTED_VALIDATION_BORROWED !== '1'
+    || process.env.HAPPIER_STACK_REPO_DIR !== rootDir || !installDir || !isAbsolute(installDir)
+    || launch.command !== process.execPath || launch.args.at(-1) !== resolveCliSourceEntrypoint(rootDir)) {
+    return {};
+  }
+  // The runner holds this install for the lifetime of the test. Carry only
+  // that binding to a daemon launched from the same workspace's source.
+  return {
+    HAPPIER_STACK_REPO_DIR: rootDir,
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: installDir,
+  };
 }
 
 function resolveCliSnapshotSourceEntrypoint(snapshotDir: string): string {
