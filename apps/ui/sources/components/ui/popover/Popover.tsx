@@ -2163,13 +2163,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 const alignEnd = vertical
                     ? (requestedRoom < widthNeeded && otherRoom > requestedRoom ? !requestedEnd : requestedEnd)
                     : computed.placement === 'left';
-                const room = !vertical
-                    ? computed.maxWidth
-                    : centresMeasuredContent
-                        ? boundaryRect.width
-                        : sizeToAvailableContent
-                            ? Math.max(startRoom, endRoom)
-                            : alignEnd ? endRoom : startRoom;
+                const useFullWidth = sizeToAvailableContent || centresMeasuredContent;
+                const room = !vertical || useFullWidth ? computed.maxWidth : alignEnd ? endRoom : startRoom;
                 const maxWidth = Math.max(0, Math.min(computed.maxWidth, contentWidthCap, Math.floor(room)));
                 // A content-sized popover that matches its anchor keeps the anchor's width as a floor, never as
                 // its width: a narrow trigger does not make a narrow menu, a wide one is not outgrown.
@@ -2188,16 +2183,18 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                     if (computed.placement === 'right') {
                         return { left: Math.floor(anchorRight + gap - offsetX - nativePortalShadowOutset) };
                     }
-                    if (centresMeasuredContent) {
+                    if (centresMeasuredContent || (sizeToAvailableContent && widthNeeded > Math.max(startRoom, endRoom))) {
                         const measuredWidth = contentRectState
                             ? Math.min(maxWidth, Math.max(minWidth, contentRectState.width - nativePortalShadowOutset * 2))
                             : maxWidth;
-                        const centredLeft = anchorRectState.x + (anchorRectState.width - measuredWidth) / 2;
-                        const clampedCentredLeft = Math.min(
+                        const preferredLeft = centresMeasuredContent
+                            ? anchorRectState.x + (anchorRectState.width - measuredWidth) / 2
+                            : requestedEnd ? anchorRight - measuredWidth : anchorRectState.x;
+                        const left = Math.min(
                             boundaryRect.x + boundaryRect.width - measuredWidth,
-                            Math.max(boundaryRect.x, centredLeft),
+                            Math.max(boundaryRect.x, preferredLeft),
                         );
-                        return { left: Math.round(clampedCentredLeft - offsetX - nativePortalShadowOutset) };
+                        return { left: Math.round(left - offsetX - nativePortalShadowOutset) };
                     }
                     return alignEnd
                         ? { right: Math.floor(portalWidth - (anchorRight - offsetX) - nativePortalShadowOutset) }

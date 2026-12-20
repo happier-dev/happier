@@ -252,6 +252,7 @@ function SelectionToolbarItem(
 const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     padding: theme.space.s4,
     gap: theme.space.s2,
@@ -263,6 +264,7 @@ const styles = StyleSheet.create((theme) => ({
   item: {
     flexDirection: 'row',
     alignItems: 'center',
+    maxWidth: '100%',
     gap: theme.space.s6,
     minHeight: MENU_ROW_METRICS.minHeightPx - theme.space.s4,
     paddingHorizontal: theme.space.s10,
@@ -288,6 +290,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   label: {
     color: theme.colors.text.primary,
+    flexShrink: 1,
   },
   shortcut: {
     color: theme.colors.text.tertiary,

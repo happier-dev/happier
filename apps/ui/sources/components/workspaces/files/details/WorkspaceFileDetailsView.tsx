@@ -48,6 +48,7 @@ import type { FileViewerFindMemory } from './useFileViewerFind';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
 import { FileEditorPanel, FileMarkdownEditorPanel, type FileEditorPanelProps } from '@/components/workspaces/files/file/editor/FileEditorPanel';
 import { FileEditorAskControls } from '@/components/workspaces/files/file/editor/FileEditorAskControls';
+import { PopoverBoundaryProvider } from '@/components/ui/popover';
 import { useFileEditorInlineComment } from '@/components/workspaces/files/file/editor/FileEditorInlineComment';
 import { FileReadAskControls } from '@/components/workspaces/files/file/FileReadAskControls';
 import { useNativeLineRangeSelection } from '@/components/ui/code/selection/nativeLineRangeSelection';
@@ -2041,9 +2042,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     )}
                     <FileEditorAgentPresence handle={readyEditorHandle} presence={agentPresence} />
                     {scope ? (
-                        <FileEditorAskControls handle={readyEditorHandle} scopeId={props.scopeId} scope={scope} filePath={filePath}
-                            savedText={fileContent?.isBinary ? undefined : fileContent?.content} sessionId={sessionId || null} active={isActive}
-                            onCommentSelection={editorComment.onCommentSelection} />
+                        <PopoverBoundaryProvider axis="horizontal" boundaryRef={findFocusRoot}>
+                            <FileEditorAskControls handle={readyEditorHandle} scopeId={props.scopeId} scope={scope} filePath={filePath}
+                                savedText={fileContent?.isBinary ? undefined : fileContent?.content} sessionId={sessionId || null} active={isActive}
+                                onCommentSelection={editorComment.onCommentSelection} />
+                        </PopoverBoundaryProvider>
                     ) : null}
                     {/* Blame in Edit: the gutter markers open the same run card (a portal popover at the run's line). */}
                     {blameRegion.card}
