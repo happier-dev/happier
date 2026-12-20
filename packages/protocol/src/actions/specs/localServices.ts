@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 
 import type { RuntimeActionIdV1 } from '../actionIds.js';
 import {
@@ -79,7 +80,7 @@ type LocalServicesRuntimeActionId = Extract<RuntimeActionIdV1, `localServices.${
 type LocalServiceActionRuntimeActionId = keyof typeof LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION;
 
 /** Existing raw daemon leaves, distinct from the targeted Start/control Action RPCs. */
-export const LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS = Object.freeze({
+export const LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS = lazyActionSpecRecord(() => Object.freeze({
   'localServices.inventory.list': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
     requestSchema: DaemonLocalServiceInventorySnapshotRequestV1Schema, snapshotResponseSchema: DaemonLocalServiceInventorySnapshotResponseV1Schema },
   'localServices.inventory.refresh': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH,
@@ -104,7 +105,7 @@ export const LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS = Object.freeze({
     requestSchema: DaemonLocalServicePublicPreviewStatusRequestV1Schema, snapshotResponseSchema: DaemonLocalServicePublicPreviewStatusResponseV1Schema },
   'localServices.publicPreview.revoke': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE,
     requestSchema: DaemonLocalServicePublicPreviewRevokeRequestV1Schema },
-});
+}));
 
 type LocalServiceDomainActionId = keyof typeof LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS;
 
@@ -244,7 +245,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record
  * retains those contracts instead of widening them with `z.unknown()` when
  * the Action becomes publicly discoverable.
  */
-export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
+export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() => Object.freeze({
   'projects.service.relocate': ProjectServiceRelocateInputV1Schema,
   'localServices.inventory.list': lazyZodSchema(() => z.union([
     z.strictObject({ ...RuntimeLocalServiceMachineInputSchema.shape, projection: z.literal('count') }),
@@ -269,9 +270,9 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'localServices.actions.stopManaged': localServiceActionRequestSchema('localServices.actions.stopManaged'),
   'localServices.actions.restartManaged': localServiceActionRequestSchema('localServices.actions.restartManaged'),
   'localServices.actions.terminateDetected': localServiceActionRequestSchema('localServices.actions.terminateDetected'),
-} as const satisfies Readonly<Record<LocalServicesRuntimeActionId, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<LocalServicesRuntimeActionId, z.ZodMiniType>>));
 
-export const LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS = Object.freeze({
+export const LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(() => Object.freeze({
   'projects.service.relocate': ProjectServiceRelocateResultV1Schema,
   'localServices.inventory.list': lazyZodSchema(() => z.union([LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySnapshotV1Schema])),
   'localServices.inventory.refresh': LocalServiceInventorySnapshotV1Schema,
@@ -293,7 +294,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS = Object.freeze({
   'localServices.actions.stopManaged': LocalServiceActionResultV1Schema,
   'localServices.actions.restartManaged': LocalServiceActionResultV1Schema,
   'localServices.actions.terminateDetected': LocalServiceActionResultV1Schema,
-} as const satisfies Readonly<Record<LocalServicesRuntimeActionId, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<LocalServicesRuntimeActionId, z.ZodMiniType>>));
 
 /** The name a person knows a declared Service by: its manifest name, or the native script it came from. */
 export function readLocalServiceDeclarationName(

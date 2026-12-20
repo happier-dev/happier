@@ -1,4 +1,4 @@
-import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { readBrowserActionInputHintFields, readComputerActionInputHintFields } from './remoteControlInputHints.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -108,21 +108,21 @@ type RuntimeActionOutputSchemas = Readonly<
   & typeof SIMULATOR_RUNTIME_ACTION_OUTPUT_SCHEMAS
 >;
 
-export const RUNTIME_ACTION_INPUT_SCHEMAS: RuntimeActionInputSchemas = Object.freeze({
+export const RUNTIME_ACTION_INPUT_SCHEMAS: RuntimeActionInputSchemas = lazyActionSpecRecord(() => Object.freeze({
   ...COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...PEER_MEDIATION_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS,
-} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>));
 
-export const RUNTIME_ACTION_OUTPUT_SCHEMAS: RuntimeActionOutputSchemas = Object.freeze({
+export const RUNTIME_ACTION_OUTPUT_SCHEMAS: RuntimeActionOutputSchemas = lazyActionSpecRecord(() => Object.freeze({
   ...COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...PEER_MEDIATION_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...SIMULATOR_RUNTIME_ACTION_OUTPUT_SCHEMAS,
-} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>));
 
 // UX-3: the fail-closed projection-contract copy belongs only to runtime actions whose executor is
 // not yet real. Enabled runtime actions surface human-facing copy from the family maps.

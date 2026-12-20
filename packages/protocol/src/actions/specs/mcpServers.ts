@@ -183,10 +183,10 @@ const mcpCreateCliInput = z.strictObject({
 const mcpObservationErrorCode = z.union([DaemonMcpServersDetectErrorCodeSchema, DaemonMcpServersTestErrorCodeSchema]);
 // Public approval reads use this same observation owner. Preserve reviewed
 // policy/control choices, but never copy executable config or credential values.
-const mcpObservationControls = z.object(z.pick(mcpReviewInput, {
+const mcpObservationControls = lazyZodSchema(() => z.object(z.pick(mcpReviewInput, {
   default: true, tools: true, loading: true, where: true, directory: true,
   removeBindings: true, stepUp: true, dryRun: true, oauthApp: true, clientId: true,
-}).shape);
+}).shape));
 
 function projectMcpObservation(input: unknown): unknown {
   const value = readRecord(input);
