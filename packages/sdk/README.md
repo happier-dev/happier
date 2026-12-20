@@ -139,6 +139,16 @@ if (!usableAgentIds.includes('codex')) {
 const session = await serverClient.sessions.spawn({ directory: { kind: 'path', path: process.cwd() }, agent: 'codex' });
 ```
 
+For a protected Home, the 0.3 development SDK accepts an optional
+`transport` in `connect({ endpoint, token, transport })`. Supply `fetch`
+for HTTP and `socketOptions` for live Sessions. The SDK passes the approved
+endpoint to both. The HTTP transport must honor the request's abort signal and
+redirect policy. The socket callback can provide an origin-scoped runtime
+agent on Node and a separate `pollingFetch` for polling. Use
+`pollingFetch` for a protected live route and reject redirects there.
+A browser owns its TLS identity selection. The SDK calls
+`transport.dispose` when you close the client with `await client.close()`.
+
 The machine-bound client keeps that target fixed for its inventory lookup and
 Session creation. The checked-in comprehensive example makes this endpoint choice
 explicit: `HAPPIER_ENDPOINT_MODE=daemon` omits a target, while

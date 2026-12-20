@@ -511,14 +511,16 @@ type ClientCloseCleanup = () => Promise<void>;
 type ClientLifecycle = Readonly<{
   controller: AbortController;
   http: HttpExchange;
+  socketOptions: NonNullable<HappierConnectOptions['transport']>['socketOptions'];
   isClosed: () => boolean;
   close: () => Promise<void>;
   registerCloseCleanup: (cleanup: ClientCloseCleanup) => () => void;
 }>;
 
-function createClientLifecycle(disposeCredential: () => void): ClientLifecycle {
+function createClientLifecycle(disposeCredential: () => void, transport?: HappierConnectOptions['transport']): ClientLifecycle {
   const controller = new AbortController();
-  const http = createHttpExchange();
+  const http = createHttpExchange(transport?.fetch);
+  const { socketOptions, dispose: disposeTransport } = transport ?? {};
   const cleanup = new Set<ClientCloseCleanup>();
   let closePromise: Promise<void> | undefined;
 
@@ -540,7 +542,11 @@ function createClientLifecycle(disposeCredential: () => void): ClientLifecycle {
     void (async () => {
       try {
         await waitForClientCleanupGrace(Promise.allSettled([...cleanup].map((finalizer) => finalizer())));
-        await http.close();
+        try {
+          await http.close();
+        } finally {
+          await disposeTransport?.();
+        }
         resolveClose?.();
       } catch (error) {
         rejectClose?.(error);
@@ -554,6 +560,7 @@ function createClientLifecycle(disposeCredential: () => void): ClientLifecycle {
   return {
     controller,
     http,
+    socketOptions,
     isClosed: () => controller.signal.aborted,
     close,
     registerCloseCleanup,
@@ -1532,9 +1539,10 @@ function createClient(
         ...executionOptions, target,
       });
       return loadSessionControllerModule().then(({ createSessionController }) => createSessionController({
-        endpoint: endpoint.origin, token: credential.bearer, sessionId: id,
+        endpoint: `${endpoint.origin}${endpoint.pathname}`, token: credential.bearer, sessionId: id,
+        socketOptions: lifecycle.socketOptions,
         hasContentCredential: credential.encryption !== undefined,
-        read: (path, signal) => requestJson({ path, method: 'GET', signal }),
+        read: (path, signal) => requestJson({ path: path.replace(/^\//u, ''), method: 'GET', signal }),
         execute: scopedExecute,
         release: async (leaseId) => { await executeRequest('transcript.unfollow', { sessionId: id, leaseId }, { target }, true); },
         openContent: async (session, signal) => {
@@ -1695,6 +1703,9 @@ function createClient(
 
 export function connect(options: HappierConnectOptions): HappierClient {
   const endpoint = normalizeEndpoint(options.endpoint);
+  if (options.transport && (endpoint.username || endpoint.password)) {
+    throw new TypeError('endpoint must not include credentials when supplying a transport');
+  }
   const credential = createClientCredential(options.token);
-  return createClient(endpoint, credential, createClientLifecycle(credential.dispose));
+  return createClient(endpoint, credential, createClientLifecycle(credential.dispose, options.transport));
 }

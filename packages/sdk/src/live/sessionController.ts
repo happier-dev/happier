@@ -35,7 +35,7 @@ import {
 } from '@happier-dev/connection-supervisor';
 
 import { HappierActionError, HappierClientClosedError, HappierTransportError } from '../errors.js';
-import type { ActionExecute } from '../types.js';
+import type { ActionExecute, HappierConnectOptions } from '../types.js';
 import type { HappierSessionController, HappierSessionLiveOptions, HappierSessionSnapshot } from './types.js';
 
 type SessionSnapshot = Record<string, unknown> & { encryptionMode: 'plain' | 'e2ee' };
@@ -48,6 +48,7 @@ type LiveParams = Readonly<{
   openContent: (snapshot: SessionSnapshot, signal: AbortSignal) => Promise<Readonly<{ context: SessionStoredContentContext; dispose: () => void }>>;
   closeSignal: AbortSignal;
   registerCloseCleanup: (close: () => Promise<void>) => () => void;
+  socketOptions?: NonNullable<HappierConnectOptions['transport']>['socketOptions'];
   options?: HappierSessionLiveOptions;
 }>;
 
@@ -582,8 +583,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         return changes;
       };
       if (selected === 'socket') {
+        const socketOptions = params.socketOptions;
         const viewer = createHappierSocket({ endpoint: params.endpoint, token: params.token,
           clientType: 'session-scoped', sessionId: params.sessionId, clientPurpose: 'sdk-live',
+          ...(socketOptions ? { resolveSocketTransport: async () => socketOptions(new URL(params.endpoint)) } : {}),
           authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
         socket = viewer.socket;
         return {

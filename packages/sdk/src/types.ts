@@ -39,6 +39,19 @@ export type RawActionExecute = <K extends PublicActionId>(
 export type HappierConnectOptions = Readonly<{
   endpoint: string | URL;
   token: string;
+  transport?: Readonly<{
+    /** Issues a request for this client. Honor the supplied signal and redirect policy. */
+    fetch?: (url: URL, init: RequestInit) => Promise<Response>;
+    /** Supplies the runtime transports scoped to the given endpoint. */
+    socketOptions?: (endpoint: URL) => Readonly<{
+      /** Runtime agent used for WebSocket and default Node polling. */
+      agent?: unknown;
+      /** Explicit Engine.IO polling transport. Honor its abort signal and reject redirects. */
+      pollingFetch?: (url: string, init: RequestInit) => Promise<Response>;
+    }>;
+    /** Releases caller-supplied transport resources when this client closes. */
+    dispose?: () => void | Promise<void>;
+  }>;
 }>;
 
 /** A structured contributed-Action identity or its canonical qualified discovery id. */

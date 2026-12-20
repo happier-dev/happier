@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createServer, type Server as HttpServer } from 'node:http';
+import { Agent, createServer, type Server as HttpServer } from 'node:http';
+import { Socket as NetSocket } from 'node:net';
 import { Server, type Socket } from 'socket.io';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
@@ -16,6 +17,7 @@ import { SessionMessageV1Schema } from '@happier-dev/protocol';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { connect } from '../index.js';
+import type { HappierConnectOptions } from '../types.js';
 import type { HappierSessionController } from './types.js';
 import { rawRecordSchema, type AgentState } from '@happier-dev/session-core';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -51,8 +53,9 @@ function durableIds(controller: HappierSessionController) {
 }
 
 async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
-  initial?: Readonly<{ metadata: unknown; agentState: AgentState }>, pq: 'reissued' | 'predecessor' | null = null,
+  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string }>, pq: 'reissued' | 'predecessor' | null = null,
   protectedSuite: 'self' | 'other' = 'self') {
+  const mountPath = initial?.mountPath ?? '';
   let rows = [row(1, 'first')];
   let state: AgentState = initial?.agentState ?? { requests: { permission: { tool: 'Bash', arguments: { command: 'echo hi' }, createdAt: 1 } } };
   let stateVersion = 1;
@@ -61,6 +64,9 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let cursorGone = false;
   let rejectRpc = false;
   let offline = false;
+  let requireScopedTransport = false;
+  let requireScopedPolling = false;
+  let scopedSocketPorts = new Set<number>();
   let active = true;
   let archivedAt: number | null = null;
   let questionTurnCancelled = false;
@@ -117,8 +123,19 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   };
   const server: HttpServer = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://test');
+    if (!url.pathname.startsWith(`${mountPath}/`)) {
+      response.statusCode = 404;
+      response.end();
+      return;
+    }
+    url.pathname = url.pathname.slice(mountPath.length);
     requests.push(url.pathname + url.search);
     response.setHeader('content-type', 'application/json');
+    if (requireScopedTransport && request.headers['x-test-http-transport'] !== 'present') {
+      response.statusCode = 403;
+      response.end('{}');
+      return;
+    }
     if (offline) { response.statusCode = 503; response.end('{}'); return; }
     if (url.pathname === '/v2/sessions/session-1') {
       const compatibility = parseAccountStoredContentCompatibilityHttpHeadersV1(request.headers);
@@ -218,7 +235,15 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         ...(body.requestId ? { requestId: body.requestId } : {}), execution: { ok: true, result } })));
     } else { response.statusCode = 404; response.end('{}'); }
   });
-  const io = new Server(server, { path: '/v1/updates/' });
+  const io = new Server(server, {
+    path: `${mountPath}/v1/updates/`,
+    allowRequest(request, accept) {
+      const admitted = requireScopedPolling
+        ? request.headers['x-test-socket-transport'] === 'present'
+        : scopedSocketPorts.has(request.socket.remotePort ?? -1);
+      accept(null, !requireScopedTransport || admitted);
+    },
+  });
   io.use((socket, next) => {
     const compatibility = parseAccountStoredContentCompatibilitySocketAuthV1(socket.handshake.auth);
     if (requireCompatibility && (compatibility.status !== 'valid'
@@ -242,13 +267,23 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('TCP endpoint missing');
-  const client = connect({ endpoint: `http://127.0.0.1:${address.port}`, token: contentCredential ? credential : TOKEN });
+  const endpoint = `http://127.0.0.1:${address.port}${mountPath}`;
+  const token = contentCredential ? credential : TOKEN;
+  const client = connect({ endpoint, token });
   cleanup.push(async () => { await client.close(); await new Promise<void>((resolve) => io.close(() => resolve())); });
   const update = (body: unknown) => {
     for (const wake of waitingActions) wake();
     io.emit('update', { id: 'update', seq: 1, createdAt: 1, body });
   };
   return { client, sessions, rpc, openedRpc, actions, requests, followReads, update,
+    connectWithTransport(transport: HappierConnectOptions['transport'], socketPorts: Set<number>, explicitPolling: boolean) {
+      requireScopedTransport = true;
+      requireScopedPolling = explicitPolling;
+      scopedSocketPorts = socketPorts;
+      const scoped = connect({ endpoint, token, transport });
+      cleanup.push(() => scoped.close());
+      return scoped;
+    },
     setArchivedAt(value: number | null) {
       archivedAt = value;
       if (value !== null) questionTurnCancelled = true;
@@ -306,6 +341,56 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
 }
 
 describe('SDK live Session over real HTTP and Socket.IO', () => {
+  it.each([false, true])('uses the supplied HTTP and socket transport through a reconnect (explicit polling: %s)', async (explicitPolling) => {
+    const mountPath = '/home';
+    const server = await fixture('plain', false, { mountPath });
+    const socketPorts = new Set<number>();
+    const agent = new Agent();
+    const createConnection = agent.createConnection.bind(agent);
+    agent.createConnection = (...args) => {
+      const socket = createConnection(...args);
+      if (socket instanceof NetSocket) socket.once('connect', () => {
+        if (socket.localPort !== undefined) socketPorts.add(socket.localPort);
+      });
+      return socket;
+    };
+    const dispose = vi.fn(() => agent.destroy());
+    const client = server.connectWithTransport({
+      fetch: (url: URL, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        headers.set('x-test-http-transport', 'present');
+        return fetch(url, { ...init, headers });
+      },
+      socketOptions: (endpoint) => {
+        expect(endpoint.pathname).toBe(`${mountPath}/`);
+        return explicitPolling ? {
+          agent,
+          pollingFetch: (url, init) => {
+            const headers = new Headers(init.headers);
+            headers.set('x-test-socket-transport', 'present');
+            return fetch(url, { ...init, headers });
+          },
+        } : { agent };
+      },
+      dispose,
+    }, socketPorts, explicitPolling);
+    const live = client.sessions.get('session-1').live();
+    await expect(live).resolves.toBeDefined();
+    const controller = await live;
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+
+    const first = server.sessions[0];
+    first.conn.close();
+    await expect.poll(() => server.sessions.some(socket => socket.id !== first.id && socket.connected)).toBe(true);
+    server.append('after reconnect');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1', 'row-2']);
+    await client.close();
+    await client.close();
+    expect(controller.getSnapshot().connection).toBe('closed');
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
   it('does not re-read question Turns for unrelated lifecycle pushes or supplied cancellation truth', async () => {
     const server = await fixture('plain', false, { metadata: { path: '/work', host: 'test' },
       agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action',

@@ -4,6 +4,7 @@
 // eagerly parse ~95 undici modules before a client sends a request.
 import type { HttpExchange } from './httpExchange.js';
 import type { Dispatcher } from 'undici/index.js';
+import { createHttpExchange as createFetchHttpExchange } from './fetchHttp.js';
 
 type UndiciRuntime = Pick<typeof import('undici/index.js').default, 'Agent' | 'interceptors' | 'request'>;
 
@@ -17,7 +18,8 @@ function loadUndiciModule(): Promise<UndiciRuntime> {
   return undiciModulePromise;
 }
 
-export function createHttpExchange(): HttpExchange {
+export function createHttpExchange(scopedFetch?: Parameters<typeof createFetchHttpExchange>[0]): HttpExchange {
+  if (scopedFetch) return createFetchHttpExchange(scopedFetch);
   let statePromise: Promise<Readonly<{
     dispatcher: Dispatcher;
     request: UndiciRuntime['request'];
