@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue, PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_00862a2afd61ff5b, ActionDtoShape_01939cfe953d4209, ActionDtoShape_01a14e2cc41e98cd, ActionDtoShape_0209542ace379966, ActionDtoShape_02624da24d33c4d6, ActionDtoShape_0269b4fb99fe078f, ActionDtoShape_03d19e54a2d72af4, ActionDtoShape_040dfd5c1ae1db7f, ActionDtoShape_04e536c90e20a18a, ActionDtoShape_050858da6954ce47, ActionDtoShape_0508fadf1274c7d6, ActionDtoShape_0518bffd905df88e, ActionDtoShape_0575689ab1885698, ActionDtoShape_066fbdf66c0e153d, ActionDtoShape_07520d0073550047, ActionDtoShape_084805b2c301af35, ActionDtoShape_087fb9eaeed7e1bf, ActionDtoShape_09711a431edf174c, ActionDtoShape_09711cecb89ef9b4, ActionDtoShape_0ab369cf0f150183, ActionDtoShape_0eba9cdce4f22d1a, ActionDtoShape_0ed3dd932ac3cb6d, ActionDtoShape_115d4dda65483b56, ActionDtoShape_116442a806287e56, ActionDtoShape_14ca56260a37297b, ActionDtoShape_14ebf96cff2efd0c, ActionDtoShape_15a21c3b3fb454bf, ActionDtoShape_15a28c4a6398f669, ActionDtoShape_15aa7888aa13c72b, ActionDtoShape_161712a45994bb6d, ActionDtoShape_167e9294bcd25a18, ActionDtoShape_1c0a193f1fad2089, ActionDtoShape_1cd782eb72bb7696, ActionDtoShape_1d4f4ce04b6ba18f, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_21583f7362cf6a1f, ActionDtoShape_21af13e32e8346a5, ActionDtoShape_2402f203e473da75, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_289bed48b9265fbc, ActionDtoShape_28f94e9cc0e148f9, ActionDtoShape_2d8610538ed73d90, ActionDtoShape_2ddfd8f8576901e0, ActionDtoShape_2e8e03f2cf92ca84, ActionDtoShape_2f72d48a2e4514d6, ActionDtoShape_304c1cfeaced2337, ActionDtoShape_308f67d565b7ffee, ActionDtoShape_30fd59b31927f721, ActionDtoShape_332d7bf5230aed05, ActionDtoShape_354f05bd2f75cdfb, ActionDtoShape_3c74005964e26bfb, ActionDtoShape_3d421b8f01ed9ca7, ActionDtoShape_3fb95fa13dec5af5, ActionDtoShape_4446e4650015a259, ActionDtoShape_448cea833bc8a3a8, ActionDtoShape_45376f43771440d8, ActionDtoShape_46c26dc55b3a8f10, ActionDtoShape_471bb39b38d58a86, ActionDtoShape_4ad63c68ada73c49, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5087de9a360703a2, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_52a84a02529948b0, ActionDtoShape_54a00f4925a8002f, ActionDtoShape_553dda6d40c64ffe, ActionDtoShape_555ab6ff29c2cf9e, ActionDtoShape_55bcf158ac62c87e, ActionDtoShape_5615d75e8fc97168, ActionDtoShape_57600fbf89097973, ActionDtoShape_58923060484088e1, ActionDtoShape_5900321ed19e68a6, ActionDtoShape_593512848e0711ae, ActionDtoShape_59a3de6cef6520ef, ActionDtoShape_5a12009d1c49be5b, ActionDtoShape_5c42a882e6e6cf0b, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_5f74c719edb0c4af, ActionDtoShape_6059ad86bba12f0a, ActionDtoShape_627c596a8b055992, ActionDtoShape_62b3da6f74be50d8, ActionDtoShape_62d08369e0ee0023, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_68668dea06b25b83, ActionDtoShape_6ab95c9fdd88ec7a, ActionDtoShape_6bb62665c7f1a070, ActionDtoShape_6befaf21ec83ae09, ActionDtoShape_6f16229b29f8ee2d, ActionDtoShape_6f724bad23609afc, ActionDtoShape_6f874c63a56e725b, ActionDtoShape_70221f90df76a06a, ActionDtoShape_714f67d4926d3afd, ActionDtoShape_738d1177ad25b6e3, ActionDtoShape_74fe36a3651763f1, ActionDtoShape_75ac923dfecd7fd9, ActionDtoShape_75fedb7c38ebbb75, ActionDtoShape_78b6708c1ba38bbe, ActionDtoShape_79688b7f6e5993fd, ActionDtoShape_7ad373cd8db159f2, ActionDtoShape_7c6b275c1060ae1e, ActionDtoShape_7d3d69d4fafb7e82, ActionDtoShape_7e18e88b56664f77, ActionDtoShape_7e4ffd689f095456, ActionDtoShape_7ef0a48c40fc1903, ActionDtoShape_8035dc17c605f786, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_881d5012b6a4fb1d, ActionDtoShape_8918e5ead66199db, ActionDtoShape_8ac0191ccc2a24e4, ActionDtoShape_8dafb4cd7d7cbe2b, ActionDtoShape_8f0ecc08badd4fed, ActionDtoShape_8f3cd8f11f18635b, ActionDtoShape_8f6c1e733c630224, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_940fc17e6cfa5b93, ActionDtoShape_9555a3f0a1e9005d, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_95d8d4833c8d2858, ActionDtoShape_968a7793d24a089b, ActionDtoShape_97e22de1bbbe3102, ActionDtoShape_97ea3c82e9e7d291, ActionDtoShape_98d118f997de1207, ActionDtoShape_992037dacc041382, ActionDtoShape_9a3545bdf0c5078f, ActionDtoShape_9b16a631cd83ed0a, ActionDtoShape_9cbc05cdf2ca0609, ActionDtoShape_9d194e96c5e29d50, ActionDtoShape_9e7f96b60dd56783, ActionDtoShape_9f638596a0b3752d, ActionDtoShape_a07501417e39a56c, ActionDtoShape_a19fe9153955ec0b, ActionDtoShape_a512c9c489858e6e, ActionDtoShape_a581fee2134d431c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a71e1a2b7e464f01, ActionDtoShape_ab1528dee2c8ed87, ActionDtoShape_ab672d1839ced919, ActionDtoShape_abab25127a501f0b, ActionDtoShape_abee98aa8af30502, ActionDtoShape_ac8d17a24b868897, ActionDtoShape_ad70989fe1393837, ActionDtoShape_aea9d52e7a3798a2, ActionDtoShape_b3b8ad02bf452bbd, ActionDtoShape_b46d4188ce20d433, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_b6248636b6f618bc, ActionDtoShape_b739ae955769b80b, ActionDtoShape_ba2f7d6ecdfe6948, ActionDtoShape_bbf9d81ced9e59f5, ActionDtoShape_be7b63221af23148, ActionDtoShape_beea9a08a1d1e054, ActionDtoShape_bf2a7cb5b4667f38, ActionDtoShape_bf5eb6affed12ffa, ActionDtoShape_c03385d299739cf5, ActionDtoShape_c1d934f3ac4e69d6, ActionDtoShape_c1f10c3728210b5a, ActionDtoShape_c2f3d6da9a1d88e0, ActionDtoShape_c2fc2f600fb1b58d, ActionDtoShape_c3dae00059d8ebe3, ActionDtoShape_c60d1346820725c8, ActionDtoShape_c87df72c5a7799a7, ActionDtoShape_c8ae8fee9e947472, ActionDtoShape_cbdd0cba43d8d485, ActionDtoShape_ced0351403049665, ActionDtoShape_d0786331d588924f, ActionDtoShape_d27d364c84f0a3f7, ActionDtoShape_d4dc6653c43a9ca5, ActionDtoShape_d573114530d6267f, ActionDtoShape_da684a12beaf534f, ActionDtoShape_dc8761f05e07d16c, ActionDtoShape_dd96a4bf6bb17c11, ActionDtoShape_dda39939160e3c48, ActionDtoShape_de4350d3550d9825, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_de766857fca95a4c, ActionDtoShape_e064542bf8307393, ActionDtoShape_e31a129fbad52878, ActionDtoShape_e51349eeb9b2988c, ActionDtoShape_e5c3fc1d6114e4d2, ActionDtoShape_e738b076095bd223, ActionDtoShape_e84aac0089727adf, ActionDtoShape_e963486b9b36893c, ActionDtoShape_e9a1f2aae4b71bc9, ActionDtoShape_eb11bd46cba72800, ActionDtoShape_ec01039cd399e6c2, ActionDtoShape_ee35e0cc99bde877, ActionDtoShape_ef24310c9abd1450, ActionDtoShape_f03635a610e4b76c, ActionDtoShape_f046ca667316aa41, ActionDtoShape_f1195c71635e3e1c, ActionDtoShape_f16b03425367b833, ActionDtoShape_f1a0f93c536aa315, ActionDtoShape_f26b8f34250abc89, ActionDtoShape_f26db0688eac1138, ActionDtoShape_f2e5e3522ee461ac, ActionDtoShape_f327ad3c081cf29b, ActionDtoShape_f4d8f0870cda67d1, ActionDtoShape_f5420a98d7ef1e8c, ActionDtoShape_f56db335d9560682, ActionDtoShape_f59084a0bbacc6a6, ActionDtoShape_f731ef8d4e8a6647, ActionDtoShape_f745c123e53ced94, ActionDtoShape_f7be3dfbfe6137a2, ActionDtoShape_f8086d78286f5aab, ActionDtoShape_f920bc2abcc9e2d5, ActionDtoShape_f9a232a6450df721, ActionDtoShape_f9d87fe948106e50, ActionDtoShape_fa62ceca7e521244, ActionDtoShape_fa673a1ea57e7dd3, ActionDtoShape_fcd0590696a31575, ActionDtoShape_fcee0449125a0f80, ActionDtoShape_fd53b42ff78cf321, ActionDtoShape_fed82f7a8bbc0d94 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00862a2afd61ff5b, ActionDtoShape_01939cfe953d4209, ActionDtoShape_01a14e2cc41e98cd, ActionDtoShape_0209542ace379966, ActionDtoShape_0269b4fb99fe078f, ActionDtoShape_03d19e54a2d72af4, ActionDtoShape_040dfd5c1ae1db7f, ActionDtoShape_04e536c90e20a18a, ActionDtoShape_050858da6954ce47, ActionDtoShape_0508fadf1274c7d6, ActionDtoShape_0518bffd905df88e, ActionDtoShape_066fbdf66c0e153d, ActionDtoShape_07520d0073550047, ActionDtoShape_084805b2c301af35, ActionDtoShape_087fb9eaeed7e1bf, ActionDtoShape_09711a431edf174c, ActionDtoShape_09711cecb89ef9b4, ActionDtoShape_0ab369cf0f150183, ActionDtoShape_0eba9cdce4f22d1a, ActionDtoShape_0ed3dd932ac3cb6d, ActionDtoShape_115d4dda65483b56, ActionDtoShape_116442a806287e56, ActionDtoShape_14ca56260a37297b, ActionDtoShape_14ebf96cff2efd0c, ActionDtoShape_15a21c3b3fb454bf, ActionDtoShape_15a28c4a6398f669, ActionDtoShape_15aa7888aa13c72b, ActionDtoShape_161712a45994bb6d, ActionDtoShape_167e9294bcd25a18, ActionDtoShape_1cd782eb72bb7696, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_21583f7362cf6a1f, ActionDtoShape_21af13e32e8346a5, ActionDtoShape_2210ccc0d2f05327, ActionDtoShape_2402f203e473da75, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_26bc45b9885c42c9, ActionDtoShape_289bed48b9265fbc, ActionDtoShape_28f94e9cc0e148f9, ActionDtoShape_2d8610538ed73d90, ActionDtoShape_2ddfd8f8576901e0, ActionDtoShape_2e8e03f2cf92ca84, ActionDtoShape_2f72d48a2e4514d6, ActionDtoShape_304c1cfeaced2337, ActionDtoShape_308f67d565b7ffee, ActionDtoShape_30fd59b31927f721, ActionDtoShape_332d7bf5230aed05, ActionDtoShape_3384fc78e7d96291, ActionDtoShape_354f05bd2f75cdfb, ActionDtoShape_37f329a0f10a822d, ActionDtoShape_3bad98bfe2f916b8, ActionDtoShape_3c74005964e26bfb, ActionDtoShape_3d421b8f01ed9ca7, ActionDtoShape_3fb95fa13dec5af5, ActionDtoShape_4446e4650015a259, ActionDtoShape_448cea833bc8a3a8, ActionDtoShape_45376f43771440d8, ActionDtoShape_46c26dc55b3a8f10, ActionDtoShape_471bb39b38d58a86, ActionDtoShape_4aa7101a17c5ee7e, ActionDtoShape_4ad63c68ada73c49, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5087de9a360703a2, ActionDtoShape_50eb8cac91318cbf, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_52a84a02529948b0, ActionDtoShape_54a00f4925a8002f, ActionDtoShape_555ab6ff29c2cf9e, ActionDtoShape_55bcf158ac62c87e, ActionDtoShape_5615d75e8fc97168, ActionDtoShape_57600fbf89097973, ActionDtoShape_58923060484088e1, ActionDtoShape_593512848e0711ae, ActionDtoShape_5a12009d1c49be5b, ActionDtoShape_5c42a882e6e6cf0b, ActionDtoShape_5cf43b27b6fb7e98, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_5f74c719edb0c4af, ActionDtoShape_6059ad86bba12f0a, ActionDtoShape_612ab9ad6be91339, ActionDtoShape_627c596a8b055992, ActionDtoShape_62b3da6f74be50d8, ActionDtoShape_62d08369e0ee0023, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_668fa7edcd99d92a, ActionDtoShape_68668dea06b25b83, ActionDtoShape_6ab95c9fdd88ec7a, ActionDtoShape_6bb62665c7f1a070, ActionDtoShape_6befaf21ec83ae09, ActionDtoShape_6f16229b29f8ee2d, ActionDtoShape_6f724bad23609afc, ActionDtoShape_6f874c63a56e725b, ActionDtoShape_70221f90df76a06a, ActionDtoShape_714f67d4926d3afd, ActionDtoShape_738d1177ad25b6e3, ActionDtoShape_74fe36a3651763f1, ActionDtoShape_75ac923dfecd7fd9, ActionDtoShape_75fedb7c38ebbb75, ActionDtoShape_78b6708c1ba38bbe, ActionDtoShape_79688b7f6e5993fd, ActionDtoShape_7ad373cd8db159f2, ActionDtoShape_7c6b275c1060ae1e, ActionDtoShape_7d3d69d4fafb7e82, ActionDtoShape_7e18e88b56664f77, ActionDtoShape_7ef0a48c40fc1903, ActionDtoShape_8035dc17c605f786, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_8ac0191ccc2a24e4, ActionDtoShape_8ad33fb5abfef2b2, ActionDtoShape_8dafb4cd7d7cbe2b, ActionDtoShape_8f0ecc08badd4fed, ActionDtoShape_8f3cd8f11f18635b, ActionDtoShape_8f6c1e733c630224, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_940fc17e6cfa5b93, ActionDtoShape_9555a3f0a1e9005d, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_95d8d4833c8d2858, ActionDtoShape_968a7793d24a089b, ActionDtoShape_97e22de1bbbe3102, ActionDtoShape_97ea3c82e9e7d291, ActionDtoShape_98d118f997de1207, ActionDtoShape_992037dacc041382, ActionDtoShape_9b16a631cd83ed0a, ActionDtoShape_9d194e96c5e29d50, ActionDtoShape_9e7f96b60dd56783, ActionDtoShape_9f638596a0b3752d, ActionDtoShape_a07501417e39a56c, ActionDtoShape_a19fe9153955ec0b, ActionDtoShape_a2b35c78c915da90, ActionDtoShape_a581fee2134d431c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a71e1a2b7e464f01, ActionDtoShape_ab1528dee2c8ed87, ActionDtoShape_ab672d1839ced919, ActionDtoShape_abab25127a501f0b, ActionDtoShape_abee98aa8af30502, ActionDtoShape_ac8d17a24b868897, ActionDtoShape_ad0e73f3b7dd1fe3, ActionDtoShape_ad70989fe1393837, ActionDtoShape_aea9d52e7a3798a2, ActionDtoShape_b3b8ad02bf452bbd, ActionDtoShape_b46d4188ce20d433, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_b6248636b6f618bc, ActionDtoShape_b739ae955769b80b, ActionDtoShape_b8ff0617886ec83d, ActionDtoShape_ba2f7d6ecdfe6948, ActionDtoShape_bbf9d81ced9e59f5, ActionDtoShape_be7b63221af23148, ActionDtoShape_beea9a08a1d1e054, ActionDtoShape_bf2a7cb5b4667f38, ActionDtoShape_bf5eb6affed12ffa, ActionDtoShape_c03385d299739cf5, ActionDtoShape_c1d934f3ac4e69d6, ActionDtoShape_c1f10c3728210b5a, ActionDtoShape_c2f3d6da9a1d88e0, ActionDtoShape_c2fc2f600fb1b58d, ActionDtoShape_c3dae00059d8ebe3, ActionDtoShape_c60d1346820725c8, ActionDtoShape_c87df72c5a7799a7, ActionDtoShape_c8ae8fee9e947472, ActionDtoShape_cadce45f5d00903c, ActionDtoShape_cbdd0cba43d8d485, ActionDtoShape_cd7fa6eddaa9ddc3, ActionDtoShape_ced0351403049665, ActionDtoShape_d0786331d588924f, ActionDtoShape_d27d364c84f0a3f7, ActionDtoShape_d60bdae9445cf1b5, ActionDtoShape_da684a12beaf534f, ActionDtoShape_dc8761f05e07d16c, ActionDtoShape_dd96a4bf6bb17c11, ActionDtoShape_dda39939160e3c48, ActionDtoShape_de4350d3550d9825, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_de766857fca95a4c, ActionDtoShape_e064542bf8307393, ActionDtoShape_e31a129fbad52878, ActionDtoShape_e51349eeb9b2988c, ActionDtoShape_e5c3fc1d6114e4d2, ActionDtoShape_e738b076095bd223, ActionDtoShape_e84aac0089727adf, ActionDtoShape_e9a1f2aae4b71bc9, ActionDtoShape_eb11bd46cba72800, ActionDtoShape_ec01039cd399e6c2, ActionDtoShape_ec2821e7f790a0df, ActionDtoShape_ee35e0cc99bde877, ActionDtoShape_ef24310c9abd1450, ActionDtoShape_f03635a610e4b76c, ActionDtoShape_f046ca667316aa41, ActionDtoShape_f1195c71635e3e1c, ActionDtoShape_f16b03425367b833, ActionDtoShape_f26b8f34250abc89, ActionDtoShape_f26db0688eac1138, ActionDtoShape_f2e5e3522ee461ac, ActionDtoShape_f327ad3c081cf29b, ActionDtoShape_f4d8f0870cda67d1, ActionDtoShape_f5420a98d7ef1e8c, ActionDtoShape_f56db335d9560682, ActionDtoShape_f59084a0bbacc6a6, ActionDtoShape_f731ef8d4e8a6647, ActionDtoShape_f745c123e53ced94, ActionDtoShape_f7be3dfbfe6137a2, ActionDtoShape_f8086d78286f5aab, ActionDtoShape_f91e6cf5ec9c7ff3, ActionDtoShape_f920bc2abcc9e2d5, ActionDtoShape_f9a232a6450df721, ActionDtoShape_f9d87fe948106e50, ActionDtoShape_fa62ceca7e521244, ActionDtoShape_fa673a1ea57e7dd3, ActionDtoShape_fcd0590696a31575, ActionDtoShape_fcee0449125a0f80, ActionDtoShape_fd53b42ff78cf321, ActionDtoShape_fed82f7a8bbc0d94 } from './pluginActionDtoShapes.generated.js';
 import type { PluginActionWorkflowConditionV1, PluginActionWorkflowValueReferenceV1 } from './pluginActionDtoSupport.generated.js';
 
 type WorkflowsActionDefinition4 = {
@@ -60,25 +60,23 @@ type WorkflowsActionExecution2 = undefined | {
     kind: 'detached_run';
     runId: string;
     runtimeSelection: {
-        allowedTools?: string[] | undefined;
-        unlistedTools?: 'ask' | 'deny' | undefined;
-        agentTarget?: ActionDtoShape_45376f43771440d8;
-        modelSelection?: ActionDtoShape_4ad63c68ada73c49;
         profileId?: null | string | undefined;
         approvalProfileId?: null | string | undefined;
         permissionMode?: null | string | undefined;
-        acpSessionModeId?: null | string | undefined;
-        sessionConfigOptionOverrides?: ActionDtoShape_f59084a0bbacc6a6;
         capabilitySelection?: ActionDtoShape_940fc17e6cfa5b93;
+        agentTarget?: ActionDtoShape_45376f43771440d8;
+        allowedTools?: string[] | undefined;
+        unlistedTools?: 'ask' | 'deny' | undefined;
+        codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
+        modelSelection?: ActionDtoShape_4ad63c68ada73c49;
         connectedServices?: ActionDtoShape_5087de9a360703a2;
-        transcriptStorage?: 'direct' | 'persisted' | null | undefined;
-        terminal?: ActionDtoShape_0ed3dd932ac3cb6d;
-        windowsRemoteSessionLaunchMode?: 'console' | 'hidden' | 'windows_terminal' | null | undefined;
-        windowsRemoteSessionConsole?: 'hidden' | 'visible' | null | undefined;
-        windowsTerminalWindowName?: null | string | undefined;
-        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
+        sessionConfigOptionOverrides?: ActionDtoShape_f59084a0bbacc6a6;
         projectContext?: ActionDtoShape_332d7bf5230aed05;
         secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
+        initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
+        permissionModeUpdatedAt?: number | undefined;
+        acpSessionModeId?: null | string | undefined;
+        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
     };
     turnId?: string | undefined;
     providerResumeIdentity?: undefined | ActionDtoShape_09711cecb89ef9b4;
@@ -151,6 +149,8 @@ type WorkflowsActionExecution1 = undefined | {
         };
         nativeDelivery?: ActionDtoShape_167e9294bcd25a18;
     })[] | undefined;
+    initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
+    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     permissionModeUpdatedAt?: number | undefined;
     environmentVariables?: Record<string, string> | undefined;
     providerSessionResume?: ActionDtoShape_ac8d17a24b868897;
@@ -209,14 +209,16 @@ type WorkflowsActionSelection1 = {
     projectContext?: ActionDtoShape_332d7bf5230aed05;
     secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
     teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
+    initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
+    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     permissionModeUpdatedAt?: number | undefined;
     environmentVariables?: Record<string, string> | undefined;
     providerSessionResume?: ActionDtoShape_ac8d17a24b868897;
     conversation?: ActionDtoShape_ad70989fe1393837;
     workspace?: ActionDtoShape_f1195c71635e3e1c;
 };
-type WorkflowsActionDefinition2 = Readonly<ActionDtoShape_1d4f4ce04b6ba18f>;
-type WorkflowsActionDefinition1 = Readonly<ActionDtoShape_9cbc05cdf2ca0609>;
+type WorkflowsActionDefinition2 = Readonly<ActionDtoShape_4aa7101a17c5ee7e>;
+type WorkflowsActionDefinition1 = Readonly<ActionDtoShape_3384fc78e7d96291>;
 export type WorkflowsActionInputById = {
     readonly "workflow.store.adopt": {
         source: ActionDtoShape_050858da6954ce47;
@@ -315,7 +317,7 @@ export type WorkflowsActionInputById = {
         metadata?: ActionDtoShape_15a21c3b3fb454bf;
         inputs?: Record<string, unknown> | undefined;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-        roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
+        roleOverrides?: ActionDtoShape_5cf43b27b6fb7e98;
         origin?: undefined | {
             kind: 'discussion';
             discussion: ActionDtoShape_8f3cd8f11f18635b;
@@ -329,17 +331,17 @@ export type WorkflowsActionInputById = {
     };
     readonly "workflow.activity.list": {
         origin?: 'automation' | 'direct' | undefined;
+        machineId?: string | undefined;
+        runId?: string | undefined;
         automationId?: string | undefined;
         triggerId?: string | undefined;
         cursor?: string | undefined;
-        limit?: number | undefined;
-        machineId?: string | undefined;
-        runId?: string | undefined;
         attention?: 'required' | undefined;
-        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         starter?: 'current_account' | undefined;
-        originSessionId?: string | undefined;
+        limit?: number | undefined;
         sourceArtifactId?: string | undefined;
+        originSessionId?: string | undefined;
+        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
         includeTriggerDispositions?: true | undefined;
@@ -547,7 +549,7 @@ export type WorkflowsActionInputById = {
     readonly "workflow.definition.edit": {
         definitionId: string;
         expectedRevision: ActionDtoShape_968a7793d24a089b;
-        ops: (ActionDtoShape_553dda6d40c64ffe)[];
+        ops: (ActionDtoShape_3bad98bfe2f916b8)[];
     };
     readonly "workflow.definition.delete": {
         definitionId: string;
@@ -587,7 +589,7 @@ export type WorkflowsActionInputById = {
             dependsOnMessageIds?: string[] | undefined;
             instruction?: string | undefined;
             perRun?: boolean | undefined;
-            participant?: undefined | ActionDtoShape_5900321ed19e68a6 | ActionDtoShape_6befaf21ec83ae09;
+            participant?: undefined | ActionDtoShape_b8ff0617886ec83d | ActionDtoShape_6befaf21ec83ae09;
         }[];
     };
     readonly "workflow.trigger.list": {
@@ -709,14 +711,14 @@ export type WorkflowsActionInputById = {
         };
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
-        inputs?: Record<string, unknown> | undefined;
         approvalProfileId?: null | string | undefined;
+        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
+        inputs?: Record<string, unknown> | undefined;
         privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
         privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
         visibleTeamId?: null | string | undefined;
-        roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
-        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
+        roleOverrides?: ActionDtoShape_5cf43b27b6fb7e98;
         postSummaryToSource?: boolean | undefined;
         workflow?: string | undefined;
         target?: undefined | {
@@ -803,14 +805,14 @@ export type WorkflowsActionInputById = {
             actionApproval?: 'ask' | 'automatic' | undefined;
             onComplete?: ActionDtoShape_14ebf96cff2efd0c;
             display?: ActionDtoShape_54a00f4925a8002f;
-            inputs?: Record<string, unknown> | undefined;
             approvalProfileId?: null | string | undefined;
+            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
+            inputs?: Record<string, unknown> | undefined;
             privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
             privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
             visibleTeamId?: null | string | undefined;
-            roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
-            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
+            roleOverrides?: ActionDtoShape_5cf43b27b6fb7e98;
             postSummaryToSource?: boolean | undefined;
             project?: ActionDtoShape_6f16229b29f8ee2d;
             cloudGrowth?: ActionDtoShape_15a28c4a6398f669;
@@ -885,7 +887,7 @@ export type WorkflowsActionResultById = {
         valid: boolean;
         issues: ActionDtoShape_f03635a610e4b76c[];
         targetValidation: 'checked' | 'not_requested' | 'unavailable';
-        normalizedDefinition?: ActionDtoShape_1c0a193f1fad2089;
+        normalizedDefinition?: ActionDtoShape_8ad33fb5abfef2b2;
     };
     readonly "workflow.run.start": ActionDtoShape_70221f90df76a06a;
     readonly "workflow.activity.list": {
@@ -893,7 +895,7 @@ export type WorkflowsActionResultById = {
             runs: ActionDtoShape_21af13e32e8346a5[];
             metadataByRunId: Record<string, ActionDtoShape_a19fe9153955ec0b>;
             projection?: 'activity' | 'machine_control' | 'membership' | undefined;
-            machineRuns?: ActionDtoShape_8918e5ead66199db;
+            machineRuns?: ActionDtoShape_612ab9ad6be91339;
             supportsAnotherRoundByRunId?: Record<string, boolean> | undefined;
             callerAccessByRunId?: ActionDtoShape_066fbdf66c0e153d;
             activeWaits?: undefined | {
@@ -984,7 +986,7 @@ export type WorkflowsActionResultById = {
         runs: ActionDtoShape_21af13e32e8346a5[];
         metadataByRunId: Record<string, ActionDtoShape_a19fe9153955ec0b>;
         projection?: 'activity' | 'machine_control' | 'membership' | undefined;
-        machineRuns?: ActionDtoShape_8918e5ead66199db;
+        machineRuns?: ActionDtoShape_612ab9ad6be91339;
         supportsAnotherRoundByRunId?: Record<string, boolean> | undefined;
         callerAccessByRunId?: ActionDtoShape_066fbdf66c0e153d;
         activeWaits?: undefined | {
@@ -1032,12 +1034,12 @@ export type WorkflowsActionResultById = {
         nextCursor?: string | undefined;
     };
     readonly "workflow.run.summaries": {
-        automationSummaries: ActionDtoShape_d4dc6653c43a9ca5[];
+        automationSummaries: ActionDtoShape_cadce45f5d00903c[];
         remainingAutomationIds: string[];
         summaries: ActionDtoShape_6f874c63a56e725b[];
         remainingSourceArtifactIds: string[];
     } | {
-        automationSummaries: ActionDtoShape_d4dc6653c43a9ca5[];
+        automationSummaries: ActionDtoShape_cadce45f5d00903c[];
         remainingAutomationIds: string[];
     } | {
         summaries: ActionDtoShape_6f874c63a56e725b[];
@@ -1079,8 +1081,9 @@ export type WorkflowsActionResultById = {
                 authoredWorkspace: ActionDtoShape_f56db335d9560682;
                 executionTarget: ActionDtoShape_627c596a8b055992;
                 approvalProfileSource?: 'outside_start' | 'step' | 'trigger' | 'workflow' | undefined;
-                participant?: ActionDtoShape_0575689ab1885698;
-                role?: ActionDtoShape_02624da24d33c4d6;
+                participant?: ActionDtoShape_ec2821e7f790a0df;
+                role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                 unavailableEngine?: ActionDtoShape_f8086d78286f5aab;
                 sessionAuthorityBindings?: ActionDtoShape_3c74005964e26bfb;
                 sessionBindings?: ActionDtoShape_62d08369e0ee0023;
@@ -1090,17 +1093,19 @@ export type WorkflowsActionResultById = {
                         value: ActionDtoShape_7c6b275c1060ae1e;
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                        admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                     }[];
                 };
                 participantBindings?: undefined | {
                     reference: ActionDtoShape_f9d87fe948106e50;
                     selections: {
-                        value: ActionDtoShape_a512c9c489858e6e;
-                        participant: ActionDtoShape_e963486b9b36893c;
+                        value: ActionDtoShape_a2b35c78c915da90;
+                        participant: ActionDtoShape_d60bdae9445cf1b5;
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                        admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                     }[];
                 };
                 childRef?: string | undefined;
@@ -1108,11 +1113,11 @@ export type WorkflowsActionResultById = {
                 actionContract?: ActionDtoShape_aea9d52e7a3798a2;
                 actionInput?: Record<string, JsonValue> | undefined;
             }[];
-            frozenChildren: Record<string, Readonly<ActionDtoShape_1d4f4ce04b6ba18f>>;
+            frozenChildren: Record<string, Readonly<ActionDtoShape_4aa7101a17c5ee7e>>;
             workspaceTarget: ActionDtoShape_f9a232a6450df721;
             origin: ActionDtoShape_b6248636b6f618bc;
             metadata?: ActionDtoShape_15a21c3b3fb454bf;
-            roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
+            roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
         } | {
             startedBy: 'agent' | 'trigger' | 'user';
             source: ActionDtoShape_555ab6ff29c2cf9e;
@@ -1128,8 +1133,9 @@ export type WorkflowsActionResultById = {
                 authoredWorkspace: ActionDtoShape_f56db335d9560682;
                 executionTarget: ActionDtoShape_627c596a8b055992;
                 approvalProfileSource?: 'outside_start' | 'step' | 'trigger' | 'workflow' | undefined;
-                participant?: ActionDtoShape_0575689ab1885698;
-                role?: ActionDtoShape_02624da24d33c4d6;
+                participant?: ActionDtoShape_ec2821e7f790a0df;
+                role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                 unavailableEngine?: ActionDtoShape_f8086d78286f5aab;
                 sessionAuthorityBindings?: ActionDtoShape_3c74005964e26bfb;
                 sessionBindings?: ActionDtoShape_62d08369e0ee0023;
@@ -1139,17 +1145,19 @@ export type WorkflowsActionResultById = {
                         value: ActionDtoShape_7c6b275c1060ae1e;
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                        admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                     }[];
                 };
                 participantBindings?: undefined | {
                     reference: ActionDtoShape_f9d87fe948106e50;
                     selections: {
-                        value: ActionDtoShape_a512c9c489858e6e;
-                        participant: ActionDtoShape_e963486b9b36893c;
+                        value: ActionDtoShape_a2b35c78c915da90;
+                        participant: ActionDtoShape_d60bdae9445cf1b5;
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                        admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                     }[];
                 };
                 childRef?: string | undefined;
@@ -1157,9 +1165,9 @@ export type WorkflowsActionResultById = {
                 actionContract?: ActionDtoShape_aea9d52e7a3798a2;
                 actionInput?: Record<string, JsonValue> | undefined;
             }[];
-            frozenChildren: Record<string, Readonly<ActionDtoShape_1d4f4ce04b6ba18f>>;
+            frozenChildren: Record<string, Readonly<ActionDtoShape_4aa7101a17c5ee7e>>;
             metadata?: ActionDtoShape_15a21c3b3fb454bf;
-            roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
+            roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
         } | {
             startedBy: 'agent' | 'trigger' | 'user';
             source: ActionDtoShape_555ab6ff29c2cf9e;
@@ -1174,8 +1182,9 @@ export type WorkflowsActionResultById = {
                 authoredWorkspace: ActionDtoShape_f56db335d9560682;
                 executionTarget: ActionDtoShape_627c596a8b055992;
                 approvalProfileSource?: 'outside_start' | 'step' | 'trigger' | 'workflow' | undefined;
-                participant?: ActionDtoShape_0575689ab1885698;
-                role?: ActionDtoShape_02624da24d33c4d6;
+                participant?: ActionDtoShape_ec2821e7f790a0df;
+                role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                 unavailableEngine?: ActionDtoShape_f8086d78286f5aab;
                 sessionAuthorityBindings?: ActionDtoShape_3c74005964e26bfb;
                 sessionBindings?: ActionDtoShape_62d08369e0ee0023;
@@ -1185,17 +1194,19 @@ export type WorkflowsActionResultById = {
                         value: ActionDtoShape_7c6b275c1060ae1e;
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                        admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                     }[];
                 };
                 participantBindings?: undefined | {
                     reference: ActionDtoShape_f9d87fe948106e50;
                     selections: {
-                        value: ActionDtoShape_a512c9c489858e6e;
-                        participant: ActionDtoShape_e963486b9b36893c;
+                        value: ActionDtoShape_a2b35c78c915da90;
+                        participant: ActionDtoShape_d60bdae9445cf1b5;
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
+                        admittedPresetSecretBindingsV1?: ActionDtoShape_668fa7edcd99d92a;
                     }[];
                 };
                 childRef?: string | undefined;
@@ -1203,12 +1214,12 @@ export type WorkflowsActionResultById = {
                 actionContract?: ActionDtoShape_aea9d52e7a3798a2;
                 actionInput?: Record<string, JsonValue> | undefined;
             }[];
-            frozenChildren: Record<string, Readonly<ActionDtoShape_1d4f4ce04b6ba18f>>;
+            frozenChildren: Record<string, Readonly<ActionDtoShape_4aa7101a17c5ee7e>>;
             workspaceTarget: ActionDtoShape_f9a232a6450df721;
             metadata?: ActionDtoShape_15a21c3b3fb454bf;
-            roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
+            roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
         };
-        authoredDefinition: Readonly<ActionDtoShape_1d4f4ce04b6ba18f>;
+        authoredDefinition: Readonly<ActionDtoShape_4aa7101a17c5ee7e>;
         checkpoint: null | {
             kind: 'happier.workflow-checkpoint.v1';
             rootRecordId: string;
@@ -1466,7 +1477,7 @@ export type WorkflowsActionResultById = {
             path: string;
         } | {
             status: 'invalid';
-            failure: ActionDtoShape_59a3de6cef6520ef;
+            failure: ActionDtoShape_2210ccc0d2f05327;
             workflow: string;
             path: string;
         } | {
@@ -1538,7 +1549,7 @@ export type WorkflowsActionResultById = {
         deleted: true;
         definitionId: string;
     };
-    readonly "workflow.definition.import": ActionDtoShape_59a3de6cef6520ef | {
+    readonly "workflow.definition.import": ActionDtoShape_2210ccc0d2f05327 | {
         ok: true;
         classification: 'unsaved_definition';
         document: {
@@ -1571,7 +1582,7 @@ export type WorkflowsActionResultById = {
     readonly "workflow.definition.capture": {
         status: 'needs_review' | 'ready';
         name: string;
-        definition: Readonly<ActionDtoShape_1d4f4ce04b6ba18f> | null;
+        definition: Readonly<ActionDtoShape_4aa7101a17c5ee7e> | null;
         steps: {
             messageId: string;
             source: ActionDtoShape_f16b03425367b833;
@@ -1582,7 +1593,7 @@ export type WorkflowsActionResultById = {
             inputName?: string | undefined;
             instruction?: string | undefined;
             participantInputName?: string | undefined;
-            participant?: undefined | ActionDtoShape_d573114530d6267f | ActionDtoShape_6befaf21ec83ae09;
+            participant?: undefined | ActionDtoShape_cd7fa6eddaa9ddc3 | ActionDtoShape_6befaf21ec83ae09;
         }[];
         inputs: Record<string, JsonValue>;
         unresolved: {
@@ -1597,7 +1608,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_7e4ffd689f095456)[];
+            triggers: (ActionDtoShape_ad0e73f3b7dd1fe3)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -1630,8 +1641,8 @@ export type WorkflowsActionResultById = {
                 privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
                 inputs?: Record<string, JsonValue> | undefined;
                 visibleTeamId?: null | string | undefined;
-                roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
-                inlineDefinition?: ActionDtoShape_1c0a193f1fad2089;
+                roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
+                inlineDefinition?: ActionDtoShape_8ad33fb5abfef2b2;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
                 deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
                 actionApprovals?: undefined | {
@@ -1675,8 +1686,8 @@ export type WorkflowsActionResultById = {
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
                         inputMode?: 'none' | undefined;
-                        participant?: ActionDtoShape_0575689ab1885698;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        participant?: ActionDtoShape_ec2821e7f790a0df;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
                     }[];
                     subject?: ActionDtoShape_04e536c90e20a18a;
                     actionStepRefs?: ActionDtoShape_084805b2c301af35;
@@ -1724,7 +1735,7 @@ export type WorkflowsActionResultById = {
             };
             sourceStatus?: null | undefined | ActionDtoShape_b739ae955769b80b;
             sourceCatalogStatus?: null | undefined | ActionDtoShape_f046ca667316aa41;
-            lastRun?: null | undefined | ActionDtoShape_9a3545bdf0c5078f;
+            lastRun?: null | undefined | ActionDtoShape_26bc45b9885c42c9;
         }[];
         nextCursor?: null | string | undefined;
         skippedNotSharedCount?: number | undefined;
@@ -1766,7 +1777,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_7e4ffd689f095456)[];
+            triggers: (ActionDtoShape_ad0e73f3b7dd1fe3)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -1799,8 +1810,8 @@ export type WorkflowsActionResultById = {
                 privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
                 inputs?: Record<string, JsonValue> | undefined;
                 visibleTeamId?: null | string | undefined;
-                roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
-                inlineDefinition?: ActionDtoShape_1c0a193f1fad2089;
+                roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
+                inlineDefinition?: ActionDtoShape_8ad33fb5abfef2b2;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
                 deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
                 actionApprovals?: undefined | {
@@ -1844,8 +1855,8 @@ export type WorkflowsActionResultById = {
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
                         inputMode?: 'none' | undefined;
-                        participant?: ActionDtoShape_0575689ab1885698;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        participant?: ActionDtoShape_ec2821e7f790a0df;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
                     }[];
                     subject?: ActionDtoShape_04e536c90e20a18a;
                     actionStepRefs?: ActionDtoShape_084805b2c301af35;
@@ -1875,7 +1886,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_7e4ffd689f095456)[];
+            triggers: (ActionDtoShape_ad0e73f3b7dd1fe3)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -1908,8 +1919,8 @@ export type WorkflowsActionResultById = {
                 privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
                 inputs?: Record<string, JsonValue> | undefined;
                 visibleTeamId?: null | string | undefined;
-                roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
-                inlineDefinition?: ActionDtoShape_1c0a193f1fad2089;
+                roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
+                inlineDefinition?: ActionDtoShape_8ad33fb5abfef2b2;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
                 deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
                 actionApprovals?: undefined | {
@@ -1953,8 +1964,8 @@ export type WorkflowsActionResultById = {
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
                         inputMode?: 'none' | undefined;
-                        participant?: ActionDtoShape_0575689ab1885698;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        participant?: ActionDtoShape_ec2821e7f790a0df;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
                     }[];
                     subject?: ActionDtoShape_04e536c90e20a18a;
                     actionStepRefs?: ActionDtoShape_084805b2c301af35;
@@ -1989,7 +2000,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_7e4ffd689f095456)[];
+            triggers: (ActionDtoShape_ad0e73f3b7dd1fe3)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -2022,8 +2033,8 @@ export type WorkflowsActionResultById = {
                 privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
                 inputs?: Record<string, JsonValue> | undefined;
                 visibleTeamId?: null | string | undefined;
-                roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
-                inlineDefinition?: ActionDtoShape_1c0a193f1fad2089;
+                roleOverrides?: ActionDtoShape_50eb8cac91318cbf;
+                inlineDefinition?: ActionDtoShape_8ad33fb5abfef2b2;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
                 deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
                 actionApprovals?: undefined | {
@@ -2067,8 +2078,8 @@ export type WorkflowsActionResultById = {
                         selection: WorkflowsActionSelection1;
                         executionTarget: ActionDtoShape_627c596a8b055992;
                         inputMode?: 'none' | undefined;
-                        participant?: ActionDtoShape_0575689ab1885698;
-                        role?: ActionDtoShape_02624da24d33c4d6;
+                        participant?: ActionDtoShape_ec2821e7f790a0df;
+                        role?: ActionDtoShape_f91e6cf5ec9c7ff3;
                     }[];
                     subject?: ActionDtoShape_04e536c90e20a18a;
                     actionStepRefs?: ActionDtoShape_084805b2c301af35;

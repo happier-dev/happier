@@ -3157,6 +3157,7 @@
 | `./protocol` | `ReviewAttentionV1ProtocolSchema` | value | any |
 | `./protocol` | `ReviewRoundBindingV1` | type | any |
 | `./protocol` | `ReviewRoundBindingV1ProtocolSchema` | value | any |
+| `./protocol` | `SESSION_PRESET_BODY_VERSION` | value | any |
 | `./protocol` | `ScmHostingProjectReadinessSourceFactV1ProtocolSchema` | value | any |
 | `./protocol` | `ScmHostingPullRequestLifecycleActionV1ProtocolSchema` | value | any |
 | `./protocol` | `ScmHostingPullRequestLifecycleV1ProtocolSchema` | value | any |

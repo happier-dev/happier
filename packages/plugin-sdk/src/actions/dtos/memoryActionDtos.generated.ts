@@ -364,8 +364,8 @@ export type MemoryActionResultById = {
         sources?: undefined | {
             source: {
                 type: 'external_transcript';
-                agentId: string;
                 sourceKey: string;
+                agentId: string;
             } | {
                 type: 'happier_session';
                 sessionId: string;
