@@ -59,6 +59,8 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
       environment: { HAPPIER_STACK_REPO_DIR: target.repoDir, HAPPIER_STACK_STACK: producerStackName,
         HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: producerStackName,
         HAPPIER_STACK_STORAGE_DIR: paths.stackStorageDir,
+        ...(target.hostDiskFloorBytes === undefined ? {}
+          : { HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(target.hostDiskFloorBytes) }),
         HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0', HAPPIER_STACK_SOURCE_MIRROR: '1',
         // On a cache miss the publisher owns the same finite reload work as the serving host.
         ...(env.HAPPIER_SOURCE_RELOAD_QUEUE_FIRST === '1' ? { HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' } : {}),

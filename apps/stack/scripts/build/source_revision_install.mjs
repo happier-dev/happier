@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { resolvePackageManagerCachePaths } from '../utils/proc/package_manager_cache.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
@@ -78,7 +79,7 @@ export function revisionInstallDir(treesRoot, identity) {
  * Every call prints one line saying what the preparation cost and why.
  * @returns {Promise<{ dir: string, identity: string, prepared: boolean, preparation: RevisionInstallPreparation }>}
  */
-export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, beforeInstall, snapshotOnly = false }) {
+export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, snapshotOnly = false }) {
   const { installIdentity: identity, inputSnapshot, dependencyIdentity } = await inspectDependencyInputs({ installDir: baseDir });
   const inputs = installInputFingerprints(inputSnapshot);
   const dir = join(resolve(treesRoot), INSTALLS, identity);
@@ -131,7 +132,6 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
           throw Object.assign(new Error(`[source-revision] no published dependency installation matches ${identity}`),
             { code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: identity });
         }
-        await beforeInstall?.();
         await installRevisionDependencies({ baseDir, ...linkLayout, env, signal });
       }
       if ((await inspectDependencyInputs({ installDir: baseDir })).installIdentity !== identity) {
@@ -593,10 +593,29 @@ async function hasRevisionObjects(repoDir, revision) {
  * them) and reused by every later revision with that identity.
  * @returns {Promise<string>} the dependency root directory
  */
-export async function resolveRevisionDependencyRoot({ repoDir, descriptor, treesRoot, archivePath, requestBaseArchive, env = process.env, signal, pins, pinPath }) {
+export async function resolveRevisionDependencyRoot(options) {
+  const { repoDir, treesRoot, env = process.env, signal } = options;
+  if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
+    return await resolveAdmittedRevisionDependencyRoot({ ...options, env, signal });
+  }
+  const { runHostAdmittedTask } = await import('../utils/proc/admission_client.mjs');
+  return await runHostAdmittedTask({ className: 'dependency-install', repoDir: resolve(repoDir), env, signal,
+    ...revisionInstallDiskDemand(treesRoot, env),
+  }, (env, signal) => resolveAdmittedRevisionDependencyRoot({ ...options, env, signal }));
+}
+
+export function revisionInstallDiskDemand(treesRoot, env) {
+  return {
+    cacheBaseDir: resolvePackageManagerCachePaths(undefined, { env }).pnpm_config_store_dir,
+    scratchRoot: resolve(treesRoot),
+    // Gross allocated bytes of nl3 revision install 4e16d64adeac, 2026-12-20.
+    requiredAdditionalBytes: 5_597_872_128,
+  };
+}
+
+async function resolveAdmittedRevisionDependencyRoot({ repoDir, descriptor, treesRoot, archivePath, requestBaseArchive, env = process.env, signal, pins, pinPath }) {
   repoDir = resolve(repoDir);
   const scratch = revisionScratch(treesRoot);
-  let requestedArchive;
   try {
     const { identity, root, runtime } = await inspectRevisionDependencies({ repoDir, descriptor, treesRoot, scratch, env });
     if (root === repoDir) {
@@ -611,9 +630,9 @@ export async function resolveRevisionDependencyRoot({ repoDir, descriptor, trees
       }
     }
     if (!archivePath && !await hasRevisionObjects(repoDir, descriptor.revision)) {
-      requestedArchive = await requestRevisionInstallArchive({ repoDir, descriptor, treesRoot, requestBaseArchive, env, signal });
-      archivePath = requestedArchive;
-      if (!archivePath) throw Object.assign(new Error(`[source-revision] ${descriptor.revision} needs its own installation (identity ${identity}), and this host has no Git objects or revision archive for it; prepare it through the controller's reload`), { code: REVISION_DEPENDENCIES_MISMATCH_CODE });
+      if (typeof requestBaseArchive !== 'function') throw Object.assign(new Error(`[source-revision] ${descriptor.revision} needs its own installation (identity ${identity}), and this host has no Git objects or revision archive for it; prepare it through the controller's reload`), { code: REVISION_DEPENDENCIES_MISMATCH_CODE });
+      archivePath = join(scratch, 'revision.tar.gz');
+      await requestBaseArchive({ revision: descriptor.revision, path: archivePath, signal });
     }
     const baseDir = join(scratch, 'tree');
     await mkdir(baseDir, { recursive: true });
@@ -628,28 +647,8 @@ export async function resolveRevisionDependencyRoot({ repoDir, descriptor, trees
     console.error(`[source-revision] revision=${descriptor.revision} uses its own installation identity=${identity}`);
     return install.dir;
   } finally {
-    if (requestedArchive) await rm(requestedArchive, { force: true });
     await rm(scratch, { recursive: true, force: true });
   }
-}
-
-/**
- * A mirror without Git objects asks the controller for the revision archive
- * (the revision trees' `requestBaseArchive` transport) only when the revision
- * needs an installation this host has not published yet.
- * @returns {Promise<string | null>} the archive path for resolveRevisionDependencyRoot, or null
- */
-export async function requestRevisionInstallArchive({ repoDir, descriptor, treesRoot, requestBaseArchive, env = process.env, signal }) {
-  if (typeof requestBaseArchive !== 'function' || await hasRevisionObjects(repoDir, descriptor.revision)) return null;
-  const scratch = revisionScratch(treesRoot);
-  try {
-    if ((await inspectRevisionDependencies({ repoDir: resolve(repoDir), descriptor, treesRoot, scratch, env })).root) return null;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
-  const path = join(resolve(treesRoot), INSTALLS, `.tmp-archive-${randomUUID()}.tar.gz`);
-  await requestBaseArchive({ revision: descriptor.revision, path, signal });
-  return path;
 }
 
 /** The server's own Prisma layout owner. A revision that has it places its default

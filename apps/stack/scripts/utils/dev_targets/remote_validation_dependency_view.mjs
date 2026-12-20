@@ -8,7 +8,6 @@ import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/works
 import { mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
 import { prepareExactServerClients, prepareRunLocalServerClients, usesServerSources } from '../../build/server_generated_clients.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
-import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 import {
   inspectDependencyInputs, inspectDependencyRefresh, isRoutedCommandScratch, publishDependencyRefreshMarker, temporaryDependencyViewMarker,
   withDependencyConsumption, withDependencyRefreshLock,
@@ -174,20 +173,8 @@ export async function withRemoteValidationDependencies({
     if (result) return result.value;
   }
 
-  const beforeInstall = async () => {
-    const cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR;
-    // Pnpm reuses its content-addressable store. There is no measured extra
-    // allocation to reserve here beyond the configured host floor.
-    const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
-    if (!cacheBaseDir || minimumFreeBytes === 0) return;
-    const budget = await admitWorkerDiskBudget({
-      repoDir, cacheBaseDir, commandClass: 'dependency-install', additionalScratchRoots: ['/var/tmp'],
-      minimumFreeBytes,
-    });
-    if (!budget.admitted) throw Object.assign(new Error(budget.reason), budget);
-  };
   const result = await withBasisDependencyInstall({
-    repoDir, workspaceDirs: dirs, env, signal, beforeInstall, snapshotOnly: localTooling, mutation,
+    repoDir, workspaceDirs: dirs, env, signal, snapshotOnly: localTooling, mutation,
     needsBasis: async () => commandOwned || await allAbsent(),
     useCurrent: () => ({ existing: true }),
   }, (sourceDir, workspaceLinks, identity, custody) => {

@@ -145,11 +145,12 @@ const hostRoomKiB = memory => (memory.hostAvailableMemoryKiB ?? Infinity) - host
 // A process can own an active slot and request another. Its existing
 // pages cannot pay for the new payload before that payload starts.
 function slotResidentKiB(slot, residentByRoot) {
-  if (slot.hasPayload === false) return 0;
+  if (slot.floorKiB === 0 || slot.hasPayload === false) return 0;
   return slot.workingSetKiB ?? residentByRoot?.get(slot.pid) ?? 0;
 }
 
 function slotMemoryChargeKiB(slot) {
+  if (slot.floorKiB === 0) return 0;
   const { workingSetKiB, peakWorkingSetKiB, floorKiB } = slot;
   if (workingSetKiB === undefined) return Math.max(floorKiB, peakWorkingSetKiB ?? 0);
   // Focused tests and browser-owned Expo can grow together after setup. Use the same
@@ -165,6 +166,7 @@ function slotMemoryChargeKiB(slot) {
 }
 
 function slotReboundKiB(slot) {
+  if (slot.floorKiB === 0) return 0;
   return slot.workingSetKiB === undefined ? 0 : Math.max(0, (slot.peakWorkingSetKiB ?? 0) - slotMemoryChargeKiB(slot));
 }
 
@@ -745,7 +747,7 @@ export function createAdmissionBroker({ root,
       const agedCpuWait = waiting.some(item => item.waitingForCpu && overdue(item, now)
         && ordinaryCapacityWaiter(item, budget ??= slotResourceBudget()));
       for (const slot of slots.values()) {
-        if (!slot.admitted && !slot.recovered) continue;
+        if (slot.floorKiB === 0 || !slot.admitted && !slot.recovered) continue;
         let floor;
         if (canRepriceCpu(slot)) {
           const observed = recordedIdentityCpuMilliCores(slot.identityKey);
@@ -1341,7 +1343,7 @@ export function createAdmissionBroker({ root,
   let sampledResidentByRoot;
   let lastMemoryObservationAt;
   function observeSlots() {
-    return [...slots.values()].map(slot => {
+    return [...slots.values()].filter(slot => slot.floorKiB > 0).map(slot => {
       // READY precedes the client's scope setup. Existing jobs adopted by
       // a successor can already be measured, including pre-signal clients.
       const hasPayload = hasSlotPayload(slot);
@@ -2453,12 +2455,13 @@ export function createAdmissionBroker({ root,
     peer.once('close', () => enqueue(() => release(slot)));
     return slot;
   }
-  function admittedAncestor(pid) {
+  function admittedAncestor(pid, inheritedDiskSlot) {
     const activeOwners = new Map();
     for (const slot of slots.values()) {
-      if (slot.admitted || slot.recovered) activeOwners.set(slot.pid, slot);
+      if (slot.floorKiB > 0 && (slot.admitted || slot.recovered)) activeOwners.set(slot.pid, slot);
     }
     if (activeOwners.size === 0) return;
+    if (inheritedDiskSlot === pid && activeOwners.has(pid)) return activeOwners.get(pid);
     // The process tree is authoritative even when a launcher dropped the
     // inherited markers. Only the live slot listener can own a grant.
     while (pid > 1) {
@@ -2626,7 +2629,7 @@ export function createAdmissionBroker({ root,
         socket.end(); return;
       }
       if (request.kind === 'ready' && item?.slot && !item.settled) {
-        const protectedOffer = protectedTurn(item, Date.now());
+        const protectedOffer = !item.diskParent && protectedTurn(item, Date.now());
         let publicationTurnReleased;
         // Disk may have filled while this request waited on memory, CPU or
         // workspace locks. Only observe here. Reclamation belongs to enqueue.
@@ -2635,7 +2638,12 @@ export function createAdmissionBroker({ root,
         let hostMemoryFits = true;
         try {
           disk = await observeDiskAtOffer(item);
-          if (disk.admitted) {
+          if (item.diskParent && !slots.has(item.diskParent.address)) {
+            refuse(item, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED');
+            await releaseDecision();
+            return;
+          }
+          if (disk.admitted && !item.diskParent) {
             // READY may follow a lengthy workspace acquisition. The provisional
             // slot is already charged, so check its growth exactly once.
             // Refresh recovered holders too. Only unscoped payloads need
@@ -2689,6 +2697,7 @@ export function createAdmissionBroker({ root,
           item.settled = true;
           removeWaiting(item);
           send(socket, { kind: 'admitted', slotId: item.slot.slotId, admittedAt: item.slot.admittedAt,
+            ...(item.diskParent ? { diskParentSlot: item.diskParent.pid, diskParentFloorKiB: item.diskParent.floorKiB } : {}),
             floorKiB: item.slot.floorKiB, cpuCores: item.slot.cpuCores, workers: item.slot.workers,
             ...(checkHostMemoryFloor ? { hostMemoryFloorChecked: true } : {}) });
           const { admittedAt, slotId } = item.slot;
@@ -2764,8 +2773,8 @@ export function createAdmissionBroker({ root,
         send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
       }
       dropCapacityHead(capacityWatches.get(request.capacityWatchId), request.capacityHeadId);
-      const parentSlot = admittedAncestor(request.pid);
-      if (parentSlot) {
+      const parentSlot = admittedAncestor(request.pid, request.inheritedDiskSlot);
+      if (parentSlot && !(request.requiredAdditionalBytes > 0)) {
         send(socket, request.acceptsInheritedGrant === true
           ? { kind: 'admitted', inheritedSlot: parentSlot.pid, floorKiB: parentSlot.floorKiB,
             workers: parentSlot.workers ?? parentSlot.cpuCores }
@@ -2778,6 +2787,34 @@ export function createAdmissionBroker({ root,
         locks: request.locks ?? [], env: request.env ?? {}, settled: false, waitHold: undefined, requestedFloorKiB: request.floorKiB,
         arrivedAt: request.arrivedAt ?? Date.now(), arrivalOrder: ++arrivalOrder, ownPriority: headPriorityRank(request),
         preparedPriority: preparedRank(request) };
+      if (parentSlot) {
+        // The parent already owns compute capacity. Reserve just this write
+        // window in the same slot ledger. Refuse rather than queue while
+        // holding the parent's capacity, since two parents can hold each other up.
+        item.diskParent = parentSlot;
+        item.noWait = true;
+        item.observation = createWorkspaceBuildResourceObservation({ locks: item.locks });
+        let disk;
+        try { disk = await observeDiskAtOffer(item); }
+        catch (error) {
+          recordFailure(error);
+          refuse(item, 'HSTACK_DISK_UNAVAILABLE', error.code ?? error.name);
+          return;
+        }
+        if (!disk.admitted || !(disk.requiredAdditionalBytes > 0)) {
+          refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+          return;
+        }
+        const slotId = randomUUID();
+        const address = slotAddress(root, item.pid, 0, slotId, 0, false, true);
+        const diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes }));
+        item.slot = { address, pid: item.pid, floorKiB: 0, cpuCores: 0, slotId,
+          className: item.className, resourceClass: item.resourceClass,
+          diskReservations, diskRequest: diskSlotRequest(item), control: socket };
+        slots.set(address, item.slot);
+        send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations });
+        return;
+      }
       item.headPriority = Math.max(item.ownPriority, item.preparedPriority);
       item.requestedFloorOptions = request.floorOptions?.toSorted((left, right) =>
         right.floorKiB - left.floorKiB || right.workers - left.workers);
@@ -2893,7 +2930,7 @@ export function createAdmissionBroker({ root,
             const slot = readSlotAddress(root, entry.name);
             if (!slot) continue;
             slot.recovered = true;
-            if (!(slot.cpuCores > 0)) {
+            if (slot.floorKiB > 0 && !(slot.cpuCores > 0)) {
               // Charge the largest cold class until the retained client identifies
               // itself. Old clients without identity keep this conservative charge.
               slot.cpuCores = Math.min(totalCpuCores, MAX_COLD_CPU_CORES);

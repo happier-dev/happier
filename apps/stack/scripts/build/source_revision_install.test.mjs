@@ -11,8 +11,51 @@ import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { createDependencyGeneration, moveInPlaceInstallationIntoGeneration } from '../utils/proc/dependency_generations.mjs';
-import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionReclaimableBytes } from './source_revision_install.mjs';
+import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, resolveRevisionDependencyRoot, revisionReclaimableBytes } from './source_revision_install.mjs';
 import { resolveExpoBin } from '../utils/expo/command.mjs';
+import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
+import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
+import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
+
+test('a cold source revision cannot start writing an archive when the install would cross the host floor',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t);
+    const native = await installNativeAdmissionFixture({ root: fixture.root });
+    const treesRoot = fixture.path('storage/source-revision-trees');
+    const repoDir = fixture.path('mirror');
+    await mkdir(repoDir);
+    const requests = [];
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: path => {
+        requests.push(path);
+        const capacity = path === treesRoot ? 21_000_000_000 : 60_000_000_000;
+        return { device: path, availableBytes: capacity, totalBytes: capacity };
+      },
+    });
+    const memoryKiB = 64 * 1024 * 1024;
+    const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+      readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
+    await broker.start();
+    t.after(() => broker.close());
+
+    const blobs = {
+      'package.json': Buffer.from('{"name":"fixture","packageManager":"pnpm@12.14.0"}'),
+      'pnpm-workspace.yaml': Buffer.from('packages: []\n'),
+      'pnpm-lock.yaml': Buffer.from("lockfileVersion: '9.0'\n"),
+    };
+    const descriptor = { revision: '0'.repeat(40), tree: blobs, overlay: {}, blobs };
+    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_SOURCE_MIRROR: '1', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
+      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture', HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
+    await assert.rejects(resolveRevisionDependencyRoot({ repoDir, descriptor, treesRoot, env,
+      requestBaseArchive: async () => assert.fail('archive transfer started with insufficient install headroom'),
+    }), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    assert.ok(requests.includes(treesRoot), 'the broker checks the revision write filesystem');
+    assert.equal(existsSync(treesRoot), false, 'a refusal leaves revision staging untouched');
+  });
+
 
 const workspaceDirs = [join('apps', 'docs')];
 

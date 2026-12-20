@@ -372,7 +372,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
   exactAdmission, capacityWatchId, capacityHeadId,
-  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, env = process.env, signal,
+  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
@@ -510,7 +510,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
       }
     }
-    if (inherited) {
+    if (legacyIdentity && inherited && requiredAdditionalBytes > 0) {
+      throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'legacy inherited admission cannot reserve this write window');
+    }
+    if (inherited && !requiredAdditionalBytes) {
       // A compiler leaf is a phase of the admitted workload. Its standalone
       // class does not replace the parent's reservation or require admission
       // again (for example, a UI typecheck's declaration/compiler phases).
@@ -518,8 +521,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     }
     // Live nested reservations need a value-free discriminator here:
     // args and cgroups cannot show which inherited field was lost.
-    process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
-    if (requireInherited) {
+    if (!inherited) process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
+    if (requireInherited && !inherited) {
       throw Object.assign(new Error('producer requires inherited native admission'),
         { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
     }
@@ -549,7 +552,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
-    const diskScratch = commandScratch && effectiveScratch === commandScratch ? commandScratch : undefined;
+    // A caller naming a separate staging root can write outside command
+    // scratch. Its reservation must not be credited for the parent's scratch.
+    const diskScratch = !scratchRoot && commandScratch && effectiveScratch === commandScratch ? commandScratch : undefined;
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
@@ -567,7 +572,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
       ...(requiredAdditionalBytes !== undefined ? { requiredAdditionalBytes } : {}),
       ...(diskScratch ? { diskScratch } : {}),
-      ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) } : {}),
+      ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) }
+        : scratchRoot ? { scratchRoot } : {}),
+      ...(modernInherited && requiredAdditionalBytes > 0 ? { inheritedDiskSlot: Number(modernInherited) } : {}),
       pid: process.pid, arrivedAt,
       repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
       ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry, exactPreparationScope } : {}),
@@ -640,6 +647,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           // The releases this waiter holds as the overdue head; resent if the broker is succeeded.
           if (response.kind === 'held') Object.assign(request, { heldKiB: response.memoryKiB, heldCpuCores: response.cpuCores });
           if (response.kind === 'reserved') {
+            if (requiredAdditionalBytes > 0 && !response.diskReservations?.length) {
+              throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker did not reserve the requested disk');
+            }
             if (response.backfill) {
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
@@ -686,7 +696,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,
-                ...(diskScratch ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch,
+                ...(diskScratch || scratchRoot ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch,
                   minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot } } : {}),
               }) + '\n');
               if (settleStalledPayload || releaseAddress) {
@@ -739,6 +749,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
+            if (requiredAdditionalBytes > 0) {
+              throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker inherited compute capacity without reserving the requested disk');
+            }
             if (measurementKiB) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'compiler measurement requires its own reservation');
             }
@@ -766,8 +779,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             delete payloadEnv.HAPPIER_ADMISSION_DURATION_P99_MS;
             const acquiredEnv = { ...payloadEnv, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
               HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: machine,
-              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(process.pid),
-              HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(selectedFloorKiB),
+              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(response.diskParentSlot ?? process.pid),
+              HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(response.diskParentFloorKiB ?? selectedFloorKiB),
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
             delete acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
             if (releaseAddress) acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS = releaseAddress;
@@ -777,7 +790,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
             if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
-            if (workers !== undefined) {
+            if (workers !== undefined && response.diskParentSlot === undefined) {
               applyWorkerLimit(acquiredEnv, workers, className,
                 { explicitVitestArg: exactAdmission?.explicitVitestArg ?? hasExplicitVitestWorkerFlag(commandArgs) });
             }
@@ -840,7 +853,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               payloadSettled = true;
               // Only the outermost admission owns its jobs scope. A client nested in
               // another admitted payload shares that scope with its parent.
-              if (!ownsScope) return;
+              if (!ownsScope || response.diskParentSlot !== undefined) return;
               const peakKiB = await (readJobPeakKiB ?? readProcessJobScopeWorkingSetKiB)();
               if (!Number.isSafeInteger(peakKiB) || peakKiB <= 0) return;
               await report({ kind: 'slot-working-set', peakKiB, className: request.className,
@@ -1269,14 +1282,14 @@ export async function resolveNativeHostAdmissionContext(env, signal) {
 
 /** In-process mutation shares the native command's reservation and lifecycle. */
 export async function runHostAdmittedTask({ className, repoDir = process.cwd(), locks = [],
-  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, signal, requireInherited } = {}, action) {
+  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, signal, requireInherited } = {}, action) {
   if (process.platform !== 'linux') return await action(env, signal);
   const hostIdentity = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT
     && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
   const context = hostIdentity ? { root: env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
     machine: env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE } : await resolveNativeHostAdmissionContext(env, signal);
   const floorKiB = resolveHeavyweightMemoryFloorKiB(className);
-  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes,
+  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes, scratchRoot,
     locks, env, signal, requireInherited }, action);
 }
 

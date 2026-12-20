@@ -1212,7 +1212,10 @@ export function normalizeSourceCapturedAfter(value) {
 }
 
 export function sourceRuntimeProducerUnavailable(cause, context) {
-  if (isSourceBundleDiskRefusal(cause)) return Object.assign(cause, { sourceStack: context.producerStackName });
+  if (isSourceBundleDiskRefusal(cause) || cause.code === 'HSTACK_DISK_UNAVAILABLE') return Object.assign(cause, {
+    phase: 'source-bundle-disk', sourceStack: context.producerStackName,
+    reason: cause.reason ?? cause.message, nextAction: cause.nextAction ?? 'Restore free disk space on the producer and retry',
+  });
   const nextAction = cause.nextAction ?? 'Repair repository producer inputs and retry the Stack reload';
   const producerCode = cause.producerFailed || cause.code === 'source_runtime_producer_failed'
     ? 'source_runtime_producer_failed' : 'source_runtime_producer_unavailable';
@@ -1391,7 +1394,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
     // Resolve before admission while the controller's archive transport is live.
     // Every worker pass consumes this root instead of re-deciding against the
     // checkout installation, which can change while the worker is queued.
-    if (!selectedDependencyRoot && revision?.descriptorPath) {
+    if (!selectedDependencyRoot && revision?.descriptorPath && context.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
       await assertSourceBundleWriteBudget(sourceRevisionTreesRoot(context.producerStackBaseDir), context.env);
     }
     const dependencyRootDir = selectedDependencyRoot ?? (revision?.descriptorPath ? await resolveRevisionDependencyRoot({ pins: installPins, repoDir,
@@ -1432,7 +1435,13 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
           // Keep the lease through the worker's publication and retirement.
           locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
-          cwd: repoDir, env: admissionEnv, signal: producerSignal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
+          cwd: repoDir, env: admissionEnv, signal: producerSignal, devStartup: true, admissionClass: 'source-bundle',
+          disk: process.platform === 'linux' && admissionEnv.HAPPIER_DEV_TARGET_EXECUTION === '1' ? {
+            cacheBaseDir: join(dirname(context.producerStackBaseDir), 'source-bundles'),
+            // Gross sum of the two nl3 bundles for 8abde9411d7e, 2026-12-20.
+            requiredAdditionalBytes: 4_480_700_416,
+          } : undefined,
+          stdio: ['ignore', 'pipe', 'pipe'],
           captureStdout: false, onStdout: chunk => stderrStream.write(chunk),
           onStderr: chunk => stderrStream.write(chunk) });
         if (result.error) throw result.error;
@@ -1541,13 +1550,13 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
     await mkdir(sourceRoot, { recursive: true });
     return await withSourceRuntimeStaging(sourceRoot, async allocate => {
       if (!revision) return await withBuildLocks(checkoutFingerprints, async () => {
-        if (components.length > 1) await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
+        if (components.length > 1 && env.HAPPIER_DEV_TARGET_EXECUTION !== '1') await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
         const sharedSourceInputs = components.length > 1
           ? await captureSourceRuntimeSharedInputs({ repoDir, outputDir: await allocate('shared-inputs-'), env, signal }) : undefined;
         return await buildComponents(checkoutFingerprints, sharedSourceInputs);
       });
       // The controller describes its revision only once a capture needs it.
-      await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
+      if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1') await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
       const descriptorPath = revision.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir, identity: revision,
         outputDir: await allocate('revision-') });
       const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, env, signal, treesRoot: sourceRevisionTreesRoot(stackBaseDir), revisionArchivePath, dependencyRootDir,

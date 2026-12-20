@@ -1,8 +1,6 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -11,9 +9,10 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
 import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
+import { runHostAdmittedTask } from '../proc/admission_client.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
@@ -26,16 +25,26 @@ test('a cold validation basis waits without a writer and releases its installer 
     const native = await installNativeAdmissionFixture({ root });
     const requestedClasses = [];
     const totalMemoryKiB = 64 * 1024 * 1024;
-    let availableMemoryKiB = 1;
+    let availableMemoryKiB = totalMemoryKiB;
+    let stagingCapacity = 21_000_000_000;
+    const storage = join(root, 'storage');
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: path => {
+        const capacity = path === join(storage, 'source-revision-trees') ? stagingCapacity : 60_000_000_000;
+        return { device: path, availableBytes: capacity, totalBytes: capacity };
+      },
+    });
     const broker = createAdmissionBroker({
       root: native.admissionRoot,
       oldLockPath: join(root, 'legacy-admission.lock'),
       sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
       readCpuCapacity: () => 16,
-      admitDisk: ({ resourceClass }) => {
-        requestedClasses.push(resourceClass);
-        return { admitted: true };
+      admitDisk: request => {
+        requestedClasses.push(request.resourceClass);
+        return disk(request);
       },
+      checkDisk: disk,
     });
     await broker.start();
     t.after(() => broker.close());
@@ -81,17 +90,18 @@ appendFileSync(${JSON.stringify(installLog)}, JSON.stringify({
 mkdirSync('node_modules', { recursive: true });
 writeFileSync('node_modules/installed.txt', 'basis dependency');
 ` });
-    const env = {
+    const baseInstallEnv = {
       ...baseEnv, PATH: [binDir, dirname(process.execPath), baseEnv.PATH].join(delimiter),
       HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
-      HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+      HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: storage,
+      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
-      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_ENV_FILE: '',
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'), HAPPIER_STACK_ENV_FILE: '',
       HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
       HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
       HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
     };
-    env.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(repoDir, env);
+    baseInstallEnv.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(repoDir, baseInstallEnv);
     for (const checkout of [repoDir, workerRepoDir]) {
       await mkdir(checkout);
       await writeFile(join(checkout, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
@@ -104,7 +114,7 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
       name: '@happier-dev/app', scripts: { 'postinstall:real': 'node postinstall.mjs' },
     }));
     const cancellation = new AbortController();
-    const invoke = async () => await withRemoteValidationDependencies({
+    const invoke = async (env = baseInstallEnv) => await withRemoteValidationDependencies({
       repoDir, workerRepoDir, env, signal: AbortSignal.any([t.signal, cancellation.signal]), log: () => {},
     }, async ({ borrowed, env: payloadEnv }) => {
       assert.equal(borrowed, true);
@@ -117,6 +127,17 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
       assert.equal(await readFile(join(repoDir, uiOutput), 'utf8'), 'prepared by UI postinstall');
       return await readFile(join(repoDir, 'node_modules/installed.txt'), 'utf8');
     });
+    await assert.rejects(invoke(), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    // Exact phase workers already own their validation slot when preparing a basis.
+    await runHostAdmittedTask({ className: 'focused-validation', repoDir, env: baseInstallEnv },
+      async admittedEnv => {
+        await assert.rejects(invoke(admittedEnv), { code: 'HSTACK_DISK_UNAVAILABLE' });
+      });
+    await assert.rejects(access(installLog), { code: 'ENOENT' });
+    assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env: baseInstallEnv }), false);
+    stagingCapacity = 60_000_000_000;
+    availableMemoryKiB = 1;
+    requestedClasses.length = 0;
     let settled = false;
     const cold = invoke().then(value => ({ value }), error => ({ error })).finally(() => { settled = true; });
     let warm;
@@ -132,7 +153,7 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
         assert.fail(`basis installation ran before admission: ${launches.trim()}`);
       }
       assert.equal(broker.status().waitingCount, 1, 'a mismatched lender must send the real basis install to admission');
-      assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env }), false);
+      assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env: baseInstallEnv }), false);
       await assert.rejects(access(installLog), { code: 'ENOENT' });
       availableMemoryKiB = totalMemoryKiB;
       const { value, error } = await cold;
@@ -387,8 +408,8 @@ test('cold worker dependency installation preserves the disk owner floor refusal
   const commandTemp = await mkdtemp('/var/tmp/hstack-');
   t.after(() => rm(commandTemp, { recursive: true, force: true }));
   const workerRepoDir = join(root, 'worker'), repoDir = join(root, 'replica');
-  const bin = join(root, 'bin'), scratchRoot = join(root, 'scratch');
-  await Promise.all([workerRepoDir, repoDir, bin, scratchRoot].map(path => mkdir(path)));
+  const bin = join(root, 'bin');
+  await Promise.all([workerRepoDir, repoDir, bin].map(path => mkdir(path)));
   for (const repo of [workerRepoDir, repoDir]) {
     await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
     await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
@@ -396,18 +417,22 @@ test('cold worker dependency installation preserves the disk owner floor refusal
   }
   await mkdir(join(workerRepoDir, 'node_modules'));
   await writeFile(join(workerRepoDir, 'node_modules/installed-tool'), 'admitted dependency');
-  await writeFile(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999936 64 100%% /\\n"\n', { mode: 0o700 });
   const installerStarted = join(root, 'installer-started');
   await writeFile(join(bin, 'pnpm'), `#!/bin/sh\nif [ "$1" = --version ]; then printf '12.14.0\\n'; exit 0; fi\nprintf invoked > '${installerStarted}'\nexit 91\n`, { mode: 0o700 });
-  withPatchedProcessEnv(t, { PATH: bin + delimiter + process.env.PATH, TMPDIR: scratchRoot });
-  // The modeled worker exposes no historical system scratch. All other
-  // filesystem observations, custody and reclamation logic remain real.
-  const readDirectory = fs.readdirSync;
-  const systemScratch = t.mock.method(fs, 'readdirSync', (path, ...args) =>
-    path === '/var/tmp' ? [] : readDirectory(path, ...args));
-  syncBuiltinESMExports();
-  t.after(() => { systemScratch.mock.restore(); syncBuiltinESMExports(); });
-  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+  const native = await installNativeAdmissionFixture({ root });
+  const memoryKiB = 64 * 1024 * 1024;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'fixture', availableBytes: 65_536, totalBytes: 1_000_000_000 }),
+  });
+  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: join(root, 'legacy.lock'),
+    sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+    readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+    readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
+  await broker.start();
+  t.after(() => broker.close());
+  const env = { ...buildNativeAdmissionFixtureEnv(), PATH: bin + delimiter + process.env.PATH,
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
+    HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture', HAPPIER_STACK_HOME_DIR: join(root, 'home'),
     HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'),
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp,
     HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '131072' };
@@ -419,12 +444,8 @@ test('cold worker dependency installation preserves the disk owner floor refusal
     assert.equal(await readFile(join(repoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
   });
   await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# cold dependency identity\n');
-  await assert.rejects(call(() => assert.fail('refused installation must never launch validation')), error => {
-    assert.equal(error.code, 'WORKER_DISK_FLOOR_NOT_MET');
-    assert.equal(error.minimumFreeBytes, 131072);
-    assert.equal(error.filesystems[0].availableBytes, 65536);
-    return true;
-  });
+  await assert.rejects(call(() => assert.fail('refused installation must never launch validation')),
+    { code: 'HSTACK_DISK_UNAVAILABLE' });
   await assert.rejects(access(installerStarted), { code: 'ENOENT' });
   await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
   assert.equal(await readFile(join(workerRepoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');

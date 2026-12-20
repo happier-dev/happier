@@ -314,7 +314,7 @@ export async function waitForDependencyRefresh({ installDir, env = process.env, 
 }
 
 /** A worker mutation takes capacity before requesting its dependency writer. */
-export async function withDependencyInstallAdmission({ installDir, env, signal, isRequired }, action) {
+export async function withDependencyInstallAdmission({ installDir, env, signal, isRequired, disk }, action) {
   if (process.platform !== 'linux' || String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() !== '1') {
     return await action(env, signal);
   }
@@ -329,7 +329,7 @@ export async function withDependencyInstallAdmission({ installDir, env, signal, 
     && !await withDependencyReadLock({ lockPath, installDir, env, signal, stableCheckout: true }, isRequired)) return;
   const { runHostAdmittedTask } = await import('./admission_client.mjs');
   return await runHostAdmittedTask({
-    className: 'dependency-install', repoDir: installDir, env, signal, requireInherited,
+    className: 'dependency-install', repoDir: installDir, env, signal, requireInherited, ...disk,
   }, action);
 }
 

@@ -182,7 +182,7 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
 
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot, requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
   }
@@ -194,8 +194,9 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes);
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
-  const roots = { repoDir, cacheBaseDir, scratchRoot };
+  const roots = { repoDir, cacheBaseDir, scratchRoot: scratchRoot ?? tmpdir() };
   const writes = writeRootsByClass[commandClass].map(root => roots[root]);
+  if (commandClass === 'dependency-install' && scratchRoot) writes.push(scratchRoot);
   if (diskScratch && requiredAdditionalBytes > 0) writes.push(diskScratch);
   for (const path of new Set(writes)) {
     const fs = observeFilesystem(path);
@@ -226,7 +227,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
       : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${requiredAdditionalBytes} bytes)` };
 }
 
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
   const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, diskScratch, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
   const reclamation = [];
@@ -238,12 +239,12 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
   // has no authority to reclaim command replicas, including in maintenance.
   if ((maintenance || (!initial.admitted && !initial.capacityExceeded)) && process.platform === 'linux') {
     const steps = [
-      ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, ownerUid)],
+      ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot ?? tmpdir(), procRoot, ownerUid)],
       ['scratch', () => {
         const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null };
         // Keep sweeping the former CLI-home scratch parent alongside the
         // persistent system temp root, even with an explicit TMPDIR.
-        for (const parent of new Set([scratchRoot, join(dirname(cacheBaseDir), 'tmp'), ...additionalScratchRoots])) {
+        for (const parent of new Set([scratchRoot ?? tmpdir(), join(dirname(cacheBaseDir), 'tmp'), ...additionalScratchRoots])) {
           if (!directory(parent)) continue;
           const sweep = reapHistoricalTempRoots(parent, procRoot, { ownerUid });
           for (const key of ['reclaimedBytes', 'reclaimedRoots', 'retainedRoots']) result[key] += sweep[key];

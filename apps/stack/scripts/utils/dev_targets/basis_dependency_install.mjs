@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import {
   pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks,
-  releaseRevisionInstallPins, revisionInstallDir, REVISION_DEPENDENCIES_MISMATCH_CODE,
+  releaseRevisionInstallPins, revisionInstallDir, revisionInstallDiskDemand, REVISION_DEPENDENCIES_MISMATCH_CODE,
 } from '../../build/source_revision_install.mjs';
 import { inspectDependencyInputs, withDependencyInstallAdmission, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
@@ -9,7 +9,7 @@ import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 /** A cold basis lends staging tools under the target writer. The payload
  * mounts the pinned publication after the install grant has been released. */
 export async function withBasisDependencyInstall({
-  repoDir, workspaceDirs, env, signal, beforeInstall, snapshotOnly = false,
+  repoDir, workspaceDirs, env, signal, snapshotOnly = false,
   mutation, needsBasis = async () => true, useCurrent,
 }, consume) {
   const pins = [];
@@ -17,7 +17,7 @@ export async function withBasisDependencyInstall({
   const withWriter = (env, signal, action) =>
     withDependencyRefreshLock({ ...mutation, installDir: repoDir, env, signal }, action);
   const prepare = (env, signal, snapshotOnly) => prepareRevisionInstall({
-    baseDir: repoDir, treesRoot, workspaceDirs, env, signal, pins, beforeInstall, snapshotOnly,
+    baseDir: repoDir, treesRoot, workspaceDirs, env, signal, pins, snapshotOnly,
   });
   const targetIdentity = async () => (await inspectDependencyInputs({ installDir: repoDir })).installIdentity;
   const mount = async ({ dir, identity }, custody) =>
@@ -32,7 +32,8 @@ export async function withBasisDependencyInstall({
       return { value: await mount({ dir, identity }, custody) };
     });
     if (warm) return warm.value;
-    const installation = await withDependencyInstallAdmission({ installDir: repoDir, env, signal },
+    const installation = await withDependencyInstallAdmission({ installDir: repoDir, env, signal,
+      disk: revisionInstallDiskDemand(treesRoot, env) },
       (installEnv, installSignal) => withWriter(installEnv, installSignal,
         async () => await needsBasis() ? await prepare(installEnv, installSignal, false) : null));
     return await withWriter(env, signal, async custody => {
