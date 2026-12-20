@@ -186,7 +186,7 @@ describe('DaemonModelPackRow', () => {
         expect(tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` }).length).toBeGreaterThan(0);
     });
 
-    it('keeps an accessible cancel action visible for the active install', async () => {
+    it('keeps an accessible, enabled cancel action for the active install while other rows wait', async () => {
         const row: ModelCatalogRow = {
             packId: 'pack-active', kind: 'tts_sherpa', displayName: 'Active Pack', model: 'kokoro',
             state: 'downloading', progress: 0.5, lastError: null, loadedArtifactBytes: null,
@@ -194,12 +194,21 @@ describe('DaemonModelPackRow', () => {
             canSetDefault: false,
             isDefault: false, canInstall: false, canRemove: false, licenseReview: null, sourcePluginId: null,
         };
+        const waiting: ModelCatalogRow = { ...row, packId: 'pack-waiting', displayName: 'Waiting Pack', state: 'not_installed',
+            progress: null, canInstall: true };
         const onCancel = vi.fn();
-        const { tree } = await renderScreen(
+        // Both rows read the catalog's single mutation owner: one install is in flight, so every row is busy.
+        const { tree } = await renderScreen(<>
             <DaemonModelPackRow row={row} actionInFlight actionsDisabled
                 onSetDefault={() => undefined} onInstall={() => undefined}
-                onRemove={() => undefined} onCancel={onCancel} />,
-        );
+                onRemove={() => undefined} onCancel={onCancel} />
+            <DaemonModelPackRow row={waiting} actionInFlight={false} actionsDisabled
+                onSetDefault={() => undefined} onInstall={() => undefined} onRemove={() => undefined} />
+        </>);
+        const rowItem = (packId: string) => tree.root.findAll((node) => node.props?.testID === `voice-model-row-${packId}` && 'title' in node.props)[0];
+        // The active row's own Cancel must not sit inside a disabled (aria-disabled, faded) row.
+        expect(rowItem('pack-active').props.disabled).toBe(false);
+        expect(rowItem('pack-waiting').props.disabled).toBe(true);
         const cancel = tree.root.findAllByProps({ testID: 'voice-model-cancel-pack-active' })
             .find((node) => String(node.type) === 'Pressable');
         expect(cancel).toBeTruthy();

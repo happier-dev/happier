@@ -131,7 +131,8 @@ export function DaemonModelPackRow(props: Readonly<{
             rightElement={isUnknown ? undefined : rightElement}
             rightElementOutsidePressable={showRemove || row.canInstall || props.actionInFlight}
             onPress={onPress}
-            disabled={props.actionsDisabled === true}
+            // While another row's action holds the catalog this row waits; the active row keeps its Cancel live.
+            disabled={props.actionsDisabled === true && !props.actionInFlight}
             loading={props.actionInFlight}
             selected={row.isDefault}
             showChevron={false}
