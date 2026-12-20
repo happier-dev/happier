@@ -1,3 +1,4 @@
+import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import * as React from 'react';
 import { useSessionListAgentTargetDemand } from './useSessionListAgentTargetDemand';
@@ -261,12 +262,26 @@ export function useSessionListQueryHomeSupportByServerId(
     enabled: boolean,
     queriesByServerId?: ReadonlyMap<string, SessionListQueryV1>,
 ): Readonly<Record<string, boolean | null>> {
+    const admission = useSessionListQueryHomeAdmissionByServerId(serverIds, enabled, queriesByServerId);
+    return React.useMemo(() => Object.fromEntries(Object.entries(admission).map(([serverId, support]) => [serverId,
+        support === 'identity_conflict' ? null : support,
+    ])), [admission]);
+}
+
+function useSessionListQueryHomeAdmissionByServerId(
+    serverIds: readonly string[],
+    enabled: boolean,
+    queriesByServerId?: ReadonlyMap<string, SessionListQueryV1>,
+): Readonly<Record<string, boolean | null | 'identity_conflict'>> {
     const normalizedServerIds = React.useMemo(() => [...new Set(serverIds.map(id => id.trim()).filter(Boolean))], [serverIds]);
     const snapshots = useServerFeaturesMainSelectionSnapshot(normalizedServerIds, { enabled });
     const localPolicySettings = useFeatureLocalPolicySettings();
-    return React.useMemo(() => Object.fromEntries(normalizedServerIds.map(serverId => [serverId,
-        resolveSessionListQueryHomeSupport(snapshots, serverId, enabled, localPolicySettings, queriesByServerId?.get(serverId)),
-    ])), [enabled, localPolicySettings, normalizedServerIds, queriesByServerId, snapshots]);
+    return React.useMemo(() => Object.fromEntries(normalizedServerIds.map(serverId => {
+        const snapshot = snapshots.snapshotsByServerId[serverId];
+        return [serverId, enabled && snapshot?.status === 'error' && snapshot.reason === 'identity_conflict'
+            ? snapshot.reason
+            : resolveSessionListQueryHomeSupport(snapshots, serverId, enabled, localPolicySettings, queriesByServerId?.get(serverId))];
+    })), [enabled, localPolicySettings, normalizedServerIds, queriesByServerId, snapshots]);
 }
 
 const NO_QUERY_HOMES: readonly NormalizedQueryHome[] = Object.freeze([]);
@@ -458,7 +473,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const readableHomes = React.useMemo(() => homes.filter((home) => !home.deferRead), [homes]);
     const homeServerIds = React.useMemo(() => homes.map((home) => home.serverId), [homes]);
     const queriesByServerId = React.useMemo(() => new Map(homes.map(home => [home.serverId, home.query])), [homes]);
-    const supportByServerId = useSessionListQueryHomeSupportByServerId(homeServerIds, input.enabled, queriesByServerId);
+    const supportByServerId = useSessionListQueryHomeAdmissionByServerId(homeServerIds, input.enabled, queriesByServerId);
     const followingHomeServerIds = React.useMemo(
         () => homes.filter((home) => home.query.scope === 'following').map((home) => home.serverId),
         [homes],
@@ -624,6 +639,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             const controller = controllersRef.current.get(home.serverId);
             if (!controller) continue;
             const availability = getSessionListQueryHomeAvailability(home.serverId);
+            const support = supportByServerId[home.serverId];
             const update: ControllerUpdateInput = {
                 query: home.query,
                 readMode: home.readMode,
@@ -632,8 +648,8 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                 selected: input.enabled,
                 deferRead: home.deferRead,
                 online: availability === 'pending' ? null : availability === 'online',
-                supported: resolveSessionListQueryHomeAdmissionSupport(
-                    supportByServerId[home.serverId],
+                supported: support === 'identity_conflict' ? support : resolveSessionListQueryHomeAdmissionSupport(
+                    support,
                     home.query.scope === 'following'
                         ? (followingSupportByServerId[home.serverId] ?? null)
                         : undefined,
@@ -687,6 +703,10 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         // An admitted continuation failure keeps its cursor and retries directly; reconnecting
         // a still-online Home could replace that request with a first-page read.
         await Promise.all(attempts.map(async ({ home, state }) => {
+            if (state?.failureReason === 'identity_conflict') {
+                await retryServerFeaturesSnapshot({ serverId: home.serverId });
+                return;
+            }
             const reconnect = state?.phase === 'offline'
                 || (state?.phase === 'error' && state.failureReason === 'network'
                     && (!retryFailedOperation || state.failedOperation === undefined || state.failedOperation === 'replace'));

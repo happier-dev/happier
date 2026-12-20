@@ -184,8 +184,10 @@ it('reads one summary per Machine for the visible cells and About together, and 
     const totals: Record<string, unknown> = {
         a1: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 3,
             cpuPercent: { state: 'known', value: 0, warmingCount: 0, missingCount: 0 },
-            memoryBytes: { state: 'known', value: 420 * MB, missingCount: 2 } } },
-        a2: { state: 'unavailable', reason: 'read_failed' },
+            memoryBytes: { state: 'known', value: 57_400_000, missingCount: 2 } } },
+        a2: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 1,
+            cpuPercent: { state: 'unknown', reason: 'warming' },
+            memoryBytes: { state: 'known', value: 57_400_000, missingCount: 0 } } },
         b1: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 1,
             cpuPercent: { state: 'known', value: 12, warmingCount: 0, missingCount: 0 },
             memoryBytes: { state: 'known', value: 64 * MB, missingCount: 0 } } },
@@ -221,8 +223,8 @@ it('reads one summary per Machine for the visible cells and About together, and 
             && typeof node.type === 'string').map(node => [node.props.testID, node.props.accessibilityLabel]);
         expect(texts).toEqual(expect.arrayContaining([
             ['sessions-library:cpu', '0%'],
-            ['sessions-library:memory', '420 MiB · Partial'],
-            ['sessions-library:cpu', expect.stringContaining('Couldn’t be measured')],
+            ['sessions-library:memory', '54.7 MiB · Partial'],
+            ['sessions-library:cpu', '—, Measuring…'],
             ['sessions-library:cpu', '12%'],
             ['sessions-library:cpu', 'Not applicable'],
         ]));
@@ -230,9 +232,9 @@ it('reads one summary per Machine for the visible cells and About together, and 
             .map(node => node.props.children);
         // A cell with no reading reads an em dash, never 0: a pinned column stays visible when every row is empty.
         expect(cpuTexts).toEqual(expect.arrayContaining(['0%', '12%', '—']));
-        expect(texts).toEqual(expect.arrayContaining([['sessions-library:cpu', '—, Couldn’t be measured']]));
+        expect(screen.getTextContent()).toContain('0% · 54.7 MiB · Partial');
         expect(readings.delivered.get('a1')?.cpu?.value).toBe(0);
-        expect(readings.delivered.get('a1')?.memory?.value).toBe(420 * MB);
+        expect(readings.delivered.get('a1')?.memory?.value).toBe(57_400_000);
         expect(readings.delivered.has('a2')).toBe(false);
         // First move the existing cells, then recycle them, keeping the interested Session set unchanged.
         const initialReads = snapshots.slice();

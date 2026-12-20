@@ -79,7 +79,7 @@ export function readSessionResourceFigures(resources: SessionAboutResourcesReadi
         : missingCount > 0 ? t('session.rightPanel.resources.notMeasured', { count: missingCount })
         : cpuQualifier && cpu?.state === 'known' && cpu.warmingCount > 0 ? t('session.rightPanel.resources.measuring') : undefined;
     return {
-        cpu: { text: cpuValue, qualifier: cpuQualifier },
+        cpu: { text: cpuValue, qualifier: cpuQualifier, unavailableReason: !resources.held && warming ? cpuValue : undefined },
         memory: { text: memoryValue, qualifier: memoryQualifier },
         detail: total ? [cpuValue, cpuQualifier, memoryValue, memoryQualifier].filter(Boolean).join(' · ') : '—',
         reason,

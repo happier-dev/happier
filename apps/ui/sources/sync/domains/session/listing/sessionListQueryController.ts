@@ -173,7 +173,7 @@ type ControllerInput = Readonly<{
     deferRead?: boolean;
     /** `null` means the selected Home's transport ownership is being transferred. */
     online: boolean | null;
-    supported?: boolean | null;
+    supported?: boolean | null | 'identity_conflict';
     /**
      * Secondary consumers may retain the strict query's exact membership in
      * this controller while sharing only hydrated rows with the store. That
@@ -764,13 +764,16 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, 'offline');
                 return;
             }
-            if (nextInput.supported === null || nextInput.supported === undefined) {
+            if (nextInput.supported === 'identity_conflict' || nextInput.supported == null) {
+                const conflict = nextInput.supported === 'identity_conflict';
+                if (conflict) coveredCorpus = null;
                 revision += 1;
                 activeAbortController?.abort('session-list-query-support-loading');
                 activeAbortController = null;
                 inFlight = null;
                 refreshQueued = false;
-                publishPhase(nextQueryKey, 'idle');
+                if (conflict) publishPhase(nextQueryKey, 'error', 'identity_conflict', 'identity_conflict');
+                else publishPhase(nextQueryKey, 'idle');
                 return;
             }
             // Strict query admission stays exactly `supported === true`. A Home that

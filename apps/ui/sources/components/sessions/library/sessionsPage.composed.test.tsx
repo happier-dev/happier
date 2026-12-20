@@ -55,6 +55,61 @@ function record(id: string, active: boolean, manager?: { sessionId: string }, fl
     }) : createSessionViewerFixture() };
 }
 
+it('offers a retry when the signed Home features cannot verify its identity', async () => {
+    const accountId = 'library-identity';
+    const identity = 'srv_library_identity';
+    let returnedIdentity = 'srv_other_library_identity';
+    const session = record('library-after-retry', true);
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'library', serverUrl: 'https://sessions-identity.test', accountId,
+            serverIdentityId: identity, currentAccount: true }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+                    capabilities: { serverIdentity: { serverIdentityId: request.path === '/v1/features' ? identity : returnedIdentity } },
+                }));
+            }
+            const runPage = serveEmptyRunWindow(request, accountId);
+            if (runPage) return runPage;
+            if (request.path === '/v2/sessions/query') {
+                return Response.json(createSessionListSourceFixture({ sessions: [session], hasNext: false,
+                    nextCursor: null, attentionNextCursor: null, attentionHasNext: false }));
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    try {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-identity" ref={{ kind: 'sessionsLibrary', params: {} }}
+                pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const retry = 'sessions-library:retry';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(retry), screen.getTextContent()).not.toBeNull());
+            expect(homes.httpRequests.some(request => request.path === '/v2/sessions/query')).toBe(false);
+            returnedIdentity = identity;
+            await screen.pressByTestIdAsync(retry);
+            const row = buildSessionListIndexNodeId({ type: 'session', serverId: homes.homes.library!.id, sessionId: session.id });
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull();
+            });
+        } finally { await screen.unmount(); }
+    } finally {
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
 it('operates the real Sessions destination independently of My work, with qualified continuation and retained Home recovery', async () => {
     let failBeta = true;
     const homes = await serveSessionActionHome({
@@ -935,6 +990,8 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
     const homes = await serveSessionActionHome({
         homes: [{ key: 'history', serverUrl: 'https://sessions-historical.test', accountId, currentAccount: true,
             accountMode: 'e2ee', credentials: { token, secret: encodeBase64(secret, 'base64url') },
+            settings: { collectionColumnPreferencesV1: { 'happier.sessions': { orderedIds: ['cpu', 'memory'],
+                placements: { cpu: 'pinned', memory: 'pinned' } } } },
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
         route(request) {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
@@ -986,6 +1043,12 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
                 const projectHeaders = screen.root.findAll(node => node.children.includes(t('sessionsList.library.project')));
                 expect(projectHeaders.length, 'Project column in the desktop table').toBeGreaterThan(0);
             });
+            const cpuSort = 'sessions-library:collection:sort:cpu';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(cpuSort)).not.toBeNull());
+            await measureMountedCollections(screen, { width: 430, height: 900 });
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(cpuSort)).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('session.rightPanel.resources.columnNow'));
+            await measureMountedCollections(screen, viewport);
             const serverId = homes.homes.history!.id;
             const rowFor = (sessionId: string) => screen.findHostByTestId('sessions-library-row:' +
                 buildSessionListIndexNodeId({ type: 'session', serverId, sessionId }));

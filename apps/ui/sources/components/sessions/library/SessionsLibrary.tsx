@@ -251,8 +251,8 @@ export function SessionsLibrary() {
             } },
             // Opt-in, like Usage: only fitted cells in view read the Machine (plan Session Resources F3).
             ...RESOURCE_FIELDS.map(metric => ({ key: metric, title: t(`machineProcesses.columns.${metric}`),
-                subtitle: t('session.rightPanel.resources.columnNow'), minWidth: 88,
-                align: 'end' as const, priority: 1, defaultHidden: true, visibleOnly: true, sortable: true,
+                subtitle: t('session.rightPanel.resources.columnNow'), minWidth: metric === 'cpu' ? 64 : 88,
+                align: 'end' as const, priority: metric === 'cpu' ? 6 : 1, defaultHidden: true, visibleOnly: true, sortable: true,
                 sortHelp: t('session.rightPanel.resources.sortHelp'), render: (row: SessionsLibraryRow) => row.item.type === 'session' && row.item.serverId
                     ? <SessionsLibraryResource rowKey={row.key} serverId={row.item.serverId} sessionId={row.item.sessionId} metric={metric}
                         readings={resourceReadings} /> : null })),

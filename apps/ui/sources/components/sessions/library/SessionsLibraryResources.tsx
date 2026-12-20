@@ -235,7 +235,8 @@ function MachineSessionResource({ rowKey, serverId, sessionId, metric, readings,
             else delivered.delete(rowKey);
         };
     }, [binding, machineId, machineIsKnown, metric, readings, rowKey, serverId, sessionId, summaryKey, value]);
-    const text = [figure.text, figure.qualifier].filter(Boolean).join(' · ');
+    const text = value === null ? '—' : [figure.text, figure.qualifier].filter(Boolean).join(' · ');
+    const reason = value === null ? (metric === 'cpu' ? figures.cpu.unavailableReason : undefined) ?? figures.reason : undefined;
     return <CollectionCellText tabular testID={`sessions-library:${metric}`}
-        accessibilityLabel={[text, value === null ? figures.reason : null].filter(Boolean).join(', ')}>{text}</CollectionCellText>;
+        accessibilityLabel={[text, reason].filter(Boolean).join(', ')}>{text}</CollectionCellText>;
 }
