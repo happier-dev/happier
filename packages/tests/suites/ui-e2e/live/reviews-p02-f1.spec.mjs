@@ -32,7 +32,8 @@ await replayReviewJourney('P02-F1', async fixture => {
   await writeFile(join(testDir, 'hold-review'), '');
   const runId = await browser('start and stop the next prepared round from Review Detail', async page => {
     await followWorkflow(page, 1, initialRunId, false);
-    await open(page, path);
+    await page.goBack({ waitUntil: 'domcontentloaded' });
+    await page.waitForURL(url => url.pathname === path);
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
     await expect(visible(page, 'review-detail:round:2')).toBeVisible();
