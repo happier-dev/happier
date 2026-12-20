@@ -778,6 +778,46 @@ describe('saved output restoration', () => {
         expect(boundary.runReads).toEqual([]);
         expect(hook.getCurrent().viewModel?.outputs?.walkthrough?.value?.title).toBe('Current reading');
     });
+    it('suspends Commit Plan Run reads until the retained view is shown again', async () => {
+        const { notifyExecutionRunActivity } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { createElement, useState } = await import('react');
+        const original = saved('linked-plan', { commitPlan: proposal }, ['commitPlan']);
+        const runId = 'plan-run';
+        inventory([ScmDiffSummaryResultSchema.parse({ ...original, output: { ...original.output, runId } })]);
+        const running = ExecutionRunGetResponseSchema.parse({ run: {
+            runId, callId: 'plan-call', sidechainId: 'plan-sidechain', intent: 'scm_diff_summary',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+        } });
+        boundary.runs[runId] = running;
+        let setPresented!: (value: boolean) => void;
+        const hook = await renderHook(() => useScmDiffSummaryBinding({ host: { sessionId }, serverId,
+            machine: { machineId: 'restore-machine', basePath: '/repo/exact' }, machineReachable: true,
+            canControl: true, canSend: false, launch: { canLaunchExecutionRuns: false },
+            comparison: { kind: 'workingTree', comparisonId: comparison.id }, output: 'commitPlan' }), {
+            wrapper: ({ children }) => {
+                const [presented, update] = useState(true);
+                setPresented = update;
+                return createElement(PluginSurfaceFocusEligibilityProvider, { active: presented, presentationActive: presented, children });
+            },
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().viewModel?.latestRun?.status).toBe('running'));
+        await act(async () => setPresented(false));
+        boundary.runReads = [];
+        for (let i = 0; i < 3; i += 1) {
+            await act(async () => notifyExecutionRunActivity({ sessionId, serverId: capturedScope.serverId }, { runId }));
+        }
+        expect.soft(boundary.runReads).toEqual([]);
+        boundary.runReads = [];
+        boundary.runs[runId] = ExecutionRunGetResponseSchema.parse({ run: {
+            ...running.run, status: 'succeeded', finishedAtMs: 2,
+        } });
+        await act(async () => setPresented(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().viewModel?.latestRun?.status).toBe('succeeded'));
+        expect(boundary.runReads).toEqual([runId]);
+    });
+
     it('discovers an unbound seeded discussion and observes the replacement linkage returned by its saved owner', async () => {
         const { notifyScmDiffSummaryResultActivity } = await import('@/sync/ops/scmDiffSummary/resultActivity');
         const { applySavedScmDiffSummaryResult } = await import('@/sync/ops/scmDiffSummary/generate');

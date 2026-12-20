@@ -64,8 +64,7 @@ export function useScmDiffSummaryBinding(params: Readonly<{
 }>) {
     const { host, serverId, comparison, output, machine, machineReachable, launch } = params;
     const sessionId = 'sessionId' in host ? host.sessionId : null;
-    const layoutPresented = useLayoutPresentationActive();
-    const observeWalkthroughRun = layoutPresented && params.active !== false;
+    const presented = useLayoutPresentationActive() && params.active !== false;
     // The hosting Session's own Agent: Auto stays on it, and the picker's "currently" reads the same input.
     const sessionAgentTargetKey = useSessionSelector(sessionId ?? '', serverId, readSessionAgentTargetKey);
     const binding = useServerCredentialAccountScopeBinding(serverId).binding;
@@ -196,7 +195,7 @@ export function useScmDiffSummaryBinding(params: Readonly<{
     // The host can reopen a resumable Run. Only a terminal non-resumable Run is done observing.
     const settledWalkthroughRun = latestRun?.retentionPolicy === 'ephemeral' && latestRun.runId === runId
         && isExecutionRunTerminalStatus(latestRun.status);
-    const observeRun = output !== 'walkthrough' || (observeWalkthroughRun && !settledWalkthroughRun);
+    const observeRun = presented && (output !== 'walkthrough' || !settledWalkthroughRun);
 
     // Run activity refreshes Run state; the exact result-revision push owns saved content.
     React.useEffect(() => {
