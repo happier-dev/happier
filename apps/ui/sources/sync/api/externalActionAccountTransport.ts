@@ -250,6 +250,8 @@ type ScopedAccountReadFlight<T> = {
 };
 type ScopedAccountReadFlightMap<T> = WeakMap<ServerAccountScopeLifetime, Map<string, ScopedAccountReadFlight<T>>>;
 const inFlightTelemetryCollectorKeyPins: ScopedAccountReadFlightMap<readonly TelemetryCollectorKeyPinV1[]> = new WeakMap();
+const inFlightSavedHealthWatcherEnvironments: ScopedAccountReadFlightMap<Awaited<ReturnType<TelemetryCollectorKeyPinPortsV1['listEnvironments']>>> = new WeakMap();
+const inFlightSavedHealthWatcherArtifacts: ScopedAccountReadFlightMap<Awaited<ReturnType<TelemetryCollectorKeyPinPortsV1['readArtifacts']>>> = new WeakMap();
 const inFlightRequesterSettingsSnapshots: ScopedAccountReadFlightMap<Awaited<ReturnType<LazyActionAccountContext['readRawSettingsSnapshot']>>> = new WeakMap();
 const inFlightLocalProviderDescribeCatalogs: ScopedAccountReadFlightMap<
     Awaited<ReturnType<typeof import('@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1').loadProviderConnectionsCatalogV1>>
@@ -401,6 +403,43 @@ export async function readAccountTelemetryCollectorKeyPins(
     }
     const byId = new Map(pins.map((pin) => [pin.environmentId, pin]));
     return environmentIds.map((id) => byId.get(id)!);
+}
+
+/** Join concurrent saved-health watcher key-pin reads for the same Environment and Account lifetime; no TTL cache. */
+function readAccountSavedHealthWatcherKeyPin(
+    account: LazyActionAccountContext,
+    request: Readonly<{ environmentId: string; machineId: string; installationId: string }>,
+    signal?: AbortSignal,
+) {
+    return readSavedHealthWatcherKeyPinV1(request, {
+        listEnvironments: (environmentIds) => {
+            const canonicalIds = [...new Set(environmentIds)].sort();
+            const key = JSON.stringify([account.serverIdentityId ?? null, canonicalIds]);
+            return runScopedAccountReadSingleFlight(
+                inFlightSavedHealthWatcherEnvironments,
+                account,
+                key,
+                signal,
+                (targetAccount, flightSignal) => createTelemetryCollectorKeyPinPorts(targetAccount, flightSignal).listEnvironments(canonicalIds),
+            );
+        },
+        readArtifacts: async (artifactIds) => {
+            const canonicalIds = [...new Set(artifactIds)].sort();
+            const key = JSON.stringify([account.serverIdentityId ?? null, canonicalIds]);
+            const docs = await runScopedAccountReadSingleFlight(
+                inFlightSavedHealthWatcherArtifacts,
+                account,
+                key,
+                signal,
+                (targetAccount, flightSignal) => createTelemetryCollectorKeyPinPorts(targetAccount, flightSignal).readArtifacts(canonicalIds),
+            );
+            if (canonicalIds.length === artifactIds.length && canonicalIds.every((id, index) => id === artifactIds[index])) {
+                return [...docs];
+            }
+            const byId = new Map(canonicalIds.map((id, index) => [id, docs[index] ?? null] as const));
+            return artifactIds.map((id) => byId.get(id) ?? null);
+        },
+    });
 }
 
 function readExternalActionRequesterSettingsSnapshot(
@@ -994,8 +1033,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ? await readAccountTelemetryCollectorKeyPins(account, telemetryRead.telemetryCollector.environmentIds, params.signal,
                         readTelemetryEnvironmentContentV1(root)) : undefined;
                 const savedHealthWatcherPin = requiresPin && 'savedHealthWatcher' in telemetryRead
-                    ? await readSavedHealthWatcherKeyPinV1({ environmentId: telemetryRead.savedHealthWatcher.environmentId,
-                        machineId: root.machineId, installationId: root.installationId }, createTelemetryCollectorKeyPinPorts(account, params.signal))
+                    ? await readAccountSavedHealthWatcherKeyPin(account, { environmentId: telemetryRead.savedHealthWatcher.environmentId,
+                        machineId: root.machineId, installationId: root.installationId }, params.signal)
                     : undefined;
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
