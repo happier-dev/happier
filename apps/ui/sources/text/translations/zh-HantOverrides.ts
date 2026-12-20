@@ -13662,6 +13662,7 @@ settingsSession: {
         previous_session_stop_failed: '無法停止上一個語音工作階段。',
         agent_selection_unavailable: '所選的代理程式無法使用。請在語音設定中選擇代理程式。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} 代理程式無法使用。請檢查其語音設定。`,
+        session_config_rejected: "語音提供者拒絕了此次通話的設定。你的語音指令或提示詞 Docs 可能過長。請縮短後重新開始。",
       },},
         privacy: {
             title: '上下文分享',

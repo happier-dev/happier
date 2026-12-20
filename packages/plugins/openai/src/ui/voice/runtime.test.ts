@@ -753,6 +753,7 @@ describe('OpenAI Realtime runtime contribution', () => {
     await negotiated.control.onOpen({ sendJson });
     expect(sendJson).toHaveBeenCalledWith({
       type: 'session.update',
+      event_id: expect.any(String),
       session: {
         type: 'realtime',
         tools: [{ type: 'function', ...SENTINEL_TOOL }],

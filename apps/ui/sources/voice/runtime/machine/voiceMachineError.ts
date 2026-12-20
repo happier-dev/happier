@@ -92,6 +92,7 @@ export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: Voi
     if (reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED
         || reason === 'provider_setup_required' || reason === 'realtime_byo_not_configured' || reason === 'realtime_agent_update_required'
         || reason === 'voice_provider_agent_unavailable'
+        || reason === 'voice_session_config_rejected'
         || reason === 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED'
         || reason === 'execution_run_protocol_unsupported'
         || reason === 'codex_tool_restriction_unsupported_model'
@@ -153,9 +154,9 @@ export function createVoiceMachineError(params: Readonly<{
         ...policy,
         ...(unsupportedBinding
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
-        // A cloud agent refusal needs Voice provider settings on every platform,
-        // rather than the native microphone settings used by open_settings.
-        ...(params.reason === 'voice_provider_agent_unavailable'
+        // A cloud agent refusal or a rejected session configuration needs Voice provider
+        // settings on every platform, rather than the native microphone settings used by open_settings.
+        ...(params.reason === 'voice_provider_agent_unavailable' || params.reason === 'voice_session_config_rejected'
             ? { recoveryAction: 'review_credentials' as const } : {}),
         // Voice setup lets the person switch services while the native Run owns any automatic recovery.
         ...(params.kind === 'provider_error' && params.reason === 'usage_limit'

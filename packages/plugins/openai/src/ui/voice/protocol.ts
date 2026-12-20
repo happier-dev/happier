@@ -240,11 +240,19 @@ export function encodeOpenAiRealtimeClientEvent(value: unknown): VoiceRealtimeJs
   return OpenAiJsonValueSchema.parse(OpenAiClientEventSchema.parse(value));
 }
 
+/**
+ * Each connection sends one session.update. OpenAI passes a client event_id back in
+ * `error.event_id` when that event is rejected, which is how a rejected session
+ * configuration is told apart from every other provider error.
+ */
+const OPENAI_SESSION_UPDATE_EVENT_ID = 'happier_session_update';
+
 export function createOpenAiToolSessionUpdate(
   clientTools: readonly OpenAiRealtimeClientToolDefinition[],
 ): VoiceRealtimeJsonValue {
   return encodeOpenAiRealtimeClientEvent({
     type: 'session.update',
+    event_id: OPENAI_SESSION_UPDATE_EVENT_ID,
     session: {
       type: 'realtime',
       tools: clientTools.map((tool) => ({
@@ -267,6 +275,7 @@ export function createOpenAiPcmSessionUpdate(
   const format = { type: 'audio/pcm', rate: 24_000 };
   return OpenAiJsonValueSchema.parse({
     type: 'session.update',
+    event_id: OPENAI_SESSION_UPDATE_EVENT_ID,
     session: {
       ...settings,
       ...record(toolUpdate?.session),
@@ -355,6 +364,12 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       const candidate = record(raw);
       const eventId = candidate?.event_id;
       if (!candidate || typeof candidate.type !== 'string' || typeof eventId !== 'string' || !eventId) return [];
+      if (candidate.type === 'error' && record(candidate.error)?.event_id === OPENAI_SESSION_UPDATE_EVENT_ID) {
+        // The call has no usable configuration (for example no tools): end it with a typed cause.
+        if (!transcriptLadder.admitProviderEvent(eventId, false)) return [];
+        const rejected: VoiceRealtimeCanonicalEvent = { type: 'provider_error', code: 'voice_session_config_rejected', terminal: true };
+        return Object.freeze([rejected]);
+      }
       const turnEvents = turn.decodeControl(candidate, eventId);
       if (turnEvents) {
         if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')) {

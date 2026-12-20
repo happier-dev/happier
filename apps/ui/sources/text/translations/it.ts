@@ -16917,6 +16917,7 @@ settingsSession: {
         previous_session_stop_failed: 'Impossibile interrompere la sessione vocale precedente.',
         agent_selection_unavailable: 'L’agente selezionato non è disponibile. Scegli un agente nelle impostazioni vocali.',
         provider_agent_unavailable: ({ service }: { service: string }) => `L’agente ${service} non è disponibile. Controlla le sue impostazioni vocali.`,
+        session_config_rejected: "Il fornitore vocale ha rifiutato la configurazione di questa chiamata. Le istruzioni vocali o i Docs di prompt potrebbero essere troppo lunghi. Accorciali e ricomincia.",
       },},
     privacy: {
       title: "Condivisione del contesto",

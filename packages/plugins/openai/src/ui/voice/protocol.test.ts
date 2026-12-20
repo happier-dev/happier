@@ -11,6 +11,7 @@ import {
 import { listVoicePromptHotPathSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 
 import {
+  createOpenAiPcmSessionUpdate,
   createOpenAiRealtimeProtocolAdapter,
   createOpenAiToolSessionUpdate,
   encodeOpenAiRealtimeClientEvent,
@@ -85,6 +86,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     };
     expect(createOpenAiToolSessionUpdate([tool])).toEqual({
       type: 'session.update',
+      event_id: expect.any(String),
       session: { type: 'realtime', tool_choice: 'auto', tools: [{ type: 'function', ...tool }] },
     });
   });
@@ -106,6 +108,29 @@ describe('OpenAI Realtime protocol adapter', () => {
     expect(events).toEqual([{ type: 'provider_error', code, terminal }]);
     expect(JSON.stringify(events)).not.toMatch(/private-secret|private-input/);
     expect(adapter.decodeControl({ type: 'error', event_id: 'provider-error', error: { code: providerCode } })).toEqual([]);
+  });
+
+  it('ends the call with a typed setup failure only when OpenAI rejects our session.update', () => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const webRtcUpdate = createOpenAiToolSessionUpdate([]) as Readonly<{ event_id?: unknown }>;
+    const pcmUpdate = createOpenAiPcmSessionUpdate({ voice: 'alloy' }, []) as Readonly<{ event_id?: unknown }>;
+    // OpenAI echoes the causing client event's event_id in error.event_id.
+    expect(webRtcUpdate.event_id).toEqual(expect.any(String));
+    expect(pcmUpdate.event_id).toBe(webRtcUpdate.event_id);
+    const rejection = (serverEventId: string, clientEventId: unknown) => adapter.decodeControl({
+      type: 'error', event_id: serverEventId,
+      error: { type: 'invalid_request_error', code: 'invalid_value', message: 'private instructions', param: 'session.instructions', event_id: clientEventId },
+    });
+
+    const events = rejection('rejected-update', webRtcUpdate.event_id);
+    expect(events).toEqual([{ type: 'provider_error', code: 'voice_session_config_rejected', terminal: true }]);
+    expect(JSON.stringify(events)).not.toContain('private');
+    expect(rejection('other-client-event', 'happier-context-item')).toEqual([
+      { type: 'provider_error', code: 'provider_response_invalid', terminal: false },
+    ]);
+    expect(rejection('uncorrelated', null)).toEqual([
+      { type: 'provider_error', code: 'provider_response_invalid', terminal: false },
+    ]);
   });
 
   it('projects transcription failure without finalizing partial text or ending the session', () => {

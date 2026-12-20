@@ -275,6 +275,11 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
   assistantLanguage?: string | null;
   memoryRecallGuidanceEnabled?: boolean;
   welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn'; text?: string }>;
+  /**
+   * `structured_tools`: the provider receives this attempt's full tool definitions with the
+   * session, so the prompt does not repeat their descriptions as an index.
+   */
+  toolDescriptions?: 'index' | 'structured_tools';
 }>): string {
   const ctx = params?.initialConversationContextPlaceholder?.trim() ?? '';
   const sessionId = params?.sessionIdPlaceholder?.trim() ?? '';
@@ -289,10 +294,11 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
   const discoveryLines = buildVoiceDiscoveryChecklistLines(actionSpecs, {
     disabledActionIds: params?.disabledActionIds,
   });
-  const toolLines = buildVoiceToolDocumentationLines(actionSpecs, {
+  const indexTools = params?.toolDescriptions !== 'structured_tools';
+  const toolLines = indexTools ? buildVoiceToolDocumentationLines(actionSpecs, {
     disabledActionIds: params?.disabledActionIds,
     includeAllTools: !availableToolNames.has('searchActionSpecs'),
-  });
+  }) : [];
 
   return renderPromptPlanV1(buildPromptPlanV1({
     modality: 'voice',
@@ -311,8 +317,8 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
             '- Tool results are JSON strings. If ok=false, explain the error briefly and ask the user what to do next.',
             '- Omit sessionId for the bound coding Session. Include the exact id when the person names another Session.',
             availableToolNames.has('searchActionSpecs')
-              ? '- The catalog below is only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.'
-              : '- The catalog below is the complete set of tools available for this conversation.',
+              ? `- ${indexTools ? 'The catalog below is' : 'Your tools are'} only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.`
+              : `- ${indexTools ? 'The catalog below is' : 'Your tools are'} the complete set of tools available for this conversation.`,
             ...(admittedNames?.has('action_execute') ? [
               '- For built-in Actions without a direct tool, use searchActionSpecs, then getActionSpec, then action_execute with {actionId, input}. Use the discovered input schema; never guess Action ids.',
               '- schemaPath is only a returned schemaSections path (/inputSchema/definitions/<name> or /outputSchema/definitions/<name>); omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves.',
@@ -331,7 +337,7 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
 
 /** Composes the immutable policy admitted for one standalone realtime attempt. */
 export function buildVoiceRealtimeAttemptPolicy(params: Readonly<
-  NonNullable<Parameters<typeof buildVoiceClientToolAgentPrompt>[0]> & {
+  Omit<NonNullable<Parameters<typeof buildVoiceClientToolAgentPrompt>[0]>, 'toolDescriptions'> & {
     welcome: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn' }>;
     /** Literal resolved by the host's selected Doc or translation owner. */
     welcomeText?: string;
@@ -348,7 +354,8 @@ export function buildVoiceRealtimeAttemptPolicy(params: Readonly<
     ...(params.welcome.enabled && typeof text === 'string' ? { text } : {}),
   });
   return Object.freeze({
-    instructions: buildVoiceClientToolAgentPrompt({ ...params, welcome }),
+    // Realtime providers give the model structured tool definitions; the policy does not repeat them.
+    instructions: buildVoiceClientToolAgentPrompt({ ...params, welcome, toolDescriptions: 'structured_tools' }),
     assistantLanguage: params.assistantLanguage ?? null,
     welcome,
   });

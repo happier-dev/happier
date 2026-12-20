@@ -4230,6 +4230,66 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('ends a connected call with visible setup copy when OpenAI rejects its session.update', async () => {
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const { t } = await import('@/text');
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const composed = await environment.createRuntime(browser);
+    const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
+    lifecycle.setConfiguredProviderId(composed.runtime.adapter.id);
+    setVoiceSessionLifecycleController(lifecycle);
+    const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const dock = await renderScreen(React.createElement(Dock));
+    try {
+      await act(async () => {
+        const starting = lifecycle.toggle(null);
+        await Promise.resolve(browser.peerCreated().then(peer => peer.dataChannelCreated));
+        browser.peer.channel.open();
+        await starting;
+      });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+      const update = browser.peer.channel.sent.map(frame => JSON.parse(frame) as Readonly<Record<string, unknown>>)
+        .find(frame => frame.type === 'session.update');
+      expect(update?.event_id).toEqual(expect.any(String));
+
+      // A rejection of another client event keeps the call connected.
+      await act(async () => {
+        browser.peer.channel.message(JSON.stringify({ type: 'error', event_id: 'server-other-rejection',
+          error: { type: 'invalid_request_error', code: 'invalid_value', message: 'other', event_id: 'happier-other-event' } }));
+      });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+
+      // OpenAI's documented error.event_id names the rejected session.update (for example over its instructions + tools ceiling).
+      await act(async () => {
+        browser.peer.channel.message(JSON.stringify({ type: 'error', event_id: 'server-update-rejection',
+          error: { type: 'invalid_request_error', code: 'invalid_value', message: 'private instructions',
+            param: 'session.instructions', event_id: update?.event_id } }));
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({
+          status: 'error', errorCode: 'provider_setup_required', errorMessage: 'voice_session_config_rejected',
+          errorRecoveryAction: 'review_credentials',
+        }));
+      });
+      expect(browser.peer.close).toHaveBeenCalled();
+      expect(dock.findByType(VoiceGlance).props.model).toMatchObject({
+        subtitle: t('settingsVoice.local.machineErrors.session_config_rejected'),
+      });
+      expect(dock.getTextContent()).not.toContain('private instructions');
+    } finally {
+      await dock.unmount();
+      unsubscribe();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+    }
+  });
+
   it('awaits real session.update send acceptance before publishing connected', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({ onCreatePeer: peer => {
       setBufferedAmount(peer.channel, VOICE_WEBRTC_LIMITS.outboundBufferedBytes);
@@ -4271,12 +4331,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         parameters: z.object({ body: z.object({ session: z.object({ instructions: z.string().check(z.minLength(1)) }) }) }),
       }).parse(composed.requestAccountOperation.mock.calls[0]?.[0]);
       const { session: { tools } } = z.object({ session: z.object({ tools: z.array(z.looseObject({ name: z.string() })) }) }).parse(JSON.parse(update));
-      // OpenAI's published instructions + tools ceiling is 16,384 tokens:
+      // OpenAI's published ceiling: "The session instructions plus tools can have a maximum length of 16,384 tokens."
       // https://developers.openai.com/blog/realtime-api#long-conversations-and-context-handling
-      // Reserve a quarter for provider framing, user instructions and context.
+      // This bounds Happier's fixed cost (no custom instructions or prompt Docs). User additions have
+      // no admitted maximum; OpenAI's rejection of the session.update ends the call visibly instead.
       // These two real encodings are regression measurements, not a claim
       // that OpenAI exposes gpt-realtime's internal schema tokenization.
-      const budgetWithHeadroom = 16_384 * 0.75;
+      const openAiInstructionsPlusToolsCeiling = 16_384;
       const measurements = (['o200k_base', 'cl100k_base'] as const).map((encoding) => {
         const tokenizer = getEncoding(encoding);
         const instructionTokens = tokenizer.encode(instructions).length;
@@ -4285,10 +4346,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           tools: tools.map((tool) => ({ name: tool.name, tokens: tokenizer.encode(JSON.stringify(tool)).length })) };
       });
       console.info('OPENAI_DEFAULT_TOKEN_BUDGET', JSON.stringify({
-        frameBytes: new TextEncoder().encode(update).byteLength, budgetWithHeadroom, measurements,
+        frameBytes: new TextEncoder().encode(update).byteLength, openAiInstructionsPlusToolsCeiling, measurements,
       }));
       for (const measurement of measurements) {
-        expect(measurement.combined, measurement.encoding).toBeLessThanOrEqual(budgetWithHeadroom);
+        expect(measurement.combined, measurement.encoding).toBeLessThanOrEqual(openAiInstructionsPlusToolsCeiling);
       }
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
     } finally {

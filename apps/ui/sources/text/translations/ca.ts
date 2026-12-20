@@ -15783,6 +15783,7 @@ settingsSession: {
                 previous_session_stop_failed: 'No s’ha pogut aturar la sessió de veu anterior.',
                 agent_selection_unavailable: 'L’agent seleccionat no està disponible. Tria un agent a la configuració de veu.',
                 provider_agent_unavailable: ({ service }: { service: string }) => `L’agent de ${service} no està disponible. Revisa’n la configuració de veu.`,
+                session_config_rejected: "El proveïdor de veu ha rebutjat la configuració d’aquesta trucada. Pot ser que les instruccions de veu o els Docs de prompt siguin massa llargs. Escurça’ls i torna a començar.",
             },},
         privacy: {
             title: 'Context compartit',

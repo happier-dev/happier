@@ -16808,6 +16808,7 @@ settingsSession: {
         previous_session_stop_failed: 'Não foi possível encerrar a sessão de voz anterior.',
         agent_selection_unavailable: 'O agente selecionado não está disponível. Escolha um agente nas configurações de voz.',
         provider_agent_unavailable: ({ service }: { service: string }) => `O agente da ${service} não está disponível. Revise suas configurações de voz.`,
+        session_config_rejected: "O provedor de voz recusou a configuração desta chamada. Suas instruções de voz ou Docs de prompt podem estar longos demais. Encurte-os e comece de novo.",
       },},
     privacy: {
       title: "Compartilhamento de contexto",

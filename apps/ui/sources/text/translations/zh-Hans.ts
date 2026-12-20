@@ -16213,6 +16213,7 @@ settingsSession: {
         previous_session_stop_failed: '无法停止上一个语音会话。',
         agent_selection_unavailable: '所选智能体不可用。请在语音设置中选择智能体。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} 智能体不可用。请检查其语音设置。`,
+        session_config_rejected: "语音提供方拒绝了此次通话的设置。你的语音指令或提示词 Docs 可能过长。请缩短后重新开始。",
       },},
     privacy: {
       title: "上下文共享",

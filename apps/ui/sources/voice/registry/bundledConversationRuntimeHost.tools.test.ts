@@ -243,7 +243,9 @@ describe('bundled Conversation runtime host tool projection', () => {
         availableToolNames: tools.map(tool => tool.name),
         welcome: { enabled: false, mode: 'immediate' },
       });
-      expect(policy.instructions).toMatch(/^- inbox_get: /m);
+      // The structured tool definition is the one source of inbox_get's description.
+      expect(inbox?.description).toEqual(expect.any(String));
+      expect(policy.instructions).not.toMatch(/^- inbox_get: /m);
       expect(tools.some(tool => tool.name === 'requestVoiceBrief')).toBe(true);
       const brief = listVoiceToolActionSpecs().find(spec => spec.bindings?.voiceClientToolName === 'requestVoiceBrief');
       if (!brief) throw new Error('Expected canonical Brief Action');

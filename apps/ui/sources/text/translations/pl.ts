@@ -16531,6 +16531,7 @@ settingsSession: {
         previous_session_stop_failed: 'Nie udało się zatrzymać poprzedniej sesji głosowej.',
         agent_selection_unavailable: 'Wybrany agent jest niedostępny. Wybierz agenta w ustawieniach głosu.',
         provider_agent_unavailable: ({ service }: { service: string }) => `Agent ${service} jest niedostępny. Sprawdź jego ustawienia głosu.`,
+        session_config_rejected: "Dostawca głosu odrzucił konfigurację tej rozmowy. Instrukcje głosowe lub Docs promptów mogą być za długie. Skróć je i zacznij ponownie.",
       },},
     privacy: {
       title: "Udostępnianie kontekstu",

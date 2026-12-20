@@ -18852,6 +18852,7 @@ const enSettingsVoice = {
       previous_session_stop_failed: 'Couldn’t stop the previous voice session.',
       agent_selection_unavailable: 'The selected agent is unavailable. Choose an agent in Voice settings.',
       provider_agent_unavailable: ({ service }: { service: string }) => `The ${service} agent isn't available. Review its Voice settings.`,
+      session_config_rejected: "The Voice provider rejected this call's setup. Your Voice instructions or prompt Docs may be too long. Shorten them and start again.",
     },
   },
   languageTitle: 'Language',
