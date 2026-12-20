@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { DaemonLocalServiceActionExecuteResponseV1Schema, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 
@@ -66,7 +67,10 @@ vi.mock(
 const device = vi.hoisted(() => ({ type: null as 'phone' | null }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/platform/responsive')>();
-  return { ...actual, useDeviceType: () => device.type ?? actual.useDeviceType() };
+  return { ...actual, useDeviceType: (enabled = true) => {
+    const platformType = actual.useDeviceType(enabled);
+    return device.type ?? platformType;
+  } };
 });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -156,6 +160,7 @@ async function mount(
     params?: Extract<MachinePageTabParams, { id: 'processes' }>;
     online?: boolean | null;
     waitForRows?: boolean;
+    prefetchVitals?: boolean;
     askBeforeKill?: boolean;
     denyProcessGet?: boolean;
     askBeforeStop?: boolean;
@@ -206,6 +211,11 @@ async function mount(
     const reply = options.reply?.(rpc, serverId);
     if (reply !== undefined) return reply;
     if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_LIST) return answer;
+    // This Home has no relay. Settle source admission so Vitals can use its finite RPC.
+    if (rpc.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) return {
+      protocolVersion: 1,
+      result: { ok: false, reasonCode: 'capture_source_unavailable' },
+    } satisfies DaemonMachineLiveStreamSourceAdmitResponseV1;
     return new Promise(() => {});
   });
   if (options.reply) {
@@ -229,6 +239,11 @@ async function mount(
         },
       });
     }
+  }
+  if (options.prefetchVitals) {
+    await machineResourceStore.read({
+      serverId: resolveServerProfileScopeIdForIdentifier(serverId), expectedAccountId: 'owner', machineId: current.id, view: 'summary',
+    });
   }
   const pageState = {
     target: {
@@ -284,15 +299,16 @@ async function mount(
     </ModalProvider>
     </AuthProvider>,
   );
-  if (options.waitForRows !== false && options.sharedPort === undefined) await act(async () => {
-    await vi.waitFor(() =>
-      expect(
-        screen.root.findAll((node) => String(node.props.testID ?? '').startsWith('machine-processes-row-')).length,
-      ).toBeGreaterThan(0),
-    );
-  });
-  // A test renderer never lays out: measure the table the way the platform does on its first layout.
-  await measureMountedCollections(screen, { width: 1200 });
+  // The Collection renders fitted rows after layout. Deliver layout as its data arrives.
+  const size = { width: device.type === 'phone' ? 390 : 1200 };
+  if (options.waitForRows !== false && options.sharedPort === undefined) {
+    await waitForHomeGovernance(async () => {
+      await measureMountedCollections(screen, size);
+      expect(screen.root.findAll((node) => String(node.props.testID ?? '').startsWith('machine-processes-row-')).length).toBeGreaterThan(0);
+    });
+  } else {
+    await measureMountedCollections(screen, size);
+  }
   // FX77 makes the default direct; this scenario needs the person's explicit Account-owned Ask setting.
   if (options.askBeforeStop) await act(async () => { await home.requireUiApproval(serverId, 'machines.processes.stop'); });
   return { screen, serverId, setParams };
@@ -370,6 +386,7 @@ beforeEach(async () => {
 afterEach(async () => {
   standardCleanup();
   machineProcessesStore.reset();
+  machineResourceStore.reset();
   await home.reset();
 });
 
@@ -811,14 +828,14 @@ describe('MachineProcessesTab', () => {
   it('keeps Memory, CPU with its load and Started by Happier in the one stat card on a phone (D5-12)', async () => {
     device.type = 'phone';
     try {
-      const { screen } = await mount({ reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
+      const { screen } = await mount({ prefetchVitals: true, reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
         state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
           cpu: { reported: true, busyPct: 39, load1: 2.5 },
           memory: { reported: true, totalBytes: 128 * GB, availableBytes: 71 * GB, usedBytes: 57 * GB, pressure: { level: 'calm', source: 'psi' } },
           disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
         series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
       } : undefined });
-      await vi.waitFor(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
+      await waitForHomeGovernance(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('2.5');
       expect(screen.findByTestId('machine-processes-tile-memory')).not.toBeNull();
       expect(screen.findByTestId('machine-processes-tile-happier')).not.toBeNull();
@@ -856,16 +873,8 @@ describe('MachineProcessesTab', () => {
 
   it('labels only what it cannot prove', async () => {
     const { screen } = await mount();
-    await act(async () => {
-      screen.pressByTestId('machine-processes-row-o:session:refactor');
-    });
-    await act(async () => {
-      await vi.waitFor(() =>
-        expect(
-          screen.findByTestId('machine-processes-row-p:vite'),
-        ).not.toBeNull(),
-      );
-    });
+    await screen.pressByTestIdAsync('machine-processes-row-o:session:refactor');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-processes-row-p:vite')).not.toBeNull());
     expect(labelledRows(screen)).toEqual(['machine-processes-label-p:vite']);
     const text = screen.getTextContent();
     expect(text).toContain('Likely');
