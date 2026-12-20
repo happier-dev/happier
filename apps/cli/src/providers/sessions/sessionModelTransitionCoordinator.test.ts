@@ -3467,6 +3467,53 @@ describe('createSessionModelTransitionCoordinator', () => {
     await harness.coordinator.dispose();
   });
 
+  it('dispatches prompts that carry the exact admitted Account Provider model while the daemon transition service is unavailable', async () => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_work');
+    const active = { ...provider(connectionId, 'opened-model'), providerConnectionId: connectionId };
+    const ref = { source: 'account_provider_connection', ...active } as const;
+    const basis = managedRuntimeBindingBasis(connectionId, ['upstream']);
+    const initialTarget = {
+      ...authorized(active, 'restart_session'),
+      providerBinding: runtimeBinding(connectionId, active.modelId, basis),
+      sessionBindingMetadata: {
+        ...providerBindingMetadata(connectionId, active.modelId),
+        managedPurposeBindings: basis.deployment.purposeBindings,
+        runtimeBindingBasis: basis,
+      },
+      runtimeBindingBasis: basis,
+    } satisfies AuthorizedSessionModelTransitionTarget;
+    const harness = createHarness({
+      initialTarget,
+      readModelSelectionIntent: () => ({ v: 2, updatedAt: 1, ref }),
+    });
+    const authorize = createSessionModelTransitionAuthorizer({
+      sessionId: 'session-model-echo', machineId: 'machine-a', agentId: 'claude',
+      agentTargetKey: active.agentTargetKey, nativeModelApplyPolicy: 'restart_session',
+      readActiveTarget: harness.coordinator.readActiveTarget,
+      // The daemon transition endpoint is the boundary that fails on the live managed route.
+      authorizeProviderTarget: async () => {
+        throw new Error('runner_plugin_services_unavailable');
+      },
+    });
+    harness.authorize.mockImplementation(authorize);
+    const dispatched: string[] = [];
+    try {
+      for (const input of ['first', 'retained']) {
+        await expect(harness.coordinator.submit(ref, {
+          source: 'prompt',
+          runWithActiveSelection: async transfer => {
+            await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {
+              dispatched.push(input);
+            } });
+          },
+        })).resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
+      }
+      expect(dispatched).toEqual(['first', 'retained']);
+      await expect(harness.coordinator.submit(ref, { source: 'command' }))
+        .resolves.toMatchObject({ ok: false, status: 'unsupported' });
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it('treats an exact restart-only Provider reauthorization as already active without a runtime effect or active-fact publication', async () => {
     const active = provider('pc_work', 'old');
     const connectionId =

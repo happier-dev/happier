@@ -1213,6 +1213,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const promptCarriesDurableIntent = proposal.source === 'prompt'
       && (armedSelection === null || isDeepStrictEqual(armedSelection, proposal.modelRef))
       && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent);
+    // A composer can carry the exact durable selection on every turn. A managed
+    // runtime already holds that binding, so the echo enters normal prompt custody.
+    const carriesActiveManagedProviderSelection = promptCarriesDurableIntent
+      && carriesRetainedPersonalIntent
+      && activeTarget.runtimeBindingBasis?.deployment.kind === 'managedLocal'
+      && isActivePromptModelSelection(proposal.modelRef)
+      && proposal.restartRuntime?.required !== true;
     // Startup metadata echoes the Provider already admitted by the launch
     // handoff. Runtime readback does not make that echo a new admission.
     const carriesOpenedSelection = proposal.reuseInitialAdmission === true
@@ -1232,6 +1239,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       } else {
         target = carriesActiveConnectedAccountSelection
           || (carriesActiveTeamSelection && sameSelection(activeTarget.selection, proposal.selection))
+          || carriesActiveManagedProviderSelection
           || carriesOpenedSelection ? activeTarget
           : await params.authorize(proposal.selection, proposal.callerInputConstraints);
       }
