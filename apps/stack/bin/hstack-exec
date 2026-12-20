@@ -3164,10 +3164,30 @@ if [ "${policy_workspaceSync-1}" = 0 ]; then
 fi
 heavyweight_admission_prefix=
 remote_workspace_lock_argument=
-if [ "${policy_selfPublisher-0}" != 1 ] && { [ -n "${policy_workspaceLock-}" ] || [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = dependency-input-writer ]; }; then
+remote_before_admission=
+workspace_lock_class=$policy_commandClass
+if [ "$remote_prepare_borrowed_validation" = 1 ]; then
+  remote_validation_worker="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
+  remote_validation_replica="$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
+  validation_init="export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; validation_runner=(); if [ -f \"\$validation_view\" ]; then validation_runner=(node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2; fi;"
+  # A private source test needs its temporary installation during setup and
+  # execution, never while awaiting compute. Let the broker acquire the same
+  # replica writer with the payload. CLI native re-preparation and server
+  # client generation still need their prepared view across admission.
+  if [ "$heavyweight_admission_required" = 1 ] && [ "$remote_validation_kind" = source-test ] \
+    && [ "$preparation_component_relative_dir" != apps/cli ] && [ "$preparation_component_relative_dir" != packages/tests ] && [ "$preparation_component_relative_dir" != apps/server ] \
+    && [ "$yarn_predecessor" != 1 ] && [ "${policy_browserRunner-0}" != 1 ]; then
+    remote_script="$remote_script $validation_init"
+    remote_before_admission=" node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --before-admission bash -c $(quote_remote "set -euo pipefail;$remote_setup_script") --"
+    remote_setup_script=
+    workspace_lock_class=dependency-input-writer
+    remote_prepare_borrowed_validation=0
+  fi
+fi
+if [ "${policy_selfPublisher-0}" != 1 ] && { [ -n "${policy_workspaceLock-}" ] || [ "$policy_bootstrap" = 1 ] || [ "$workspace_lock_class" = dependency-input-writer ]; }; then
   # Physical dependency lock identity belongs to the worker filesystem/env,
   # not the controller's spelling of that remote repository path.
-  remote_setup_script="$remote_setup_script remote_workspace_locks=\$(node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_commands.mjs") --output-fd=3 --workspace-locks $(quote_remote "$remote_repo") $(quote_remote "$policy_workspaceLock") $(quote_remote "$policy_bootstrap") $(quote_remote "$policy_validation") $(quote_remote "$policy_commandClass") 3>&1 1>&2);"
+  remote_setup_script="$remote_setup_script remote_workspace_locks=\$(node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_commands.mjs") --output-fd=3 --workspace-locks $(quote_remote "$remote_repo") $(quote_remote "$policy_workspaceLock") $(quote_remote "$policy_bootstrap") $(quote_remote "$policy_validation") $(quote_remote "$workspace_lock_class") 3>&1 1>&2);"
   remote_workspace_lock_argument=' "--workspace-locks=$remote_workspace_locks"'
 fi
 admission_failure_id=$execution_id
@@ -3179,7 +3199,7 @@ if [ "$heavyweight_admission_required" -eq 1 ] && [ "${policy_selfPublisher-0}" 
   # A carried arrival belongs to the broker request, before the payload gets its environment.
   arrival_option=
   [ -z "$admission_arrived_at" ] || arrival_option=" $(quote_remote "--arrived-at=$admission_arrived_at")"
-  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo"); $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options --"
+  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo");$remote_before_admission $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options --"
   if [ -n "$remote_workspace_lock_argument" ]; then
     heavyweight_admission_prefix="${heavyweight_admission_prefix% --}$remote_workspace_lock_argument --"
   fi
@@ -3213,12 +3233,8 @@ else
 fi
 remote_script="$remote_script command_status=\$?; set +e; exit \"\$command_status\""
 if [ "$remote_prepare_borrowed_validation" = 1 ]; then
-  remote_validation_worker="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
-  remote_validation_replica="$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
   remote_validation_body=${remote_script#"$remote_script_prologue"}
-  # Older worker mirrors still use their checkout-owned bootstrap. The
-  # borrowed view encloses preparation and the admitted reader's lifetime.
-  remote_script="$remote_script_prologue export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; if [ -f \"\$validation_view\" ]; then exec node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") -- bash -c $(quote_remote "set -euo pipefail;$remote_validation_body"); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2;$remote_validation_body; fi"
+  remote_script="$remote_script_prologue $validation_init exec \"\${validation_runner[@]}\" bash -c $(quote_remote "set -euo pipefail;$remote_validation_body");"
 fi
 remote_custody="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh"
 remote_command="bash $(quote_remote "$remote_custody") run $(quote_remote "$pid_file") $(quote_remote "$execution_id") bash -c"

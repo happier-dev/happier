@@ -11,14 +11,14 @@ import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
  * mounts the pinned publication after the install grant has been released. */
 export async function withBasisDependencyInstall({
   repoDir, workspaceDirs, env, signal, snapshotOnly = false,
-  mutation, needsBasis = async () => true, useCurrent,
+  snapshotRepo, retainedPins, mutation, needsBasis = async () => true, useCurrent,
 }, consume) {
-  const pins = [];
+  const pins = retainedPins ?? [];
   const treesRoot = join(resolveStacksStorageRoot(env), 'source-revision-trees');
   const withWriter = (env, signal, action, wait = true) =>
     withDependencyRefreshLock({ ...mutation, installDir: repoDir, env, signal, wait }, action);
   const prepare = (env, signal, snapshotOnly) => prepareRevisionInstall({
-    baseDir: repoDir, treesRoot, workspaceDirs, env, signal, pins, snapshotOnly,
+    repoDir: snapshotRepo, baseDir: repoDir, treesRoot, workspaceDirs, env, signal, pins, snapshotOnly,
   });
   const targetIdentity = async () => (await inspectDependencyInputs({ installDir: repoDir })).installIdentity;
   const mount = async ({ dir, identity }, custody) =>
@@ -67,6 +67,6 @@ export async function withBasisDependencyInstall({
       });
     }
   } finally {
-    await releaseRevisionInstallPins(pins);
+    if (!retainedPins) await releaseRevisionInstallPins(pins);
   }
 }

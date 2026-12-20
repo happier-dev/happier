@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
-import { mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
+import { releaseRevisionInstallPins, mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
 import { prepareExactServerClients, prepareRunLocalServerClients, usesServerSources } from '../../build/server_generated_clients.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import {
@@ -86,7 +86,7 @@ async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, localTooling = false,
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, localTooling = false, retainedPins, prepared = false,
   env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
@@ -112,6 +112,9 @@ export async function withRemoteValidationDependencies({
       if (error.code === 'ENOENT') return false;
       throw error;
     });
+  // The broker reacquired the replica writer for a prepared test. A cold
+  // install cannot wait for another grant inside that writer's lifetime.
+  const snapshotOnly = localTooling || prepared;
   const readEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
   const allAbsent = async () => {
     for (const path of modules) if (await pathExists(path)) return false;
@@ -153,7 +156,7 @@ export async function withRemoteValidationDependencies({
 
   const available = () => inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv });
   const wanted = () => inspectDependencyInputs({ installDir: repoDir });
-  const first = workerRepoDir ? await available() : null;
+  const first = workerRepoDir && !retainedPins && !prepared ? await available() : null;
   if (first && !first.required && first.installedIdentity === (await wanted()).installIdentity) {
     const result = await withDependencyRefreshLock(mutation, custody => withDependencyConsumption({
       installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true, refresh: !localTooling,
@@ -174,7 +177,7 @@ export async function withRemoteValidationDependencies({
   }
 
   const result = await withBasisDependencyInstall({
-    repoDir, workspaceDirs: dirs, env, signal, snapshotOnly: localTooling, mutation,
+    repoDir, workspaceDirs: dirs, env, signal, snapshotOnly, mutation, retainedPins, snapshotRepo: retainedPins ? workerRepoDir : undefined,
     needsBasis: async () => commandOwned || await allAbsent(),
     useCurrent: () => ({ existing: true }),
   }, (sourceDir, workspaceLinks, identity, custody) => {
@@ -195,7 +198,9 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   const [replica, worker, ...rest] = process.argv.slice(2);
   const componentRelativeDir = rest[0]?.startsWith('--component=') ? rest.shift().slice('--component='.length) : undefined;
   const localTooling = rest[0] === '--local-tooling';
-  const preparation = localTooling ? rest.splice(0, rest.indexOf('--')).slice(1) : [];
+  const queued = rest[0] === '--before-admission';
+  const retainedPins = queued ? [] : undefined;
+  const preparation = localTooling || queued ? rest.splice(0, rest.indexOf('--')).slice(1) : [];
   const [separator, command, ...args] = rest;
   if (!replica || !worker || separator !== '--' || !command) {
     throw new Error('Expected worker validation dependency view <replica> <worker> -- <command> [args...]');
@@ -213,7 +218,7 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
     };
     if (preparation.length) {
       const prepared = await runCommand(preparation[0], preparation.slice(1), options);
-      if (prepared.error || prepared.status !== 0) return prepared;
+      if (queued || prepared.error || prepared.status !== 0) return prepared;
     }
     return await runCommand(command, args, options);
   };
@@ -222,7 +227,7 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   try {
     if (localTooling) scratch = await mkdtemp('/var/tmp/hstack-');
     outcome = await withRemoteValidationDependencies({
-      repoDir, workerRepoDir: resolve(worker), componentRelativeDir, signal, localTooling,
+      repoDir, workerRepoDir: resolve(worker), componentRelativeDir, signal, localTooling, retainedPins,
       env: localTooling ? { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' } : process.env,
     }, packet => {
       if (!localTooling || packet.borrowed) return run(packet);
@@ -235,11 +240,20 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
         return await run({ borrowed: false, env });
       });
     });
+    if (queued && !outcome.error && outcome.status === 0) {
+      // Keep only the immutable install alive during admission. The broker
+      // acquires the replica writer and the payload remounts this same basis.
+      outcome = await runCommand(command, args, {
+        env: { ...process.env, HAPPIER_PREPARED_VALIDATION_REPLICA: repoDir },
+        stdio: 'inherit', ownedProcessGroup: true, signal,
+      });
+    }
   } catch (error) {
     if (!localTooling || error.code !== REVISION_DEPENDENCIES_MISMATCH_CODE) throw error;
     console.error('[preferred-execution] HSTACK_WORKER_REQUIRED: no matching installation for sparse tooling. No controller install was attempted. Run node scripts/testing/runExactTree.mjs --base <lane-base> --component <dir> --patch <lane.patch> -- <command>');
     outcome = { status: 75 };
   } finally {
+    if (retainedPins) await releaseRevisionInstallPins(retainedPins);
     if (scratch) await rmdir(scratch).catch(error => console.error(`[preferred-execution] cannot release ${scratch}: ${error.message}`));
     for (const signal of signals) process.removeListener(signal, stop);
   }

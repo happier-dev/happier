@@ -1217,7 +1217,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       legacyExactCompilerCheckout, deferStallSettlement: waitsForExactLaunch,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
-    const launch = async (env, signal, onProgress, beginStallSettlement) => {
+    const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {
       // Routed validation has finished checkout, dependency and native setup.
       // Yield just this invocation's write turn, keeping its byte and compute
       // reservations. Exact-tree and inherited phases retain their own owner.
@@ -1247,6 +1247,18 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       }
       return runPayload({ ...payloadOptions, command: payloadCommand, args: boundedArgs });
     };
+    const preparedReplica = runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
+    const launch = preparedReplica ? async (env, signal, ...rest) => {
+      // The broker holds the replica writer now. Mount before handing the
+      // rotational write turn to another job and never re-enter on children.
+      const { withRemoteValidationDependencies } = await import('../dev_targets/remote_validation_dependency_view.mjs');
+      const payloadEnv = { ...env };
+      delete payloadEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
+      return withRemoteValidationDependencies({
+        repoDir: preparedReplica, workerRepoDir: options.repoDir, componentRelativeDir: validationPreparation?.componentRelativeDir,
+        prepared: true, env: payloadEnv, signal,
+      }, packet => runPrepared({ ...packet.env, HAPPIER_ROUTED_VALIDATION_BORROWED: packet.borrowed ? '1' : '0' }, signal, ...rest));
+    } : runPrepared;
     const nativeCustody = validationPreparation
       ? await import('../dev_targets/native_custody_preparation.mjs')
       : undefined;

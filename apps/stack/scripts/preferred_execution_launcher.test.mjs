@@ -1377,13 +1377,16 @@ test('private worktree payloads reuse worker dependencies and resolve their own 
   for (const target of fixture.config.targets) delete target.hostDiskFloorBytes;
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   const controller = await isolatedRoutingController(fixture);
-  await Promise.all(Object.values(fixture.workers).map(worker => worker.pressure.release()));
   // This journey executes the real worker custody, which consumes its own
   // stdin frame. The default SSH observer decoder is only for argv observers.
   const ssh = join(fixture.binDir, 'ssh');
-  await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
-    .replace('unset NODE_TEST_CONTEXT', 'unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP'), { rawTransport: true });
   const worker = fixture.workers.starved;
+  // The predecessor bootstrap resolves its host broker in-process. Use the
+  // same isolated worker as the launcher, never the outer test runner's slot.
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
+    .replace('unset NODE_TEST_CONTEXT', `export HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT=${posixQuote(worker.admissionRoot)} HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE=starved
+  export HAPPIER_STACK_STORAGE_DIR=${posixQuote(join(worker.admissionRoot, 'stacks'))}
+  unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP`), { rawTransport: true });
   const workerRepo = resolve(worker.launcher, '../../../..');
   const privateRepo = join(dirname(resolve(controller, '../../../..')), 'private-worktree');
   const replica = join(dirname(workerRepo), 'private-worktree');
@@ -1418,11 +1421,16 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   // observes the tools and workspace links that a routed typecheck receives.
   await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
   await cp(privateRepo, replica, { recursive: true });
+  const { prepareRevisionInstall } = await import('./build/source_revision_install.mjs');
+  await prepareRevisionInstall({ repoDir: workerRepo, baseDir: replica,
+    treesRoot: join(worker.admissionRoot, 'stacks/source-revision-trees'),
+    workspaceDirs: ['apps/example', 'apps/stack'], env: fixture.invocation.env, snapshotOnly: true });
   // Forward the worker entry identity just like the native fixture's other
   // preparation owners. SSH, Mutagen and pnpm remain the only fake boundaries.
   const view = join(repoRoot, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs');
   await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'),
-    `process.argv[1] = ${JSON.stringify(view)}; await import(${JSON.stringify(pathToFileURL(view).href)});\n`);
+    `if (process.argv[1] === ${JSON.stringify(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'))}) process.argv[1] = ${JSON.stringify(view)};
+export const { withRemoteValidationDependencies } = await import(${JSON.stringify(pathToFileURL(view).href)});\n`);
   const prepared = await prepareCommandRepository({ configPath: fixture.configPath, repoRoot: privateRepo,
     executorRepoRoot: resolve(controller, '../../../..'), synchronize: false, env: fixture.invocation.env });
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: privateRepo,
@@ -1433,6 +1441,23 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: {
     starved: { state: 'ready' }, roomy: { state: 'ready' },
   } }));
+  // Waiting for compute must leave the replica available to its next preparation.
+  const child = spawn('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved',
+    '--', 'node', '--test', 'reader.test.mjs'], { ...fixture.invocation, cwd: privateRepo });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+  const exited = new Promise(resolve => child.once('close', resolve));
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
+  await waitForRuntime(async () => (await worker.brokerStatus()).waitingCount === 1, () => output);
+  await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {
+    await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+  });
+  // The moving worker publication must not replace the prepared selection.
+  await publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' });
+  await worker.pressure.release();
+  assert.equal(await exited, 0, output);
+  await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
+  assert.match(output, /private-source-with-shared-dependencies/);
   for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],
     ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit', '--allowJs', 'reader.mjs']]) for (const exit of [0, 7]) {
     const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {

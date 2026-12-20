@@ -636,6 +636,12 @@ queued for capacity, the install releases its grant before waiting for that
 replica writer. It can reuse a newly prepared basis or readmit at its original
 arrival. Work with an existing grant reuses it. Healthy dependency readiness takes no
 installer admission.
+On Linux, ordinary private source tests release their temporary dependency
+view after preparation. While they wait for compute, another command can use
+the replica. The broker acquires the replica writer with the payload and the
+test remounts compatible dependencies. A missing prepared installation requires
+fresh preparation. CLI native, server, and browser preparation retain their
+existing lifetimes.
 Command admission and long-lived source CLI execution hold
 no dependency reader lease. Each entry-load graph takes the owner's shared reader
 scope for its actual imports, releases it when the graph finishes, and checks
