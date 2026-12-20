@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
+import { showProcessConfirmDialog } from '@/components/machines/processes/ProcessConfirmDialog';
 import { SessionAboutResourcesItem } from '@/components/sessions/info/SessionAboutResources';
 import { SessionResourcesBody, SessionResourcesUnreadPage } from '@/components/sessions/panes/resources/SessionResourcesView';
 import { Item } from '@/components/ui/lists/Item';
@@ -35,6 +36,21 @@ export function SessionResourcesSpecimen(props: Readonly<{ scene: string; paneWi
   const [processRef, setProcessRef] = React.useState<string | null>(scene.processRef ?? null);
   // The daemon answers a drilled-in ref with that process's row (`withSpecimenProcess`), as the live store does.
   const detail = React.useMemo(() => withSpecimenProcess(scene.detail, processRef), [processRef, scene.detail]);
+  // Kill tree's confirmation opens once a Machine's Action asks for it; a specimen has no Machine, so this scene asks.
+  React.useEffect(() => {
+    if (props.scene !== 'tab-killtree') return;
+    void showProcessConfirmDialog({
+      testID: 'machine-processes-kill-tree',
+      title: t('machineProcesses.kill.treeTitle', { name: 'Card payment retries', count: 8 }),
+      paragraphs: [t('machineProcesses.kill.treeBody')],
+      facts: [
+        { label: t('machineProcesses.kill.facts.frees'), value: t('machineProcesses.kill.usingValue', { memory: '3.17 GiB', cpu: '14' }) },
+        { label: t('machineProcesses.kill.facts.gentler'), value: t('machineProcesses.kill.treeGentler') },
+      ],
+      alternative: t('machineProcesses.kill.stopInstead'),
+      confirmLabel: t('machineProcesses.kill.confirmTree', { count: 8 }),
+    });
+  }, [props.scene]);
   const body = props.scene === 'info-states' ? <AboutStates /> : scene.hostless ? (
     <SessionResourcesUnreadPage hostless onBack={noop} />
   ) : (

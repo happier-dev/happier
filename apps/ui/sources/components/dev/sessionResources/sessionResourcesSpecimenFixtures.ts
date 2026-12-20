@@ -121,6 +121,7 @@ const warming = LIVE.map(item => ({ ...item, cpu: 'warming' as const }));
 export const SESSION_RESOURCES_SPECIMEN_SCENES: Readonly<Record<string, SessionResourcesSpecimenScene>> = {
   'tab-partial': { detail: live(PARTIAL), connection: 'live', machineName: 'build-box' },
   'tab-live': { detail: live(LIVE, TERMINAL), connection: 'live', machineName: 'build-box' },
+  'tab-killtree': { detail: live(LIVE, TERMINAL), connection: 'live', machineName: 'build-box' },
   'tab-warming': { detail: live(warming, []), connection: 'live', machineName: 'build-box' },
   'tab-reconnecting': { detail: live(PARTIAL), connection: 'reconnecting', machineName: 'build-box' },
   'tab-offline': { detail: live(OFFLINE), connection: 'offline', machineName: 'Studio' },

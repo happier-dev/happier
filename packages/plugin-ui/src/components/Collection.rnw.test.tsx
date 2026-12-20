@@ -3218,6 +3218,14 @@ describe('Collection table', () => {
       expect(text).not.toContain(`· ${description}`);
       // The banded group keeps its count and its shared phrase.
       expect(text).toMatch(/Needs you2/u);
+      // Its band grows with a wrapped description rather than holding a one-line band's height, which pushed the title
+      // up over the row above it (SR-UI-LAND-1219 live frame, 300 px pane).
+      const title = [...view.container.querySelectorAll<HTMLElement>('*')]
+        .find(node => node.childElementCount === 0 && node.textContent === 'Linked processes')!;
+      let band: HTMLElement | null = title;
+      while (band !== null && band.style.justifyContent !== 'flex-end') band = band.parentElement;
+      expect(band).not.toBeNull();
+      expect(band!.style.height).toBe('');
       view.unmount();
     }
   });

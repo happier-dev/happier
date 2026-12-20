@@ -55,6 +55,8 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -384,28 +386,30 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                         title={t('session.rightPanel.resources.offlineTitle', { machine: machineName })}
                         description={t('session.rightPanel.resources.offlineReason')} />
                     ) : null}
-                    {sessionEmpty ? (
-                      <Text style={styles.quiet}>{t('session.rightPanel.resources.emptyTitle')}</Text>
-                    ) : (
-                      <>
-                        <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
-                          held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />
-                        {/* The link ends the line while all three fit; on a narrow pane it wraps under the buttons, on their
-                            edge (lab r3 tab-w340): space-between puts a lone wrapped item at the start. */}
-                        <View style={styles.actions}>
-                          <View style={styles.buttons}>
-                            <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
-                              disabled={!actionsLive} testID="session-resources-stop"
-                              onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
-                            <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
-                              disabled={!actionsLive} testID="session-resources-kill-tree"
-                              onPress={() => { if (sessionOwner) controller.killTree(sessionOwner); }} />
+                    <BareSectionContent>
+                      {sessionEmpty ? (
+                        <Text style={styles.quiet}>{t('session.rightPanel.resources.emptyTitle')}</Text>
+                      ) : (
+                        <>
+                          <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
+                            held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />
+                          {/* The link ends the line while all three fit; on a narrow pane it wraps under the buttons, on their
+                              edge (lab r3 tab-w340): space-between puts a lone wrapped item at the start. */}
+                          <View style={styles.actions}>
+                            <View style={styles.buttons}>
+                              <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
+                                disabled={!actionsLive} testID="session-resources-stop"
+                                onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
+                              <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
+                                disabled={!actionsLive} testID="session-resources-kill-tree"
+                                onPress={() => { if (sessionOwner) controller.killTree(sessionOwner); }} />
+                            </View>
+                            <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
+                              onPress={openInProcesses} testID="session-resources-open-processes" />
                           </View>
-                          <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
-                            onPress={openInProcesses} testID="session-resources-open-processes" />
-                        </View>
-                      </>
-                    )}
+                        </>
+                      )}
+                    </BareSectionContent>
                     <ProcessesCollection testID="machine-processes-table" model={model} anatomy={anatomy}
                       accessibilityLabel={t('machineProcesses.tableLabel', { machine: machineName })}
                       presentation="table" detail="none" scroll="page" preferredListRatio={1}
@@ -444,6 +448,7 @@ const styles = StyleSheet.create(theme => ({
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
     columnGap: theme.space.s8, rowGap: theme.space.s12, paddingBottom: theme.space.s16 },
   buttons: { flexDirection: 'row', gap: theme.space.s8 },
-  pageFacts: { paddingBottom: theme.space.s12 },
+  // Under the page title, on its text edge.
+  pageFacts: { paddingBottom: theme.space.s12, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
   quiet: { ...Typography.variant('meta'), color: theme.colors.text.secondary, paddingBottom: theme.space.s16 },
 }));

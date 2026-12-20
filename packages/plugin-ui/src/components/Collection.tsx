@@ -3657,7 +3657,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       // parts its rows by air too, so its groups take the same plain heading (lab m:mcp "Happier picks").
       sectionHeaderTitleRole: 'group' as const,
       sectionHeaderStyle: {
-        height: metrics.groupHeader,
+        // A floor, not a cap: a heading's wrapped description grows the band, which keeps the heading rhythm's room
+        // above its title instead of pushing it up over the row above (`groupHeader` is that rhythm on one line).
+        minHeight: metrics.groupHeader,
+        paddingTop: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx,
         justifyContent: 'flex-end' as const,
         paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
         // On the page's text edge, with its rows' marks and trailing facts (`resolveRestingTextInsetPx`); a ruled list
@@ -3670,7 +3673,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     } : {
       sectionHeaderTitleRole: 'group' as const,
       sectionHeaderStyle: {
-        height: metrics.groupHeader,
+        minHeight: metrics.groupHeader,
+        paddingTop: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx,
         justifyContent: 'flex-end' as const,
         paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
         // On the rows' glyph edge, the column's text edge, in the table and the list beside a detail alike (D12).
