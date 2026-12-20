@@ -291,7 +291,7 @@ jobs:
             node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   gate-source-policy:
-    name: Gate — source test policy and plugin import boundaries
+    name: Gate — source policy and production import boundaries
     if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
     runs-on: ubuntu-24.04
     permissions:
@@ -307,7 +307,7 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile --ignore-scripts --filter .
-      - name: Enforce source test policy and plugin import boundaries
+      - name: Enforce source test policy, plugin boundaries, and MIT/FSL separation
         run: pnpm run test:policy
 
   gate-prepare:
@@ -857,6 +857,7 @@ jobs:
           - part: cli
             output: apps/cli/dist
           - part: host-rest
+          - part: public-packages
           - part: server
             output: apps/server/dist/runtime
           - part: stack
@@ -925,7 +926,20 @@ jobs:
         run: |
           mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=host-rest
-      - name: Build the CLI distribution
+      # Shared preparation also serves Server and test jobs.
+      - if: matrix.part == 'cli' || matrix.part == 'web' || matrix.part == 'public-packages'
+        uses: ./.github/actions/omit-fsl-workspaces
+      - name: Build the public SDK packages and Channels Protocol without FSL sources
+        if: matrix.part == 'public-packages'
+        run: |
+          sdk_filters="$(node --input-type=module -e '
+            import { API_GOVERNANCE_PROFILES } from "./scripts/api-governance/apiGovernance.mjs";
+            console.log(Object.values(API_GOVERNANCE_PROFILES).map(({ packageName }) => "--filter=" + packageName).join(" "));
+          ')"
+          read -r -a filters <<< "$sdk_filters"
+          pnpm exec turbo run api:finite "${filters[@]}"
+          pnpm --filter @happier-dev/channels-protocol run build
+      - name: Build the CLI distribution without FSL sources
         if: matrix.part == 'cli'
         # This job has just checked and emitted the current CLI source graph.
         # Consume those declarations without loading that graph a second time.
@@ -950,7 +964,7 @@ jobs:
       - name: Install the pinned browser boundary generator
         if: matrix.part == 'web'
         uses: ./.github/actions/install-ci-wasm-bindgen
-      - name: Build the web artifact
+      - name: Build the web artifact without FSL sources
         if: matrix.part == 'web'
         run: ./apps/stack/bin/hstack-exec -- node scripts/pipeline/release/build-ui-web-bundle.mjs --channel preview --version 0.0.0-ci.${{ github.run_id }}
       - name: Fetch the exact-base web boot weight
@@ -4084,6 +4098,7 @@ jobs:
         with:
           go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
           cache-dependency-path: packages/plugins/cliproxyapi/managed-runtime/go.sum
+      - uses: ./.github/actions/omit-fsl-workspaces
       - name: Install dependencies
         uses: ./.github/actions/install-pnpm-dependencies
         with:
@@ -4173,6 +4188,7 @@ jobs:
         if: ${{ matrix.platform == 'ios' }}
         uses: ./.github/actions/reclaim-ios-runner-disk
 
+      - uses: ./.github/actions/omit-fsl-workspaces
       - name: Install dependencies
         uses: ./.github/actions/install-pnpm-dependencies
         with:

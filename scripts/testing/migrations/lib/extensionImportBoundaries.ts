@@ -8,13 +8,16 @@ import { isPluginTestSupportPath } from '../../../../packages/cli-common/bundled
 import { publicFeatureProtocolPackageSpecifiers } from '../../../../packages/plugin-sdk/src/featureProtocolPackagePolicy.ts';
 import { isAuthorPackageExport } from '../../../api-governance/authorExports.mjs';
 
+import { isTestPolicyFile } from '../../lib/testPolicySurface.ts';
 import { collectFileInventory } from './collectFileInventory.ts';
+import { FSL_WORKSPACES } from './fslWorkspaces.mjs';
 import { type InventoryFile } from './migrationTypes.ts';
 
 export interface ExtensionImportBoundaryViolation {
   filePath: string;
   specifier: string;
   kind:
+    | 'fsl-dependency'
     | 'forbidden-alias'
     | 'forbidden-apps-import'
     | 'relative-escape'
@@ -60,7 +63,7 @@ function scriptKindFor(filePath: string): ts.ScriptKind {
   return ts.ScriptKind.TS;
 }
 
-interface PluginSourceAnalysis {
+interface SourceAnalysis {
   importSpecifiers: string[];
   nonLiteralDynamicLoads: Array<
     'import()' | 'require()' | 'module.require()' | 'createRequire() loader'
@@ -68,7 +71,7 @@ interface PluginSourceAnalysis {
   runtimeDescriptorCompatibilityKeys: ReadonlySet<string>;
 }
 
-function analyzePluginSource(filePath: string, content: string): PluginSourceAnalysis {
+function analyzeSource(filePath: string, content: string): SourceAnalysis {
   const sourceFile = ts.createSourceFile(
     filePath,
     content,
@@ -311,7 +314,7 @@ function isAuthoredAgainstPublicSurfaceOnly(
     const filePath = normalizeRepoPath(source.filePath);
     if (!isProductionPluginSource(filePath)) continue;
     productionSourceCount += 1;
-    const analysis = analyzePluginSource(filePath, source.content);
+    const analysis = analyzeSource(filePath, source.content);
     if (analysis.nonLiteralDynamicLoads.length > 0) return false;
     const dependencies = declaredPackageDependencies(rootDir, packageRoot);
     for (const specifier of analysis.importSpecifiers) {
@@ -514,7 +517,7 @@ function aliasedTargetSpecifier(
   return targetPackage ? `${targetPackage}${specifier.slice(packageName.length)}` : specifier;
 }
 
-function nonLiteralDynamicLoadDetails(dynamicLoad: PluginSourceAnalysis['nonLiteralDynamicLoads'][number]): string {
+function nonLiteralDynamicLoadDetails(dynamicLoad: SourceAnalysis['nonLiteralDynamicLoads'][number]): string {
   switch (dynamicLoad) {
     case 'import()':
       return 'Plugin production dynamic import() must use a string-literal module specifier.';
@@ -525,6 +528,62 @@ function nonLiteralDynamicLoadDetails(dynamicLoad: PluginSourceAnalysis['nonLite
     case 'createRequire() loader':
       return 'Plugin production createRequire() loaders must use a string-literal module specifier.';
   }
+}
+
+const NON_MIT_INPUT_ROOTS = ['apps/stack', 'packages/tests', ...FSL_WORKSPACES.map(({ directory }) => directory)];
+const PRODUCTION_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies'] as const;
+const WORKSPACE_MANIFEST = /^(?:apps|packages)\/(?:plugins\/)?[^/]+\/package\.json$/u;
+
+function isWithin(filePath: string, directory: string): boolean {
+  return filePath === directory || filePath.startsWith(`${directory}/`);
+}
+
+function isMitProductionInput(filePath: string): boolean {
+  return /^(?:apps|packages)\//u.test(filePath)
+    && !NON_MIT_INPUT_ROOTS.some(directory => isWithin(filePath, directory))
+    && !isTestPolicyFile(filePath)
+    && !isPluginTestSupportPath(filePath)
+    && !/\.composed\.(?:child|fixture)\.[cm]?[jt]sx?$/u.test(filePath)
+    && !/\/(?:__fixtures__|__mocks__|test|tests|fixtures|harness|e2e)\//u.test(filePath)
+    && !/(?:^|\/)vitest(?:[.-][^/]*)?\.[cm]?[jt]s$/u.test(filePath);
+}
+
+function fslDependency(filePath: string, specifier: string): boolean {
+  const normalized = normalizeRepoPath(specifier);
+  const target = normalized.startsWith('.') ? resolveRelativeImport(filePath, normalized) : normalized;
+  return FSL_WORKSPACES.some(({ directory, packageName }) =>
+    isWithin(target, directory) || isWithin(normalized, packageName));
+}
+
+function fslDependencyViolations(inventory: readonly InventoryFile[]): ExtensionImportBoundaryViolation[] {
+  const violations: ExtensionImportBoundaryViolation[] = [];
+  for (const { filePath: inputPath, content } of inventory) {
+    const filePath = normalizeRepoPath(inputPath);
+    if (!isMitProductionInput(filePath)) continue;
+    const addViolation = (specifier: string) => {
+      violations.push({
+        filePath,
+        specifier,
+        kind: 'fsl-dependency',
+        details: 'MIT production inputs must build without the FSL server and relay-server workspaces.',
+      });
+    };
+    if (WORKSPACE_MANIFEST.test(filePath)) {
+      const manifest = JSON.parse(content) as Partial<Record<typeof PRODUCTION_DEPENDENCY_FIELDS[number], Record<string, string>>>;
+      for (const field of PRODUCTION_DEPENDENCY_FIELDS) {
+        for (const [name, value] of Object.entries(manifest[field] ?? {})) {
+          const target = npmAliasTargetPackage(value) ?? /^(?:file|link|workspace):(.+)$/u.exec(value)?.[1];
+          if (fslDependency(filePath, name) || (target && fslDependency(filePath, target))) addViolation(name);
+        }
+      }
+    } else if (/\.[cm]?[jt]sx?$/u.test(filePath) && /server|\\/u.test(content)) {
+      // Both FSL names contain "server". Escaped specifiers still go through the parser.
+      for (const specifier of analyzeSource(filePath, content).importSpecifiers) {
+        if (fslDependency(filePath, specifier)) addViolation(specifier);
+      }
+    }
+  }
+  return violations;
 }
 
 function collectChangedPluginInventory(rootDir: string, changedFiles: readonly string[]): InventoryFile[] {
@@ -554,21 +613,13 @@ export function validateExtensionImportBoundaries(options?: {
     options?.inventory ??
     (options?.changedFiles ? collectChangedPluginInventory(rootDir, options.changedFiles) : collectFileInventory({
       rootDir,
-      searchRoots: ['packages'],
-      include: /\.[cm]?[jt]sx?$/,
+      searchRoots: ['apps', 'packages'],
+      include: /(?:\.[cm]?[jt]sx?$|^package\.json$)/u,
     }));
 
   const extensionSourceFiles = inventory.filter((file) => normalizeRepoPath(file.filePath).startsWith('packages/plugins/'));
-  if (extensionSourceFiles.length === 0) {
-    return {
-      ok: true,
-      errors: [],
-      violations: [],
-    };
-  }
-
-  const violations: ExtensionImportBoundaryViolation[] = [];
-  const publicPluginPackages = publicPluginPackageSpecifiers(rootDir);
+  const violations = fslDependencyViolations(inventory);
+  const publicPluginPackages = extensionSourceFiles.length ? publicPluginPackageSpecifiers(rootDir) : new Set<string>();
   const packageDependencies = new Map<string, DeclaredPackageDependencies>();
   const productionProtocolImportPackages = new Set<string>();
 
@@ -586,7 +637,7 @@ export function validateExtensionImportBoundaries(options?: {
     const productionSource = isProductionPluginSource(filePath);
     if (!productionSource) continue;
 
-    const analysis = analyzePluginSource(filePath, file.content);
+    const analysis = analyzeSource(filePath, file.content);
 
     if (hasDuplicateRuntimeDescriptorCompatibilityReader(
       filePath,
@@ -637,7 +688,7 @@ export function validateExtensionImportBoundaries(options?: {
       declaredDependencies.hasRuntimeProtocolDependency
       && !productionProtocolImportPackages.has(packageRoot)
       && (!options?.changedFiles || !collectFileInventory({ rootDir, searchRoots: [`${packageRoot}/src`], include: /\.[cm]?[jt]sx?$/ })
-        .some(file => isProductionPluginSource(file.filePath) && analyzePluginSource(file.filePath, file.content).importSpecifiers
+        .some(file => isProductionPluginSource(file.filePath) && analyzeSource(file.filePath, file.content).importSpecifiers
           .some(specifier => {
             const target = aliasedTargetSpecifier(specifier, packageNameForSpecifier(specifier), declaredDependencies.npmAliasTargets);
             return isHostProtocolSpecifier(target);

@@ -481,6 +481,9 @@ jobs:
           sudo apt-get clean
           df -h /
 
+      # This workflow can also build a pinned source from before the boundary was introduced.
+      - if: hashFiles('.github/actions/omit-fsl-workspaces/action.yml') != ''
+        uses: ./.github/actions/omit-fsl-workspaces
       - name: Install dependencies
         env:
           npm_config_production: "false"

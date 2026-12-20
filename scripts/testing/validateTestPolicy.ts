@@ -81,11 +81,11 @@ function printPolicyReport(report: PolicyReport, includeAdvisory: boolean): void
 
 function printExtensionImportBoundaryReport(result: ValidateExtensionImportBoundariesResult): void {
   if (result.ok) {
-    console.log('test:policy extension import boundary: OK.');
+    console.log('test:policy production import boundaries: OK.');
     return;
   }
 
-  console.error(`test:policy new extension import boundary violations: ${result.errors.length}`);
+  console.error(`test:policy new production import boundary violations: ${result.errors.length}`);
   for (const error of result.errors) {
     console.error(`- ${error}`);
   }
@@ -99,15 +99,15 @@ export async function runTestPolicy(options?: { rootDir?: string; baseline?: rea
   const isNew = (finding: BaselineFinding): boolean => !remaining.get(baselineKey(finding))?.pop();
   const files = collectFileInventory({
     rootDir,
-    include: /\.[cm]?[jt]sx?$/,
+    include: /(?:\.[cm]?[jt]sx?$|^package\.json$)/u,
   });
-  const source = collectPolicyReport(files);
+  const source = collectPolicyReport(files.filter(({ filePath }) => !filePath.endsWith('/package.json')));
   const policy = {
     ...source,
     enforcedFindings: source.enforcedFindings.filter((finding) => isNew({ ...finding, signature: sourceSignature(finding) })),
   };
   const extensionReport = runValidateExtensionImportBoundaries({ rootDir, inventory: files });
-  const violations = extensionReport.violations.filter(({ kind, filePath, specifier }) => isNew({
+  const violations = extensionReport.violations.filter(({ kind, filePath, specifier }) => kind === 'fsl-dependency' || isNew({
     ruleId: `extension-import:${kind}`,
     filePath,
     signature: specifier,

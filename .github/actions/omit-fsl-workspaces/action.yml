@@ -1,0 +1,17 @@
+name: Omit FSL workspaces
+description: Move the FSL workspace sources out of an isolated MIT artifact build checkout
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        fsl_sources="$(mktemp -d "$RUNNER_TEMP/fsl-sources.XXXXXX")"
+        workspaces="$(node --input-type=module -e '
+          import { FSL_WORKSPACES } from "./scripts/testing/migrations/lib/fslWorkspaces.mjs";
+          console.log(FSL_WORKSPACES.map(({ directory }) => directory).join("\n"));
+        ')"
+        while IFS= read -r workspace; do
+          mv "$workspace" "$fsl_sources"
+          test ! -e "$workspace"
+        done <<< "$workspaces"
