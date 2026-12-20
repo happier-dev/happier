@@ -13,18 +13,18 @@ import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest, isPlugin
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiContextEnrichmentV1, PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
-import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
-import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
@@ -109,13 +109,14 @@ import { errorMessage, failureText, presentDesignActionFailure, readDesignHandof
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
-  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
+  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE,
+  type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 
 type ExecuteAction = (
   actionId: string,
   input: JsonValue,
-  options: { signal: AbortSignal; requestId?: string; file?: Blob },
+  options: Pick<PluginUiActionExecutionOptions, 'externalActionTarget' | 'requestId' | 'file'> & { signal: AbortSignal },
 ) => Promise<unknown>;
 
 export type DesignOperationProgressV1 = NonNullable<NonNullable<
@@ -153,7 +154,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'openNewSession'>>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
@@ -196,7 +197,7 @@ export type DesignEditorMountInput = Readonly<{
   /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
   watchBackgroundRemoval?(
     requestId: string,
-    onProgress: (progress: DesignOperationProgressV1) => void,
+    onProgress: (progress: DesignOperationProgressV1 | undefined, stop?: () => Promise<unknown>) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Live host appearance source (color scheme + docked Side Chat state). */
@@ -302,7 +303,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   let writes = 0;
   let bgRemovalState: NonNullable<Parameters<typeof DesignCanvasEditor>[0]['removeBackground']>['state'] = null;
-  let bgRemovalAbort: AbortController | null = null;
+  let bgRemovalStop: (() => Promise<unknown>) | undefined;
+  let bgRemovalTarget: PluginUiActionExecutionOptions['externalActionTarget'];
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh;
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
@@ -2047,7 +2049,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onDuplicate: reportOperation(duplicateWork, 'This design could not be duplicated.'),
               ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont } : {}),
               ...(canWrite() && designThemeModesWithDark(work) ? { onAddDarkMode: addDarkMode } : {}),
-              ...(input.sessionId ? { panel: { frames: designPanelFrames(work), listEngines: listPanelEngines, watchReconnect: watchPanelReconnect, start: startPanel } } : {}),
+              ...(input.sessionId || input.hostApi?.selectActionInput && input.hostApi.openNewSession ? { panel: {
+                frames: designPanelFrames(work), listEngines: listPanelEngines, start: startPanel,
+                ...(input.sessionId ? { watchReconnect: watchPanelReconnect } : { choosePlacement: choosePanelPlacement }),
+              } } : {}),
             } } : {})}
             chrome={appearance?.phone ? 'touch' : input.chrome}
             {...(input.hostApi && !input.frozenPreview ? {
@@ -2139,7 +2144,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                   removeBackground: {
                     state: bgRemovalState,
                     onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
-                    onCancel: () => { bgRemovalAbort?.abort(); },
+                    ...(input.hostApi?.selectActionInput ? { onChooseMachine: (frameId: string, nodeId: string) => {
+                      void chooseBackgroundRemovalMachine(frameId, nodeId);
+                    } } : {}),
+                    ...(bgRemovalStop ? { onCancel: () => { void stopBackgroundRemoval(); } } : {}),
                     ...(undoEntry && 'frameId' in undoEntry && undoEntry.cutoutNodeId ? { restore: {
                       frameId: undoEntry.frameId, nodeId: undoEntry.cutoutNodeId, run: () => { void replay('undo', undoEntry); },
                     } } : {}),
@@ -2360,8 +2368,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, { signal });
   }
 
-  async function listPanelEngines(signal: AbortSignal) {
-    const request = designPanelEnginesRequest(input.sessionId!);
+  async function choosePanelPlacement(signal: AbortSignal) {
+    const selected = await input.hostApi?.selectActionInput?.({
+      hostAction: { action: WORKFLOW_RUN_START_ACTION_ID_V1, projection: 'workflowPlacement' },
+    }, { signal });
+    return selected?.kind === 'workflowPlacement' ? selected.project : null;
+  }
+
+  async function listPanelEngines(signal: AbortSignal, project?: DesignPanelProject) {
+    const placement = project ? { machineId: project.machineId } : input.sessionId ? { sessionId: input.sessionId } : null;
+    if (!placement) return [];
+    const request = designPanelEnginesRequest(placement);
     return designPanelEngines(await input.executeAction(request.actionId, request.input, { signal }));
   }
 
@@ -2383,17 +2400,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Start a Design panel: one `panel/start` for the frame at the revision this Work has once its edits are saved. */
-  async function startPanel(request: Readonly<{ brief: string; frameId: string; engines: readonly string[]; judge?: string }>) {
+  async function startPanel(request: Readonly<{ brief: string; frameId: string; engines: readonly string[]; judge?: string; project?: DesignPanelProject }>) {
     const saved = await savedWork();
     if (!saved?.artifact) return;
     const { ref, revision } = saved.artifact;
     const frame = saved.work.frames[request.frameId];
-    if (!frame || !input.sessionId) throw new Error('This frame is no longer in the Work.');
-    const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, designPanelStartInput({
-      sessionId: input.sessionId, brief: request.brief, ref, revision,
+    if (!frame) throw new Error('This frame is no longer in the Work.');
+    const project = input.sessionId ? undefined : request.project;
+    const panelInput = designPanelStartInput({
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      brief: request.brief, ref, revision,
       frame: { frameId: request.frameId, frameRevision: frame.frameRevision },
       engines: request.engines, ...(request.judge ? { judge: request.judge } : {}),
-    }), options);
+    });
+    if (!input.sessionId) {
+      if (!project || !input.hostApi?.openNewSession) throw new Error('Choose where this panel runs.');
+      await input.hostApi.openNewSession({
+        placement: { kind: 'exactTarget', serverId: input.serverId, machineId: project.machineId, directory: project.directory },
+        postCreateAction: {
+          action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart },
+          input: panelInput, sessionIdPath: 'sessionId',
+        },
+      }, options);
+      if (root && !input.signal.aborted) input.onStatus('Continue in New Session to start this panel.');
+      return;
+    }
+    const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, panelInput, options);
     if (isPluginActionApprovalRequestCreated(result)) {
       input.onStatus('Approve the request to start the Design panel.');
       return;
@@ -2772,35 +2804,77 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       : `${label}…`;
   }
 
+  async function chooseBackgroundRemovalMachine(frameId: string, nodeId: string) {
+    try {
+      const selected = await input.hostApi?.selectActionInput?.({
+        hostAction: { action: 'externalActionTarget', projection: 'machineTarget' },
+      }, { signal: input.signal });
+      if (!root || input.signal.aborted || selected?.kind !== 'machineTarget') return;
+      bgRemovalTarget = { kind: 'machine', machineId: selected.target.machineId };
+      await removeBackground(frameId, nodeId);
+    } catch (error) {
+      const presented = isPluginError(error)
+        ? await input.presentFailure?.(error, input.signal).catch(() => undefined)
+        : undefined;
+      if (!root || input.signal.aborted) return;
+      bgRemovalState = { frameId, nodeId, busy: false, machineOffline: true,
+        error: presented ?? formatBackgroundRemovalError(error) };
+      render();
+    }
+  }
+
+  async function stopBackgroundRemoval() {
+    const stop = bgRemovalStop;
+    if (!stop || !bgRemovalState?.busy) return;
+    try {
+      const result = await stop();
+      if (!root || input.signal.aborted) return;
+      if (awaitingApproval(result, 'background removal cancellation')) return;
+      if (isRecord(result) && (result.kind === 'unsupported' || result.kind === 'not_found')) {
+        input.onStatus(result.kind === 'unsupported'
+          ? 'This background removal cannot be stopped.'
+          : 'This background removal is no longer available to stop.');
+      }
+      // Stop admission is not settlement. The original Action owns the result and progress lifetime.
+    } catch (error) {
+      if (!root || input.signal.aborted) return;
+      const presented = isPluginError(error)
+        ? await input.presentFailure?.(error, input.signal).catch(() => undefined) : undefined;
+      if (root && !input.signal.aborted) input.onStatus(presented ?? formatBackgroundRemovalError(error));
+    }
+  }
+
   async function removeBackground(frameId: string, nodeId: string) {
     if (!artifact || !editable() || !canWrite() || bgRemovalState?.busy) return;
     const controller = new AbortController();
-    bgRemovalAbort = controller;
+    bgRemovalStop = undefined;
     bgRemovalState = { frameId, nodeId, busy: true, progressLabel: 'Removing background…', error: null };
     render();
     let disposeOperationWatch: (() => void | Promise<void>) | undefined;
-    const runSignal = AbortSignal.any([input.signal, controller.signal]);
+    const runSignal = AbortSignal.any([observationSignal, controller.signal]);
     let entry: DesignLayerHistoryEntry | undefined;
     try {
       await enqueue(async (_snapshot, refuse) => {
         runSignal.throwIfAborted();
         const requestId = globalThis.crypto.randomUUID();
         if (input.watchBackgroundRemoval) {
-          try {
-            const sub = await input.watchBackgroundRemoval(requestId, progress => {
-              if (!root || input.signal.aborted || controller.signal.aborted || !bgRemovalState?.busy) return;
-              const progressLabel = formatBackgroundRemovalProgress(progress);
-              const transfer = progress.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
-              if (bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
-                  || bgRemovalState.transfer?.total !== transfer?.total) {
-                bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
-                render();
-              }
-            }, { signal: runSignal });
+          void input.watchBackgroundRemoval(requestId, (progress, stop) => {
+            if (!root || runSignal.aborted || !bgRemovalState?.busy) return;
+            const stopChanged = Boolean(bgRemovalStop) !== Boolean(stop);
+            bgRemovalStop = stop;
+            const progressLabel = progress ? formatBackgroundRemovalProgress(progress) : bgRemovalState.progressLabel;
+            const transfer = progress?.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
+            if (stopChanged || bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
+                || bgRemovalState.transfer?.total !== transfer?.total) {
+              bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
+              render();
+            }
+          }, { signal: runSignal }).then(sub => {
+            if (runSignal.aborted) return sub.dispose();
             disposeOperationWatch = () => sub.dispose();
-          } catch {
-            // Best-effort inline progress subscription; action execution continues regardless.
-          }
+          }).catch(() => {
+            // Observation must never delay admission or replace the finite Action's result.
+          });
         }
         runSignal.throwIfAborted();
         const result = await input.executeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
@@ -2808,7 +2882,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           expectedRevision: artifact.revision,
           frameId,
           nodeId,
-        }, { signal: runSignal, requestId });
+        }, { signal: runSignal, requestId, ...(bgRemovalTarget ? { externalActionTarget: bgRemovalTarget } : {}) });
         if (!root || input.signal.aborted) return;
         if (!awaitingApproval(result, 'background removal', 'adding', refuse) && await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
           const recorded = layerHistory.peek('undo');
@@ -2816,13 +2890,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
       }, false, async error => {
         if (!root || input.signal.aborted || controller.signal.aborted
-            || (isPluginError(error) && error.code === 'plugin_operation_aborted')) return;
+            || (isPluginError(error) && (error.code === 'plugin_operation_aborted' || error.code === 'cancelled'))) return;
         const presented = isPluginError(error)
           ? await input.presentFailure?.(error, runSignal).catch(() => undefined)
           : undefined;
         if (root && !runSignal.aborted) {
           bgRemovalState = {
             frameId, nodeId, busy: false, progressLabel: null, error: presented ?? formatBackgroundRemovalError(error),
+            ...(isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')
+              ? { machineOffline: true } : {}),
           };
         }
       });
@@ -2834,7 +2910,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     } finally {
       void disposeOperationWatch?.();
-      if (bgRemovalAbort === controller) bgRemovalAbort = null;
+      controller.abort();
+      bgRemovalStop = undefined;
     }
   }
 

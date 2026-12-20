@@ -57,7 +57,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                 actionId: SESSION_BOARD_ACTION_IDS_V1[1],
                 onlyWhen: { kind: 'exists', value: input('publication') },
                 input: {
-                    sessionId: { kind: 'origin_session_id' },
+                    sessionId: input('publication', ['source', 'instance', 'bindings', 'session', 'value', 'sessionId']),
                     itemId: input('publication', ['runId']),
                     expectedItemRevision: literal(null),
                     destination: literal('both'),

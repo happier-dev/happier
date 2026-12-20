@@ -1,5 +1,7 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
@@ -255,7 +257,7 @@ export function designSocialLaunch(
 /** Start a Design panel (`panel/start`): the brief, this Work's frame at its current revision, and the chosen models. */
 export function designPanelStartInput(
   input: Readonly<{
-    sessionId: string;
+    sessionId?: string;
     brief: string;
     ref: Readonly<{ serverId: string; artifactId: string }>;
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
@@ -263,12 +265,12 @@ export function designPanelStartInput(
     engines: readonly string[];
     judge?: string;
   }>,
-): JsonValue {
+): Record<string, JsonValue> {
   const { serverId, artifactId } = input.ref;
   const { headerVersion, bodyVersion } = input.revision;
   return {
     runId: globalThis.crypto.randomUUID(),
-    sessionId: input.sessionId,
+    ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
     brief: input.brief.trim(),
     target: {
       ref: { serverId, artifactId },
@@ -279,6 +281,8 @@ export function designPanelStartInput(
     ...(input.judge ? { judgeEngine: input.judge } : {}),
   };
 }
+
+export type DesignPanelProject = Extract<SelectActionInputResult, { kind: 'workflowPlacement' }>['project'];
 
 /** A model the panel can run, from the Session's enabled backends (`execution.backends.enabled`). */
 export type DesignPanelEngine = Readonly<{ value: string; label: string; description?: string; disabled?: boolean }>;
@@ -299,8 +303,10 @@ export function designPanelEngines(result: unknown): readonly DesignPanelEngine[
  * The models a panel in this Session can run: the core options resolver over the panel's `engines` source
  * (`execution.backends.enabled`, read for the Session's Machine). The id is the SDK's typed host Action.
  */
-export function designPanelEnginesRequest(sessionId: string): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
-  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', sessionId } };
+export function designPanelEnginesRequest(
+  placement: Readonly<{ sessionId: string }> | Readonly<{ machineId: string }>,
+): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
+  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', ...placement } };
 }
 
 /** The frames a panel can start from, by the title the canvas shows. */

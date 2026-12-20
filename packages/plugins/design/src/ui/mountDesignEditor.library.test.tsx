@@ -104,7 +104,10 @@ async function mount(
       ...extra,
     });
   });
-  return { host, statuses };
+  return { host, statuses, signal: lifetime.signal, detachEditor() {
+    detach?.();
+    detach = undefined;
+  } };
 }
 
 const librarySheet = '[data-testid=design-save-to-library]';
@@ -756,7 +759,7 @@ describe('Studio component library', () => {
     expect(undo.disabled).toBe(true);
   });
 
-  it.each(['progress', 'offline'] as const)('presents background removal %s inline', async (scenario) => {
+  it.each(['progress', 'offline', 'unreachable', 'detach'] as const)('presents background removal %s inline', async (scenario) => {
     const base = createPricingWork();
     const frame = base.frames[frameId]!;
     const imgId = 'img-hero';
@@ -798,12 +801,20 @@ describe('Studio component library', () => {
     }));
     let emitProgress: ((progress: DesignOperationProgressV1) => void) | undefined;
     let resolveRemove!: (value: unknown) => void;
+    let removeAttempts = 0;
+    let observerSignal: AbortSignal | undefined;
+    let actionSignal: AbortSignal | undefined;
+    const recovering = scenario === 'offline' || scenario === 'unreachable';
+    const selectActionInput = vi.fn<NonNullable<NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']>['selectActionInput']>>()
+      .mockResolvedValueOnce({ kind: 'cancelled' })
+      .mockResolvedValueOnce({ kind: 'machineTarget', target: { serverId: 'home', machineId: 'chosen-machine' }, machineDisplayName: 'Chosen Machine' })
+      .mockResolvedValue({ kind: 'machineTarget', target: { serverId: 'home', machineId: 'backup-machine' }, machineDisplayName: 'Backup Machine' });
     const refusal = new PluginError({ code: 'machine_offline' });
     const presentFailure = vi.fn(async () => 'Choose an online Machine to remove the background.');
     let editCount = 0;
-    const { host } = await mount(
+    const { host, signal, detachEditor } = await mount(
       workWithImg,
-      async (id, payload) => {
+      async (id, payload, options) => {
         if (id === DESIGN_ACTION_IDS.edit) {
           const restoring = editCount++ === 0;
           const assetId = restoring ? original.assetId : cutout.assetId;
@@ -815,15 +826,23 @@ describe('Studio component library', () => {
         }
         if (id === 'discussion.list') return emptyDiscussions;
         if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
-          if (scenario === 'offline') throw refusal;
+          if (recovering) {
+            if (removeAttempts++ === 0) throw refusal;
+            const machineId = removeAttempts === 2 ? 'chosen-machine' : 'backup-machine';
+            expect(options).toMatchObject({ externalActionTarget: { kind: 'machine', machineId } });
+            if (scenario === 'unreachable' && removeAttempts === 2) throw new PluginError({ code: 'machine_unreachable' });
+          }
+          actionSignal = options?.signal;
           return await new Promise((resolve) => { resolveRemove = resolve; });
         }
         throw new Error(id);
       },
       {
         opened, reopen, presentFailure,
+        hostApi: { openSideChat: async () => {}, publishCurrentUiContext: () => {}, selectActionInput },
         editorOptions: { initialSelection: { frameId, layerId: imgId } },
-        watchBackgroundRemoval: async (_requestId, listener) => {
+        watchBackgroundRemoval: async (_requestId, listener, options) => {
+          observerSignal = options.signal;
           emitProgress = listener;
           return { dispose: vi.fn() };
         },
@@ -837,13 +856,39 @@ describe('Studio component library', () => {
     const removeBtn = button(host, 'Remove background');
     expect(removeBtn).toBeDefined();
     await act(async () => removeBtn!.click());
-    if (scenario === 'offline') {
+    if (recovering) {
       expect(presentFailure).toHaveBeenCalledWith(refusal, expect.any(AbortSignal));
       expect(host.textContent).toContain('Choose an online Machine to remove the background.');
-      expect(button(host, 'Remove background')?.disabled).toBe(false);
-      return;
+      expect(button(host, 'Remove background')?.disabled).toBe(true);
+      await act(async () => button(host, 'Choose Machine')!.click());
+      expect(button(host, 'Remove background')?.disabled).toBe(true);
+      expect(removeAttempts).toBe(1);
+      await act(async () => button(host, 'Choose Machine')!.click());
+      expect(selectActionInput).toHaveBeenLastCalledWith({ hostAction: {
+        action: 'externalActionTarget', projection: 'machineTarget',
+      } }, { signal: expect.any(AbortSignal) });
+      expect(removeAttempts).toBe(2);
+      if (scenario === 'unreachable') {
+        expect(button(host, 'Choose Machine')).toBeDefined();
+        expect(button(host, 'Remove background')?.disabled).toBe(true);
+        await act(async () => button(host, 'Choose Machine')!.click());
+        expect(removeAttempts).toBe(3);
+      }
     }
     expect(host.textContent).toContain('Removing background');
+    if (scenario === 'detach') {
+      expect(observerSignal?.aborted).toBe(false);
+      await act(async () => detachEditor());
+      try {
+        expect(signal.aborted).toBe(false);
+        expect(observerSignal?.aborted).toBe(true);
+        expect(actionSignal?.aborted).toBe(true);
+      } finally {
+        await act(async () => resolveRemove({ revision: { headerVersion: 1, bodyVersion: 2 } }));
+      }
+      expect(reopen).not.toHaveBeenCalled();
+      return;
+    }
 
     await act(async () => emitProgress?.({ kind: 'phase', phase: 'needs_runtime', label: 'Installing local ML runtime' }));
     expect(host.textContent).toContain('Installing local ML runtime');

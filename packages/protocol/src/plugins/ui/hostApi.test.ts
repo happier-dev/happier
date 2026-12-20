@@ -12,6 +12,8 @@ import {
 import {
   PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1,
   PluginUiHostApiDiagnosticV1Schema,
+  PluginUiSelectActionInputRequestV1Schema,
+  PluginUiSelectActionInputResultV1Schema,
   PluginUiHostApiOpenExternalLinkRequestV1Schema,
   PluginUiHostApiRequestEnvelopeV1Schema,
   PluginUiHostApiWriteClipboardRequestV1Schema,
@@ -326,5 +328,24 @@ describe('caller-authored hosted HTML host-method ceiling', () => {
     for (const operation of PLUGIN_UI_HOST_TRANSPORT_OPERATIONS_V1) {
       expect(PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1).not.toContain(operation);
     }
+  });
+});
+
+
+describe('plain Machine target selection', () => {
+  const request = { hostAction: { action: 'externalActionTarget', projection: 'machineTarget' } };
+  it('accepts a no-invoke Machine choice without a workflow or checkout', () => {
+    expect(PluginUiSelectActionInputRequestV1Schema.parse(request)).toEqual(request);
+    for (const machineDisplayName of ['Build computer', null]) {
+      const result = { kind: 'machineTarget', target: { serverId: 'home-a', machineId: 'machine-b' }, machineDisplayName };
+      expect(PluginUiSelectActionInputResultV1Schema.parse(result)).toEqual(result);
+    }
+    expect(PluginUiSelectActionInputResultV1Schema.parse({ kind: 'cancelled' })).toEqual({ kind: 'cancelled' });
+  });
+  it('keeps target requests and routing results closed', () => {
+    expect(PluginUiSelectActionInputRequestV1Schema.safeParse({ ...request, projectQuery: { kind: 'saved' } }).success).toBe(false);
+    expect(PluginUiSelectActionInputRequestV1Schema.safeParse({ hostAction: { ...request.hostAction, action: 'workflow.run.start' } }).success).toBe(false);
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'machineTarget',
+      target: { serverId: 'home-a', machineId: 'machine-b', directory: '/checkout' }, machineDisplayName: null }).success).toBe(false);
   });
 });

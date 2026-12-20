@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PluginUiExecuteActionRequestV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema } from './hostApiRequests.js';
 import { isPluginUiHostMethodSupportedInVersionV1, resolvePluginUiHostApiVersionV1 } from './hostApiVersion.js';
 
 import {
@@ -15,6 +16,17 @@ import {
 } from './hostApiWire.js';
 
 const identity = { instanceId: 'mount-1', mountNonce: 'nonce-1' };
+
+it('carries a selected Machine into an Action without a Project, while keeping Session placement exclusive', () => {
+  const request = { wireVersion: 1, kind: 'request', identity, requestId: 'selected-machine', method: 'executeAction',
+    payload: { action: { pluginId: 'happier.design', localId: 'assets/remove-background' },
+      input: {}, externalActionTarget: { kind: 'machine', machineId: 'chosen-machine' } } };
+  expect(PluginUiHostApiWireEnvelopeV1Schema.safeParse(request).success).toBe(true);
+  expect(PluginUiExecuteActionRequestV1Schema.safeParse(request.payload).success).toBe(true);
+  expect(PluginUiExecuteActionRequestV1Schema.safeParse({ ...request.payload,
+    sessionAddress: { serverId: 'home', sessionId: 'session' },
+  }).success).toBe(false);
+});
 
 describe('host Action refusal evidence', () => {
   it('accepts the exact canonical pre-dispatch marker on host errors', () => {
@@ -377,4 +389,20 @@ describe('plugin UI host API wire envelope', () => {
       },
     }).success).toBe(false);
   });
+});
+
+
+it('round-trips the plain Machine target request and settlements over the host wire', () => {
+  const payload = PluginUiSelectActionInputRequestV1Schema.parse({
+    hostAction: { action: 'externalActionTarget', projection: 'machineTarget' },
+  });
+  const request = { wireVersion: 1, kind: 'request', identity, requestId: 'machine-selection', method: 'selectActionInput', payload };
+  expect(PluginUiHostApiWireEnvelopeV1Schema.parse(JSON.parse(JSON.stringify(request)))).toEqual(request);
+  for (const result of [{ kind: 'machineTarget', target: { serverId: 'home-a', machineId: 'machine-b' }, machineDisplayName: 'Build computer' }, { kind: 'cancelled' }]) {
+    const response = { wireVersion: 1, kind: 'result', identity, requestId: request.requestId, method: request.method, result };
+    const decoded = PluginUiHostApiWireEnvelopeV1Schema.parse(JSON.parse(JSON.stringify(response)));
+    expect(decoded).toEqual(response);
+    if (decoded.kind !== 'result') throw new Error('Expected result');
+    expect(PluginUiSelectActionInputResultV1Schema.parse(decoded.result)).toEqual(result);
+  }
 });

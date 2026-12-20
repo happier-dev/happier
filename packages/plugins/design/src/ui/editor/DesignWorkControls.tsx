@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { DesignForm } from '../DesignForm.js';
+
 
 import {
   designAddedViewport,
@@ -8,6 +9,7 @@ import {
   designToggledViewport,
   type DesignFormatRow,
   type DesignPanelEngine,
+  type DesignPanelProject,
   type DesignViewportsChange,
 } from '../designWorkIntents.js';
 import { DesignIcon } from './designIcons.js';
@@ -19,11 +21,12 @@ export type DesignWorkViewports = Readonly<{
   onUpdate(change: DesignViewportsChange): void;
 }>;
 
-/** Start a Design panel (`panel/start`) from the Work menu; present only when the Work is open in a Session. */
+/** Start a Design panel (`panel/start`) from the Work menu. */
 export type DesignWorkPanel = Readonly<{
   sessionTitle?: string;
   frames: readonly Readonly<{ frameId: string; title: string }>[];
-  listEngines(signal: AbortSignal): Promise<readonly DesignPanelEngine[]>;
+  choosePlacement?(signal: AbortSignal): Promise<DesignPanelProject | null>;
+  listEngines(signal: AbortSignal, project?: DesignPanelProject): Promise<readonly DesignPanelEngine[]>;
   watchReconnect?(refresh: () => void, signal: AbortSignal): Promise<{ dispose(): void | Promise<void> } | undefined>;
   start(
     request: Readonly<{
@@ -31,6 +34,7 @@ export type DesignWorkPanel = Readonly<{
       frameId: string;
       engines: readonly string[];
       judge?: string;
+      project?: DesignPanelProject;
     }>,
   ): Promise<void>;
 }>;
@@ -256,6 +260,9 @@ export function DesignPanelStartSheet({
   const [failed, setFailed] = useState<string>();
   const [starting, setStarting] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [project, setProject] = useState<DesignPanelProject>();
+  const placementRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => placementRequest.current?.abort(), []);
   // The editor draws again whenever a save settles; that must not read the models again or clear why a start failed.
   const { listEngines, watchReconnect } = panel;
   useEffect(() => {
@@ -269,10 +276,11 @@ export function DesignPanelStartSheet({
     return () => controller.abort();
   }, [watchReconnect]);
   useEffect(() => {
+    if (panel.choosePlacement && !project) return;
     const request = new AbortController();
     setEngines(null);
     setFailed(undefined);
-    listEngines(request.signal).then(
+    listEngines(request.signal, project).then(
       (rows) => {
         if (request.signal.aborted) return;
         setEngines(rows);
@@ -288,13 +296,33 @@ export function DesignPanelStartSheet({
           setFailed(
             error instanceof Error && error.message
               ? error.message
-              : 'The models for this Session could not be listed.',
+              : 'The models for this placement could not be listed.',
           );
         }
       },
     );
     return () => request.abort();
-  }, [listEngines, attempt]);
+  }, [listEngines, project, attempt]);
+  async function choosePlacement() {
+    if (!panel.choosePlacement || placementRequest.current) return;
+    const request = new AbortController();
+    placementRequest.current = request;
+    setFailed(undefined);
+    try {
+      const choice = await panel.choosePlacement(request.signal);
+      if (request.signal.aborted || choice === null) return;
+      setChosen([]);
+      setJudge(NO_JUDGE);
+      setEngines(null);
+      setProject(choice);
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setFailed(error instanceof Error ? error.message : 'The Run placement could not be selected.');
+      }
+    } finally {
+      placementRequest.current = null;
+    }
+  }
   const frame = panel.frames.find((candidate) => candidate.frameId === frameId);
   const judgeLabel =
     engines?.find((row) => row.value === judge)?.label ?? 'No judge';
@@ -304,7 +332,7 @@ export function DesignPanelStartSheet({
     setStarting(true);
     setFailed(undefined);
     panel
-      .start({ brief, frameId, engines: chosen, ...(judge ? { judge } : {}) })
+      .start({ brief, frameId, engines: chosen, ...(judge ? { judge } : {}), ...(project ? { project } : {}) })
       .then(onClose, (error: unknown) => {
         setStarting(false);
         setFailed(
@@ -314,9 +342,9 @@ export function DesignPanelStartSheet({
         );
       });
   };
-  const where = panel.sessionTitle
-    ? `in ${panel.sessionTitle}`
-    : 'in this Session';
+  const where = panel.choosePlacement
+    ? project ? `in ${project.directory}` : 'as a detached Run'
+    : panel.sessionTitle ? `in ${panel.sessionTitle}` : 'in this Session';
   return (
     <div
       className="dce-libmodal"
@@ -330,13 +358,7 @@ export function DesignPanelStartSheet({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <form
-        className="dce-libsave"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
+      <DesignForm className="dce-libsave" onSubmit={submit}>
         <div className="dce-libsave-head">
           <h2 id={`${ids}-title`}>Start a Design panel</h2>
           <p>
@@ -401,7 +423,12 @@ export function DesignPanelStartSheet({
               </DesignMenu>
             </div>
           ) : null}
-          <div className="dce-fld">
+          {panel.choosePlacement ? (
+            <button type="button" className="dce-btn ghost" disabled={starting} onClick={() => void choosePlacement()}>
+              {project ? `Change placement: ${project.directory}` : 'Choose where it runs'}
+            </button>
+          ) : null}
+          {!panel.choosePlacement || project ? <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
               Models
               <span>
@@ -411,7 +438,7 @@ export function DesignPanelStartSheet({
             {engines === null ? (
               <span className="dce-fbox quiet">
                 <i className="dce-spin" />
-                Reading the Session's models…
+                Reading available models…
               </span>
             ) : engines.length ? (
               <div className="dce-libparams" role="group" aria-label="Models">
@@ -445,10 +472,10 @@ export function DesignPanelStartSheet({
               </div>
             ) : !failed ? (
               <span className="dce-fbox quiet">
-                No models are set up for this Session yet.
+                No models are set up for this placement yet.
               </span>
             ) : null}
-          </div>
+          </div> : null}
           {engines?.length ? (
             <div className="dce-fld">
               <span className="dce-lbl">Judge</span>
@@ -508,8 +535,7 @@ export function DesignPanelStartSheet({
         </div>
         <div className="dce-libsave-foot">
           <span className="note">
-            Runs as a Workflow {where}. Results land on the Session's Design
-            panel.
+            {panel.choosePlacement ? 'Follow the results in Workflow Runs.' : "Results land on the Session's Design panel."}
           </span>
           <button type="button" className="dce-btn ghost" onClick={onClose}>
             Cancel
@@ -518,7 +544,7 @@ export function DesignPanelStartSheet({
             {starting ? <i className="dce-spin" /> : null}Start panel
           </button>
         </div>
-      </form>
+      </DesignForm>
     </div>
   );
 }

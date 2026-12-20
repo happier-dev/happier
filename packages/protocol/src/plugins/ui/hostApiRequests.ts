@@ -14,6 +14,9 @@ import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '..
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
 import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
 import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '../../actions/actionPolicyActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
@@ -656,7 +659,12 @@ export const PluginUiExecuteActionRequestV1Schema = lazyZodSchema(() => z.strict
   // the surface-navigation launch budget does not bound an invocation.
   input: zMini.optional(PluginUiJsonValueV1Schema),
   sessionAddress: zMini.optional(ActionSessionAddressV1Schema),
-}));
+  externalActionTarget: z.optional(ExternalActionTargetV1Schema),
+}).check(z.refine(request => request.externalActionTarget === undefined
+  || (request.sessionAddress === undefined && request.externalActionTarget.kind === 'machine'), {
+  path: ['externalActionTarget'],
+  message: 'Machine placement cannot accompany a Session',
+})));
 export type PluginUiExecuteActionRequestV1 =
   z.infer<typeof PluginUiExecuteActionRequestV1Schema>;
 
@@ -1017,6 +1025,12 @@ export type PluginUiPreparedReviewWorkspaceResultV1 = z.infer<
 
 export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal('externalActionTarget'), projection: z.literal('machineTarget') }),
+  }),
+  z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(WORKFLOW_RUN_START_ACTION_ID_V1), projection: z.literal('workflowPlacement') }),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal(ARTIFACT_FOLDER_SET_ACTION_ID_V1), projection: z.literal('artifactFolder') }),
     folderId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   }),
@@ -1122,11 +1136,17 @@ const PluginUiSelectActionInputExecutionRunLaunchV1Schema = lazyZodSchema(() => 
 /** Exact no-invoke settlements, targeted submission, or cancellation. */
 export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
+    kind: z.literal('machineTarget'),
+    target: MachineTargetV1Schema,
+    machineDisplayName: z.nullable(z.string()),
+  }),
+  z.strictObject({
     kind: z.literal('approvalProfile'),
     profileId: z.nullable(ApprovalProfileIdV1Schema),
     label: z.string().check(z.trim(), z.minLength(1)),
   }),
   z.strictObject({ kind: z.literal('notificationDestination'), channel: HealthCheckAlertChannelV1Schema }),
+  z.strictObject({ kind: z.literal('workflowPlacement'), project: WorkflowProjectTargetV1Schema }),
   z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),

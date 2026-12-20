@@ -4,9 +4,11 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
-import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
-import { WorkflowDirectRunAdmissionIdV1Schema } from '@happier-dev/plugin-sdk/automations';
+import {
+    formatWorkflowDefinitionRefV1,
+    parseWorkflowLiteralEngineSelectionV1,
+    WorkflowDirectRunAdmissionIdV1Schema,
+} from '@happier-dev/plugin-sdk/automations';
 
 import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
@@ -21,7 +23,7 @@ const pinnedArtifact = {
 const engineSelection = z.union([z.string(), z.looseObject({})]);
 const input = z.strictObject({
     runId: WorkflowDirectRunAdmissionIdV1Schema,
-    sessionId: designId,
+    sessionId: z.optional(designId),
     brief: z.string().trim().min(1),
     target: DesignPanelTargetSchema,
     system: z.strictObject(pinnedArtifact).optional(),
@@ -49,12 +51,17 @@ function selectEngine(engine: z.infer<typeof engineSelection>) {
 
 export const designPanelStartAction = {
     ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, 'Start a Design panel', input, true,
-        async ({ runId, brief, target, system, evidence, engines, judgeEngine }, context) => {
+        async ({ runId, sessionId, brief, target, system, evidence, engines, judgeEngine }, context) => {
             const targets = context.sessionTargetsV1?.targets;
-            const session = targets?.length === 1 ? targets[0] : undefined;
-            if (!session || [target, ...(system ? [system] : []), ...(evidence ?? [])]
-                .some(artifact => artifact.ref.serverId !== session.serverId)) {
-                throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
+            const session = sessionId && targets?.length === 1 ? targets[0] : undefined;
+            if (sessionId && !session) {
+                throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session on this Home.' });
+            }
+            const serverId = session?.serverId ?? context.accountScope?.serverId;
+            if ([target, ...(system ? [system] : []), ...(evidence ?? [])]
+                .some(artifact => artifact.ref.serverId !== serverId)) {
+                throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
+                    message: 'Select Design references on this Home.' });
             }
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
@@ -63,9 +70,12 @@ export const designPanelStartAction = {
                 }), pluginVersion: context.plugin.version },
                 inputs: { brief, target, system: system ?? null, evidence: evidence ?? [], engines: engines.map(selectEngine),
                     judgeSelection: judgeEngine === undefined ? [] : [selectEngine(judgeEngine)],
-                    publication: designPanelPublication(runId, session) },
-                executionTarget: { kind: 'session' },
-            }, { sessionAddress: session, signal: context.signal });
+                    ...(session ? { publication: designPanelPublication(runId, session) } : {}) },
+                executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
+            }, {
+                signal: context.signal,
+                ...(session ? { sessionAddress: session } : {}),
+            });
         }),
     sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
 };

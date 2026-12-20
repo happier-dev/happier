@@ -1199,6 +1199,15 @@ Project Source. Home uses that address only on the matching Home. Older retained
 Runs can omit the field. A CLI that emits it needs a matching Home reader because
 earlier 0.3 readers reject new fields in the closed authority response.
 
+The hosted `selectActionInput` contract also accepts Machine and Workflow
+placement projections. Background removal uses the Machine choice as optional
+`executeAction` transport metadata, which the Home signs for that receiver.
+First-use Design Panel uses the Workflow placement choice to open New Session
+with the chosen Machine and Project. After creation, the Panel starts the
+Workflow with that Session and its admitted target. Update the 0.3 guest and
+host together because earlier strict readers refuse the new projections and
+optional metadata.
+
 ## Applied parent Connected Service reads (unreleased 0.3)
 
 The daemon and Session runner may return a closed `reason` on an unavailable

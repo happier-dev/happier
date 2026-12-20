@@ -200,7 +200,7 @@ import {
 } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { createPluginSurfaceAccountActionServices } from './pluginSurfaceAccountActionServices';
-import { executeAccountActionAtRuntimeHost, resolvesAccountActionLocally } from './accountActionPlacement';
+import { executeContributedActionAtRuntimeHost, resolvesAccountActionLocally } from './accountActionPlacement';
 import { readAccountTargetedContributionSnapshot } from './accountTargetedContributionSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createPluginSurfaceSessionHandlers } from './pluginSurfaceSessionState';
@@ -2306,7 +2306,7 @@ async function executeClientContributedAction(
                 const caller = resolveMountedPluginActionCaller(input);
                 const clientCaller = input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null;
                 const context = mountedHostActionContext(input, caller, clientCaller, 'action.invoke');
-                return executeAccountActionAtRuntimeHost({ accountScope: accountLifetime.scope,
+                return executeContributedActionAtRuntimeHost({ accountScope: accountLifetime.scope,
                     action: identity, execution: current.action.execution, input: actionInput, signal,
                     activeOwnHostedUi: activeOwnMountedUi,
                     ...(confirmedInvocation ? { confirmedInvocation } : {}),
@@ -2816,6 +2816,33 @@ async function executeContributedAction(
     // registration. Both placements borrow this mount's existing admission
     // waiter, never replaying an already-entered Account caller.
     const declaredAction = projectedAction ?? input.resolveContributedAction?.(identity);
+    // Explicit daemon placement uses the same whole-Action target admission
+    // and requester transport as Account Actions. The mounting Machine does
+    // not own readiness for an Action addressed to another Machine.
+    if (!input.admissionOnly && declaredAction?.execution.target === 'daemon'
+        && input.hostAction?.context?.externalActionTarget?.kind === 'machine'
+        && !input.resourceCaller && !input.requiredReadOnly && !input.readObservation && !input.actionFile) {
+        const selected = settleSelectedTargetedOperation(input, identity, caller);
+        if (!selected.ok) return selected;
+        if (selected.relay) return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
+        const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
+        const context = mountedHostActionContext(input, caller,
+            input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null,
+            ACTION_INVOKE_ACTION_ID_V1, readActionOriginSurface(input));
+        const serverId = lifetime?.scope.serverId ?? context.serverId;
+        const accountId = lifetime?.scope.accountId ?? context.expectedAccountId ?? context.runtimeAccountId;
+        if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
+        try {
+            input.onInvocationAdmitted?.();
+            const result = await executeContributedActionAtRuntimeHost({ accountScope: { serverId, accountId },
+                action: identity, execution: declaredAction.execution, input: selected.input, useSelectedHost: true,
+                activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction.context, declaredAction),
+                signal: input.signal ?? new AbortController().signal,
+                context: { ...context, surface: input.invocationSurface ?? 'ui' },
+                executeLocal: () => { throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' }); } });
+            return { ok: true, result: projectNativeJsonValueForTransport(result) };
+        } catch (error) { return clientActionPreparationFailure(error); }
+    }
     if (!input.admissionOnly && declaredAction && input.settleContributedAction) {
         const readiness = await input.settleContributedAction(identity, { signal: input.signal,
             machineAvailability: input.machineAvailability,
@@ -2905,7 +2932,7 @@ async function executeContributedAction(
             const authority = await contributedInvocationAuthority(input, accountScope.serverId);
             try {
                 input.onInvocationAdmitted?.();
-                const result = await executeAccountActionAtRuntimeHost({ accountScope, action: identity, execution,
+                const result = await executeContributedActionAtRuntimeHost({ accountScope, action: identity, execution,
                     input: value, sourceMachineId, readOnly,
                     activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
@@ -3250,19 +3277,26 @@ export function createPluginSurfaceActionDispatchHandler(
             selectedActionInput = selected.data;
         }
 
-        if (payload.data.sessionAddress !== undefined && input.actionAccountLifetime?.isCurrent() === false) {
+        const { sessionAddress, externalActionTarget } = payload.data;
+        const addressed = sessionAddress !== undefined || externalActionTarget !== undefined;
+        if (addressed && input.actionAccountLifetime?.isCurrent() === false) {
             return createPluginSurfaceHostApiError('unavailable', ['action_account_scope_changed']);
         }
-        const hostAction = payload.data.sessionAddress !== undefined && input.actionAccountLifetime && input.hostAction
+        if (externalActionTarget && !input.hostAction) {
+            return createPluginSurfaceHostApiError('unavailable', ['plugin_surface_host_action_unavailable']);
+        }
+        const hostAction = addressed && input.hostAction
             ? { ...input.hostAction, context: { ...input.hostAction.context,
-                ...(input.hostAction.context?.expectedAccountId === undefined
-                    ? { expectedAccountId: input.actionAccountLifetime.scope.accountId } : {}) } }
+                ...(input.hostAction.context?.expectedAccountId === undefined && input.actionAccountLifetime
+                    ? { expectedAccountId: input.actionAccountLifetime.scope.accountId } : {}),
+                ...(externalActionTarget && !input.hostAction.context?.externalActionExecutionAuthorization
+                    ? { externalActionTarget } : {}) } }
             : input.hostAction;
         const cancellation = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
-            ...(!targetedOperation && !payload.data.sessionAddress && input.environmentDatabaseTarget
+            ...(!targetedOperation && !addressed && input.environmentDatabaseTarget
                 ? { environmentDatabaseTarget: input.environmentDatabaseTarget } : {}),
             ...(source && options?.actionFile ? { actionFile: { source, file: options.actionFile } } : {}),
             ...(options?.activeMountedUi ? { activeMountedUi: true as const } : {}),

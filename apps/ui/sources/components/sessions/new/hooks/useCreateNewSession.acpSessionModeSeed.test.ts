@@ -21,6 +21,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome } from './newSessionScreenModelTestHelpers';
 import type { HandleCreateSessionOptions } from './useCreateNewSession';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -47,8 +48,9 @@ const newSessionPush = vi.hoisted(() => vi.fn<(route: unknown) => void>());
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => false));
 const nativeSpawnReview = vi.hoisted(() => ({ respond: false }));
+const designPanelReview = vi.hoisted(() => ({ pendingTitle: undefined as string | undefined }));
 const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
-  props?: { onCancel?: () => void; onAnswer?: (confirmed: boolean) => void; confirmLabel?: string };
+  props?: { onCancel?: () => void; onConfirm?: () => void; onAnswer?: (confirmed: boolean) => void; confirmLabel?: string };
   chrome?: { testID?: string; title?: string; subtitle?: string };
 }) => {
   if (dialog.chrome?.testID === 'actions.confirmation-review.modal' && nativeSpawnReview.respond) {
@@ -56,7 +58,12 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
     return 'test-spawn-confirmation';
   }
   if (dialog.chrome?.testID !== 'app-shell-transient-interaction-dialog') return '';
-  queueMicrotask(() => dialog.props?.onCancel?.());
+  if (designPanelReview.pendingTitle !== undefined && dialog.chrome.title === designPanelReview.pendingTitle) {
+    designPanelReview.pendingTitle = undefined;
+    queueMicrotask(() => dialog.props?.onConfirm?.());
+  } else {
+    queueMicrotask(() => dialog.props?.onCancel?.());
+  }
   return 'test-action-confirmation';
 }));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
@@ -148,6 +155,8 @@ async function createHarness() {
       if (currentHarnessOptions?.promptLibraryRowsNeverAnswer && path.startsWith('/v1/account/entity-rows/prompt-library')) {
         return await new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }));
       }
+      const automationIndexResponse = createEmptyActionAutomationIndexHttpResponse(path);
+      if (automationIndexResponse) return automationIndexResponse;
       const promptLibraryResponse = await promptLibraryBoundary.handle(path, init);
       if (promptLibraryResponse) return promptLibraryResponse;
       if (path === '/v1/features' || path === '/v1/features/authenticated') {
@@ -637,6 +646,128 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }));
     expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].creationKey).toMatch(/^manual:.+/);
     expect(sendMessageSpy).not.toHaveBeenCalled();
+  });
+
+  it('binds a first-use Design panel to the created Session before requesting Workflow execution', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, sessionReadRequests } = await setupHarness();
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+    const { readNewSessionDraftFromRepository } = await import('../../composer/newSessionDraftRepositoryAdapter');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { PLUGIN_MANIFEST, activateAccount } = await import('../../../../../../../packages/plugins/design/src/manifest');
+    const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../../packages/plugins/design/src/actions/designActionIds');
+    const { DESIGN_STUDIO_ID } = await import('../../../../../../../packages/plugins/design/src/ui/designPage');
+    const { designPanelStartInput } = await import('../../../../../../../packages/plugins/design/src/ui/designWorkIntents');
+    const { designPanelStartAction } = await import('../../../../../../../packages/plugins/design/src/actions/designPanelActions');
+    const confirmationTitle = designPanelStartAction.confirmation?.title;
+    const reviewTitle = typeof confirmationTitle === 'string' ? confirmationTitle : confirmationTitle?.fallback;
+    if (!reviewTitle) throw new Error('Expected the authored Design panel confirmation');
+    const { createPricingWork } = await import('../../../../../../../packages/plugins/design/src/testkit/pricingWork');
+    const { WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+    const { parseWorkflowLiteralEngineSelectionV1 } = await import('@happier-dev/plugin-sdk/automations');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected creator Account custody');
+    const scope = accountLifetime.scope;
+    const work = createPricingWork();
+    const frameId = Object.keys(work.frames)[0]!;
+    const engines = ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex'];
+    const panelInput = designPanelStartInput({ brief: 'A bolder hero',
+      ref: { serverId: scope.serverId, artifactId: 'new-design-work' }, revision: { headerVersion: 1, bodyVersion: 4 },
+      frame: { frameId, frameRevision: work.frames[frameId]!.frameRevision }, engines });
+    const workflowRequests: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>> = [];
+    const invokedSessions: unknown[] = [];
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+      accountLifetime, publishProjection: true,
+      activate(api) {
+        return activateAccount({ ...api, actions: { register(id, handler, options) {
+          if (id !== DESIGN_ACTION_IDS.panelStart) return api.actions.register(id, handler, options);
+          api.actions.register(id, async (value, context) => {
+            invokedSessions.push({ value, targets: context.sessionTargetsV1, scope: context.accountScope });
+            // Observe the Workflow input while preserving every public execute overload.
+            const execute = new Proxy(context.services.actions.execute, {
+              apply(target, receiver, args: unknown[]) {
+                const [action, input] = args;
+                if (action === WORKFLOW_RUN_START_ACTION_ID_V1) workflowRequests.push(WorkflowRunStartRequestV1Schema.parse(input));
+                return Reflect.apply(target, receiver, args);
+              },
+            });
+            return await handler(value, { ...context, services: { ...context.services,
+              actions: { ...context.services.actions, execute },
+            } });
+          }, options);
+        } } });
+      },
+    });
+    let unmountHook: (() => Promise<void>) | undefined;
+    try {
+      nativeTriageActionHost.enabled = true;
+      const open = createPluginOpenNewSessionHandler({ pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_STUDIO_ID,
+        accountLifetime, isCurrent: accountLifetime.isCurrent,
+        executeSelectedOperation: async () => { throw new Error('No workspace preparation is requested'); } });
+      newSessionPush.mockClear();
+      expect(await open({ placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'm1', directory: '/tmp' },
+        postCreateAction: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart },
+          input: panelInput, sessionIdPath: 'sessionId' } })).toBeNull();
+      const route = newSessionPush.mock.calls[0]?.[0];
+      if (!route || typeof route !== 'object' || !('params' in route) || !route.params || typeof route.params !== 'object'
+          || !('draftId' in route.params) || typeof route.params.draftId !== 'string') throw new Error('Expected the authored Design draft route');
+      const draftId = route.params.draftId;
+      const draft = readNewSessionDraftFromRepository({ scope, draftId });
+      expect(draft).toMatchObject({ selectedMachineId: 'm1', selectedPath: '/tmp',
+        postCreateAction: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_STUDIO_ID,
+          intent: { input: panelInput, sessionIdPath: 'sessionId' } } });
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(invokedSessions).toEqual([]);
+      if (!draft?.selectedMachineId || !draft.selectedPath) throw new Error('Expected the placement authored by openNewSession');
+      const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({ draftId, draftScope: scope,
+        targetServerId: scope.serverId, selectedMachineId: draft.selectedMachineId, selectedPath: draft.selectedPath,
+      }) as never));
+      unmountHook = () => hook.unmount();
+      modalShowSpy.mockClear();
+      designPanelReview.pendingTitle = reviewTitle;
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(designPanelReview.pendingTitle).toBeUndefined();
+      const spawned = sessionSpawnNewRpcSpy.mock.results[0];
+      if (spawned?.type !== 'return') throw new Error('Expected the daemon create response');
+      const created = await spawned.value;
+      if (created.type !== 'success') throw new Error('Expected a created Session at the daemon transport boundary');
+      expect(created.disposition).toBe('created');
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0]).toMatchObject({
+        executionTarget: { serverId: scope.serverId, machineId: draft.selectedMachineId },
+        directory: { kind: 'path', path: draft.selectedPath },
+      });
+      expect(sessionReadRequests).toContain(`https://server-a/v2/sessions/${created.sessionId}`);
+      expect(invokedSessions, JSON.stringify({ alerts: modalAlertSpy.mock.calls,
+        confirmationDialogs: modalShowSpy.mock.calls.map(([dialog]) => dialog.chrome?.testID),
+        retainedIntent: !!readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction,
+      })).toEqual([{ value: { ...panelInput, sessionId: created.sessionId },
+        targets: expect.objectContaining({ targets: [{ serverId: scope.serverId, sessionId: created.sessionId }] }), scope }]);
+      const selectedEngines = engines.map(engine => {
+        const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
+        if (!parsed.success) throw new Error('Expected an available panel engine');
+        return parsed.data;
+      });
+      expect(workflowRequests).toHaveLength(1);
+      const [workflowRequest] = workflowRequests;
+      expect(workflowRequest?.runId).toBe(panelInput.runId);
+      expect(workflowRequest?.executionTarget?.kind).toBe('session');
+      expect<unknown>(workflowRequest?.inputs?.target).toEqual(panelInput.target);
+      expect<unknown>(workflowRequest?.inputs?.engines).toEqual(selectedEngines);
+      expect<unknown>(workflowRequest?.inputs?.publication).toEqual(expect.objectContaining({
+        source: expect.objectContaining({ instance: expect.objectContaining({
+          bindings: expect.objectContaining({ session: { kind: 'value', value: { serverId: scope.serverId, sessionId: created.sessionId } } }),
+        }) }),
+      }));
+      // This ends at the real Design Action's typed Workflow request. The daemon's
+      // admitted Run, board publication and loaded Studio attachment remain live QA.
+      expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toBeUndefined();
+    } finally {
+      designPanelReview.pendingTitle = undefined;
+      await unmountHook?.();
+      nativeTriageActionHost.enabled = false;
+      await installed.dispose();
+    }
   });
 
   it.each([

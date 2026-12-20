@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { buildQualifiedPluginContributionKey, computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
@@ -191,71 +191,6 @@ it('keeps the mounted canvas usable when background comments fail, and clears th
     expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
 });
 
-it('renders pushed daemon operation progress in the mounted Studio and cancels the pending cutout', async () => {
-    const { root, context, work, artifact, discussions } = studioFixture(1440);
-    const frame = work.frames['pricing-page']!;
-    frame.layerTree = importDesignHtml('<img alt="Cutout portrait">');
-    const nodeId = frame.layerTree.roots[0]!;
-    const image = frame.layerTree.nodes[nodeId]!;
-    if (image.kind !== 'element') throw new Error('Expected an image layer');
-    frame.layerTree.nodes[nodeId] = { ...image, assetId: 'original-image' };
-    work.assets.push('original-image');
-    let notifyProgress: (() => void) | undefined;
-    let actionSignal: AbortSignal | undefined;
-    let operationRequestId: string | undefined;
-    const watchResource = vi.fn(async (ref: { hostRead?: string; input?: unknown }, listener: (event: { kind: string }) => void) => {
-        if (ref.hostRead === 'action.operations.get') notifyProgress = () => listener({ kind: 'invalidated' });
-        return { dispose() {} };
-    });
-    const readResource = vi.fn(async () => {
-        const bytes = new TextEncoder().encode(JSON.stringify({
-            observation: 'available',
-            operation: {
-                version: 1, operationId: 'daemon-operation-id', requestId: operationRequestId,
-                actionId: buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground }),
-                revision: 1, state: 'running', title: 'Remove background',
-                scope: { accountId: 'owner', machineId: 'machine-1' },
-                createdAt: 1, startedAt: 2, cancellation: 'supported',
-                progress: { kind: 'determinate', label: 'Installing local ML runtime', current: 64, total: 128 },
-            },
-        }));
-        return { contentType: 'application/json', bytes, digest: computeSha256HexDigest(bytes) };
-    });
-    await act(() => mountDesignPageFixture({ ...context, hostApi: {
-        watchResource, readResource,
-        async executeAction(id: string, _input: unknown, options?: { requestId?: string; signal?: AbortSignal }) {
-            if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
-            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === 'discussion.list') return discussions;
-            if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
-                operationRequestId = options?.requestId;
-                actionSignal = options?.signal;
-                return new Promise((_resolve, reject) => actionSignal?.addEventListener('abort', () =>
-                    reject(new PluginError({ code: 'plugin_operation_aborted' })), { once: true }));
-            }
-            throw new Error(id);
-        },
-    } }));
-    const placement = root.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
-    const photo = placement.shadowRoot!.querySelector('img[data-sc-layer]')!;
-    await act(async () => photo.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
-    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')]
-        .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
-    await act(async () => button('Remove background').click());
-    expect(operationRequestId).toBeTruthy();
-    expect(notifyProgress).toBeTypeOf('function');
-    expect(watchResource).toHaveBeenCalledWith({
-        hostRead: 'action.operations.get',
-        input: { requestIdentity: { actionId: `${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.assetsRemoveBackground}`, requestId: operationRequestId } },
-    }, expect.any(Function), expect.any(Object));
-
-    await act(async () => notifyProgress?.());
-    expect(root.textContent).toContain('Installing local ML runtime (50%)');
-    await act(async () => button('Cancel background removal').click());
-    expect(actionSignal?.aborted).toBe(true);
-    expect(root.textContent).not.toContain('Installing local ML runtime');
-});
-
 it('does not send a revision while background removal is still saving', async () => {
     const { root, context, work, artifact, discussions } = studioFixture(1440);
     const frame = work.frames['pricing-page']!;
@@ -274,6 +209,8 @@ it('does not send a revision while background removal is still saving', async ()
         surface: { ...context.surface, target: { kind: 'session', sessionId: 'session' } },
         launchInput: { artifactId: 'work', frameId: frame.frameId },
         hostApi: {
+            async watchResource() { return { dispose() {} }; },
+            async readResource() { throw new PluginError({ code: 'plugin_resource_unavailable' }); },
             async executeAction(id: string, input: unknown) {
                 if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };

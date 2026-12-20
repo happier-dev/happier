@@ -19,7 +19,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { createPluginContributedActionController } from '@/components/plugins/actions/pluginContributedActionController';
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
-import { executeAccountActionAtRuntimeHost } from '@/components/plugins/surfaces/accountActionPlacement';
+import { executeContributedActionAtRuntimeHost } from '@/components/plugins/surfaces/accountActionPlacement';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createAccountTokenForTests } from './homeGovernanceHarness';
 import { createHomeHubArtifactHttpBoundary } from './homeHubArtifactHttpBoundary';
@@ -171,7 +171,7 @@ inputSchema:defineProtocolObject({note:defineProtocolString()},{policy:'closed'}
 
         const invoke = async (input: unknown) => {
             try {
-                await executeAccountActionAtRuntimeHost({ accountScope: lifetime.scope,
+                await executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope,
                     action: { pluginId: plugin.manifest.id, localId: 'note' }, execution: {
                         target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
                     input, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, externalActionTarget: { kind: 'machine', machineId: boundary!.machine.id } },

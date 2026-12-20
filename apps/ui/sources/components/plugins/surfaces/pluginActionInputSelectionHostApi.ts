@@ -198,6 +198,54 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
             const result = await (async (): Promise<PluginUiJsonValueV1> => {
                 if (signal?.aborted) return errorPayload('unavailable', 'select_action_input_aborted');
                 if ('hostAction' in parsed.data) {
+                    if (parsed.data.hostAction.projection === 'machineTarget') {
+                        const lifetime = input.host.accountLifetime;
+                        const serverId = resolveServerProfileScopeIdForIdentifier(input.host.serverId);
+                        if (!lifetime || !serverId
+                            || serverId !== resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)) {
+                            return errorPayload('unavailable', 'host_unavailable');
+                        }
+                        const { presentSessionServerStartDraftMachineSelection } = await import(
+                            '@/components/sessions/new/serverStartDraftMachineSelection'
+                        );
+                        if (signal?.aborted) return { kind: 'cancelled' };
+                        if (!lifetime.isCurrent() || !input.isCurrent()) return errorPayload('stale_surface', 'host_retired');
+                        const presentation = presentSessionServerStartDraftMachineSelection(serverId, input.anchor);
+                        const cancel = () => presentation.close();
+                        signal?.addEventListener('abort', cancel, { once: true });
+                        if (signal?.aborted) cancel();
+                        try {
+                            const choice = await presentation.result;
+                            return choice === null ? { kind: 'cancelled' }
+                                : readBoundedSelectionResult({ kind: 'machineTarget',
+                                    target: { serverId: choice.serverId, machineId: choice.machineId },
+                                    machineDisplayName: choice.machineDisplayName });
+                        } finally {
+                            signal?.removeEventListener('abort', cancel);
+                        }
+                    }
+                    if (parsed.data.hostAction.projection === 'workflowPlacement') {
+                        const lifetime = input.host.accountLifetime;
+                        const serverId = resolveServerProfileScopeIdForIdentifier(input.host.serverId);
+                        if (!lifetime || !serverId
+                            || serverId !== resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)) {
+                            return errorPayload('unavailable', 'host_unavailable');
+                        }
+                        const { presentWorkflowRunPlacementSelection } = await import(
+                            '@/components/workflows/run/presentWorkflowRunPlacementSelection'
+                        );
+                        if (signal?.aborted) return { kind: 'cancelled' };
+                        if (!lifetime.isCurrent() || !input.isCurrent()) return errorPayload('stale_surface', 'host_retired');
+                        const presentation = presentWorkflowRunPlacementSelection(lifetime, input.anchor);
+                        signal?.addEventListener('abort', presentation.close, { once: true });
+                        try {
+                            const project = await presentation.result;
+                            return project === null ? { kind: 'cancelled' }
+                                : readBoundedSelectionResult({ kind: 'workflowPlacement', project });
+                        } finally {
+                            signal?.removeEventListener('abort', presentation.close);
+                        }
+                    }
                     if (parsed.data.hostAction.projection === 'artifactFolder') {
                         const { presentArtifactFolderSelection } = await import('@/components/artifacts/presentArtifactFolderSelection');
                         const selected = await presentArtifactFolderSelection({ host: input.host, signal,

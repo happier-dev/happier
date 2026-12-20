@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import {
     createActionExecutor,
+    createWorkflowAccountRunActionOwner,
+    admitWorkflowProjectWorkspace,
     type ActionExecutorContext,
     type ActionExecutorDeps,
     actionSpecToActionDefinitionV1,
@@ -380,3 +382,92 @@ it.each([
         item: expect.objectContaining({ height: { mode: 'fixed', size: 'tall' } }),
     })]);
 }, 60_000);
+
+it.each([
+    { target: { machineId: 'runner', directory: '/requester/project', workspaceRefId: 'requester-ref' }, refusal: null },
+    { target: undefined, refusal: { code: 'target_unavailable' } },
+    { target: { machineId: 'runner', directory: '/installed-owner/project', workspaceRefId: 'installed-owner-ref' },
+        refusal: { code: 'target_unavailable', details: { errorCode: 'workspace_conflict' } } },
+] as const)('starts a Sessionless Design panel through the requester workspace admission ($target)', async ({ target, refusal }) => {
+    const runId = '1283b2cc-47fb-4324-b19a-3053514b5002';
+    const accountId = 'requester';
+    const { definition } = normalizePluginWorkflowContributionV1(DESIGN_PANEL_WORKFLOW, DESIGN_PLUGIN_ID);
+    const workflow = formatWorkflowDefinitionRefV1({
+        kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id },
+    });
+    const admissionWrites: unknown[] = [];
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const panelActions = manifest.contributes.actions.map(action => projectDaemonContributedActionDefinition(manifest, action));
+    const owner = createWorkflowAccountRunActionOwner({
+        resolveAccountId: async () => accountId,
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+        randomBytes: () => { throw new Error('Plain Account requires no key material'); },
+        definitions: { get: async () => { throw new Error('Expected the installed Design Workflow'); } },
+        readPluginWorkflows: () => [{ workflow, pluginId: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version, title: 'Design panel', definition }],
+        admitProjectWorkspace: async ({ projectTarget, accountId: requester, executionTargetKind, signal }) => {
+            const admitted = await admitWorkflowProjectWorkspace({
+                projectTarget, executionTargetKind, accountId: requester, currentServerId: 'home', signal,
+                pathIsDirectory: async () => true,
+                inspectLocation: async () => null,
+                // The Account rows transport returns only the requesting person's rows.
+                resolveWorkspaceRef: refId => {
+                    const ownedRef = requester === accountId ? 'requester-ref' : 'installed-owner-ref';
+                    return refId === ownedRef ? {
+                        id: ownedRef, serverId: 'home', machineId: 'runner', rootPath: `/${requester}/project`, createdAtMs: 1,
+                    } : null;
+                },
+            });
+            return admitted.ok ? { ok: true, prepareWorkspace: admitted.prepare } : admitted;
+        },
+        resolveMaterializationContext: async () => ({ effects: {
+            resolveTargetAvailability: async () => true,
+            async readActionContract(id) {
+                const declaration = panelActions.find(action => action.id === id);
+                if (declaration) return freezeWorkflowActionContractV1(declaration);
+                const native = ActionIdSchema.safeParse(id);
+                return native.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(native.data))) : null;
+            },
+        } }),
+        storage: { async execute(operation) {
+            if (operation.operation === 'get') throw Object.assign(new Error('Run does not exist'), { code: 'run_not_found' });
+            if (operation.operation !== 'admit') throw new Error('Unexpected Run storage operation');
+            admissionWrites.push(operation);
+            return { kind: 'created', run: {
+                id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
+                origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: 'runner',
+                workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+                finishedAt: null, attentionSeenFailureAt: null, failureUnseen: false, invocationAttentionRequired: false,
+                attentionRequired: false, availability: { pause: true, resumeBoundary: false, restoreWorkspace: false,
+                    cancel: true, inspectExecution: false, disabledReasons: [] },
+                createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+            } };
+        } },
+    });
+    const signal = new AbortController().signal;
+    const context = {
+        plugin: { id: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version }, signal,
+        accountScope: { serverId: 'home', accountId },
+        services: { actions: { async execute(id: string, value: unknown) {
+            expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+            return owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: WorkflowRunStartRequestV1Schema.parse(value),
+                context: { surface: 'plugin', authority: 'account_automation', serverId: 'home', expectedAccountId: accountId,
+                    callerPermissionMode: 'default',
+                    externalActionTarget: target ? { kind: 'machine', machineId: target.machineId, project: target } : undefined,
+                    signal } });
+        } } },
+    } as unknown as PluginAccountActionContext;
+    const start = () => Promise.resolve().then(() => designPanelStartAction.run({
+        runId, brief: 'Create a clearer hero',
+        target: { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: 3 },
+            frames: [{ frameId: 'hero', frameRevision: 3 }] },
+        engines: ['agent:happier.agent.claude/claude'],
+    }, context));
+    if (refusal) {
+        await expect(start()).rejects.toMatchObject(refusal);
+        expect(admissionWrites).toEqual([]);
+    } else {
+        await expect(start()).resolves.toMatchObject({ admission: 'created', run: { id: runId, ownerAccountId: accountId } });
+        expect(admissionWrites).toHaveLength(1);
+    }
+});

@@ -503,11 +503,13 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         method: PluginUiHostApiRequestMethodV1;
         payload?: PluginUiJsonValueV1;
         options?: PluginSurfaceHostApiRequestOptions;
-    }>): Promise<MountedRequestSettlement & Readonly<{ requestId: string }>> {
+    }>, signal?: AbortSignal): Promise<MountedRequestSettlement & Readonly<{ requestId: string }>> {
         const requestId = toMountedRequestId(input.requestId);
         if (!params.handleMountedRequest) return { kind: 'error', requestId, payload: { code: 'unavailable', diagnostics: [] } };
         const payload = resolveMountedRequestPayload(input.method, input.payload);
-        return { ...await params.handleMountedRequest({ ...input, requestId, ...(payload === undefined ? {} : { payload }) }), requestId };
+        const options = signal ? { ...input.options, signal } : input.options;
+        return { ...await params.handleMountedRequest({ ...input, requestId,
+            ...(payload === undefined ? {} : { payload }), ...(options === undefined ? {} : { options }) }), requestId };
     }
 
     /**
@@ -725,6 +727,11 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             }
             return canonicalBridgeAck(envelope);
         }
+        if (message.kind !== 'request' && message.kind !== 'subscribe') return canonicalBridgeAck(envelope);
+        // Requests and pending subscriptions share the guest's cancellation address.
+        if (canonicalPending.has(message.requestId) || hasRetainedSelectedTargetedOperationRequestId(message.requestId)) {
+            return canonicalRequestError(envelope, message, 'invalid_payload', ['duplicate_request_id']);
+        }
         if (message.kind === 'subscribe') {
             // Establishment is answered on the RESPONSE path and events arrive
             // on the push path, exactly as the React Native mount does it: the
@@ -771,6 +778,8 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     subscriptionId: message.subscriptionId,
                 };
                 hostResourceSubscriptions.set(message.subscriptionId, 'pending');
+                const cancellation = new AbortController();
+                canonicalPending.set(message.requestId, cancellation);
                 const response = await settleMountedRequest({
                     requestId: message.requestId,
                     method: message.method,
@@ -827,7 +836,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                             });
                         },
                     } } } : {}),
-                });
+                }, cancellation.signal).finally(() => canonicalPending.delete(message.requestId));
                 if (response.kind === 'error') {
                     const retained = hostResourceSubscriptions.get(message.subscriptionId);
                     if (typeof retained === 'object') retained.release();
@@ -877,7 +886,6 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 ...(admission === undefined ? {} : { result: admission }),
             });
         }
-        if (message.kind !== 'request') return canonicalBridgeAck(envelope);
         if (!canonicalMethods.has(message.method)) {
             return canonicalRequestError(envelope, message, 'unsupported_method');
         }
@@ -901,15 +909,6 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         if (selectionRequest && !selectionRequest.success) {
             const refusal = describePluginUiSelectActionInputRefusalV1(selectionRequest.error.issues, message.requestId);
             return canonicalRequestError(envelope, message, refusal.code, [], undefined, refusal);
-        }
-        // This one bridge owns request correlation. A raw guest cannot reuse a
-        // completed select request id as an execution id and make its later
-        // cancel ambiguous with the retained selection lifetime.
-        if (
-            canonicalPending.has(message.requestId)
-            || hasRetainedSelectedTargetedOperationRequestId(message.requestId)
-        ) {
-            return canonicalRequestError(envelope, message, 'invalid_payload', ['duplicate_request_id']);
         }
         const targetedSelection = resolveSelectedTargetedOperation(message.targetedOperation, message.selectedActionInput);
         if (targetedSelection === null) return canonicalRequestError(envelope, message, 'invalid_payload');
@@ -938,7 +937,6 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 method: message.method,
                 ...(message.payload === undefined ? {} : { payload: message.payload }),
                 options: {
-                    signal: cancellation.signal,
                     ...(envelope.file ? { actionFile: envelope.file } : {}),
                     ...(receipt === undefined
                         ? {}
@@ -950,7 +948,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                             selectedActionInput: targetedSelection.result,
                         }),
                 },
-            });
+            }, cancellation.signal);
             // Admission above is the one currentness decision. An admitted
             // settlement is answered even when the effect's own consequence
             // disposed this bridge (opening New Session unmounts its

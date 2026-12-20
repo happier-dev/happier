@@ -1104,6 +1104,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 action,
                 ...(input === undefined ? {} : { input }),
                 ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
+                ...(options?.externalActionTarget === undefined ? {} : { externalActionTarget: options.externalActionTarget }),
             });
             if (!actionRequest.success) throwHostApiError('invalid_payload');
             // This mounted-host fact intentionally has no public SDK option

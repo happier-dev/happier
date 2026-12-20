@@ -17,3 +17,4 @@ export { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/ac
 export { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 export { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 export { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+export { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';

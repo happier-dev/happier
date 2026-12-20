@@ -11,6 +11,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
@@ -29,6 +30,31 @@ import {
 } from './actionApprovalPolicy.js';
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
+
+describe('mounted operation Stop approval', () => {
+  const actionId = ACTION_OPERATION_CANCEL_ACTION_ID_V1;
+  const input = { serverId: 'home', machineId: 'selected-machine', operationId: 'running-operation' };
+  const pluginCaller = { kind: 'plugin', pluginId: 'happier.design' } as const;
+  const mounted = { surface: 'plugin', authority: 'account_automation', actionCaller: pluginCaller,
+    mountedHostedUiEffect: true } as const;
+  const route = (context: Parameters<typeof resolveActionApprovalRouting>[0]['context'], settings = EMPTY_SETTINGS) =>
+    resolveActionApprovalRouting({ actionId, input, spec: getActionSpec(actionId), settings, context }).required;
+
+  it('lets the mounted person stop an operation without a duplicate Ask', () => {
+    expect(route(mounted)).toBe(false);
+  });
+
+  it('preserves explicit Ask and the unattended approval floor', () => {
+    for (const surface of ['plugin', 'ui'] as const) {
+      const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: [surface] },
+      } });
+      expect(route(mounted, settings)).toBe(true);
+    }
+    expect(route({ surface: 'plugin', authority: 'account_automation', actionCaller: pluginCaller })).toBe(true);
+    expect(route({ surface: 'agent', authority: 'account_automation', agentAuthoredContent: true })).toBe(true);
+  });
+});
 
 describe('mounted Design Discussion approval', () => {
   const creation = prepareCanvasDiscussionMutationV1({
@@ -403,7 +429,9 @@ it('shares agent default Ask with external MCP at the policy floor and keeps sur
   for (const actionId of ACTION_IDS.filter(id => getActionSpec(id).surfaces.mcp && getActionSpec(id).surfaces.agent)) {
     const agentAsk = isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'agent', authority: 'account_automation' });
     if (!agentAsk) continue;
-    expect.soft(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'mcp', authority: 'account_automation' }), actionId).toBe(true);
+    // The existing signed external Stop has direct MCP and API defaults.
+    expect.soft(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'mcp', authority: 'account_automation' }), actionId)
+      .toBe(actionId !== ACTION_OPERATION_CANCEL_ACTION_ID_V1);
   }
   for (const actionId of ['computer.targets.list', 'links.openExternal'] as const) {
     const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } });
@@ -5116,12 +5144,13 @@ describe('agent-initiated dangerous-action approval default (FINALIZATION-PLAN Â
         'voice',
       ] as const) {
         if (spec.surfaces[surface] !== true) continue;
+        const directExternalStop = actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && (surface === 'mcp' || surface === 'api');
         expect(
           isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, {
             surface,
           }),
           `${actionId}:${surface}`,
-        ).toBe(true);
+        ).toBe(!directExternalStop);
       }
     }
   });

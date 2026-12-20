@@ -1,10 +1,12 @@
 // Host-side contracts used by first-party plugin composition tests.
+export { admitWorkflowProjectWorkspace } from '../../daemon/workflows/resolveWorkflowWorkspace.js';
 export { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 export { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 export { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 export { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 export { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions/executor/canvasEditDecision';
 export { validateActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
+export { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 export { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 export { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 export { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';

@@ -221,14 +221,15 @@ function asJsonResourceReference(reference: Parameters<PluginUiHostApi['watchRes
     if (!parsed.success) throw new PluginUiHostApiClientError('invalid_payload', 'Resource reference is invalid.');
     return parsed.data;
 }
-function createExecuteActionRequest(action: PluginReference, input?: JsonValue, sessionAddress?: PluginUiActionExecutionOptions['sessionAddress']) {
+function createExecuteActionRequest(action: PluginReference, input?: JsonValue, options?: PluginUiActionExecutionOptions) {
     const parsed = PluginUiExecuteActionRequestV1Schema.safeParse({
         // Preserve the author-provided runtime shape for the strict Protocol
         // owner. Projecting first would silently drop unknown object fields and
         // create a second, weaker Action grammar at this transport boundary.
         action,
         ...(input === undefined ? {} : { input }),
-        ...(sessionAddress === undefined ? {} : { sessionAddress }),
+        ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
+        ...(options?.externalActionTarget === undefined ? {} : { externalActionTarget: options.externalActionTarget }),
     });
     if (!parsed.success) {
         throw new PluginUiHostApiClientError('invalid_payload', 'executeAction request is invalid.');
@@ -923,7 +924,7 @@ export async function createPluginUiHostApiClientFromTransport(
             }
             return (await request(
                 'executeAction',
-                createExecuteActionRequest(action, input, requestOptions?.sessionAddress),
+                createExecuteActionRequest(action, input, requestOptions),
                 requestOptions?.signal,
                 selectedActionInput,
                 consumeSelectedActionInput ? true : undefined,

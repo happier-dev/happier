@@ -295,8 +295,9 @@ export type DesignCanvasEditorProps = Readonly<{
   ) => Promise<readonly string[] | undefined>;
   removeBackground?: Readonly<{
     state?: Readonly<{ frameId: string; nodeId: string }
-      & Pick<DesignImageBackgroundRemoval, 'busy' | 'progressLabel' | 'transfer' | 'error'>> | null;
+      & Pick<DesignImageBackgroundRemoval, 'busy' | 'progressLabel' | 'transfer' | 'error' | 'machineOffline'>> | null;
     onStart: (frameId: string, nodeId: string) => void;
+    onChooseMachine?: (frameId: string, nodeId: string) => void;
     onCancel?: () => void;
     restore?: Readonly<{ frameId: string; nodeId: string; run: () => void }>;
   }>;
@@ -4203,7 +4204,9 @@ function StyleSections({
         progressLabel: active?.progressLabel ?? null,
         ...(active?.transfer ? { transfer: active.transfer } : {}),
         error: active?.error ?? null,
+        machineOffline: active?.machineOffline,
         onStart: () => removeBackground.onStart(frameId, layerId),
+        ...(removeBackground.onChooseMachine ? { onChooseMachine: () => removeBackground.onChooseMachine!(frameId, layerId) } : {}),
         ...(restore?.frameId === frameId && restore.nodeId === layerId ? { onRestore: restore.run } : {}),
         ...(removeBackground.onCancel ? { onCancel: removeBackground.onCancel } : {}),
       };

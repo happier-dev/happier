@@ -38,7 +38,8 @@ async function fixture(
                     } } : {}),
                     subject: {
                         kind: 'element', namespace: 'html', tag: 'img', children: [],
-                        attributes: { alt: 'Subject' }, styles: { 'object-fit': 'cover' }, assetId: original.assetId,
+                        attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork' },
+                        styles: { 'object-fit': 'cover', 'object-position': '25% 80%', filter: 'contrast(1.2)' }, assetId: original.assetId,
                     },
                 },
             } } },
@@ -134,7 +135,9 @@ it('registers a daemon Action that saves the cutout and restores the original wi
         expect(packed.assets.get(original.assetId)?.bytes).toEqual(new Uint8Array(original.bytes));
         expect(packed.assets.get(cutout.assetId)?.bytes).toEqual(new Uint8Array(cutout.bytes));
         expect(JSON.parse(packed.snapshot).frames.frame.layerTree.nodes.subject).toMatchObject({
-            assetId: cutout.assetId, attributes: { alt: 'Subject' }, styles: { 'object-fit': 'cover' },
+            assetId: cutout.assetId,
+            attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork' },
+            styles: { 'object-fit': 'cover', 'object-position': '25% 80%', filter: 'contrast(1.2)' },
         });
 
         const committed = reply as { revision: typeof baseRevision; frameRevision: number; result: { inverse: JsonValue } };
@@ -145,6 +148,9 @@ it('registers a daemon Action that saves the cutout and restores the original wi
         expect(writes).toHaveLength(2);
         const restored = decodeDesignPackageV1(writes[1]!);
         expect(JSON.parse(restored.snapshot).frames.frame.layerTree.nodes.subject.assetId).toBe(original.assetId);
+        expect(JSON.parse(restored.snapshot).frames.frame.layerTree.nodes.subject).toEqual({
+            ...JSON.parse(packed.snapshot).frames.frame.layerTree.nodes.subject, assetId: original.assetId,
+        });
         expect(restored.assets.has(cutout.assetId)).toBe(true);
         const redo = undone as typeof committed;
         await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
@@ -230,7 +236,7 @@ it('cancels one inference before commit while a peer can save the same selection
         cancel.abort();
         await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
         finish.resolve();
-        expect(await first).toBeInstanceOf(Error);
+        expect(await first).toMatchObject({ code: 'cancelled' });
         expect(writes).toHaveLength(1);
     } finally { finish.resolve(); await kit.dispose(); }
 });

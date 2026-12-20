@@ -13,6 +13,36 @@ import { actionOperationSelectors } from '@/sync/domains/actionOperations/action
 import { ActionOperationAddressV1Schema, ActionOperationListActionInputV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 
+/** The Account owner resolves an admitted request; authored input never supplies its Machine. */
+function readAccountPluginOperationRequestSnapshot(lifetime: ServerAccountScopeLifetime,
+    request: Readonly<{ actionId: string; requestId: string }>) {
+    if (!lifetime.isCurrent()) return null;
+    const snapshot = actionOperationSelectors.selectSnapshotByRequestId(actionOperationStore.getSnapshot(),
+        request.requestId, lifetime.scope.serverId, lifetime.scope.accountId);
+    return snapshot?.actionId === request.actionId ? snapshot : null;
+}
+
+/** Observe first publication through the existing request owner; a mounted Machine is not its target. */
+export function awaitAccountPluginOperationRequestSnapshot(lifetime: ServerAccountScopeLifetime,
+    request: Readonly<{ actionId: string; requestId: string }>, signal: AbortSignal) {
+    return new Promise<NonNullable<ReturnType<typeof readAccountPluginOperationRequestSnapshot>>>((resolve, reject) => {
+        let releaseRequest = () => {};
+        let releaseRetirement = () => {};
+        const cleanup = () => { releaseRequest(); releaseRetirement(); signal.removeEventListener('abort', abort); };
+        const abort = () => { cleanup(); reject(Object.assign(new Error('Operation observer retired'), { code: 'plugin_surface_retired' })); };
+        const read = () => {
+            if (!lifetime.isCurrent() || signal.aborted) { abort(); return; }
+            const snapshot = readAccountPluginOperationRequestSnapshot(lifetime, request);
+            if (snapshot) { cleanup(); resolve(snapshot); }
+        };
+        releaseRequest = actionOperationStore.subscribeRequest({ ...lifetime.scope, requestId: request.requestId }, read);
+        const retirement = lifetime.onRetire(abort);
+        releaseRetirement = () => retirement.dispose();
+        signal.addEventListener('abort', abort, { once: true });
+        read();
+    });
+}
+
 function createOperationHostReadStore({ lifetime: accountLifetime }: Readonly<{ lifetime: ServerAccountScopeLifetime }>): PluginUiResourceStore {
     const readOperationHostAddress = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== 'action.operations.get') {
@@ -36,12 +66,13 @@ function createOperationHostReadStore({ lifetime: accountLifetime }: Readonly<{ 
         } else {
             const request = address.requestIdentity;
             if (!request) return null;
-            const snapshot = actionOperationSelectors.selectSnapshotByRequestId(state, request.requestId, serverId, accountId);
+            const snapshot = readAccountPluginOperationRequestSnapshot(accountLifetime, request);
             if (!snapshot || snapshot.actionId !== request.actionId) return null;
             operationId = snapshot.operationId;
         }
         const projection = actionOperationSelectors.selectById(state, { serverId, operationId });
-        return projection?.snapshot.scope.accountId === accountId && projection.snapshot.scope.machineId === machineId
+        return projection?.snapshot.scope.accountId === accountId
+            && (!('operationId' in address) || projection.snapshot.scope.machineId === machineId)
             ? projection : null;
     };
     return createPluginUiResourceStore({ accountLifetime, client: {

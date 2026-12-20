@@ -439,6 +439,9 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     const license = blocked?.licenseReview;
     if (!license) throw new Error('expected a public Vision licence');
     expect(license.accepted).toBe(false);
+    const { createLocalInferenceService } = await import('../inference/createLocalInferenceService');
+    await expect(createLocalInferenceService(() => lifecycle).status({ task: 'background-removal', model: key }))
+      .resolves.toMatchObject({ state: 'needs_license', model: { packId: key } });
     await expect(lifecycle.warmModelPack(key)).rejects.toMatchObject({ code: 'local_inference_license_required' });
     await expect(lifecycle.runBackgroundRemoval(input)).rejects.toMatchObject({ code: 'local_inference_license_required' });
     expect(warmModel).not.toHaveBeenCalled();
@@ -468,6 +471,8 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     const paths = resolveVoiceInferencePaths();
     expect(reads.mock.calls.filter(([path]) => String(path).startsWith(paths.packsRootDir)
       && String(path).endsWith('pack.json'))).toHaveLength(1);
+    await expect(createLocalInferenceService(() => lifecycle).status({ task: 'background-removal', model: key }))
+      .resolves.toMatchObject({ state: 'unavailable' });
   });
 
   it('keeps cold SDK status read-only and probes only the requested pack', async () => {

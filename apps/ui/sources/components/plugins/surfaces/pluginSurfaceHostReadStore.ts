@@ -2,13 +2,19 @@ import { PluginUiHostReadReferenceV1Schema, type PluginUiHostReadReferenceV1 } f
 import { pluginUiResourceReferenceKey, type PluginUiResourceEntry, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceProjection, PluginUiResourceProjectionSnapshot, PluginUiResourceRefreshOptions } from '@happier-dev/plugin-ui/hostApi';
 
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+
 const UNADMITTED: PluginUiResourceProjectionSnapshot<never> = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'unsupported' });
 const ADMITTING: PluginUiResourceProjectionSnapshot<never> = Object.freeze({ freshness: 'unknown', pending: 'initial', subscription: 'establishing' });
 
 /** Permission-only mount facade. Authorized values and all read/watch work stay in the Account store. */
 export function createPluginSurfaceHostReadStore(input: Readonly<{
     nativeEntry?(reference: PluginUiHostReadReferenceV1): PluginUiResourceEntry | undefined;
-    admit(reference: PluginUiHostReadReferenceV1, signal: AbortSignal): Promise<PluginUiResourceEntry>;
+    admit(reference: PluginUiHostReadReferenceV1, signal: AbortSignal): Promise<PluginUiResourceEntry | Readonly<{
+        entry: PluginUiResourceEntry;
+        /** Prepared observation of one already-admitted finite operation, including its terminal push. */
+        admission: 'operation';
+    }>>;
     isCurrent(): boolean;
     lifetimeSignal: AbortSignal;
     declaredStore?: PluginUiResourceStore | null;
@@ -30,17 +36,18 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const existing = permissions.get(key);
             if (existing) return existing.entry;
             let source: PluginUiResourceEntry | null = null;
-            let signedSource = false;
+            let retainedAdmission = false;
             let observed: ReturnType<PluginUiResourceEntry['getSnapshot']> | undefined;
             let admitted = false;
             let permissionSnapshot = UNADMITTED;
-            let admission: Promise<PluginUiResourceEntry | null> | null = null;
+            let admission: { controller: AbortController; result: Promise<PluginUiResourceEntry | null> } | null = null;
+            let refreshDemand = 0;
             type Subscription = { listener: Parameters<PluginUiResourceEntry['subscribe']>[0]; live: boolean; release?: () => void };
             const subscriptions = new Set<Subscription>();
             const notify = () => { for (const subscription of [...subscriptions]) subscription.listener(); };
             const refuse = (code: string) => {
                 admitted = false;
-                signedSource = false;
+                retainedAdmission = false;
                 source = null;
                 observed = undefined;
                 if (permissionSnapshot.error?.code !== code) {
@@ -48,23 +55,39 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 }
                 for (const subscription of subscriptions) { subscription.release?.(); subscription.release = undefined; }
             };
+            const abortAdmission = () => {
+                const pending = admission;
+                admission = null;
+                pending?.controller.abort();
+            };
+            const withdrawIdleAdmission = () => {
+                if (!admission || subscriptions.size > 0 || refreshDemand > 0) return;
+                permissionSnapshot = UNADMITTED;
+                abortAdmission();
+            };
             const ensureAdmission = (): Promise<PluginUiResourceEntry | null> => {
-                if (admission) return admission;
+                if (admission) return admission.result;
                 if (!current()) { refuse('plugin_surface_retired'); return Promise.resolve(null); }
-                if (signedSource) return Promise.resolve(source);
+                if (retainedAdmission) return Promise.resolve(source);
                 admitted = false;
                 permissionSnapshot = observed
                     ? Object.freeze({ ...UNADMITTED, pending: 'refresh', subscription: observed.subscription })
                     : ADMITTING;
+                const controller = new AbortController();
+                const scope = mergeAbortSignals([input.lifetimeSignal, controller.signal]);
                 const resolveEntry = async () => {
                     const native = input.nativeEntry?.(parsed.data);
-                    return native ? { entry: native, signed: true }
-                        : { entry: await input.admit(parsed.data, input.lifetimeSignal), signed: false };
+                    if (native) return { entry: native, retainAdmission: true };
+                    const admitted = await input.admit(parsed.data, scope.signal);
+                    return 'entry' in admitted
+                        ? { entry: admitted.entry, retainAdmission: true }
+                        : { entry: admitted, retainAdmission: false };
                 };
-                admission = resolveEntry().then(({ entry, signed }) => {
+                const result = resolveEntry().then(({ entry, retainAdmission }) => {
+                    if (admission?.controller !== controller) return null;
                     if (!current()) { refuse('plugin_surface_retired'); return null; }
                     source = entry;
-                    signedSource = signed;
+                    retainedAdmission = retainAdmission;
                     for (const subscription of subscriptions) {
                         subscription.release ??= watchSource(entry, subscription);
                     }
@@ -73,18 +96,22 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     admitted = true;
                     return entry;
                 }, error => {
+                    if (admission?.controller !== controller) return null;
                     refuse(error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                         ? error.code : 'plugin_resource_unavailable');
                     return null;
                 }).finally(() => {
+                    scope.dispose();
+                    if (admission?.controller !== controller) return;
                     admission = null;
                     // Read/watch readiness can publish before admission clears.
                     // Reconcile those bytes before exposing the settled mount snapshot.
                     if (source && source.getSnapshot() !== observed) sourceChanged();
                     else notify();
                 });
+                admission = { controller, result };
                 notify();
-                return admission;
+                return result;
             };
             const sourceChanged = () => {
                 if (!source || admission) return;
@@ -93,9 +120,9 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 if (observed === next) return;
                 const previousValue = observed?.value;
                 observed = next;
-                // The signed producer owns live admission. Borrowed Account reads
+                // Native producers and admitted operations retain their live admission. Borrowed Account reads
                 // require a fresh mounted Action admission for changed bytes.
-                if (!signedSource && next.value !== undefined && next.value !== previousValue) {
+                if (!retainedAdmission && next.value !== undefined && next.value !== previousValue) {
                     void ensureAdmission();
                 } else {
                     notify();
@@ -104,7 +131,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const readAdmittedSource = () => {
                 if (!current()) refuse('plugin_surface_retired');
                 if (!admitted || !source) return null;
-                if (signedSource) return source;
+                if (retainedAdmission) return source;
                 const { value } = source.getSnapshot();
                 // A one-shot consumer has no change callback. A peer must
                 // not disclose its next value through this mount's old proof.
@@ -122,25 +149,35 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 subscribe(listener, live) {
                     const subscription: Subscription = { listener, live };
                     subscriptions.add(subscription);
-                    if (signedSource && source && current()) {
+                    if (retainedAdmission && source && current()) {
                         subscription.release = watchSource(source, subscription);
                     } else {
                         // A cached borrowed value is not an admission for this consumer.
                         void ensureAdmission();
                     }
-                    return () => { subscriptions.delete(subscription); subscription.release?.(); };
+                    return () => {
+                        subscriptions.delete(subscription);
+                        subscription.release?.();
+                        withdrawIdleAdmission();
+                    };
                 },
                 async refresh(options) {
-                    const authorizedSource = await ensureAdmission();
-                    if (authorizedSource && current()) {
-                        const refreshed = await authorizedSource.refresh(options);
-                        if (admission) await admission;
-                        else if (source === authorizedSource && subscriptions.size === 0) {
-                            if (signedSource) return refreshed;
-                            observed = refreshed;
+                    refreshDemand += 1;
+                    try {
+                        const authorizedSource = await ensureAdmission();
+                        if (authorizedSource && current()) {
+                            const refreshed = await authorizedSource.refresh(options);
+                            if (admission) await admission.result;
+                            else if (source === authorizedSource && subscriptions.size === 0) {
+                                if (retainedAdmission) return refreshed;
+                                observed = refreshed;
+                            }
                         }
+                        return entry.getSnapshot();
+                    } finally {
+                        refreshDemand -= 1;
+                        withdrawIdleAdmission();
                     }
-                    return entry.getSnapshot();
                 },
                 select<T, Selected>(projection: PluginUiResourceProjection<T>,
                     selector: (snapshot: PluginUiResourceProjectionSnapshot<T>) => Selected) {
@@ -182,7 +219,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     });
                 },
             });
-            permissions.set(key, { entry, dispose() { refuse('plugin_surface_retired'); notify(); subscriptions.clear(); } });
+            permissions.set(key, { entry, dispose() { abortAdmission(); refuse('plugin_surface_retired'); notify(); subscriptions.clear(); } });
             return entry;
         },
         dispose() {

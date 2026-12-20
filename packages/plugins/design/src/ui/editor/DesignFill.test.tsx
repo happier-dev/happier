@@ -287,7 +287,9 @@ describe('Design Fill', () => {
     expect(ids).not.toHaveBeenCalled();
     expect(kit.host.querySelector('[role=alert]')).toBeNull();
 
+    expect(kit.applied).toHaveLength(0);
     await kit.press('Create 500 slides');
+    expect(kit.applied).toHaveLength(1);
     const [request] = kit.applied as [
       {
         rows: { values: Record<string, unknown> }[];
@@ -541,11 +543,11 @@ describe('Design Fill', () => {
         if (frame?.operation.kind === 'lint/geometry') return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
         if (frame && 'rasterExpression' in frame) {
           screenshots.push({ viewport: frame.viewport, expression: frame.rasterExpression });
-          return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'image' }] };
+          return { ok: true, observations: [{ kind: 'screenshot', pngBase64: btoa(`capture-${screenshots.length}`) }] };
         }
         throw new Error('Use the PNG renderer.');
       },
-      persist: async () => ({ artifactRef: { serverId: 'home', artifactId: `capture-${screenshots.length}`, revision },
+      persist: async pngBase64 => ({ artifactRef: { serverId: 'home', artifactId: atob(pngBase64), revision },
         digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' }),
     };
     const kit = await mountKit('studio', work => {

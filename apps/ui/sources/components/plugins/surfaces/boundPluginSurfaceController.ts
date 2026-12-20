@@ -24,7 +24,7 @@ import { createPluginSurfaceMachineDisplayNameHandler } from './pluginSurfaceMac
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { createPluginDeclaredResourceStore, resolveMountedPluginResourceContext } from './PluginContextualResourceStoreProvider';
 import { createPluginSurfaceHostReadStore } from './pluginSurfaceHostReadStore';
-import { getAccountPluginHostReadEntry } from './accountPluginHostReadResources';
+import { getAccountPluginHostReadEntry, awaitAccountPluginOperationRequestSnapshot } from './accountPluginHostReadResources';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
@@ -1609,7 +1609,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                         if (!requestIdentity || parseQualifiedPluginContributionKey(requestIdentity.actionId)?.pluginId !== surfaceContext.pluginId) {
                             throw new PluginError({ code: 'plugin_action_caller_forbidden' });
                         }
-                        const machineId = readActionInputFacts().machineId ?? daemon?.machineId;
+                        // First publication supplies the admitted target; an offline mount must not replace it.
+                        const operation = await awaitAccountPluginOperationRequestSnapshot(accountLifetime, requestIdentity, signal);
+                        const machineId = operation.scope.machineId;
                         if (!machineId) throw new PluginError({ code: 'plugin_resource_unavailable' });
                         actionId = ACTION_OPERATION_LIST_ACTION_ID_V1;
                         admittedReference = { hostRead: 'action.operations.get',
@@ -1634,8 +1636,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     if (reference.hostRead === 'machines.services.logs') {
                         throw Object.assign(new Error('Host Resource caller is unavailable'), { code: 'plugin_action_caller_forbidden' });
                     }
-                    return getAccountPluginHostReadEntry(accountLifetime, admittedReference)
+                    const entry = getAccountPluginHostReadEntry(accountLifetime, admittedReference)
                         ?? getUsageQueryResourceStore(account).getEntry(reference);
+                    return reference.hostRead === 'action.operations.get' && reference.input && typeof reference.input === 'object'
+                        && 'requestIdentity' in reference.input ? { entry, admission: 'operation' as const } : entry;
                 } finally { account.dispose(); }
             },
         }) : null;

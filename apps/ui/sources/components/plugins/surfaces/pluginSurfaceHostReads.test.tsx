@@ -2,6 +2,11 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { createActionOperationRunner } from '../../../../../cli/src/daemon/actionOperations/actionOperationRunner';
+import { createActionOperationStore as createDaemonOperationStore } from '../../../../../cli/src/daemon/actionOperations/actionOperationStore';
+import { dispatchPluginSurfaceAction } from './pluginSurfaceActionDispatch';
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
@@ -146,20 +151,24 @@ function hosted(controller: ReturnType<typeof createBoundPluginSurfaceController
     const unwatch = controller.subscribeResourceInvalidations(event => bridge.publishResourceSubscriptionEvent(event));
     let sequence = 0;
     let ready = false;
+    const dispatch = async (message: PluginUiJsonObjectV1) => {
+        if (!ready) {
+            await bridge({ version: 1, identity, sequence: ++sequence, kind: 'ready', payload: {} });
+            ready = true;
+        }
+        const payload = PluginUiHostApiWireEnvelopeV1Schema.parse({ ...message, wireVersion: 1, identity });
+        return await bridge({ version: 1, identity, sequence: ++sequence, kind: 'hostApi',
+            payload: PluginUiJsonValueV1Schema.parse(payload) });
+    };
     const send = async (message: PluginUiJsonObjectV1) => {
-        let result: Awaited<ReturnType<typeof bridge>> | undefined;
-        await act(async () => {
-            if (!ready) {
-                await bridge({ version: 1, identity, sequence: ++sequence, kind: 'ready', payload: {} });
-                ready = true;
-            }
-            const payload = PluginUiHostApiWireEnvelopeV1Schema.parse({ ...message, wireVersion: 1, identity });
-            result = await bridge({ version: 1, identity, sequence: ++sequence, kind: 'hostApi', payload: PluginUiJsonValueV1Schema.parse(payload) });
-        });
+        let result: Awaited<ReturnType<typeof dispatch>> | undefined;
+        await act(async () => { result = await dispatch(message); });
         if (!result) throw new Error('Hosted request did not settle');
         return result;
     };
-    return { pushes, send, dispose() { unwatch(); bridge.dispose(); } };
+    // A held watch must allow other messages to cross the bridge before its
+    // acknowledgement settles. It cannot own a concurrent React act scope.
+    return { pushes, send, dispatch, dispose() { unwatch(); bridge.dispose(); } };
 }
 
 async function settleUsageDetail(entry: PluginUiResourceEntry) {
@@ -885,6 +894,208 @@ describe('mounted native and hosted host reads', () => {
         } finally { phase = `cleanup after ${phase}`; await watch?.dispose(); frame.dispose(); native.dispose(); }
     });
 
+    it('waits for the admitted B operation while its mount A is offline, then keeps progress and terminal pushes', async () => {
+        let enabled = true;
+        const { controller, lifetime, native } = await mount(() => undefined, () => enabled);
+        // This fixture's ordinary mounted daemon interaction is disabled. Its Account host reads remain available.
+        const identity = { pluginId: 'acme.usage', localId: 'run' };
+        const actionId = buildQualifiedPluginContributionKey(identity);
+        const requestId = 'selected-b-cutout';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const operation = { version: 1, visibility: 'activity', progress: 'reported', cancellation: 'supported',
+            presentation: { onStart: 'current' } } as const;
+        const projected = PluginProjectedActionV2Schema.parse({ id: identity.localId, pluginId: identity.pluginId,
+            occurrenceId: 'selected-b-source', title: 'Run', scopes: ['global'], surfaces: ['ui', 'plugin'],
+            execution: { target: 'daemon' }, dangerLevel: 'safe', available: true, operation });
+        // The daemon store produces snapshots from the actual dispatcher-selected transport target.
+        // Its snapshot push delivery is the process/network boundary; both stores and runner stay real.
+        const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+            serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+        const runner = createActionOperationRunner({ store: daemonStore,
+            resolveAction: id => ({ actionId: id, title: 'Run', operation }) });
+        const releaseWork = createDeferred<void>();
+        let update: ((label: string) => void) | undefined;
+        let operationSignal: AbortSignal | undefined;
+        const events: unknown[] = [];
+        const read = async () => PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
+            new TextDecoder().decode((await native.api.readResource(resource)).bytes)));
+        let watchingSettled = false;
+        const watching = native.api.watchResource(resource, event => events.push(event)).then(value => {
+            watchingSettled = true; return value;
+        }, error => { watchingSettled = true; throw error; });
+        // Observe an early wrong-target refusal without an unhandled-rejection RED.
+        void watching.catch(() => undefined);
+        let dispatched: ReturnType<typeof dispatchPluginSurfaceAction> | undefined;
+        let watch: Awaited<typeof watching> | undefined;
+        try {
+        await flushHookEffects();
+        expect(watchingSettled).toBe(false);
+        // A remains machine-1 with disabled daemon interaction. B comes from the admitted binding,
+        // never from a manufactured operation snapshot or an authored watch Machine.
+        dispatched = dispatchPluginSurfaceAction({ action: identity, actionRequestId: requestId,
+            resolveContributedAction: () => projected,
+            contributedAction: { machineId: 'selected-machine-b', serverId: lifetime.scope.serverId, accountLifetime: lifetime,
+                execute: async (machineId, request) => {
+                    const result = await runner.observe({ actionId: request.qualifiedActionId, requestId: request.requestId,
+                        input: request.input, scope: { accountId: lifetime.scope.accountId, machineId },
+                        cancellation: request.operation?.cancellation ?? 'unsupported', execute: async context => {
+                            operationSignal = context.signal;
+                            update = label => context.updateProgress({ label });
+                            update('Running selected B');
+                            await releaseWork.promise;
+                            return context.signal.aborted
+                                ? { ok: false, errorCode: 'cancelled', error: 'Stopped' }
+                                : { ok: true, result: { completed: true } };
+                        } });
+                    return { supported: true, result: result.ok
+                        ? { ok: true, result: PluginJsonValueV2Schema.parse(result.result) }
+                        : { ok: false, code: result.errorCode } };
+                } },
+        });
+            watch = await watching;
+            const first = await read();
+            expect(first).toMatchObject({ observation: 'available', operation: { actionId, requestId,
+                scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
+                state: 'running', progress: { label: 'Running selected B' } } });
+            expect(first.operation?.scope.machineId).not.toBe('machine-1');
+            // The one admitted finite observation follows its owner after admission; progress is not a new Action.
+            enabled = false;
+            update?.('Saving selected B');
+            await expect.poll(async () => (await read()).operation?.progress?.label).toBe('Saving selected B');
+            expect(events.some(event => typeof event === 'object' && event !== null && 'kind' in event
+                && event.kind === 'error')).toBe(false);
+            expect(operationSignal?.aborted).toBe(false);
+            releaseWork.resolve();
+            expect(await dispatched).toMatchObject({ ok: true, result: { completed: true } });
+            await expect.poll(async () => (await read()).operation?.state).toBe('succeeded');
+            expect(events.some(event => typeof event === 'object' && event !== null && 'kind' in event
+                && event.kind === 'invalidated')).toBe(true);
+            await expect(native.api.readResource({ ...resource, input: { requestIdentity: { actionId:
+                buildQualifiedPluginContributionKey({ pluginId: 'other.plugin', localId: identity.localId }), requestId } } }))
+                .rejects.toMatchObject({ code: 'plugin_action_caller_forbidden' });
+        } finally {
+            releaseWork.resolve(); await dispatched; controller.dispose();
+            watch ??= await watching.catch(() => undefined);
+            await watch?.dispose(); native.dispose();
+        }
+    });
+
+    it('releases the last exact-request observer before first publication', async () => {
+        let canRead = true;
+        let detachedAdmissions = 0;
+        const { controller, lifetime, native } = await mount(() => undefined, () => {
+            if (!canRead) detachedAdmissions += 1;
+            return canRead;
+        });
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: 'acme.usage', localId: 'run' });
+        const requestId = 'abandoned-before-publication';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const entry = controller.resourceStore!.getEntry(resource);
+        const first = new AbortController();
+        const last = new AbortController();
+        const firstRead = native.api.readResource(resource, { signal: first.signal }).catch((error: unknown) => error);
+        const lastRead = native.api.readResource(resource, { signal: last.signal }).catch((error: unknown) => error);
+        const operation = { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const;
+        const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+            serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+        const runner = createActionOperationRunner({ store: daemonStore,
+            resolveAction: id => ({ actionId: id, title: 'Run', operation }) });
+        try {
+            await flushHookEffects();
+            expect(entry.getSnapshot().pending).toBe('initial');
+            first.abort();
+            expect(await firstRead).toMatchObject({ code: 'unavailable' });
+            expect(entry.getSnapshot().pending).toBe('initial');
+            last.abort();
+            expect(await lastRead).toMatchObject({ code: 'unavailable' });
+            expect(entry.getSnapshot().pending).toBe('idle');
+
+            // A late daemon result must not admit a detached read. The next reader
+            // still uses the normal Account owner and obtains the terminal operation.
+            canRead = false;
+            await runner.observe({ actionId, requestId, scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
+                input: {}, execute: async () => ({ ok: true, result: { completed: true } }) });
+            await flushHookEffects();
+            expect(detachedAdmissions).toBe(0);
+            expect(entry.getSnapshot()).toMatchObject({ pending: 'idle' });
+            expect(entry.getSnapshot().error).toBeUndefined();
+            canRead = true;
+            const result = await native.api.readResource(resource);
+            expect(PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(new TextDecoder().decode(result.bytes))))
+                .toMatchObject({ observation: 'available', operation: { requestId, state: 'succeeded' } });
+        } finally { first.abort(); last.abort(); native.dispose(); }
+    });
+
+    it('cancels a hosted exact-request watch before publication while the page stays current', async () => {
+        const { controller, lifetime, native } = await mount(() => undefined);
+        let mountedRequestId: string | undefined;
+        const frame = hosted(controller, request => {
+            if (request.method === 'watchResource') mountedRequestId ??= request.requestId;
+        });
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: 'acme.usage', localId: 'run' });
+        const requestId = 'opening-hosted-watch';
+        const subscriptionId = 'hosted-operation-watch';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const open = (id: string) => frame.dispatch({ kind: 'subscribe', method: 'watchResource',
+            requestId: id, subscriptionId, payload: { resource } });
+        const close = () => frame.send({ kind: 'disposeHostResource', requestId: 'dispose-hosted-watch', subscriptionId });
+        let settled = false;
+        await frame.send({ kind: 'negotiate', apiRange: '*' });
+        const abandoned = open(requestId).finally(() => { settled = true; });
+        try {
+            await flushHookEffects();
+            expect(settled).toBe(false);
+            expect(mountedRequestId).toBeTypeOf('string');
+            // This is the SDK's pre-acknowledgement withdrawal sequence.
+            await frame.send({ kind: 'cancel', requestId });
+            await close();
+            await flushHookEffects();
+            expect(settled).toBe(true);
+            expect(controller.isCurrent()).toBe(true);
+
+            // A real daemon publication still reaches the page. A new watch
+            // can reuse the retired wire subscription id and see the result.
+            const operation = { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const;
+            const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+                serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+            const runner = createActionOperationRunner({ store: daemonStore,
+                resolveAction: id => ({ actionId: id, title: 'Run', operation }) });
+            await runner.observe({ actionId, requestId: mountedRequestId!,
+                scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
+                input: {}, execute: async () => ({ ok: true, result: { completed: true } }) });
+            await expect(open('watch-the-existing-operation')).resolves.toMatchObject({ kind: 'result',
+                payload: { result: { subscriptionId } } });
+            await close();
+        } finally { controller.dispose(); await abandoned; frame.dispose(); native.dispose(); }
+    });
+
+    it('never discloses another Account operation under an exact-request watch and retires its pending observer', async () => {
+        const { lifetime, native } = await mount(() => undefined);
+        const identity = { pluginId: 'acme.usage', localId: 'run' };
+        const actionId = buildQualifiedPluginContributionKey(identity);
+        const requestId = 'other-person-request';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const operation = { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const;
+        const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+            serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+        const runner = createActionOperationRunner({ store: daemonStore,
+            resolveAction: id => ({ actionId: id, title: 'Other person', operation }) });
+        await runner.observe({ actionId, requestId, scope: { accountId: 'different-person', machineId: 'selected-machine-b' },
+            input: {}, execute: async () => ({ ok: true, result: { privateValue: 'must-not-disclose' } }) });
+        const observer = new AbortController();
+        let disclosed = false;
+        const pending = native.api.readResource(resource, { signal: observer.signal }).then(value => {
+            disclosed = true; return value;
+        }).catch((error: unknown) => error);
+        try {
+            await flushHookEffects();
+            expect(disclosed).toBe(false);
+            observer.abort();
+            expect(await pending).toMatchObject({ code: 'unavailable' });
+            expect(disclosed).toBe(false);
+        } finally { observer.abort(); native.dispose(); }
+    });
+
     it('follows a mounted Action request to the distinct daemon operation and streams only its progress', async () => {
         const { controller, lifetime, native } = await mount(() => undefined);
         let mountedRequestId: string | undefined;
@@ -899,21 +1110,24 @@ describe('mounted native and hosted host reads', () => {
         const publish = (snapshot: ReturnType<typeof ActionOperationSnapshotV1Schema.parse>) =>
             actionOperationStore.mergeSnapshots({ serverId: lifetime.scope.serverId, snapshots: [snapshot] });
         const progress = { kind: 'determinate', label: 'Installing local runtime', current: 64, total: 128 } as const;
-        const reads = () => home!.requests.length;
+        // Bootstrap can finish its independent Session discovery while the operation watch settles.
+        const reads = () => home!.requests
+            .map(request => request.url.pathname)
+            .filter(path => path !== '/v2/sessions/metadata-upgrades');
         const updates = () => frame.pushes.filter(value => value && typeof value === 'object'
             && 'payload' in value && JSON.stringify(value).includes('"kind":"invalidated"'));
         try {
             await frame.send({ kind: 'negotiate', apiRange: '*' });
-            const ack = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: requestIdentity.requestId,
+            const pendingAck = frame.dispatch({ kind: 'subscribe', method: 'watchResource', requestId: requestIdentity.requestId,
                 subscriptionId: 'cutout-watch', payload: { resource } });
-            expect(ack.payload, JSON.stringify(ack.payload)).toMatchObject({ kind: 'result' });
+            await Promise.resolve();
             // Hosted Action dispatch stamps its envelope request ID into the daemon operation.
             // The watch uses that same transport namespace even though the guest only knows its local ID.
             expect(mountedRequestId).toBeTypeOf('string');
             expect(mountedRequestId).not.toBe(requestIdentity.requestId);
             const expected = ActionOperationSnapshotV1Schema.parse({
                 version: 1, operationId: 'separate-daemon-operation', revision: 1, actionId: requestIdentity.actionId,
-                requestId: mountedRequestId, state: 'running', scope: { accountId: lifetime.scope.accountId, machineId: 'machine-1' },
+                requestId: mountedRequestId, state: 'running', scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
                 title: 'Run local action', createdAt: 1, startedAt: 2, cancellation: 'supported', progress,
             });
             const baselineReads = reads();
@@ -921,23 +1135,26 @@ describe('mounted native and hosted host reads', () => {
             publish({ ...expected, operationId: 'different-machine-operation', requestId: 'other-machine-request',
                 scope: { ...expected.scope, machineId: 'other-machine' } });
             publish({ ...expected, operationId: 'other-request', requestId: 'other-cutout-request' });
-            await flushHookEffects();
+            await Promise.resolve();
             expect(updates()).toHaveLength(0);
 
             publish(expected);
+            const ack = await pendingAck;
+            expect(ack.payload, JSON.stringify(ack.payload)).toMatchObject({ kind: 'result' });
+            publish({ ...expected, revision: 2, progress: { ...progress, current: 96 } });
             await expect.poll(() => updates().length).toBe(1);
             const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'cutout-read', payload: { resource } });
             expect(read.payload).toMatchObject({ kind: 'result' });
             const payload = read.payload as { result: { bytesBase64: string } };
             const snapshot = PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
                 new TextDecoder().decode(decodeBase64(payload.result.bytesBase64))));
-            expect(snapshot).toMatchObject({ operation: { operationId: expected.operationId, requestId: expected.requestId, progress } });
-            const wrongMachine = await native.api.readResource({ ...resource, input: {
+            expect(snapshot).toMatchObject({ operation: { operationId: expected.operationId, requestId: expected.requestId, progress: { ...progress, current: 96 } } });
+            const otherOwnMachine = await native.api.readResource({ ...resource, input: {
                 requestIdentity: { ...requestIdentity, requestId: 'other-machine-request' },
             } });
             expect(PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
-                new TextDecoder().decode(wrongMachine.bytes)))).toEqual({ operation: null, observation: 'unavailable' });
-            expect(reads()).toBe(baselineReads);
+                new TextDecoder().decode(otherOwnMachine.bytes)))).toMatchObject({ operation: { operationId: 'different-machine-operation', scope: { machineId: 'other-machine' } }, observation: 'available' });
+            expect(reads()).toEqual(baselineReads);
 
             await expect(native.api.readResource({ ...resource, input: { requestIdentity: { ...requestIdentity,
                 actionId: buildQualifiedPluginContributionKey({ pluginId: 'other.plugin', localId: 'run' }) } } }))

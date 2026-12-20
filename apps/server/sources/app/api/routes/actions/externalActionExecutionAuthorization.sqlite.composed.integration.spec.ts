@@ -3301,6 +3301,143 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['requester', 'custodian'] as const)('keeps signed requester custody through the real Design panel service (%s workspace)', async workspaceOwner => {
+        const { createReviewedChildAuthorizationFixture } = await import('./reviewedChildAuthorization.composed.testkit');
+        const { createPluginInvocationActionsService } = await import('../../../../../../cli/src/plugins/runtime/invocation/services/actions');
+        const { readRequesterAccountActionTransportContext } = await import('../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
+        const { createPluginActionCallerMaterializationFixture } = await import('../../../../../../cli/src/plugins/runtime/invocation/services/actionCaller.testkit');
+        const { createWorkflowAccountRunActionOwner, admitWorkflowProjectWorkspace, PluginPortableReleaseManifestV1Schema,
+            normalizePluginWorkflowContributionV1 } = await import('../../../../../../cli/src/plugins/testkit/pluginHostContracts.testkit');
+        const { formatWorkflowDefinitionRefV1 } = await import('@happier-dev/plugin-sdk/automations');
+        const { DESIGN_PLUGIN_ID, DESIGN_ACTION_IDS } = await import('../../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { designPanelStartAction } = await import('../../../../../../../packages/plugins/design/src/actions/designPanelActions');
+        const { DESIGN_PANEL_WORKFLOW } = await import('../../../../../../../packages/plugins/design/src/workflows/designPanel');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/design/src/manifest');
+        const { projectDaemonContributedActionDefinition } = await import('../../../../../../cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const fixture = await createReviewedChildAuthorizationFixture({ allowedActionIds: [ACTION_INVOKE_ACTION_ID_V1] }, custodian.id);
+        try {
+            const accountId = fixture.account.id;
+            const runId = crypto.randomUUID();
+            const homeId = await getOrCreateServerIdentityId();
+            const target = { machineId: fixture.machine.id, directory: workspaceOwner === 'requester' ? '/requester/project' : '/installed-owner/project',
+                workspaceRefId: workspaceOwner === 'requester' ? 'requester-ref' : 'installed-owner-ref' };
+            const panelInput = { runId, brief: 'Create a clearer hero',
+                target: { ref: { serverId: homeId, artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: 3 },
+                    frames: [{ frameId: 'hero', frameRevision: 3 }] }, engines: ['agent:happier.agent.claude/claude'] };
+            const action = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart };
+            const rootTarget = { kind: 'machine' as const, machineId: fixture.machine.id, project: target };
+            const issued = await fixture.app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+                headers: { authorization: `Bearer ${fixture.presentUserToken}` }, payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { v: 1, requestId: crypto.randomUUID(), target: rootTarget, input: { action, input: panelInput } } } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            const verified = await auth.verifyExternalActionExecutionAuthorization(signedRoot.token);
+            expect(verified).toMatchObject({ accountId, custodianAccountId: custodian.id, target: rootTarget });
+            expect(accountId).not.toBe(custodian.id);
+            const authorization = await projectRequesterAccountActionAuthorization({ authorization: signedRoot, serverIdentityId: homeId,
+                bootstrap: { credentials: { token: fixture.presentUserToken, encryption: null },
+                    attribution: { accountId, serverId: homeId, machineId: fixture.machine.id, installationId: fixture.machine.installationId! },
+                    serverHttpBaseUrl: fixture.origin, isCurrent: async () => true } });
+            if (!authorization) throw new Error('Requester custody did not project');
+            let workflowContext: import('@happier-dev/protocol').ActionExecutorContext | undefined;
+            const { definition } = normalizePluginWorkflowContributionV1(DESIGN_PANEL_WORKFLOW, DESIGN_PLUGIN_ID);
+            const workflow = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id } });
+            const admissionWrites: unknown[] = [];
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+            const panelActions = manifest.contributes.actions.map(action => projectDaemonContributedActionDefinition(manifest, action));
+            // Account rows, filesystem and Run storage are system boundaries; admission and caller projection stay real.
+            const owner = createWorkflowAccountRunActionOwner({
+                async resolveAccountId() {
+                    // Read the Account credential that survived the real SDK service hop, not the fixture's owner id.
+                    const requester = readRequesterAccountActionTransportContext(workflowContext?.externalActionExecutionAuthorization);
+                    if (!requester) throw new Error('Requester custody was lost across the SDK service');
+                    const identity = await auth.verifyToken(requester.credentials.token);
+                    if (!identity) throw new Error('Requester token did not authenticate');
+                    return identity.userId;
+                },
+                resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+                normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+                randomBytes: () => { throw new Error('Plain Account requires no key material'); },
+                definitions: { get: async () => { throw new Error('Expected the installed Design Workflow'); } },
+                readPluginWorkflows: () => [{ workflow, pluginId: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version, title: 'Design panel', definition }],
+                admitProjectWorkspace: async ({ projectTarget, accountId: requester, executionTargetKind, signal }) => {
+                    const admitted = await admitWorkflowProjectWorkspace({
+                        projectTarget, executionTargetKind, accountId: requester, currentServerId: homeId, signal,
+                        pathIsDirectory: async () => true,
+                        inspectLocation: async () => null,
+                        // The Account rows transport returns only the requesting person's rows.
+                        resolveWorkspaceRef: refId => {
+                            expect(requester).toBe(accountId);
+                            const ownedRef = requester === accountId ? 'requester-ref' : 'installed-owner-ref';
+                            return refId === ownedRef ? {
+                                id: ownedRef, serverId: homeId, machineId: fixture.machine.id, rootPath: '/requester/project', createdAtMs: 1,
+                            } : null;
+                        },
+                    });
+                    return admitted.ok ? { ok: true, prepareWorkspace: admitted.prepare } : admitted;
+                },
+                resolveMaterializationContext: async () => ({ effects: {
+                    resolveTargetAvailability: async () => true,
+                    async readActionContract(id) {
+                        const declaration = panelActions.find(action => action.id === id);
+                        if (declaration) return freezeWorkflowActionContractV1(declaration);
+                        const native = ActionIdSchema.safeParse(id);
+                        return native.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(native.data))) : null;
+                    },
+                } }),
+                storage: { async execute(operation) {
+                    if (operation.operation === 'get') throw Object.assign(new Error('Run does not exist'), { code: 'run_not_found' });
+                    if (operation.operation !== 'admit') throw new Error('Unexpected Run storage operation');
+                    admissionWrites.push(operation);
+                    return { kind: 'created', run: {
+                        id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
+                        origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: fixture.machine.id,
+                        workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+                        finishedAt: null, attentionSeenFailureAt: null, failureUnseen: false, invocationAttentionRequired: false,
+                        attentionRequired: false, availability: { pause: true, resumeBoundary: false, restoreWorkspace: false,
+                            cancel: true, inspectExecution: false, disabledReasons: [] },
+                        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+                    } };
+                } },
+            });
+            const signal = new AbortController().signal;
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                actionAutomations: createEmptyActionAutomationPort(accountId),
+                readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+                    approvalWaivedSurfaces: { 'workflow.run.start': ['plugin'] } }),
+                workflowAction: request => { workflowContext = request.context; return owner.execute(request); },
+            });
+            const actions = createPluginInvocationActionsService({
+                seed: { plugin: { id: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version },
+                    occurrenceId: 'design-panel-requester', surface: 'ui', signal, isOccurrenceCurrent: () => true,
+                    contribution: { id: action.localId, qualifiedId: formatQualifiedPluginActionId(action) },
+                    sourceCustody: { kind: 'development', registeredRootId: 'design-panel-requester' },
+                    resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(DESIGN_PLUGIN_ID,
+                        { machineId: fixture.machine.id }).resolveCurrentPluginMaterializationRef,
+                    approvalContext: { serverId: homeId, serverIdentityId: homeId, runtimeAccountId: accountId,
+                        externalActionExecutionAuthorization: authorization, externalActionTarget: rootTarget,
+                        actionRequestId: authorization.binding.requestId, callerPermissionMode: 'default' },
+                }, actionExecutor: executor,
+                invokeContributedAction: async () => { throw new Error('Unexpected contributed Action dispatch'); },
+            });
+            const context = { plugin: { id: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version }, signal,
+                accountScope: { serverId: homeId, accountId }, services: { actions },
+            } as unknown as import('@happier-dev/plugin-sdk/actions').PluginAccountActionContext;
+            const start = () => Promise.resolve().then(() => designPanelStartAction.run(panelInput, context));
+            if (workspaceOwner === 'custodian') {
+                await expect(start()).rejects.toMatchObject({ code: 'target_unavailable', details: { errorCode: 'workspace_conflict' } });
+                expect(admissionWrites).toEqual([]);
+            } else {
+                await expect(start()).resolves.toMatchObject({ admission: 'created', run: { id: runId, ownerAccountId: accountId } });
+                expect(admissionWrites).toHaveLength(1);
+            }
+        } finally { await fixture.app.close(); }
+    });
+
     async function createFixture(input: Readonly<{ qualifiedPat: boolean }>) {
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },

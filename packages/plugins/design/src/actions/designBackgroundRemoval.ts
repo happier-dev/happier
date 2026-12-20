@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { designId } from '../artifacts/designMarkup.js';
@@ -27,7 +27,7 @@ export const designBackgroundRemovalActions = {
         dangerLevel: 'writesRemote',
         confirmation: { title: 'Remove image background?', body: 'Save the cutout in this Design Work.', confirmLabel: 'Remove background' },
         confirmationWhen: { presentUserUi: false },
-        operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
+        operation: { version: 1, cancellation: 'supported', visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
         inputSchema: designActionJsonSchema(inputSchema),
         async run(value: JsonValue, context: PluginInvocationContext) {
             const { ref, expectedRevision, frameId, nodeId, model } = inputSchema.parse(value);
@@ -48,6 +48,11 @@ export const designBackgroundRemovalActions = {
             }
             const replaceAsset = prepareDesignWorkAssetReplacement(work, frameId, nodeId, artifact.revision.bodyVersion + 1);
             const { signal, operation } = context;
+            const throwIfCancelledBeforeSave = () => {
+                if (signal.aborted) {
+                    throw new PluginError({ code: 'cancelled', message: 'Background removal was cancelled.' });
+                }
+            };
             const { image } = await localInference.run({
                 task: 'background-removal', input: { image: { mimeType: source.mime, bytes: source.bytes } },
                 ...(model === undefined ? {} : { model }),
@@ -63,8 +68,11 @@ export const designBackgroundRemovalActions = {
                         operation?.update({ phase, label });
                     }
                 },
+            }).catch((error: unknown) => {
+                if (isPluginError(error) && error.code === 'plugin_operation_aborted') throwIfCancelledBeforeSave();
+                throw error;
             });
-            signal.throwIfAborted();
+            throwIfCancelledBeforeSave();
             const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
             const prepared = prepareDesignWorkMedia(work, media, { assets: [cutout], faces: [] });
             const next = replaceAsset(cutout.assetId, prepared.snapshot.assets);

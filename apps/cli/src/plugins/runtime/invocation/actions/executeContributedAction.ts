@@ -659,6 +659,9 @@ export async function executeContributedAction(params: Readonly<{
   const declarationAuthority = accountTarget && mountedOwnUiAction
     ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
   const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
+  const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
+  const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
+    && binding.accountId === binding.custodianAccountId;
   const resolveContributedApproval = contributedActionSettingsId !== null && accountActionsSettings && profiledActionsSettings
     ? (definition: ResolvedActionDefinition, manifestDefault: boolean, actionInput: unknown,
         contributedActionWrites: boolean,
@@ -1163,9 +1166,6 @@ export async function executeContributedAction(params: Readonly<{
         ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
         ?? params.context.operationRpcContext?.callerInputAuthorization,
     )?.savedSecretOperationContext;
-    const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
-    const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
-      && binding.accountId === binding.custodianAccountId;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1178,6 +1178,7 @@ export async function executeContributedAction(params: Readonly<{
       surface: actionSurface,
       invocationSurface: ownPressChild ? 'ui' as const : invocationSurface,
       invocationAuthority: declarationAuthority,
+      ...(mountedHostedUiEffect ? { confirmationAuthority: 'present_user' as const } : {}),
       ...(params.approvalContext ? { approvalContext: sourceAdmittedPolicy
         ? { ...params.approvalContext, actionAutomationPort: undefined, actionAutomationAdmission: undefined }
         : mountedHostedUiEffect ? { ...params.approvalContext, mountedHostedUiEffect: true as const }

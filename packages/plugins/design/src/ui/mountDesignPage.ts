@@ -3,8 +3,8 @@ import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
@@ -34,6 +34,37 @@ async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promi
     });
     try { return await Promise.race([read, retired]); }
     finally { signal.removeEventListener('abort', retire); }
+}
+
+/** The mounted editor shares the page's operation observation owner. */
+export function createDesignBackgroundRemovalWatcher(hostApi: RenderContext['hostApi'], serverId: string):
+    NonNullable<DesignEditorMountInput['watchBackgroundRemoval']> {
+    return (requestId, onProgress, watchOptions) => {
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });
+        const ref = { hostRead: 'action.operations.get' as const, input: { requestIdentity: { actionId, requestId } } };
+        const readProgress = () => {
+            void hostApi.readResource(ref, watchOptions).then(({ bytes }) => {
+                const snapshot = PluginUiActionOperationHostReadResultV1ProtocolSchema.safeParse(
+                    JSON.parse(new TextDecoder().decode(bytes)));
+                if (!snapshot.success || !snapshot.data.operation) return;
+                const operation = snapshot.data.operation;
+                onProgress(operation.progress, operation.cancellation === 'supported'
+                    ? () => hostApi.executeAction(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
+                        serverId, machineId: operation.scope.machineId, operationId: operation.operationId,
+                    }, watchOptions)
+                    : undefined);
+            }).catch(() => {
+                // The same operation remains visible in Activity if the inline read retires.
+            });
+        };
+        return hostApi.watchResource(ref, event => {
+            if (event.kind === 'invalidated') readProgress();
+        }, watchOptions).then(subscription => {
+            // Its first snapshot may already have arrived before watch establishment.
+            readProgress();
+            return subscription;
+        });
+    };
 }
 
 export async function mountDesignPage(context: RenderContext) {
@@ -114,20 +145,7 @@ export async function mountDesignPage(context: RenderContext) {
             if (event.kind === 'invalidated') onRevision('invalidated');
             if (event.kind === 'error' && event.code === 'denied') onRevision('unavailable');
         }, watchOptions);
-    const watchBackgroundRemoval: DesignEditorMountInput['watchBackgroundRemoval'] = (requestId, onProgress, watchOptions) => {
-        const actionId = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });
-        const ref = { hostRead: 'action.operations.get' as const, input: { requestIdentity: { actionId, requestId } } };
-        return hostApi.watchResource(ref, event => {
-            if (event.kind !== 'invalidated') return;
-            void hostApi.readResource(ref, watchOptions).then(({ bytes }) => {
-                const snapshot = PluginUiActionOperationHostReadResultV1ProtocolSchema.safeParse(
-                    JSON.parse(new TextDecoder().decode(bytes)));
-                if (snapshot.success && snapshot.data.operation?.progress) onProgress(snapshot.data.operation.progress);
-            }).catch(() => {
-                // The same operation remains visible in Activity if the inline read retires.
-            });
-        }, watchOptions);
-    };
+    const watchBackgroundRemoval = createDesignBackgroundRemovalWatcher(hostApi, serverId);
     const expressionHost = createDesignExpressionHost({ hostApi, signal, postedGifAvailability: appearance.postedGifAvailability });
     const fetchPublicReviewDiscussions: DesignEditorMountInput['fetchPublicReviewDiscussions'] = async (query, fetchOptions) => {
         const listed = await executeAction(

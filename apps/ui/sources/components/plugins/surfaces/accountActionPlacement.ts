@@ -19,36 +19,36 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 
-type AccountActionRuntimePlacement = Readonly<{
+type ContributedActionRuntimePlacement = Readonly<{
     accountScope: ServerAccountScope;
     action: PluginContributionIdentityV1;
-    execution: Extract<PluginActionExecutionV2, { target: 'account' }>;
+    execution: PluginActionExecutionV2;
     input: unknown;
     /** Machine that supplied the mounted declaration. */
     sourceMachineId?: string;
     context: ActionExecutorContext;
 }>;
 
-function hasLocalAccountActionPlacement(params: AccountActionRuntimePlacement): boolean {
+function hasLocalAccountActionPlacement(params: ContributedActionRuntimePlacement): boolean {
     const purpose = params.context.invocationServices?.connectedAccountPurposeBinding;
-    return params.execution.invokingUi === true || !!(purpose?.managedOperation
+    return params.execution.target === 'account' && (params.execution.invokingUi === true || !!(purpose?.managedOperation
         && purpose.identity.pluginId === params.action.pluginId && purpose.identity.localId === params.action.localId
-        && readHostReviewedChildOperationV1(params.context, formatQualifiedPluginActionId(params.action), params.input));
+        && readHostReviewedChildOperationV1(params.context, formatQualifiedPluginActionId(params.action), params.input)));
 }
 
-async function hasNativeAccountActionPlacement(params: AccountActionRuntimePlacement): Promise<boolean> {
+async function hasNativeAccountActionPlacement(params: ContributedActionRuntimePlacement): Promise<boolean> {
     if (params.context.externalActionTarget || params.sourceMachineId) return false;
     const endpointUrl = getServerProfileById(params.accountScope.serverId)?.serverUrl ?? params.accountScope.serverId;
     return await readRuntimeFetchHost(endpointUrl) === 'native';
 }
 
 /** Choose the executor before opening any Session operands. */
-export async function resolvesAccountActionLocally(params: AccountActionRuntimePlacement): Promise<boolean> {
+export async function resolvesAccountActionLocally(params: ContributedActionRuntimePlacement): Promise<boolean> {
     return hasLocalAccountActionPlacement(params) || await hasNativeAccountActionPlacement(params);
 }
 
-/** The dispatcher places whole Account Actions; provider HTTP and credentials stay together. */
-export function executeAccountActionAtRuntimeHost(params: AccountActionRuntimePlacement & Readonly<{
+/** Whole contributed Actions share selected-host admission and requester transport. */
+export function executeContributedActionAtRuntimeHost(params: ContributedActionRuntimePlacement & Readonly<{
     expectedContributorOccurrenceId?: string;
     /** The installed hosted-web bridge admitted the action in its own active UI. */
     activeOwnHostedUi?: boolean;

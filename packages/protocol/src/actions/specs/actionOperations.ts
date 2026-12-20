@@ -192,7 +192,7 @@ function createActionOperationActionSpecs() {
   invocationServerIdForInput: actionInputServerId(ActionOperationActionInputSchemasV1[id], input => input.serverId),
   id, approval: { result: 'required' },
   approvalPolicy: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1
-    ? { uiConfirmation: 'policy', directSurfaces: ['api', 'mcp'] }
+    ? { uiConfirmation: 'policy', directSurfaces: ['api', 'mcp'], mountedHostedUiDirect: true }
     : { uiConfirmation: 'direct' },
   title: titles[id], description: summaries[id],
   safety: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'danger' : 'safe',

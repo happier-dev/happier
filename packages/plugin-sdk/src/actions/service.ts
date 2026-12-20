@@ -216,6 +216,11 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   sessionAddress?: ActionSessionAddressV1;
   /** From an Account Action, address a declared daemon Action on this exact Machine in the same Home. */
   machineId?: string;
+  /** Requested Machine placement; the Action owner admits any required Project context. */
+  externalActionTarget?: Extract<
+    import('@happier-dev/protocol/actions').ActionExecutorContext['externalActionTarget'],
+    { kind: 'machine' }
+  >;
   /** Private byte custody for the current host's Artifact effect. Never sent to a different executor. */
   artifactBinaryTransfer?: import('@happier-dev/protocol/actions').ActionExecutorContext['artifactBinaryTransfer'];
   /** Private Cloud Social post body transfer; never serialized as Action input. */

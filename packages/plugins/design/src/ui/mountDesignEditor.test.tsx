@@ -15,7 +15,7 @@ import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
-import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -2587,9 +2587,14 @@ describe('Studio tools on a brand-new Work', () => {
         ]);
     });
 
-    it('Start a Design panel runs one panel/start with the brief, the frame at its revision and the chosen models', async () => {
+    it.each([undefined, 'session-1'])('Start a Design panel uses the pinned frame and selected models with Session %s', async sessionId => {
         const pricing = createPricingWork();
-        const studio = await mountBlank({ sessionId: 'session-1', opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
+        const project = { machineId: 'runner', directory: '/project', workspaceRefId: 'workspace' };
+        const selectActionInput = vi.fn(async () => ({ kind: 'workflowPlacement' as const, project }));
+        const openNewSession = vi.fn(async (_seed: unknown) => {});
+        const studio = await mountBlank({ ...(sessionId ? { sessionId } : { hostApi: {
+            selectActionInput, openNewSession, openSideChat: async () => {}, publishCurrentUiContext() {},
+        } }), opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
             title: 'Untitled design', work: pricing, canEdit: true } });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
@@ -2603,15 +2608,38 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Start a Design panel…').click());
         await studio.settle();
         const sheet = studio.host.querySelector('[role=dialog][aria-modal=true]')!;
+        if (!sessionId) {
+            expect(studio.calls.filter(([id]) => id === 'action.options.resolve')).toEqual([]);
+            await act(async () => studio.button('Choose where it runs').click());
+            expect(selectActionInput).toHaveBeenCalledWith(
+                { hostAction: { action: WORKFLOW_RUN_START_ACTION_ID_V1, projection: 'workflowPlacement' } },
+                { signal: expect.any(AbortSignal) },
+            );
+            await studio.settle();
+        }
         expect([...sheet.querySelectorAll('[role=group][aria-label=Models] [role=checkbox]')].map(item => item.getAttribute('aria-checked')))
             .toEqual(['true', 'true', 'false']);
         await act(async () => type(sheet.querySelector('textarea'), 'A bolder hero'));
         await act(async () => sheet.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
         await studio.settle();
         const frameId = Object.keys(pricing.frames)[0]!;
+        const target = { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 4 },
+            frames: [{ frameId, frameRevision: pricing.frames[frameId]!.frameRevision }] };
+        if (!sessionId) {
+            expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toEqual([]);
+            expect(openNewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                placement: expect.objectContaining({ serverId: 'home', machineId: project.machineId, directory: project.directory }),
+                postCreateAction: { action: { pluginId: 'happier.design', localId: DESIGN_ACTION_IDS.panelStart },
+                    sessionIdPath: 'sessionId', input: expect.objectContaining({
+                        runId: expect.any(String), brief: 'A bolder hero', target,
+                        engines: ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex'],
+                    }) },
+            }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+            return;
+        }
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([
-            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', sessionId: 'session-1' }],
-            [DESIGN_ACTION_IDS.panelStart, { runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), sessionId: 'session-1', brief: 'A bolder hero',
+            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', ...(sessionId ? { sessionId } : { machineId: project.machineId }) }],
+            [DESIGN_ACTION_IDS.panelStart, { runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), ...(sessionId ? { sessionId } : {}), brief: 'A bolder hero',
                 target: { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 4 },
                     frames: [{ frameId, frameRevision: pricing.frames[frameId]!.frameRevision }] },
                 engines: ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex'] }],

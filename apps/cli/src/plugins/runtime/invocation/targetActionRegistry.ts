@@ -213,6 +213,8 @@ export type InvokeTargetActionParams = Readonly<{
     invocationSurface?: PluginInvocationSurface;
     /** Captured at the host ingress independently of its presentation surface. */
     invocationAuthority?: ActionRequiredAuthority;
+    /** Authority for the declaration's confirmation default, separate from effect admission. */
+    confirmationAuthority?: ActionRequiredAuthority;
     /** Host-stamped provenance for a plugin-to-plugin edge. */
     caller?: PluginInvocationCaller;
     initiatingActionCaller?: import('@happier-dev/protocol/actions').ActionCaller;
@@ -1412,7 +1414,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             registration.definition,
                             invocation.invocationSurface ?? invocation.surface,
                             preparedInput.input,
-                            invocation.invocationAuthority,
+                            invocation.confirmationAuthority ?? invocation.invocationAuthority,
                         ), preparedInput.input, environmentAdmission);
                 } catch {
                     // A missing settings decision cannot let automation decide the approval.

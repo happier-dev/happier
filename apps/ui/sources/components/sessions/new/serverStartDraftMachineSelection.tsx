@@ -10,12 +10,15 @@ import { Modal } from '@/modal';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredSheetChrome';
 import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+
+type MachineSelection = SessionServerStartDraftTarget & Readonly<{ machineDisplayName: string | null }>;
 
 const NO_MACHINES = [] as const;
 
 function SessionDraftMachineSelection(props: Readonly<{
     serverId: string;
-    onSelect: (target: SessionServerStartDraftTarget) => void;
+    onSelect: (target: MachineSelection) => void;
 }>) {
     const machines = useLaunchSelectionMachines();
     const allowedServerIds = React.useMemo(() => [props.serverId], [props.serverId]);
@@ -28,8 +31,8 @@ function SessionDraftMachineSelection(props: Readonly<{
         selectedServerId={props.serverId}
         recentMachines={NO_MACHINES}
         favoriteMachines={NO_MACHINES}
-        onSelectMachine={machine => props.onSelect({ serverId: props.serverId, machineId: machine.id })}
-        onSelectScopedMachine={machine => props.onSelect({ serverId: machine.serverId, machineId: machine.id })}
+        onSelectMachine={machine => props.onSelect({ serverId: props.serverId, machineId: machine.id, machineDisplayName: getMachineDisplayName(machine) })}
+        onSelectScopedMachine={machine => props.onSelect({ serverId: machine.serverId, machineId: machine.id, machineDisplayName: getMachineDisplayName(machine) })}
         showSearch
         maxHeight={SELECTION_LIST_MODAL_MAX_HEIGHT}
     />;
@@ -39,11 +42,11 @@ function SessionDraftMachineSelection(props: Readonly<{
 export function presentSessionServerStartDraftMachineSelection(
     serverId: string,
     anchor?: PopoverAnchor,
-): SessionServerStartDraftPresentation<SessionServerStartDraftTarget> {
-    const deferred = createDeferredOnce<SessionServerStartDraftTarget | null>();
+): SessionServerStartDraftPresentation<MachineSelection> {
+    const deferred = createDeferredOnce<MachineSelection | null>();
     let modalId = '';
     let closed = false;
-    const settle = (target: SessionServerStartDraftTarget | null) => {
+    const settle = (target: MachineSelection | null) => {
         if (closed) return;
         closed = true;
         deferred.resolve(target);
