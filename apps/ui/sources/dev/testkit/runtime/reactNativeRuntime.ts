@@ -117,9 +117,6 @@ export async function createReactNativeNativeRuntime(
         // The list drives its scroller through `Animated.ScrollView`; react-test-renderer needs a
         // host name it can find, and the rest of the suite already targets the string 'ScrollView'.
         ScrollView: 'ScrollView',
-        event: (_argMapping: unknown, config?: { listener?: (...args: unknown[]) => void }) => (
-            (...args: unknown[]) => config?.listener?.(...args)
-        ),
     };
 
     // The host has no native sheet. Model the SDK's settled result: iOS can
