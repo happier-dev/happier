@@ -343,6 +343,8 @@ type PopoverCommonProps = Readonly<{
      * keeping its record drops it then. A view pushed into another surface has no exit of its own.
      */
     onExited?: () => void;
+    /** Escape and Back can return to a previous step without dismissing the surface. */
+    onBack?: () => void;
     children: (render: PopoverRenderProps) => React.ReactNode;
 }>;
 
@@ -616,7 +618,7 @@ function PhonePopoverSheet(props: PopoverShellProps) {
         onExited={props.onExited}
         onPresenceChange={onPresenceChange}
         onClose={closeSheet}
-        onBack={pushed ? pushStack.back : undefined}
+        onBack={pushed ? pushStack.back : props.onBack}
         placement="bottom"
         scrollHost="body"
         showBackdrop={props.sheetBackdrop !== 'none'}
@@ -1060,9 +1062,11 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
 
-    const requestBackClose = React.useCallback(() => {
-        requestClose('back');
-    }, [requestClose]);
+    const requestBack = useEventCallback((reason: 'back' | 'escape') => {
+        if (props.onBack) props.onBack();
+        else requestClose(reason);
+    });
+    const requestBackClose = React.useCallback(() => requestBack('back'), [requestBack]);
 
     useNativeBackLayerDescendant(Platform.OS === 'android' && open && typeof onRequestClose === 'function');
 
@@ -2362,7 +2366,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         allowEditableTarget: true,
         onBrowserBack: props.passive ? undefined : requestBackClose,
         onEscape: () => {
-            requestClose('escape');
+            requestBack('escape');
             return true;
         },
     });

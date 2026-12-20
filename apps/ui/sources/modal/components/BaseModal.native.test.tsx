@@ -17,7 +17,7 @@ reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 const nativePlatform = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios' }));
 
 const nativeBackState = vi.hoisted(() => {
-    let hardwareBackPressHandler: (() => boolean) | null = null;
+    const hardwareBackPressHandlers = new Set<() => boolean>();
 
     return {
         addEventListener: vi.fn((eventName: string, handler: () => boolean) => {
@@ -25,16 +25,14 @@ const nativeBackState = vi.hoisted(() => {
                 return { remove: () => {} };
             }
 
-            hardwareBackPressHandler = handler;
+            hardwareBackPressHandlers.add(handler);
             return {
                 remove: () => {
-                    if (hardwareBackPressHandler === handler) {
-                        hardwareBackPressHandler = null;
-                    }
+                    hardwareBackPressHandlers.delete(handler);
                 },
             };
         }),
-        pressHardwareBack: () => hardwareBackPressHandler?.() ?? false,
+        pressHardwareBack: () => [...hardwareBackPressHandlers].reverse().some(handler => handler()),
     };
 });
 
@@ -168,6 +166,43 @@ describe('BaseModal (native)', () => {
         expect(onClose).toHaveBeenCalledOnce();
     });
     beforeEach(() => { nativePlatform.os = 'android'; });
+    it('gives a nested picker hardware Back before stepping back in the flow, then closes the first step', async () => {
+        const { CustomModal } = await import('./CustomModal');
+        const { useModalCardChrome } = await import('./card/useModalCardChrome');
+        const { Popover } = await import('@/components/ui/popover');
+        const close = vi.fn();
+        const pickerClose = vi.fn();
+        const anchor = { kind: 'rect' as const, rect: { left: 80, top: 80, width: 32, height: 24 } };
+        function Flow(props: CustomModalInjectedProps) {
+            const [later, setLater] = React.useState(true);
+            const [picker, setPicker] = React.useState(true);
+            useModalCardChrome(props.setChrome, React.useMemo(() => ({
+                kind: 'card', header: 'question', phonePresentation: 'sheet',
+                back: later ? { onPress: () => setLater(false) } : undefined,
+            }), [later]));
+            return <>
+                <Text>{later ? 'Later step' : 'First step'}</Text>
+                <Popover anchor={anchor} open={picker} phonePresentation="panel" backdrop={false}
+                    onRequestClose={() => { pickerClose(); setPicker(false); }}>
+                    {() => <Text>Picker</Text>}
+                </Popover>
+            </>;
+        }
+        const screen = await renderScreen(<CustomModal config={{ id: 'back-flow', type: 'custom', component: Flow }} visible onClose={close} />);
+        try {
+            act(() => { expect(nativeBackState.pressHardwareBack()).toBe(true); });
+            expect(pickerClose).toHaveBeenCalledOnce();
+            expect(screen.getTextContent()).toContain('Later step');
+            expect(close).not.toHaveBeenCalled();
+            act(() => { expect(nativeBackState.pressHardwareBack()).toBe(true); });
+            expect(screen.getTextContent()).toContain('First step');
+            expect(close).not.toHaveBeenCalled();
+            act(() => { expect(nativeBackState.pressHardwareBack()).toBe(true); });
+            expect(close).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
+    });
     it.each(['android', 'ios'] as const)('retains input custody while its own chrome changes scroll owner on %s', async (platform) => {
         nativePlatform.os = platform;
         const { CustomModal } = await import('./CustomModal');
