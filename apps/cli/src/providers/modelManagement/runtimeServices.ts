@@ -63,6 +63,7 @@ import { prepareProviderModelCompatibility } from '@/providers/catalog/compatibi
 import { readCurrentManagedSourceModelCatalogs } from './catalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { configuration } from '@/configuration';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
@@ -204,6 +205,7 @@ function resolveAgentRoutingIdForTarget(
 
 /** Host-private projection authority issued to one admitted Account consumer. */
 export type RuntimeProviderAccountModelProjectionContext = Readonly<{
+  admittedAccount?: Readonly<{ accountId: string; homeId: string }>;
   getAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot | null;
   resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
@@ -305,6 +307,10 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   unloadModel(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
+  modelLoadForAccount(
+    request: Extract<import('@happier-dev/protocol/rpc/providers').DaemonProviderModelLoadRequestV1, { action: 'load' | 'cancel' }>,
+    context: RuntimeProviderAccountModelProjectionContext,
+  ): Promise<ProviderModelLoadResult>;
   rpcHandler: ReturnType<typeof createProviderModelLoadRpcHandler>;
 }>;
 
@@ -2145,6 +2151,35 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     loadModel: service.loadNow,
     cancelModelLoad: service.cancelNow,
     unloadModel: service.unloadNow,
+    modelLoadForAccount: async (request, context) => {
+      const root = context.savedSecretOperationContext;
+      const accountScopeKey = context.admittedAccount
+        ? JSON.stringify([context.admittedAccount.homeId, context.admittedAccount.accountId]) : undefined;
+      const scope = {
+        accountScopeKey,
+        getAccountSettingsSnapshot: context.getAccountSettingsSnapshot,
+        isAccountCurrent: context.isCurrent,
+        savedSecretOperationContext: root,
+      };
+      if (request.action === 'cancel' || !root?.selectedProviderConnection) {
+        return rpcHandler(request, { signal: context.signal, accountScope: scope });
+      }
+      const selected = root.selectedProviderConnection;
+      if (request.machineId !== selected.machineId || request.connectionId !== selected.catalog.connections[0]?.id) {
+        return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
+      }
+      const operation = createInvocationSavedSecretOperationContextV1({
+        credentials: root.credentials, machineAdmission: root.machineAdmission, secretSources: root.secretSources,
+        serverHttpBaseUrl: root.serverHttpBaseUrl, snapshot: readProviderProjectionSnapshot(root), isCurrent: root.isCurrent,
+      });
+      try {
+        return await rpcHandler(request, { signal: context.signal, accountScope: {
+          ...scope, getAccountSettingsSnapshot: operation.readSnapshot, savedSecretOperationContext: operation,
+        } });
+      } finally {
+        operation.withdrawCatalog();
+      }
+    },
     rpcHandler,
   });
 }

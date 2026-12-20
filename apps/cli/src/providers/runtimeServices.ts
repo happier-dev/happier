@@ -33,6 +33,7 @@ import { verifySavedProviderConnectionV1 } from '@happier-dev/protocol/providers
 
 export type RuntimeProviderAccountActionRequest = Extract<ProviderActionRequestV1,
   { actionId: import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderBatchActionIdV1
+    | import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderModelLoadActionIdV1
     | 'providers.connections.describe' | 'providers.connections.enabled.set' | 'providers.models.list' }>
   | Readonly<{ actionId: 'providers.probe'; input: Extract<DaemonProviderProbeRequestV1, { connectionId: string }> }>
   | Readonly<{ actionId: 'providers.binding.status'; input: DaemonProviderBindingStatusRequestV1 }>
@@ -45,6 +46,7 @@ export type RuntimeProviderAccountAction = (request: RuntimeProviderAccountActio
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderConnectionMutationResponseV1
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderProbeResponseV1
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderBindingStatusResponseV1
+    | DaemonProviderModelLoadResponseV1
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['batchForAccount']>>
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['models']>>>;
 

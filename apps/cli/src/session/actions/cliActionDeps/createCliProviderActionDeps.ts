@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
-import { isProviderBatchActionRequestV1, resolveProviderActionOwnerV1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_PROJECTION_ACTION_ID_V1, selectedProviderConnectionInputKeyV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1, PROVIDER_MODEL_PROJECTION_ACTION_ID_V1, selectedProviderConnectionInputKeyV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { StoredCredentials } from '@/persistence';
@@ -104,9 +104,19 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
   const scopeKey = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
   const readDescribeProjection = (context: ActionExecutorContext) =>
     readExternalActionRequesterPolicy(PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, context)?.providerDescribe;
+  const usesSignedModelManagement = (context: ActionExecutorContext, request: ProviderActionRequestV1): boolean => {
+    const root = context.externalActionExecutionAuthorization?.binding;
+    return !!root && root.accountId !== root.custodianAccountId
+      && root.target.kind === 'machine' && isProviderModelLoadActionRequestV1(request)
+      && root.target.machineId === request.input.machineId && root.actionId === request.actionId
+      && params.operationContext !== undefined && params.executeProviderForAccount !== undefined
+      && (request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel
+        || params.operationContext.selectedProviderConnection !== undefined);
+  };
   const execute = createProviderActionExecuteV1({
     assertCurrent: (context, request) => {
       context.signal?.throwIfAborted();
+      if (usesSignedModelManagement(context, request)) return;
       if (selectedProviderConnectionInputKeyV1(request.actionId) && params.operationContext?.selectedProviderConnection) return;
       if (request.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 && readDescribeProjection(context)) return;
       const active = params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
@@ -129,10 +139,11 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         }
       }
       const requesterActionRole = readRequesterProviderMachineActionRoleV1(request.actionId);
-      const originalCliSavedVerificationLeaf = requesterActionRole
+      const requesterModelLoad = isProviderModelLoadActionRequestV1(request);
+      const originalCliRequesterAction = requesterActionRole
         && (method === RPC_METHODS.DAEMON_PROVIDERS_PROBE
           || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
-          || method === RPC_METHODS.DAEMON_PROVIDERS_BATCH)
+          || method === RPC_METHODS.DAEMON_PROVIDERS_BATCH || requesterModelLoad)
         && !(request.actionId === 'providers.probe' && 'kind' in request.input)
         && params.operationContext
         && !params.executeProviderForAccount
@@ -143,7 +154,7 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         && context.surface === 'cli'
         && context.authority === 'present_user'
         && (!context.actionCaller || context.actionCaller.kind === 'host');
-      if (originalCliSavedVerificationLeaf) {
+      if (originalCliRequesterAction) {
         const dispatched = await dispatchOriginalAccountAction({
           actionId: request.actionId, input: request.input, requestId: randomUUID(),
           target: { kind: 'machine', machineId }, credentials: params.credentials,
@@ -168,7 +179,8 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         throw createActionExecuteFailureError({ ok: false, errorCode: 'custodian_only', error: 'custodian_only', effectAttempted: false });
       }
       if (foreignRoot && requesterActionRole
-        && (!admittedRootEffect || !params.operationContext || !params.executeProviderForAccount)) {
+        && (!admittedRootEffect || requesterModelLoad && admittedRootEffect !== request.actionId
+          || !params.operationContext || !params.executeProviderForAccount)) {
         const error = createProviderErrorV1('provider_authorization_changed', { machineId });
         return request.actionId === 'providers.binding.status'
           ? { status: 'grant_stale', error }
@@ -184,6 +196,9 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         && params.operationContext?.selectedProviderConnection) {
         return params.projectModelsForAccount!({ ...request.input, machineId }, context);
       }
+      if (requesterModelLoad && usesSignedModelManagement(context, request)) {
+        return params.executeProviderForAccount!(request, context);
+      }
       if (params.operationContext && (requesterProjection || requesterAction)) {
         const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey,
           operationContext: params.operationContext, signal: context.signal });
@@ -194,7 +209,7 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
             : { status: 'error', error };
         }
         // The dispatch owner routes here only with the operand's exact Machine.
-        if (isProviderBatchActionRequestV1(request)
+        if (isProviderBatchActionRequestV1(request) || isProviderModelLoadActionRequestV1(request)
           || request.actionId === 'providers.connections.describe' || request.actionId === 'providers.connections.enabled.set'
           || request.actionId === 'providers.models.list'
           || request.actionId === 'providers.probe' && !('kind' in request.input)

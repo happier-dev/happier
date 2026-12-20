@@ -36,7 +36,7 @@ import {
   type ProviderProbeHostAuthorizationTicket,
 } from './resolve';
 import type { ProviderProbeHostCredentialReference } from './credentials';
-import { resolveRuntimeProviderCredential } from './runtimeCredential';
+import { admitRuntimeProviderSavedSecret, resolveRuntimeProviderCredential } from './runtimeCredential';
 import type { ProviderModelLoadOperationScope } from '../modelManagement/load';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 
@@ -53,6 +53,7 @@ export type RuntimeProviderModelLoadAuthorizationPort = Readonly<{
   ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: ProviderErrorV1 }>>;
   resolveCredential(
     reference: ProviderProbeHostCredentialReference,
+    scope?: ProviderModelLoadOperationScope,
   ): ReturnType<ProviderProbeAuthorizationPort<ProviderProbeHostAuthorizationTicket, ProviderProbeHostCredentialReference>['resolveCredential']>;
 }>;
 
@@ -350,12 +351,13 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
       );
     }
     if (!registry) throw new TypeError('Provider model-load authorization requires a contribution registry');
-    if (operationScope.isAccountCurrent?.() === false) {
+    if (operationScope.isAccountCurrent && !await operationScope.isAccountCurrent()) {
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', {
         connectionId: request.connectionId, machineId: request.machineId,
       }) };
     }
-    const readSnapshot = operationScope.isAccountCurrent ? getAccountSettingsSnapshot : readLegacyAccount;
+    const readSnapshot = operationScope.getAccountSettingsSnapshot
+      ?? (operationScope.isAccountCurrent ? getAccountSettingsSnapshot : readLegacyAccount);
     const snapshot = readSnapshot();
     if (snapshot?.providerConnectionsCatalog?.status !== 'ready') {
       return {
@@ -385,12 +387,14 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
         }),
       };
     }
-    const authorized = resolveProviderModelLoadAuthorization({
+    return resolveProviderModelLoadAuthorization({
       request,
-      accountSettings: snapshot.settings,
-      savedSecretResources: snapshot.savedSecretResources,
-      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
-        isCurrent: () => !operationScope.lifetime.signal?.aborted,
+      snapshot,
+      signal: operationScope.lifetime.signal,
+      admitCredential: (connection, additionalCredentials) => admitRuntimeProviderSavedSecret({
+        connection, providerSettings, snapshot, getAccountSettingsSnapshot: readSnapshot,
+        lifetime: operationScope.lifetime, additionalCredentials,
+        ...(operationScope.getAccountSettingsSnapshot ? { operationContext: operationScope.savedSecretOperationContext ?? null } : {}),
       }),
       providerSettings,
       registry,
@@ -399,11 +403,6 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
         ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
         : {}),
     });
-    return authorized.status === 'authorized' && authorized.authorization.credentialRef
-      ? { ...authorized, authorization: { ...authorized.authorization,
-        credentialRef: { ...authorized.authorization.credentialRef, admittedSnapshot: snapshot,
-          admittedOperationContext: operationScope.savedSecretOperationContext ?? undefined } } }
-      : authorized;
   };
   const authorize = (
     request: ProviderModelLoadHostRequest,
@@ -422,14 +421,17 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
         };
       }
       if (scope?.lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
-      if (!(scope?.isAccountCurrent?.() ?? Boolean(readLegacyAccount()))) return { ok: false,
+      if (!(scope?.isAccountCurrent ? await scope.isAccountCurrent() : Boolean(readLegacyAccount()))) return { ok: false,
         error: createProviderErrorV1('provider_authorization_changed', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };
       return ticket.authorizeDestination?.(destination) ?? { ok: false,
         error: createProviderErrorV1('provider_probe_authorization_invalid', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };
     },
-    resolveCredential: async (credentialRef) => resolveRuntimeProviderCredential({
+    resolveCredential: async (credentialRef, scope) => resolveRuntimeProviderCredential({
       credentialRef,
-      getAccountSettingsSnapshot: credentialRef.admittedSnapshot ? getAccountSettingsSnapshot : readLegacyAccount,
+      getAccountSettingsSnapshot: scope?.getAccountSettingsSnapshot
+        ?? (credentialRef.admittedSnapshot ? getAccountSettingsSnapshot : readLegacyAccount),
+      operationContext: scope?.savedSecretOperationContext ?? undefined,
+      signal: scope?.lifetime.signal,
       secretSources: input.secretSources,
       ...(input.openTeamDirect ? { openTeamDirect: input.openTeamDirect } : {}),
     }),

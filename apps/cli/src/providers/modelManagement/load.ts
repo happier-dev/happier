@@ -22,7 +22,9 @@ import {
   type ProviderOperationLifetime,
 } from '../operationLifetime';
 import type { ProviderContributionRegistryView } from '../registry';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { RuntimeProviderSavedSecretAdmission } from '../spawn/runtimeCredential';
 
 export class ProviderModelLoadCancelledError extends Error {
   constructor() {
@@ -45,12 +47,18 @@ export type ProviderModelUnloadRequest = Readonly<{
   signal?: AbortSignal;
 }>;
 
-/** Exact authority and one wall deadline shared by a model-load operation. */
-export type ProviderModelLoadOperationScope = Readonly<{
-  registry?: ProviderContributionRegistryView;
-  lifetime: ProviderOperationLifetime;
-  isAccountCurrent?: () => boolean;
+export type ProviderModelLoadAccountScope = Readonly<{
+  accountScopeKey?: string;
+  getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
+  isAccountCurrent: () => boolean | Promise<boolean>;
   savedSecretOperationContext?: SavedSecretOperationContextV1 | null;
+}>;
+
+/** Exact authority and one wall deadline shared by a model-load operation. */
+export type ProviderModelLoadOperationScope = Partial<ProviderModelLoadAccountScope> & Readonly<{
+  registry?: ProviderContributionRegistryView;
+  admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission;
+  lifetime: ProviderOperationLifetime;
 }>;
 
 export type ProviderModelLoadAuthorization<TTicket, TCredentialRef> = Readonly<{
@@ -71,7 +79,7 @@ export type ProviderModelLoadAuthorization<TTicket, TCredentialRef> = Readonly<{
    * The service carries it through catalog reads and refresh so one
    * operation cannot combine facts from two plugin generations.
    */
-  operationScope?: Pick<ProviderModelLoadOperationScope, 'registry'>;
+  operationScope?: Pick<ProviderModelLoadOperationScope, 'registry' | 'admittedPrimaryCredential'>;
 }>;
 
 export type ProviderModelLoadAuthorizationPort<TTicket, TCredentialRef> = Readonly<{
@@ -89,7 +97,7 @@ export type ProviderModelLoadAuthorizationPort<TTicket, TCredentialRef> = Readon
     destination: AssessedProviderEndpoint,
     scope?: ProviderModelLoadOperationScope,
   ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: ProviderErrorV1 }>>;
-  resolveCredential(reference: TCredentialRef): Promise<
+  resolveCredential(reference: TCredentialRef, scope: ProviderModelLoadOperationScope): Promise<
     | Readonly<{
         ok: true;
         lease: ProviderProbeHttpCredentialLease;
@@ -336,6 +344,11 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
   /** Authorizations still resolving, addressed by the logical intent a cancel names. */
   const pendingAuthorizations = new Map<string, Set<AbortController>>();
 
+  function readLoadAccountScopeKey(accountScope?: ProviderModelLoadAccountScope): string | undefined {
+    return accountScope ? accountScope.accountScopeKey ?? accountScope.getAccountSettingsSnapshot()?.scopeKey
+      : dependencies.readAccountScopeKey();
+  }
+
   function logicalOperationKey(
     accountScopeKey: string,
     request: Omit<ProviderModelLoadRequest, 'signal'>,
@@ -426,7 +439,7 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       body,
       ...(credentialRef === null ? {} : {
         resolveCredential: async () => {
-          const resolved = await dependencies.authorization.resolveCredential(credentialRef);
+          const resolved = await dependencies.authorization.resolveCredential(credentialRef, scope);
           if (!resolved.ok) throw new ProviderProbeCredentialResolutionError(resolved.error);
           return resolved.lease;
         },
@@ -543,22 +556,22 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
   }
 
   return Object.freeze({
-    async loadNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult> {
+    async loadNow(input: ProviderModelLoadRequest, accountScope?: ProviderModelLoadAccountScope): Promise<ProviderModelLoadResult> {
       if (!dependencies.isFeatureEnabled()) return { status: 'not_supported', reason: 'feature_disabled' };
       if (input.signal?.aborted) return cancelledResult();
       const request = normalizeRequest(input);
-      const accountScopeKey = dependencies.readAccountScopeKey();
+      const accountScopeKey = readLoadAccountScopeKey(accountScope);
       if (!accountScopeKey) return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {
         connectionId: request.connectionId, machineId: request.machineId,
       }) };
+      const authorizationController = new AbortController();
       const authorizationScope: ProviderModelLoadOperationScope = {
-        isAccountCurrent: () => dependencies.readAccountScopeKey() === accountScopeKey,
-        lifetime: createProviderOperationLifetime({
-          ...(input.signal ? { signal: input.signal } : {}),
-        }),
+        ...accountScope,
+        isAccountCurrent: () => readLoadAccountScopeKey(accountScope) === accountScopeKey
+          && (accountScope?.isAccountCurrent() ?? true),
+        lifetime: createProviderOperationLifetime({ signal: authorizationController.signal }),
       };
       const logicalKey = logicalOperationKey(accountScopeKey, request);
-      const authorizationController = new AbortController();
       const abortAuthorization = () => authorizationController.abort();
       const unregisterAuthorization = registerPendingAuthorization(logicalKey, authorizationController);
       input.signal?.addEventListener('abort', abortAuthorization, { once: true });
@@ -593,7 +606,7 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
             // deadline once admission has detached individual cancellation, but
             // retain the exact registry generation that authorized it.
             ...authorized.scope,
-            lifetime: { wallDeadlineAtMs: authorizationScope.lifetime.wallDeadlineAtMs },
+            lifetime: { wallDeadlineAtMs: authorizationScope.lifetime.wallDeadlineAtMs, signal: controller.signal },
           },
         });
         const createdEntry = { logicalKey, controller, promise, state };
@@ -654,12 +667,12 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
         return modelOperationFailure(error, signal, request);
       }
     },
-    async cancelNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult> {
+    async cancelNow(input: ProviderModelLoadRequest, accountScope?: ProviderModelLoadAccountScope): Promise<ProviderModelLoadResult> {
       // Cancellation names the user's logical intent, so it reaches both the
       // authorizations still resolving for it and whichever endpoint generation
       // that intent is currently executing against.
       const request = normalizeRequest(input);
-      const accountScopeKey = dependencies.readAccountScopeKey();
+      const accountScopeKey = readLoadAccountScopeKey(accountScope);
       if (!accountScopeKey) return cancelledResult();
       const logicalKey = logicalOperationKey(accountScopeKey, request);
       for (const controller of pendingAuthorizations.get(logicalKey) ?? []) controller.abort();

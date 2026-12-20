@@ -49,10 +49,11 @@ const descriptor = {
 } as const;
 
 it.each([
-  { scenario: 'coalesces loads through a connection rename', cancelFromAnotherAccount: false, unloadInstance: false },
-  { scenario: 'coalesces loads when a different Account cancels the same selection', cancelFromAnotherAccount: true, unloadInstance: false },
-  { scenario: 'unloads the exact LM Studio instance through the CLI and leaves its sibling loaded', cancelFromAnotherAccount: false, unloadInstance: true },
-])('$scenario', async ({ cancelFromAnotherAccount, unloadInstance }) => {
+  { scenario: 'coalesces loads through a connection rename', cancelFromAnotherAccount: false, requesterOwnSource: false, unloadInstance: false },
+  { scenario: 'coalesces loads when a different Account cancels the same selection', cancelFromAnotherAccount: true, requesterOwnSource: false, unloadInstance: false },
+  { scenario: 'unloads the exact LM Studio instance through the CLI and leaves its sibling loaded', cancelFromAnotherAccount: false, requesterOwnSource: false, unloadInstance: true },
+  { scenario: 'loads the requester source and cancels it only for that Account', cancelFromAnotherAccount: false, requesterOwnSource: true, unloadInstance: false },
+])('$scenario', async ({ cancelFromAnotherAccount, unloadInstance, requesterOwnSource }) => {
   const homeDir = await mkdtemp(join(tmpdir(), 'happier-admitted-load-'));
   const definition = ProviderContributionV1Schema.parse({
     v: 1, id: 'loader', name: 'Loader', kind: 'local',
@@ -102,11 +103,32 @@ it.each([
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a',
   };
+  const requesterBase = ProviderSettingsV1Schema.parse({ ...baseSettings,
+    connections: baseSettings.connections.map(connection => ({
+      ...connection, endpointOverrides: [{ endpointTemplateId: 'management', baseUrl: 'http://127.0.0.1:2345/' }],
+    })),
+  });
+  const requesterConnection = resolveProviderConnectionForMachine({
+    connectionId: 'connection-a', machineId: 'machine-a',
+    providerSettings: requesterBase, registry, dnsEvidenceByEndpointUrl: new Map(),
+  });
+  if (requesterConnection.status !== 'resolved') throw new Error('Expected requester model-load source');
+  const requesterSettings = ProviderSettingsV1Schema.parse({ ...requesterBase, machineGrants: [{
+    v: 1, machineId: 'machine-a', connectionId: 'connection-a', confirmedAt: 1,
+    endpointSetFingerprint: requesterConnection.record.endpointSetFingerprint,
+    connectionSecurityFingerprint: requesterConnection.record.connectionSecurityFingerprint,
+  }] });
+  const requesterSnapshot: ActiveAccountSettingsSnapshot = {
+    ...snapshot, scopeKey: 'account-b',
+    providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(requesterSettings).catalog },
+  };
   let loaded = false;
   const instance = (id: string) => ({ id, config: { context_length: 4096 } });
   const loadedInstances = unloadInstance ? ['instance-a', 'instance-b', 'instance-retired'].map(instance) : [];
   let enterPost!: () => void;
   let releasePost!: () => void;
+  let postUrl: string | undefined;
+  let postSignal: AbortSignal | undefined;
   const postEntered = new Promise<void>(resolve => { enterPost = resolve; });
   const postReleased = new Promise<void>(resolve => { releasePost = resolve; });
   let postCount = 0;
@@ -128,6 +150,8 @@ it.each([
           return { status: 200, headers: { 'content-type': 'application/json' },
             body: Buffer.from(JSON.stringify({ instance_id: 'instance-a' })) };
         }
+        postUrl = input.url;
+        postSignal = input.signal;
         enterPost();
         await postReleased;
         loaded = true;
@@ -240,6 +264,34 @@ it.each([
           ],
         },
       });
+      return;
+    }
+    if (requesterOwnSource) {
+      const caller = {
+        getAccountSettingsSnapshot: () => requesterSnapshot,
+        resolveManagedPurposeBindingIntent: async (): Promise<never> => { throw new Error('Unexpected managed purpose'); },
+        signal: new AbortController().signal,
+        isCurrent: async () => true,
+      };
+      await expect(services.probeForAccount(request, caller)).resolves.toMatchObject({ status: 'success' });
+      const requester = {
+        signal: caller.signal,
+        accountScope: {
+          getAccountSettingsSnapshot: () => requesterSnapshot,
+          isAccountCurrent: async () => true,
+        },
+      };
+      pending = Promise.all([services.rpcHandler({ ...request, action: 'load' }, requester)]);
+      await expect(Promise.race([postEntered.then(() => 'posted'), pending]))
+        .resolves.toBe('posted');
+      expect(postUrl).toBe('http://127.0.0.1:2345/api/v1/models/load');
+      await expect(services.cancelModelLoad(request)).resolves.toMatchObject({ status: 'cancelled' });
+      expect(postSignal?.aborted).toBe(false);
+      await expect(services.rpcHandler({ ...request, action: 'cancel' }, requester))
+        .resolves.toMatchObject({ status: 'cancelled' });
+      expect(postSignal?.aborted).toBe(true);
+      releasePost();
+      await expect(pending).resolves.toEqual([{ status: 'cancelled', providerMayContinue: true }]);
       return;
     }
     await expect(services.probe(identity)).resolves.toMatchObject({ status: 'success' });

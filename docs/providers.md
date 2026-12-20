@@ -2959,6 +2959,11 @@ request-policy support, resource-test candidate and broker eligibility reads.
 Raw connected-service quota-credit consumption also remains custodian-only: it
 uses the custodian's recovery state and returns its private quota snapshot. Requester
 Account-owned catalog writes keep their separate Account authority.
+On a shared Full Machine, signed local Provider Load and Cancel Load Actions
+use the requester's connection, Machine grant and Saved Secret context. The
+existing model-management service resolves the source and matches cancellation
+to that Account's admitted load. Restricted Machines continue to apply their
+scoped requester-custody policy.
 Foreign Machine Use admits only the existing Team-model worker compatibility
 projection; it does not admit generic or competing-source projection of the
 custodian catalog. That Team slice neither reads custodian settings nor borrows

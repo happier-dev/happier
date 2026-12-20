@@ -4,6 +4,10 @@ import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/pr
 import { createProviderBindingSecurityFingerprintV1, createProviderObservationAuthorizationFingerprintV1, createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderUsageRequestFingerprintV1, createProviderEndpointSetFingerprintV1, resolveProviderUsageRequestTargetV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { isProviderDestinationGrantFingerprintV2 } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderErrorV1, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { ProviderModelLoadAuthorization } from '../modelManagement/load';
+import type { admitRuntimeProviderSavedSecret } from './runtimeCredential';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { readConfiguredProviderRequestRoutingV1, resolveProviderRequestRoutingFormatV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
@@ -303,18 +307,7 @@ export type ProviderModelLoadHostAuthorizationResult =
   | Readonly<{ status: 'error'; error: ProviderErrorV1 }>
   | Readonly<{
       status: 'authorized';
-      authorization: Readonly<{
-        ticket: ProviderModelLoadHostAuthorizationTicket;
-        source: 'trusted_local_contribution';
-        descriptor: ProviderModelLoadDescriptorV1;
-        endpoint: Readonly<{
-          endpointTemplateId: string;
-          endpointUrl: string;
-          endpointFingerprint: string;
-          publicHeaders: Readonly<Record<string, string>>;
-        }>;
-        credentialRef: ProviderProbeHostCredentialReference | null;
-      }>;
+      authorization: ProviderModelLoadAuthorization<ProviderModelLoadHostAuthorizationTicket, ProviderProbeHostCredentialReference>;
     }>;
 
 export type ResolveProviderSpawnAuthorizationInput = Readonly<{
@@ -694,16 +687,17 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
  * custom descriptor or treats an ordinary cloud contribution as trusted
  * local management authority.
  */
-export function resolveProviderModelLoadAuthorization(input: Readonly<{
+export async function resolveProviderModelLoadAuthorization(input: Readonly<{
   request: ProviderModelLoadHostRequest;
-  accountSettings: unknown;
-  savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
-  savedSecretMaterializer: SavedSecretMaterializerV1;
+  snapshot: ActiveAccountSettingsSnapshot;
+  admitCredential: (record: ResolvedProviderConnectionRecord,
+    additionalCredentials: ProviderCredentialTransportV1['additionalCredentials']) => ReturnType<typeof admitRuntimeProviderSavedSecret>;
+  signal?: AbortSignal;
   providerSettings: ProviderSettingsV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
-}>): ProviderModelLoadHostAuthorizationResult {
+}>): Promise<ProviderModelLoadHostAuthorizationResult> {
   const providerSettings = input.providerSettings;
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.request.connectionId,
@@ -732,12 +726,15 @@ export function resolveProviderModelLoadAuthorization(input: Readonly<{
   }
 
   const { descriptor, endpoint, credential, selectedTransport } = target;
+  const admission = credential ? await input.admitCredential(record, selectedTransport?.additionalCredentials) : undefined;
+  if (admission?.ok === false) return { status: 'error', error: admission.error };
+  const snapshot = admission?.snapshot ?? input.snapshot;
   const credentialReferenceResult = credential
     ? resolveProviderCredentialReference({
         providerSettings,
-        accountSettings: input.accountSettings,
-        savedSecretResources: input.savedSecretResources,
-        savedSecretMaterializer: input.savedSecretMaterializer,
+        accountSettings: snapshot.settings,
+        savedSecretResources: snapshot.savedSecretResources,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => !input.signal?.aborted }),
         connectionId: record.connectionId,
         machineId: input.request.machineId,
         credentialSlotId: credential.slotId,
@@ -771,6 +768,10 @@ export function resolveProviderModelLoadAuthorization(input: Readonly<{
     authorization: {
       ticket,
       source: 'trusted_local_contribution',
+      operationScope: {
+        registry: input.registry,
+        ...(reference.kind === 'apiKey' && admission ? { admittedPrimaryCredential: admission } : {}),
+      },
       descriptor,
       endpoint: {
         endpointTemplateId: endpoint.endpointTemplateId,
@@ -786,6 +787,7 @@ export function resolveProviderModelLoadAuthorization(input: Readonly<{
             connectionId: record.connectionId,
             machineId: input.request.machineId,
             reference,
+            admittedSnapshot: snapshot,
             transport: selectedTransport,
             protocol: endpoint.protocol,
           }

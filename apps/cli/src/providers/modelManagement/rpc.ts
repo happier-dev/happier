@@ -3,22 +3,27 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderModelLoadRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { DaemonProviderModelLoadRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
-import type { ProviderModelLoadRequest, ProviderModelLoadResult, ProviderModelUnloadRequest } from './load';
+import type { ProviderModelLoadAccountScope, ProviderModelLoadRequest, ProviderModelLoadResult, ProviderModelUnloadRequest } from './load';
 
 export const ProviderModelLoadRpcRequestSchema: typeof DaemonProviderModelLoadRequestV1Schema = DaemonProviderModelLoadRequestV1Schema;
 export type ProviderModelLoadRpcRequest = DaemonProviderModelLoadRequestV1;
 
 type ProviderModelLoadRpcDependencies = Readonly<{
   machineId: string;
-  loadNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
-  cancelNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
+  loadNow(input: ProviderModelLoadRequest, accountScope?: ProviderModelLoadAccountScope): Promise<ProviderModelLoadResult>;
+  cancelNow(input: ProviderModelLoadRequest, accountScope?: ProviderModelLoadAccountScope): Promise<ProviderModelLoadResult>;
   unloadNow(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
+}>;
+
+type ProviderModelLoadRpcContext = Readonly<{
+  signal?: AbortSignal;
+  accountScope?: ProviderModelLoadAccountScope;
 }>;
 
 async function executeProviderModelLoad(
   dependencies: ProviderModelLoadRpcDependencies,
   input: ProviderModelLoadRpcRequest,
-  context: Readonly<{ signal?: AbortSignal }>,
+  context: ProviderModelLoadRpcContext,
 ): Promise<ProviderModelLoadResult> {
   const ownedMachineId = ProviderMachineIdSchema.parse(dependencies.machineId);
   if (input.machineId !== ownedMachineId) {
@@ -43,15 +48,15 @@ async function executeProviderModelLoad(
     ...(context.signal ? { signal: context.signal } : {}),
   };
   return input.action === 'cancel'
-    ? dependencies.cancelNow(request)
-    : dependencies.loadNow(request);
+    ? dependencies.cancelNow(request, context.accountScope)
+    : dependencies.loadNow(request, context.accountScope);
 }
 
 /** Strict machine-RPC surface. No endpoint, descriptor, body, or credential is admitted. */
 export function createProviderModelLoadRpcHandler(dependencies: ProviderModelLoadRpcDependencies) {
   return async (
     rawInput: unknown,
-    context: Readonly<{ signal?: AbortSignal }> = {},
+    context: ProviderModelLoadRpcContext = {},
   ): Promise<ProviderModelLoadResult> => executeProviderModelLoad(
     dependencies,
     ProviderModelLoadRpcRequestSchema.parse(rawInput),

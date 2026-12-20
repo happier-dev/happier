@@ -38,7 +38,7 @@ export type SavedSecretOperationContextV1 = Readonly<{
   /** The executing runtime's already held contribution projection. */
   secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
-  /** Only the Provider projection root can consume this installation-sealed connection. */
+  /** The admitted Provider projection or Load root can consume this installation-sealed connection. */
   selectedProviderConnection?: SelectedProviderConnectionV1;
   serverHttpBaseUrl: string;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;

@@ -1717,7 +1717,7 @@ describe('Machine current access (real SQLite)', () => {
 
     it.each([
         ['providers.legacy.prepare', RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE],
-        ['providers.models.load', RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD],
+        ['providers.models.unload', RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD],
         ['providers.models.experimental.confirm', RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE],
     ])('keeps private Provider %s with its custodian for both Use and Manage grants', async (actionId, rpcMethod) => {
         const f = await fixture();
@@ -1736,6 +1736,28 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ ...owner, rpcMethod }))
             .toMatchObject({ kind: 'admitted', role: 'manage' });
     });
+
+    it.each(['providers.models.load', 'providers.models.cancel_load'] as const)(
+        'admits signed %s for the Full grantee and keeps raw Load private',
+        async actionId => {
+            const f = await fixture();
+            const requester = await account();
+            await makeShareEligibleForTest(f.owner.id, requester.id);
+            expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, {
+                actorAccountId: f.owner.id, machineId: f.machine.id,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'full',
+            }))).toMatchObject({ kind: 'saved' });
+            const actor = { actorAccountId: requester.id, machineId: f.machine.id };
+            expect(await access.resolveMachineAdmission({ ...actor, actionId })).toMatchObject({
+                kind: 'admitted', role: 'use', actorAccountId: requester.id, custodianAccountId: f.owner.id,
+            });
+            expect(await access.resolveMachineAdmission({ ...actor, rpcMethod: RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD }))
+                .toEqual({ kind: 'denied', code: 'custodian_only' });
+            const outsider = await account();
+            expect(await access.resolveMachineAdmission({ ...actor, actorAccountId: outsider.id, actionId }))
+                .toEqual({ kind: 'denied', code: 'access_denied' });
+        },
+    );
 
     it.each([
         ['providers.models.list', RPC_METHODS.DAEMON_PROVIDERS_MODELS],

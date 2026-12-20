@@ -1077,10 +1077,11 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     mode: SavedProbeMode = 'catalog',
     scope: RuntimeProviderOperationScope,
     admittedSnapshot?: ActiveAccountSettingsSnapshot,
+    admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission,
   ): Promise<SavedResolutionResult> {
     const context = await resolveConnectionContext(identity, scope);
     if (!context.ok) return context;
-    return resolveSavedFromAdmittedContext(identity, context.value, mode, scope, admittedSnapshot);
+    return resolveSavedFromAdmittedContext(identity, context.value, mode, scope, admittedSnapshot, admittedPrimaryCredential);
   }
 
   async function resolveSavedFromAdmittedContext(
@@ -1758,7 +1759,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
 
   const modelLoadCatalog = createProviderModelLoadCatalogPort<unknown>({
     resolveSaved: async ({ connectionId, machineId, scope }) => {
-      const resolved = await resolveSaved({ connectionId, machineId }, 'catalog', scope);
+      const resolved = await resolveSaved({ connectionId, machineId }, 'catalog', scope,
+        undefined, scope.admittedPrimaryCredential);
       if (!resolved.ok) throw new ProviderProbeRpcResolutionError(resolved.error);
       return resolved.value.request;
     },

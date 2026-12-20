@@ -964,7 +964,10 @@ resolveServerFeaturesSnapshot?: () =>
           const runtime = preparedRuntime ?? await readRequesterPurposeRuntime(signal);
           if (!runtime || !account) return null;
           const { purposes, isCurrent } = runtime;
+          const admittedAccount = actionContext.externalActionExecutionAuthorization?.binding;
           return {
+            ...(admittedAccount ? { admittedAccount: { accountId: admittedAccount.accountId,
+              homeId: admittedAccount.serverIdentityId } } : {}),
             getAccountSettingsSnapshot: account.operationContext.readSnapshot,
             resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
             resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,

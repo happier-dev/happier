@@ -18,7 +18,7 @@ import {
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
-import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1 } from './providerActionIdsV1.js';
+import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, isProviderModelLoadActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1, type ProviderModelLoadActionIdV1 } from './providerActionIdsV1.js';
 import { PROVIDER_BATCH_INPUT_SCHEMAS_V1, ProviderBatchResultV1Schema } from './batchV1.js';
 import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema } from './gatewayContributionsV1.js';
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from './sessions/bindingMetadataV1.js';
@@ -183,6 +183,9 @@ export type ProviderActionInputByIdV1 = { readonly [Id in ProviderActionIdV1]: z
 export type ProviderActionRequestV1 = { [Id in ProviderActionIdV1]: Readonly<{ actionId: Id; input: ProviderActionInputByIdV1[Id] }> }[ProviderActionIdV1];
 export function isProviderBatchActionRequestV1(request: ProviderActionRequestV1): request is Extract<ProviderActionRequestV1, { actionId: ProviderBatchActionIdV1 }> {
   return isProviderBatchActionIdV1(request.actionId);
+}
+export function isProviderModelLoadActionRequestV1(request: ProviderActionRequestV1): request is Extract<ProviderActionRequestV1, { actionId: ProviderModelLoadActionIdV1 }> {
+  return isProviderModelLoadActionIdV1(request.actionId);
 }
 /** Omitted input describes default placement; admitted input selects its exact variant. */
 function resolveProviderActionOwnershipV1(

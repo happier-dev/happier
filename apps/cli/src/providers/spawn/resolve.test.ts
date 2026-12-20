@@ -106,6 +106,7 @@ import { createProviderRuntimeStateStore } from '../runtimeState';
 import { createProviderCatalogService } from '../probe/catalog';
 import { createProviderProbeHttpClient } from '../probe/client';
 import { createProviderOperationLifetime } from '../operationLifetime';
+import { admitRuntimeProviderSavedSecret } from './runtimeCredential';
 import { refreshProviderConnectionUsage } from '@/daemon/connectedServices/accountUsage/providerConnectionUsage';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
@@ -3980,15 +3981,22 @@ describe('provider model-load authorization resolver', () => {
     return ProviderSettingsV1Schema.parse({ ...initial, machineGrants: [grant] });
   }
 
-  it('authorizes only a trusted local contribution descriptor and exact management transport', () => {
+  it('authorizes only a trusted local contribution descriptor and exact management transport', async () => {
     const settings = localGrantedSettings();
-    const result = resolveProviderModelLoadAuthorization(withSavedSecretMaterializer({
+    const snapshot: ActiveAccountSettingsSnapshot = {
+      source: 'none', settings: AccountSettingsSchema.parse({}), settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [],
+    };
+    const result = await resolveProviderModelLoadAuthorization({
       request: { connectionId: 'pc_local', machineId: 'machine-a', modelId: 'model-a' },
-      accountSettings: { providerSettingsV1: settings },
+      snapshot,
+      admitCredential: (connection, additionalCredentials) => admitRuntimeProviderSavedSecret({
+        connection, providerSettings: settings, snapshot, getAccountSettingsSnapshot: () => snapshot,
+        lifetime: createProviderOperationLifetime({}), additionalCredentials,
+      }),
       providerSettings: settings,
       registry: localRegistry,
       dnsEvidenceByEndpointUrl: new Map(),
-    }));
+    });
 
     expect(result).toMatchObject({
       status: 'authorized',
@@ -4003,14 +4011,15 @@ describe('provider model-load authorization resolver', () => {
     expect(JSON.stringify(result)).not.toContain('secret');
   });
 
-  it('returns unavailable without minting a fake trusted-local authorization for non-local sources', () => {
+  it('returns unavailable without minting a fake trusted-local authorization for non-local sources', async () => {
     const settings = grantedSettings();
-    expect(resolveProviderModelLoadAuthorization(withSavedSecretMaterializer({
+    await expect(resolveProviderModelLoadAuthorization({
       request: { connectionId, machineId: 'machine-a', modelId: 'model-a' },
-      accountSettings: accountSettings(settings),
+      snapshot: { source: 'none', settings: AccountSettingsSchema.parse({}), settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [] },
+      admitCredential: async () => { throw new Error('Expected unsupported Provider'); },
       providerSettings: settings,
       registry,
       dnsEvidenceByEndpointUrl: dns,
-    }))).toEqual({ status: 'unavailable' });
+    })).resolves.toEqual({ status: 'unavailable' });
   });
 });

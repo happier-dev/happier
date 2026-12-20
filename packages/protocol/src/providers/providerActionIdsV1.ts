@@ -12,6 +12,16 @@ export function isProviderBatchActionIdV1(value: string): value is ProviderBatch
   return batchActionIds.includes(value);
 }
 
+export const PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1 = {
+  load: 'providers.models.load',
+  cancel: 'providers.models.cancel_load',
+} as const;
+export type ProviderModelLoadActionIdV1 = typeof PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1[keyof typeof PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1];
+const modelLoadActionIds: readonly string[] = Object.values(PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1);
+export function isProviderModelLoadActionIdV1(value: string): value is ProviderModelLoadActionIdV1 {
+  return modelLoadActionIds.includes(value);
+}
+
 export const PROVIDER_ACTION_IDS_V1 = [
   ...Object.values(PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1),
   'providers.gateways.choose',
@@ -25,7 +35,7 @@ export const PROVIDER_ACTION_IDS_V1 = [
   'providers.models.manual.add', 'providers.models.manual.remove',
   'providers.models.visibility.set', 'providers.models.visibility.reset', 'providers.models.visibility.bulk',
   'providers.models.source_visibility.set',
-  'providers.models.experimental.confirm', 'providers.models.load', 'providers.models.cancel_load', 'providers.models.unload',
+  'providers.models.experimental.confirm', ...Object.values(PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1), 'providers.models.unload',
   'providers.probe', 'providers.usage.refresh', 'providers.binding.status', 'providers.legacy.prepare', 'providers.defaults.set',
 ] as const;
 export type ProviderActionIdV1 = typeof PROVIDER_ACTION_IDS_V1[number];
@@ -35,7 +45,7 @@ export const PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 = 'providers.connections.de
 export const PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 = 'providers.models.projection' as const satisfies ProviderActionIdV1;
 export function selectedProviderConnectionInputKeyV1(actionId: string): 'connectionId' | 'sourceConnectionId' | undefined {
   if (actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1) return 'sourceConnectionId';
-  if (actionId === 'providers.models.list') return 'connectionId';
+  if (actionId === 'providers.models.list' || actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load) return 'connectionId';
   return undefined;
 }
 export function isProviderActionIdV1(value: string): value is ProviderActionIdV1 {
@@ -48,6 +58,8 @@ export function readRequesterProviderMachineActionRoleV1(actionId: string | unde
     case 'providers.connections.describe':
     case 'providers.connections.enabled.set':
     case 'providers.models.list':
+    case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load:
+    case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel:
     case 'providers.probe':
     case 'providers.batch.submit':
     case 'providers.batch.status':
@@ -79,9 +91,9 @@ export function resolveProviderActionRpcRouteV1(actionId: ProviderActionIdV1): P
     case 'providers.usage.refresh': return { method: RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH, mutation: false };
     case 'providers.binding.status': return { method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, mutation: false };
     case 'providers.legacy.prepare': return { method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE, mutation: true };
-    case 'providers.models.load':
+    case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load:
     case 'providers.models.unload':
-    case 'providers.models.cancel_load': return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD, mutation: true };
+    case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel: return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD, mutation: true };
     case 'providers.models.manual.add':
     case 'providers.models.manual.remove':
     case 'providers.models.visibility.set':
