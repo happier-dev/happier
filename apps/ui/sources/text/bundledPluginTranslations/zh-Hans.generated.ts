@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "带电插座",
   "plugins.channels.surface.transportSocketOutcome": "此机器在线时接收消息",
   "plugins.channels.surface.tryAgain": "再试一次",
+  "plugins.channels.surface.updateRequired": "请更新此机器上的 Happier 以管理它的连接。",
   "plugins.channels.surface.updateUnavailableDescription": "此连接正在协调其停止或删除状态。刷新其当前状态。",
   "plugins.channels.surface.updateUnavailableTitle": "删除期间无法编辑",
   "plugins.channels.surface.useChannel": "使用频道",

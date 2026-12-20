@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Gniazdo pod napięciem",
   "plugins.channels.surface.transportSocketOutcome": "Odbiera wiadomości, gdy ta maszyna jest online",
   "plugins.channels.surface.tryAgain": "Spróbuj ponownie",
+  "plugins.channels.surface.updateRequired": "Zaktualizuj Happier na tym komputerze, aby zarządzać jego połączeniami.",
   "plugins.channels.surface.updateUnavailableDescription": "To połączenie uzgadnia swój stan zatrzymania lub usunięcia. Odśwież, aby wyświetlić bieżący stan.",
   "plugins.channels.surface.updateUnavailableTitle": "Podczas usuwania nie można edytować",
   "plugins.channels.surface.useChannel": "Użyj kanału",

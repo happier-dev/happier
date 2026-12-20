@@ -536,6 +536,7 @@
   "plugins.channels.surface.technicalDetails": "技術的な詳細",
   "plugins.channels.surface.providerPluginId": "プロバイダプラグインID",
   "plugins.channels.surface.selectedMachineId": "選択したマシンID",
+  "plugins.channels.surface.updateRequired": "接続を管理するには、このマシンの Happier を更新してください。",
   "plugins.channels.surface.updateUnavailableTitle": "削除中は編集できません",
   "plugins.channels.surface.updateUnavailableDescription": "この接続は、停止または削除の状態を調整中です。現在のステータスを更新します。",
   "plugins.channels.surface.enabledPolicy": "有効",

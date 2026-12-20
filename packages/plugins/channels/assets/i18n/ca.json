@@ -536,6 +536,7 @@
   "plugins.channels.surface.technicalDetails": "Detalls tècnics",
   "plugins.channels.surface.providerPluginId": "Identificador del connector del proveïdor",
   "plugins.channels.surface.selectedMachineId": "ID de la màquina seleccionada",
+  "plugins.channels.surface.updateRequired": "Actualitza Happier en aquesta màquina per gestionar-ne les connexions.",
   "plugins.channels.surface.updateUnavailableTitle": "L'edició no està disponible durant la supressió",
   "plugins.channels.surface.updateUnavailableDescription": "Aquesta connexió està conciliant el seu estat d'aturada o de supressió. Actualitza el seu estat actual.",
   "plugins.channels.surface.enabledPolicy": "Habilitat",

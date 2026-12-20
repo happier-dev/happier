@@ -101,7 +101,8 @@ export type ParsedConnections =
   | Readonly<{ kind: 'ready'; connections: readonly ChannelsConnection[] }>
   | Readonly<{
     kind: 'invalid';
-    reason: 'contentType' | 'invalidJson' | 'shape' | 'connection';
+    /** `updateRequired`: the Resource's own typed status (this machine must update before it can read connections). */
+    reason: 'contentType' | 'invalidJson' | 'shape' | 'connection' | 'updateRequired';
   }>;
 
 export type ParsedBindings =
@@ -330,6 +331,10 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
 
 /** The Resource producer owns its row schema; this is a fail-closed UI boundary parser. */
 export function parseConnectionsValue(decoded: unknown): ParsedConnections {
+  if (isRecord(decoded) && isRecord(decoded.status) && decoded.status.kind === 'updateRequired'
+    && decoded.status.code === 'collection_update_required') {
+    return { kind: 'invalid', reason: 'updateRequired' };
+  }
   if (!isRecord(decoded) || !Array.isArray(decoded.connections)) {
     return { kind: 'invalid', reason: 'shape' };
   }

@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Live socket",
   "plugins.channels.surface.transportSocketOutcome": "Receives messages while this machine is online",
   "plugins.channels.surface.tryAgain": "Try again",
+  "plugins.channels.surface.updateRequired": "Update Happier on this machine to manage its connections.",
   "plugins.channels.surface.updateUnavailableDescription": "This connection is reconciling its stop or deletion state. Refresh for its current status.",
   "plugins.channels.surface.updateUnavailableTitle": "Editing is unavailable during deletion",
   "plugins.channels.surface.useChannel": "Use channel",

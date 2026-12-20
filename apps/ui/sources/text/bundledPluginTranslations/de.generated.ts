@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Live-Socket",
   "plugins.channels.surface.transportSocketOutcome": "Empfängt Nachrichten, solange dieser Computer online ist",
   "plugins.channels.surface.tryAgain": "Erneut versuchen",
+  "plugins.channels.surface.updateRequired": "Aktualisiere Happier auf diesem Computer, um seine Verbindungen zu verwalten.",
   "plugins.channels.surface.updateUnavailableDescription": "Diese Verbindung gleicht derzeit ihren Beendigungs- oder Löschstatus ab. Aktualisiere die Ansicht, um ihren aktuellen Status anzuzeigen.",
   "plugins.channels.surface.updateUnavailableTitle": "Bearbeitung während des Löschens nicht verfügbar",
   "plugins.channels.surface.useChannel": "Kanal verwenden",

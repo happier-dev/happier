@@ -536,6 +536,7 @@
   "plugins.channels.surface.technicalDetails": "Szczegóły techniczne",
   "plugins.channels.surface.providerPluginId": "Identyfikator wtyczki dostawcy",
   "plugins.channels.surface.selectedMachineId": "Wybrany identyfikator maszyny",
+  "plugins.channels.surface.updateRequired": "Zaktualizuj Happier na tym komputerze, aby zarządzać jego połączeniami.",
   "plugins.channels.surface.updateUnavailableTitle": "Podczas usuwania nie można edytować",
   "plugins.channels.surface.updateUnavailableDescription": "To połączenie uzgadnia swój stan zatrzymania lub usunięcia. Odśwież, aby wyświetlić bieżący stan.",
   "plugins.channels.surface.enabledPolicy": "Włączony",

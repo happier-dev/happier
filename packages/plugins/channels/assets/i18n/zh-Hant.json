@@ -536,6 +536,7 @@
   "plugins.channels.surface.technicalDetails": "技術細節",
   "plugins.channels.surface.providerPluginId": "提供者插件ID",
   "plugins.channels.surface.selectedMachineId": "選定的機器ID",
+  "plugins.channels.surface.updateRequired": "請更新此機器上的 Happier 以管理它的連線。",
   "plugins.channels.surface.updateUnavailableTitle": "刪除期間無法編輯",
   "plugins.channels.surface.updateUnavailableDescription": "此連接正在協調其停止或刪除狀態。刷新其目前狀態。",
   "plugins.channels.surface.enabledPolicy": "啟用",

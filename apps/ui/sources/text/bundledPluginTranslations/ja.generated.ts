@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "ライブソケット",
   "plugins.channels.surface.transportSocketOutcome": "このマシンがオンラインの間、メッセージを受信します",
   "plugins.channels.surface.tryAgain": "もう一度やり直してください",
+  "plugins.channels.surface.updateRequired": "接続を管理するには、このマシンの Happier を更新してください。",
   "plugins.channels.surface.updateUnavailableDescription": "この接続は、停止または削除の状態を調整中です。現在のステータスを更新します。",
   "plugins.channels.surface.updateUnavailableTitle": "削除中は編集できません",
   "plugins.channels.surface.useChannel": "チャンネルを使う",

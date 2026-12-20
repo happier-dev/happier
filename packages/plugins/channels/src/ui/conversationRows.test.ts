@@ -11,8 +11,10 @@ import {
   readChannelsPageLocation,
   parseBinding,
   parseConnection,
+  parseConnectionsValue,
   type ChannelsConnection,
 } from './conversationRows.js';
+import type { ChannelsCollectionUpdateRequired } from '../collectionUpdateRequired.js';
 
 describe('readChannelsPageLocation', () => {
   it('reads the link journey, optionally on one named bot (a session tab\'s "+" picks the bot first)', () => {
@@ -224,4 +226,17 @@ it('says a bot needs you once per group, in the same words whatever its cause', 
   expect(polling).toBe('Bot needs you');
   expect(credential).toBe(polling);
   expect(labelFor({})).toBeUndefined();
+});
+
+describe('parseConnectionsValue', () => {
+  it('keeps the connections Resource\'s typed update-required status instead of calling it a bad shape', () => {
+    // The exact body connectionsResource.ts returns when this machine's Collection contract must be updated.
+    const status = {
+      kind: 'updateRequired', code: 'collection_update_required', collectionId: 'channel-state',
+      retryable: false, recovery: 'updateHappierOnThisMachine',
+    } satisfies ChannelsCollectionUpdateRequired;
+    expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status })))).toEqual({ kind: 'invalid', reason: 'updateRequired' });
+    expect(parseConnectionsValue({ status: { kind: 'somethingElse' } })).toEqual({ kind: 'invalid', reason: 'shape' });
+    expect(parseConnectionsValue({ connections: [] })).toEqual({ kind: 'ready', connections: [] });
+  });
 });

@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Живая розетка",
   "plugins.channels.surface.transportSocketOutcome": "Получает сообщения, пока эта машина в сети",
   "plugins.channels.surface.tryAgain": "Попробуйте еще раз",
+  "plugins.channels.surface.updateRequired": "Обновите Happier на этом компьютере, чтобы управлять его подключениями.",
   "plugins.channels.surface.updateUnavailableDescription": "Это соединение согласовывает свое состояние остановки или удаления. Обновите его текущий статус.",
   "plugins.channels.surface.updateUnavailableTitle": "Редактирование недоступно во время удаления",
   "plugins.channels.surface.useChannel": "Использовать канал",

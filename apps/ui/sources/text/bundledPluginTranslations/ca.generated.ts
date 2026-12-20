@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Presa en directe",
   "plugins.channels.surface.transportSocketOutcome": "Rep missatges mentre aquesta màquina és en línia",
   "plugins.channels.surface.tryAgain": "Torna-ho a provar",
+  "plugins.channels.surface.updateRequired": "Actualitza Happier en aquesta màquina per gestionar-ne les connexions.",
   "plugins.channels.surface.updateUnavailableDescription": "Aquesta connexió està conciliant el seu estat d'aturada o de supressió. Actualitza el seu estat actual.",
   "plugins.channels.surface.updateUnavailableTitle": "L'edició no està disponible durant la supressió",
   "plugins.channels.surface.useChannel": "Fes servir el canal",

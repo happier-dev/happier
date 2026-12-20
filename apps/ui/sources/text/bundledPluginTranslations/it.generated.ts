@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Presa sotto tensione",
   "plugins.channels.surface.transportSocketOutcome": "Riceve i messaggi finché questa macchina è online",
   "plugins.channels.surface.tryAgain": "Riprova",
+  "plugins.channels.surface.updateRequired": "Aggiorna Happier su questa macchina per gestirne le connessioni.",
   "plugins.channels.surface.updateUnavailableDescription": "Questa connessione sta riconciliando il suo stato di interruzione o eliminazione. Aggiorna per il suo stato attuale.",
   "plugins.channels.surface.updateUnavailableTitle": "La modifica non è disponibile durante l'eliminazione",
   "plugins.channels.surface.useChannel": "Usa il canale",

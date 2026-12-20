@@ -1260,6 +1260,9 @@ function parseResourceErrorMessage(
     }
     return t('plugins.channels.surface.bindingsResourceBindingInvalid', 'The binding Resource contains an invalid binding.');
   }
+  if (reason === 'updateRequired') {
+    return t('plugins.channels.surface.updateRequired', 'Update Happier on this machine to manage its connections.');
+  }
   if (reason === 'contentType') {
     return t('plugins.channels.surface.resourceContentTypeInvalid', 'The connection Resource did not return JSON.');
   }

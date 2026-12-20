@@ -536,6 +536,7 @@
   "plugins.channels.surface.technicalDetails": "Technische Details",
   "plugins.channels.surface.providerPluginId": "Plugin-ID des Anbieters",
   "plugins.channels.surface.selectedMachineId": "ID des ausgewählten Computers",
+  "plugins.channels.surface.updateRequired": "Aktualisiere Happier auf diesem Computer, um seine Verbindungen zu verwalten.",
   "plugins.channels.surface.updateUnavailableTitle": "Bearbeitung während des Löschens nicht verfügbar",
   "plugins.channels.surface.updateUnavailableDescription": "Diese Verbindung gleicht derzeit ihren Beendigungs- oder Löschstatus ab. Aktualisiere die Ansicht, um ihren aktuellen Status anzuzeigen.",
   "plugins.channels.surface.enabledPolicy": "Aktiviert",

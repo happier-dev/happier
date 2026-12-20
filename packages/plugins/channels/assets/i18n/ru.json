@@ -536,6 +536,7 @@
   "plugins.channels.surface.technicalDetails": "Технические детали",
   "plugins.channels.surface.providerPluginId": "Идентификатор плагина провайдера",
   "plugins.channels.surface.selectedMachineId": "Выбранный идентификатор машины",
+  "plugins.channels.surface.updateRequired": "Обновите Happier на этом компьютере, чтобы управлять его подключениями.",
   "plugins.channels.surface.updateUnavailableTitle": "Редактирование недоступно во время удаления",
   "plugins.channels.surface.updateUnavailableDescription": "Это соединение согласовывает свое состояние остановки или удаления. Обновите его текущий статус.",
   "plugins.channels.surface.enabledPolicy": "Включено",

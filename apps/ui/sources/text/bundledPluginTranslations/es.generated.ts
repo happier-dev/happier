@@ -1653,6 +1653,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocket": "Toma en vivo",
   "plugins.channels.surface.transportSocketOutcome": "Recibe mensajes mientras esta máquina está en línea",
   "plugins.channels.surface.tryAgain": "Intentar otra vez",
+  "plugins.channels.surface.updateRequired": "Actualiza Happier en este equipo para gestionar sus conexiones.",
   "plugins.channels.surface.updateUnavailableDescription": "Esta conexión está conciliando su estado de detención o eliminación. Actualizar para ver su estado actual.",
   "plugins.channels.surface.updateUnavailableTitle": "La edición no está disponible durante la eliminación",
   "plugins.channels.surface.useChannel": "Usar canal",
