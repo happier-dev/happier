@@ -29,7 +29,7 @@ import type {
     TriageSourceFailureV1,
     TriageSourceObservationV1,
 } from '@happier-dev/triage-protocol/v1';
-import { projectTriageDetailStateChangeV1 } from '@happier-dev/triage-sources/ui';
+import { projectTriageDetailStateChangeV1 } from '@happier-dev/triage-sources/runtime';
 
 import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from '../../posthogContracts.js';
 import { POSTHOG_ENTRY_KIND } from '../../source/map/entrySnapshot.js';

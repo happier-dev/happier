@@ -7,6 +7,7 @@
  * this subpath rather than eagerly traversing that UI surface.
  */
 export * from './ui/sourcePanelProtocol.js';
+export { projectTriageDetailStateChangeV1 } from './ui/detailState.js';
 export {
   createTriageIssueEventSourceSetupV1,
   TriageIssueEventSetupInputV1Schema, TriageIssueEventSourceConfigV1Schema, TriageIssueTransitionV1Schema,
