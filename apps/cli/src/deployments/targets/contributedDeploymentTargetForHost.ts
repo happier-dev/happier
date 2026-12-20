@@ -58,6 +58,16 @@ const readContributedReceiptContent = (content: unknown): ContributedReceiptCont
     return teardown.success ? teardown.data : DeploymentPlatformContentV1Schema.parse(content);
 };
 
+function classifyContributedObservationFailure(result: ActionExecuteFailure) {
+    const authored = isPluginErrorData(result.details) ? result.details : undefined;
+    return classifyAcceptedDeploymentObservationFailureV1({
+        code: result.errorCode,
+        details: authored && 'details' in authored && authored.details !== undefined ? authored.details : result.details,
+        retryable: authored?.retryable,
+        httpStatus: result.failureCause?.httpStatus,
+    });
+}
+
 type ContentReference = Pick<ReturnType<typeof DeploymentDeployInputV1Schema.parse>,
     'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
 type ScopeRequest = Readonly<{ environmentId: string; targetLinkId: string; context: ActionExecutorContext }>;
@@ -558,13 +568,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const result = await context.hostReviewedChild.invoke({ action, role: 'observe', input });
             if (!result.ok) {
                 context.signal?.throwIfAborted();
-                const authored = isPluginErrorData(result.details) ? result.details : undefined;
-                const disposition = classifyAcceptedDeploymentObservationFailureV1({
-                    code: result.errorCode,
-                    details: authored && 'details' in authored ? authored.details : undefined,
-                    retryable: authored?.retryable,
-                    httpStatus: result.failureCause?.httpStatus,
-                });
+                const disposition = classifyContributedObservationFailure(result);
                 if (!deploymentInProgressStates().includes(receipt.deployment.state)
                     || result.effectAttempted === false
                     || result.failureCause?.phase?.startsWith('deployment.target.admission')
@@ -761,13 +765,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 if (!result.ok) {
                     if (role === 'observe') {
                         request.context.signal?.throwIfAborted();
-                        const authored = isPluginErrorData(result.details) ? result.details : undefined;
-                        const disposition = classifyAcceptedDeploymentObservationFailureV1({
-                            code: result.errorCode,
-                            details: authored && 'details' in authored ? authored.details : undefined,
-                            retryable: authored?.retryable,
-                            httpStatus: result.failureCause?.httpStatus,
-                        });
+                        const disposition = classifyContributedObservationFailure(result);
                         if (result.effectAttempted === false
                             || result.failureCause?.phase?.startsWith('deployment.target.admission')
                             || disposition.kind === 'retry') return result;

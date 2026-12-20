@@ -1189,4 +1189,62 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             }
         });
     });
+
+    it('defers accepted Broker observation instead of settling outcome_unknown when broker reports retryable failure', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envRetryable = await createHostedEnv('env-broker-obs-retryable');
+            const envBarrier = await createHostedEnv('env-broker-obs-barrier');
+            let observeAttempts = 0;
+
+            const brokerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1)) {
+                    const envId = body.request.environmentId as string;
+                    return Response.json({
+                        ok: true,
+                        environmentId: envId,
+                        result: {
+                            v: 1,
+                            state: envId === envBarrier.environmentId ? 'succeeded' : 'running',
+                            providerDeploymentId: `dpl_${envId}`,
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1)) {
+                    observeAttempts += 1;
+                    return Response.json({
+                        ok: false,
+                        errorCode: 'deployment_unavailable',
+                        error: 'deployment_unavailable',
+                        details: { retryable: true },
+                    });
+                }
+                throw new Error(`Unexpected broker request: ${String(url)}`);
+            });
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depId = await envRetryable.deploy();
+                await vi.waitFor(() => {
+                    expect(observeAttempts).toBeGreaterThanOrEqual(1);
+                }, { timeout: 5_000 });
+                // With concurrency: 1, this follow-up deploy only settles after the observation turn has completed.
+                const barrierDepId = await envBarrier.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: barrierDepId } })).resolves.toMatchObject({
+                        state: 'succeeded',
+                    });
+                }, { timeout: 5_000 });
+                // On a retryable broker failure, the deployment must stay running (not settle as outcome_unknown).
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depId } })).resolves.toMatchObject({
+                    state: 'running',
+                    settledAt: null,
+                });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
 });

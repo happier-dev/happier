@@ -202,7 +202,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     }
                     const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
-                    if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error };
+                    if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error, details: { reason: merged.reason } };
                     resolvedDefinitionInput = {
                         from: 'compose',
                         document: merged.document,

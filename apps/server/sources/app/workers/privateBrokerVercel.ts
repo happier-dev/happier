@@ -101,19 +101,33 @@ export async function observePrivateBrokerDeploymentEffect(input: VercelEffect, 
     }
 }
 
+function projectBrokerFailureDetails(retryable: boolean, details?: unknown): Record<string, unknown> {
+    if (details !== null && typeof details === 'object' && !Array.isArray(details)) {
+        return { ...(details as Record<string, unknown>), retryable };
+    }
+    return details === undefined ? { retryable } : { retryable, details };
+}
+
 function projectBrokerResult(input: Pick<VercelEffect, 'environmentId'>, output: unknown) {
     const result = readPlatformDeploymentProgress(output);
     if (result.success) return PrivateBrokerEffectResultV1Schema.parse({ ok: true, environmentId: input.environmentId, result: result.data });
     const refused = readPlatformDeploymentEffectFailure(output);
     if (!refused.success) return failure('broker_operation_outcome_uncertain');
     const code = refused.data.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : refused.data.code;
-    return { ...failure(code), failureCause: projectActionFailureCauseV1(output, 'deployment.vercel.broker') };
+    return {
+        ...failure(code),
+        failureCause: projectActionFailureCauseV1(output, 'deployment.vercel.broker'),
+        details: projectBrokerFailureDetails(refused.data.retryable),
+    };
 }
 
 function projectBrokerError(error: unknown) {
     if (!isPluginError(error)) return failure('broker_operation_outcome_uncertain');
     const code = error.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : error.code;
     const failureCause = projectActionFailureCauseV1(error, 'deployment.vercel.broker');
-    return { ...failure(code), failureCause,
-        ...(failureCause.httpStatus === 429 ? { details: error.data.details } : {}) };
+    return {
+        ...failure(code),
+        failureCause,
+        details: projectBrokerFailureDetails(error.retryable, error.data.details),
+    };
 }

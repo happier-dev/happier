@@ -372,4 +372,30 @@ describe('Environment update single-service definition edit', () => {
     expect(parsed.services.database.environment).toEqual({ POSTGRES_DB: 'app', PG_EXTRA: 'enabled' });
     expect(parsed.services.replica.environment).toEqual({ POSTGRES_DB: 'app' });
   });
+
+  it('includes the merge failure reason in details when a serviceEdit cannot be applied', async () => {
+    const { detail, created, updates, deps } = await createServiceEditHarness('plain', 4);
+    const refused = await deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: 4,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: {
+        serviceEdit: {
+          service: 'missing_service',
+          change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] },
+        },
+      },
+    }, {});
+    expect(refused).toMatchObject({
+      ok: false,
+      errorCode: 'deployment_invalid',
+      error: 'deployment_invalid',
+      details: { reason: 'service_not_found' },
+    });
+    expect(created.size).toBe(0);
+    expect(updates).toHaveLength(0);
+  });
 });

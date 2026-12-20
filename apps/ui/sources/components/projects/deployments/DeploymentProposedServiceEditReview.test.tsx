@@ -252,4 +252,44 @@ describe('DeploymentProposedServiceEditReview', () => {
       }),
     ).toBeNull();
   });
+
+  it('explains read-only access when the user lacks manage capability on the Environment', async () => {
+    const base = makeDetail(4);
+    const detail = {
+      ...base,
+      environment: {
+        ...base.environment,
+        capabilities: {
+          ...base.environment.capabilities,
+          manage: false,
+        },
+      },
+    };
+    const updateEnvironment = vi.fn();
+    const onDeploy = vi.fn();
+    const review = { request: vi.fn(), pendingId: null, open: vi.fn() };
+
+    const screen = await renderScreen(
+      <DeploymentProposedServiceEditReview
+        detail={detail}
+        proposedEdit={proposedPreloadEdit}
+        updateEnvironment={updateEnvironment}
+        onDeploy={onDeploy}
+        review={review}
+        machine="Server A"
+        onDismiss={() => {}}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(screen.findByTestId('project-deployments.environment.proposedServiceEdit.confirm')).toBeTruthy();
+    });
+    const readOnlyCard = screen.findByTestId('project-deployments.environment.proposedServiceEdit.readOnly');
+    expect(readOnlyCard).toBeTruthy();
+    expect(screen.getTextContent().toLowerCase()).toContain('read-only');
+    const confirm = screen.findByTestId('project-deployments.environment.proposedServiceEdit.confirm');
+    expect(confirm?.props.disabled).toBe(true);
+    expect(updateEnvironment).not.toHaveBeenCalled();
+    expect(onDeploy).not.toHaveBeenCalled();
+  });
 });

@@ -196,9 +196,17 @@ async function runClaimedObservation(
             if (isPrivateBrokerEffectPendingV1(observed.result.state)) return 'pending-at-existing-deadline';
             await settleHostedDeployment(claimed.execution, { result: observed.result }, observed.result.state);
         } else {
+            const retryable = observed.details !== null
+                && typeof observed.details === 'object'
+                && !Array.isArray(observed.details)
+                && 'retryable' in observed.details
+                && typeof observed.details.retryable === 'boolean'
+                ? observed.details.retryable
+                : undefined;
             return await settleOrDeferHostedObservationFailure(claimed, next, {
                 code: observed.errorCode ?? observed.error,
                 failureCause: observed.failureCause,
+                retryable,
                 details: observed.details,
             });
         }

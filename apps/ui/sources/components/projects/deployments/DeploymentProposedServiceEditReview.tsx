@@ -148,10 +148,11 @@ export function DeploymentProposedServiceEditReview(props: Readonly<{
     );
   }
 
+  const canManage = detail.environment.capabilities.manage;
   const canConfirm = !change.running
     && props.review.pendingId === null
     && updateEnvironment !== null
-    && detail.environment.capabilities.manage
+    && canManage
     && preview.status === 'ready'
     && (!redeploy || onDeploy !== null);
 
@@ -197,6 +198,14 @@ export function DeploymentProposedServiceEditReview(props: Readonly<{
       ) : (
         <Item title={t('common.loading')} mode="info" />
       )}
+      {!canManage ? (
+        <SurfaceStateCard
+          testID="project-deployments.environment.proposedServiceEdit.readOnly"
+          size="line"
+          kind="unavailable"
+          title="Read-only access: only an Environment manager can apply this service edit."
+        />
+      ) : null}
       <View style={{ flexDirection: 'row', gap: 8, padding: 12, justifyContent: 'flex-end' }}>
         <RoundButton
           testID="project-deployments.environment.proposedServiceEdit.cancel"

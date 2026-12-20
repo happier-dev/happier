@@ -258,6 +258,7 @@ const ProjectDeploymentsPage = React.memo(
     const routeDefaults = readProjectRouteStringParam(params.deploymentSettings) === 'defaults';
     const routeTab = readProjectRouteStringParam(params.deploymentTab);
     const routeSection = readProjectRouteStringParam(params.deploymentSection);
+    const routeServiceEditDraftId = readProjectRouteStringParam(params.deploymentServiceEditDraftId);
     const [databaseRecovery, setDatabaseRecovery] = React.useState<Readonly<{
       serverId: string; accountId: string; environmentId: string | null; service: string;
     }>>();
@@ -312,9 +313,14 @@ const ProjectDeploymentsPage = React.memo(
     });
     const selectionRef = React.useRef(selection);
     selectionRef.current = selection;
+    const routeServiceEditDraftIdRef = React.useRef(routeServiceEditDraftId);
+    routeServiceEditDraftIdRef.current = routeServiceEditDraftId;
     const setSelection = React.useCallback((next: Selection) => {
       const current = selectionRef.current;
       const sameEnvironment = next.environmentId === current.environmentId;
+      if (!sameEnvironment) {
+        consumeDeploymentProposedServiceEditDraft(routeServiceEditDraftIdRef.current);
+      }
       // Keep the underlying Environment address for history after the local draft is gone.
       router.setParams(next.drafting ? { newDefinition: LOCAL_ENVIRONMENT_DRAFT, deployMachine: undefined } : {
         newDefinition: undefined,
@@ -476,7 +482,6 @@ const ProjectDeploymentsPage = React.memo(
       (database: string) => setSelection({ environmentId, deploymentId: null, database }),
       [environmentId, setSelection],
     );
-    const routeServiceEditDraftId = readProjectRouteStringParam(params.deploymentServiceEditDraftId);
     const routeProposedServiceEdit = React.useMemo(
       () => environmentId && routeServiceEditDraftId
         ? readDeploymentProposedServiceEditDraft({
