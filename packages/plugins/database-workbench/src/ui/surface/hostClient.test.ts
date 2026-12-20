@@ -286,10 +286,9 @@ it.each([
   });
   const rows: Array<() => void> = [];
   const cancelled: number[] = [];
-  const fixture = await createHostFixture('superseded-browse');
-  // Hold replies at the transport, allowing an already generated stale reply to arrive after cancellation.
-  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource,
-    async executeAction(_action, operand, options) {
+  // Hold replies at the installed Action boundary until after the obsolete requests are cancelled.
+  const fixture = await createHostFixture('superseded-browse', {
+    async executeAction({ input: operand, signal }) {
       const input = DatabaseOperationInputV1Schema.parse(operand);
       expect(input).toMatchObject({ subscriptionId: 'shared' });
       if (input.operation === 'relation.structure') return readStructure();
@@ -301,20 +300,20 @@ it.each([
         expect(input.filter).toMatchObject({ kind: 'comparison', column: 'id', operator: 'eq',
           value: { type: 'integer', value: String(filter) } });
       }
-      const signal = options?.signal;
-      expect(signal?.aborted).toBe(false);
+      expect(signal.aborted).toBe(false);
       const abort = () => cancelled.push(sequence);
       const reply = new Promise<void>(resolve => { rows.push(resolve); });
-      signal?.addEventListener('abort', abort, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
       try {
         await reply;
         const cell = { type: 'integer', value: String(sequence) } as const;
         return projectNativeJsonValueForTransport({ ok: true, operation: input.operation, result: {
           columns: [column], rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }] } }], completeness: { complete: true },
         } });
-      } finally { signal?.removeEventListener('abort', abort); }
+      } finally { signal.removeEventListener('abort', abort); }
     },
-  }, { pageLocation: false });
+  });
+  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource }, { pageLocation: false });
   const mount = () => createWorkbenchInstance({ client, scope: { kind: 'catalog' }, selectedTarget: descriptor, location,
     cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
   const instance = mount();
