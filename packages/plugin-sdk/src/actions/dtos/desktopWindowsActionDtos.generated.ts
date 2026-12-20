@@ -15,6 +15,7 @@ export type DesktopWindowsActionInputById = {
             serverId: string;
             kind: 'destination';
             layoutId?: string | undefined;
+            backHref?: string | undefined;
         } | {
             scopeId: string;
             tabKey: string;
