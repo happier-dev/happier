@@ -300,10 +300,11 @@ function sendExternalActionHttpError(
  * one warn with only that phase and the redacted route; never tokens, roots or Action input.
  */
 function sendExternalActionCredentialScopeRefusal(reply: FastifyReply, request: FastifyRequest,
-    authorizationRefusal: ExternalActionAuthorizationRefusalPhase, requestId?: string, source?: 'mint'): FastifyReply {
+    authorizationRefusal: ExternalActionAuthorizationRefusalPhase, requestId?: string, source?: 'mint',
+    diagnostic?: ExternalActionCredentialScopeDiagnosticV1): FastifyReply {
     refuseExternalActionExecutionRequest(authorizationRefusal, { method: request.method, path: request.url });
     const code = 'credential_scope_denied';
-    const error = projectExternalActionHttpError(code, requestId);
+    const error = projectExternalActionHttpError(code, requestId, undefined, diagnostic);
     const failureCause: ActionFailureCauseV1 | undefined = source === 'mint' ? {
         phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}${authorizationRefusal}`,
         errorClass: 'HttpStatusError', errorCode: code, httpStatus: error.statusCode,
@@ -1629,9 +1630,13 @@ export function registerExternalActionRoutes(
                         // The envelope is untargeted, so a token limited to a Session or Machine is judged on the one the input names.
                         const target = homeClearInput
                             ? resolveExternalActionTargetFromInputV1(publicAction.data, input.data, { surface: 'api' }) : undefined;
-                        if ('grant' in principal && !evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data,
-                            ...(target ? { target } : {}) }).ok) {
-                            return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission', envelope.requestId);
+                        if ('grant' in principal) {
+                            const grantDecision = evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data,
+                                ...(target ? { target } : {}) });
+                            if (!grantDecision.ok) {
+                                return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission',
+                                    envelope.requestId, undefined, { admissionStage: 'execution_authorization', grantReason: grantDecision.reason });
+                            }
                         }
                         const surface = 'grant' in principal ? readExternalActionPatAdmissionSurfaceV1(principal.patSurface) : 'api';
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,

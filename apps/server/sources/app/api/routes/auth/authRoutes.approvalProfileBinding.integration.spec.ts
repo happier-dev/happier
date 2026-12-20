@@ -35,6 +35,7 @@ import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabe
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 
 import { registerAccountUsageRoutes } from "../account/registerAccountUsageRoutes";
+import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { artifactsRoutes } from "../artifacts/artifactsRoutes";
 import { registerRemoteMcpRoutes } from "../mcp/registerRemoteMcpRoutes";
 import { remoteMcpTestRequest } from "../mcp/remoteMcpTestWire";
@@ -58,6 +59,7 @@ function createApp() {
     enableAuthentication(typed);
     registerAccountApiTokenManagementRoutes(typed);
     registerAccountUsageRoutes(typed);
+    registerExternalActionRoutes(typed);
     artifactsRoutes(typed);
     registerRemoteMcpRoutes(typed, { oauth: { resolvePublicBaseUrl: () => HOME_URL } });
     return typed;
@@ -343,6 +345,23 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await call(first.token)).toBe("credential_grant_updating");
         expect(await apply(owner, first.tokenId, narrowed)).toBe("ok");
         expect(await call(first.token)).toBe("credential_scope_denied");
+    });
+
+    it("keeps the stopped profile reason on the PAT Action route and resumes the same key after Retry", async () => {
+        const owner = await createPerson();
+        const opened = await save(owner, allowing);
+        const key = await createKey(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
+        const execute = () => app.inject({ method: "POST", url: `/v1/actions/${ACTION}`,
+            headers: { authorization: `Bearer ${key.token}` }, payload: { v: 1, requestId: randomUUID(), input: {} } });
+        expect((await execute()).json()).toMatchObject({ execution: { ok: true } });
+
+        const revised = await save(owner, { ...allowing, unlistedDefault: "inherit" }, opened);
+        const stopped = await execute();
+        expect(stopped.statusCode).toBe(403);
+        expect(stopped.json()).toMatchObject({ error: "credential_scope_denied",
+            diagnostic: { admissionStage: "execution_authorization", grantReason: "credential_grant_updating" } });
+        expect(await apply(owner, key.apiToken.tokenId, revised)).toBe("ok");
+        expect((await execute()).json()).toMatchObject({ execution: { ok: true } });
     });
 
     it("pauses two distinct root grants in one rules-save UPDATE", async () => {
