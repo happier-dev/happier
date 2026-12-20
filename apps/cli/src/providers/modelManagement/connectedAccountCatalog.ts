@@ -154,9 +154,13 @@ function connectedAccountCatalogConnectionId(
   )}`);
 }
 
+type BorrowedConnectedAccountCatalogSource = Omit<ConnectedAccountCatalogSource, 'selection'> & Readonly<{
+  selection: null;
+}>;
+
 type ConnectedAccountSourceGroup = Omit<DaemonProviderModelProjectionGroupV1, 'rows'> & Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
-  source: Pick<ConnectedAccountCatalogSource, 'endpoint' | 'family'>;
+  source: ConnectedAccountCatalogSource | BorrowedConnectedAccountCatalogSource;
   borrowedEndpointUrl?: string;
   rows: ProviderSourceModelCatalog['rows'];
 }>;

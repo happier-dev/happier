@@ -150,6 +150,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     if (catalog.error) { catalogError ??= catalog.error; continue; }
     const modelId = connectedRef.modelId;
     for (const group of catalog.groups) {
+      const { selection } = group.source;
+      if (selection === null) continue;
       if (!adapter.support.acceptsProtocols.includes(group.application.protocol)) continue;
       const row = group.rows.find(row => row.descriptor.id === modelId || row.descriptor.aliases?.includes(modelId));
       if (!row?.sourceFacts) continue;
@@ -170,7 +172,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         providerSettings: compatibility.result.status === 'experimental' ? await input.readProviderSettings?.() : undefined,
         confirmationSource: row.confirmationSource!, agentTargetKey, modelId: row.descriptor.id });
       if (!confirmed.confirmed) { unconfirmed = true; continue; }
-      admitted.push({ candidate, provider, group, row, selection: group.source.selection, catalog, transport, compatibility });
+      admitted.push({ candidate, provider, group, row, selection, catalog, transport, compatibility });
     }
   }
   const chosen = admitted[0];
