@@ -280,7 +280,8 @@ export const PrivateProvisionBrokerLifecycleRequestV1Schema = lazyZodSchema(() =
   ...lifecycleCorrelation(),
   operation: z.literal('managed.lifecycle'),
   intent: z.enum(['start', 'stop', 'cleanup']),
-}));
+  erasureAccountId: z.optional(DeploymentIdentifierV1Schema),
+}).check(z.refine(request => request.erasureAccountId === undefined || request.intent === 'cleanup')));
 export type PrivateProvisionBrokerLifecycleRequestV1 = z.infer<typeof PrivateProvisionBrokerLifecycleRequestV1Schema>;
 
 export const PrivateProvisionBrokerLifecycleResultV1Schema = lazyZodSchema(() => z.union([

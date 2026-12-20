@@ -37,7 +37,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
-import type { PrivateProvisionArm } from './privateProvisionBrokerStore';
+import { privateProvisionErasureCleanupOutcomeSchema, type PrivateProvisionArm } from './privateProvisionBrokerStore';
 import {
     completePrivateProvisionBrokerOperation,
     provisionPrivateProvisionBrokerOperation,
@@ -332,14 +332,36 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (current === null) return reply.code(503).send(brokerUncertain());
         if (!current) return reply.code(409).send(brokerUnavailable());
         if (current.arm.homeId !== authenticatedHome) return reply.code(403).send(brokerUnavailable());
-        const arm = parsePinnedArm(current.arm.serializedArm);
-        if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
+        if (isProvisionAdmission && current.withdrawn) return reply.code(403).send(brokerUnavailable());
 
         if (operation.operation !== 'managed.provision' && operation.operation !== 'managed.provision.funding') {
-            if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
+            const erasureAccountId = operation.operation === 'managed.lifecycle' ? operation.erasureAccountId : undefined;
+            if (erasureAccountId !== undefined && current.arm.accountId !== erasureAccountId) {
+                return reply.code(403).send(brokerUnavailable());
+            }
             const persisted = await settings.store.readProvisionOperation({ brokerId: settings.brokerId, operationId: operation.operationId })
                 .catch(() => null);
             if (persisted === null) return reply.code(503).send(brokerUncertain());
+            if (erasureAccountId !== undefined) {
+                const cleaned = privateProvisionErasureCleanupOutcomeSchema.safeParse(persisted?.result);
+                if (persisted && cleaned.success) {
+                    if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
+                        || persisted.arm.armId !== current.arm.armId || cleaned.data.runId !== operation.runId
+                        || cleaned.data.managedId !== operation.managedId) return reply.code(403).send(brokerUnavailable());
+                    return { state: 'cleaned' };
+                }
+                if (!persisted && current.withdrawn && current.arm.serializedArm === '') {
+                    // An admitted arm answers only for its own recorded operation, matched above.
+                    const admitted = await settings.store.hasArmOperation(current.arm).catch(() => null);
+                    if (admitted === null) return reply.code(503).send(brokerUncertain());
+                    if (admitted) return reply.code(403).send(brokerUnavailable());
+                    // The Account-close owner already shredded this never-admitted arm under its admission lock.
+                    return { state: 'cleaned' };
+                }
+            }
+            const arm = parsePinnedArm(current.arm.serializedArm);
+            if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
+            if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
             if (persisted === undefined && operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
                 try {
                     // Withdrawal shares the provision admission lock, so no late request can allocate after it.
@@ -396,13 +418,22 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 } catch {
                     return reply.code(503).send(brokerUncertain());
                 }
+                if (lifecycle?.state === 'cleaned' && erasureAccountId !== undefined) {
+                    const recorded = await settings.store.settleErasureCleanup({
+                        operationId: persisted.operationId,
+                        arm: persisted.arm,
+                        outcome: { state: 'cleaned', runId: arm.runId, managedId: arm.managedId },
+                    }).catch(() => false);
+                    return recorded ? { state: 'cleaned' } : reply.code(503).send(brokerUncertain());
+                }
                 return lifecycle ? lifecycle : reply.code(409).send(brokerUnavailable());
             } finally {
                 abort.dispose();
             }
         }
 
-        if (current.withdrawn) return reply.code(403).send(brokerUnavailable());
+        const arm = parsePinnedArm(current.arm.serializedArm);
+        if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
         const schedule = readExactProvisionSchedule(arm, operation);
         if (!schedule) return reply.code(403).send(brokerUnavailable());
         if (Date.now() < schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());

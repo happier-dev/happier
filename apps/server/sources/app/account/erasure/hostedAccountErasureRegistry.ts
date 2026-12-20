@@ -85,7 +85,9 @@ export async function finishHostedAccountErasure(input: HostedAccountErasure, ma
             const remaining: PrivateProvisionBrokerLifecycleRequestV1[] = [];
             for (const operation of brokerOperations) {
                 try {
-                    const result = await submitPrivateProvisionLifecycleRequest(operation, signal, input.env);
+                    const result = await submitPrivateProvisionLifecycleRequest(
+                        { ...operation, erasureAccountId: input.accountId }, signal, input.env,
+                    );
                     if (result.state === 'cleaned') continue;
                 } catch {
                     // The Broker retains authority for this exact occurrence.

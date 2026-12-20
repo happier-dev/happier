@@ -559,6 +559,8 @@ describe('private provision broker arm route', () => {
                 const brokerResponses: number[] = [];
                 let brokerAvailable = true;
                 let billingAvailable = false;
+                let dropErasureCleanupReply = false;
+                const cleanupAcknowledgements: string[] = [];
                 const outsideAttempts: string[] = [];
                 const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
                     const address = new URL(String(url));
@@ -582,6 +584,13 @@ describe('private provision broker arm route', () => {
                     const response = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                         headers: { 'x-private-home': homeId, 'content-type': 'application/json' }, payload: String(init?.body) });
                     brokerResponses.push(response.statusCode);
+                    if (dropErasureCleanupReply) {
+                        expect(response.statusCode).toBe(200);
+                        expect(response.json()).toMatchObject({ state: 'cleaned' });
+                        dropErasureCleanupReply = false;
+                        cleanupAcknowledgements.push(response.json().state);
+                        throw new TypeError('Connection closed after Broker confirmed cleanup');
+                    }
                     if (uncertainHomeCreate && payload.operation === 'managed.provision') {
                         expect(response.statusCode).toBe(200);
                         throw new TypeError('Connection closed after the provider create');
@@ -724,7 +733,27 @@ describe('private provision broker arm route', () => {
                             expect(sandboxAbsent).toBe(false);
                             return;
                         }
+                        const otherAccount = await createRotatedE2eeAccount({ seed: 93 });
+                        const otherGrantId = 'funding-foreign';
+                        const otherSecret = new Uint8Array(32).fill(105);
+                        const other = await createSignedArm({ brokerId, homeId, accountId: otherAccount.accountId,
+                            fundingGrantId: otherGrantId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
+                            privateKey: brokerKey.secretKey, recoverySecret: otherSecret });
+                        otherSecret.fill(0);
+                        await store.pinVerifiedEnrollment({ brokerId, homeId, accountId: otherAccount.accountId,
+                            fundingGrantId: otherGrantId, wrappingKeyId: 'private-provision-key',
+                            wrappingPublicKey: encodeBase64(brokerKey.publicKey, 'base64url'),
+                            accountSigningPublicKey: other.accountSigningPublicKey });
+                        await store.pinOperatorFundingGrant({ brokerId, homeId, accountId: otherAccount.accountId,
+                            fundingGrantId: otherGrantId, billingAdjustmentKey: 'operator-grant-foreign',
+                            providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'large_4vcpu_8gb',
+                            rateMicrosPerHour: 400_000, maxLeaseSeconds: 300, reservedCredits: 1_000, maxSpendMicros: 400_000 });
+                        expect((await post({ arm: other.arm })).statusCode).toBe(200);
+                        await expect(store.readPinnedArm(arm)).resolves.toMatchObject({
+                            arm: { serializedArm: expect.stringContaining(arm.envelope.ciphertext) },
+                        });
                         brokerAvailable = true;
+                        dropErasureCleanupReply = true;
                         homeRequests.length = 0;
                         const operation = await store.readProvisionOperation({ brokerId, operationId: arm.operationId });
                         expect(operation?.expiresAt).toBeGreaterThan(Date.now());
@@ -734,14 +763,30 @@ describe('private provision broker arm route', () => {
                         } finally {
                             clock.mockRestore();
                         }
-                        expect(homeRequests).toEqual([{ ...lifecycle, intent: 'cleanup' }]);
-                        expect(requests.filter(candidate => candidate.method === 'DELETE' && new URL(candidate.url).pathname === `/sandboxes/${native.sandboxID}`)).toHaveLength(1);
+                        expect(homeRequests).toHaveLength(1);
+                        expect(cleanupAcknowledgements).toEqual(['cleaned']);
                         expect(sandboxAbsent).toBe(true);
+                        const shredded = await store.readPinnedArm(arm);
+                        expect.soft(shredded?.arm.serializedArm === '', 'Broker must shred the erased Account arm before acknowledging cleanup').toBe(true);
                         await expect(db.simpleCache.findUnique({ where: marker })).resolves.not.toBeNull();
                         billingAvailable = true;
+                        const nativeCalls = requests.length;
                         await finishPendingAccountErasures();
-                        expect(homeRequests).toHaveLength(1);
+                        expect(homeRequests).toHaveLength(2);
+                        const erasureCleanup = { ...lifecycle, intent: 'cleanup', erasureAccountId: accountId };
+                        expect(homeRequests).toEqual([erasureCleanup, erasureCleanup]);
+                        const foreignCleanup = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                            headers: { 'x-private-home': homeId }, payload: { ...erasureCleanup, erasureAccountId: otherAccount.accountId } });
+                        expect(foreignCleanup.statusCode).toBe(403);
+                        const mismatchedCleanup = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                            headers: { 'x-private-home': homeId }, payload: { ...erasureCleanup, operationId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' } });
+                        expect(mismatchedCleanup.statusCode).toBe(403);
+                        expect.soft(requests, 'Cleanup replay must use the persisted Broker outcome').toHaveLength(nativeCalls);
                         await expect(db.simpleCache.findUnique({ where: marker })).resolves.toBeNull();
+                        await expect(store.readPinnedArm(other.arm)).resolves.toMatchObject({
+                            withdrawn: false,
+                            arm: { serializedArm: expect.stringContaining(other.arm.envelope.ciphertext) },
+                        });
                         expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
                         return;
                     }

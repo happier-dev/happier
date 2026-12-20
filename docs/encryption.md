@@ -4964,6 +4964,14 @@ and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
 the ledger records measured provider spend even if setup failed. A failed setup
 releases the hold without debiting customer credits.
 
+Account erasure sends the retained exact cleanup request from Home with the
+retired Account identity. After the Broker confirms cleanup, it records the
+acknowledgement in the existing operation and clears the sealed arm once all its
+admitted operations are cleaned. Retries read that acknowledgement without
+opening the arm or calling the provider. A Broker that does not recognize this
+request leaves the existing Home erasure step pending until a compatible Broker
+can acknowledge it.
+
 Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
 Account's hosted escrow setting and uses the View's delivery consent. Opting
 out also withdraws existing scheduled delivery arms. Current View consent can

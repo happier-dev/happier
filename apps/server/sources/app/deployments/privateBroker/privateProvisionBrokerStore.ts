@@ -1,9 +1,11 @@
 import type { Pool } from 'pg';
+import { z } from 'zod/mini';
 
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { PrivateBrokerCredentialEnvelopeV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
 const install = `
@@ -169,6 +171,13 @@ export type PrivateProvisionPersistedOperation = Readonly<{
     result: unknown;
     completion: unknown;
 }>;
+
+export const privateProvisionErasureCleanupOutcomeSchema = z.strictObject({
+    state: z.literal('cleaned'),
+    runId: DeploymentIdentifierV1Schema,
+    managedId: z.uuid(),
+});
+type PrivateProvisionErasureCleanupOutcome = z.output<typeof privateProvisionErasureCleanupOutcomeSchema>;
 
 type EnrollmentRow = {
     broker_id: string; home_id: string; account_id: string; funding_grant_id: string;
@@ -574,6 +583,48 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 : null;
         },
         readOutcome,
+        async hasArmOperation(arm: PrivateProvisionArmSelector): Promise<boolean> {
+            const { rows } = await pool.query<{ admitted: boolean }>(`SELECT EXISTS (SELECT 1 FROM broker_provision_operation
+                WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND arm_id = $4) AS admitted`,
+            [arm.brokerId, arm.homeId, arm.accountId, arm.armId]);
+            return rows[0]?.admitted === true;
+        },
+        /** Preserve the exact cleanup acknowledgement without retaining the sealed arm or guest receipt. */
+        async settleErasureCleanup(input: Readonly<{
+            operationId: string;
+            arm: PrivateProvisionArmSelector;
+            outcome: PrivateProvisionErasureCleanupOutcome;
+        }>): Promise<boolean> {
+            const client = await pool.connect();
+            const scope = [input.arm.brokerId, input.arm.homeId, input.arm.accountId, input.arm.armId];
+            try {
+                await client.query('BEGIN');
+                // Serialize with provision admission and with cleanup of any other operation of this arm.
+                await client.query(`SELECT 1 FROM broker_provision_arm
+                    WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND arm_id = $4 FOR UPDATE`, scope);
+                const recorded = await client.query(`UPDATE broker_provision_operation SET result = $6::jsonb
+                    WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND arm_id = $4 AND operation_id = $5`,
+                [...scope, input.operationId, serializable(input.outcome)]);
+                if (recorded.rowCount !== 1) {
+                    await client.query('ROLLBACK');
+                    return false;
+                }
+                await client.query(`UPDATE broker_provision_arm arm SET withdrawn = true,
+                    serialized_arm = CASE WHEN EXISTS (
+                        SELECT 1 FROM broker_provision_operation operation
+                        WHERE operation.broker_id = arm.broker_id AND operation.arm_id = arm.arm_id
+                            AND operation.result ->> 'state' IS DISTINCT FROM 'cleaned'
+                    ) THEN arm.serialized_arm ELSE '' END
+                    WHERE arm.broker_id = $1 AND arm.home_id = $2 AND arm.account_id = $3 AND arm.arm_id = $4`, scope);
+                await client.query('COMMIT');
+                return true;
+            } catch (error) {
+                await client.query('ROLLBACK').catch(() => undefined);
+                throw error;
+            } finally {
+                client.release();
+            }
+        },
         async recordNativeProvisionResult(operationId: string, result: AcquireResultV1): Promise<void> {
             // Before guest enrollment this column carries the native acquisition result. Once sealed, it carries the receipt.
             const updated = await pool.query(`UPDATE broker_provision_operation SET result = $2::jsonb
