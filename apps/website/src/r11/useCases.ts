@@ -1571,8 +1571,8 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 icon: 'chart',
-                title: 'Numbers tied to each release',
-                detail: 'Traffic, sources, and the signup funnel share one timeline with your deploys, so you see what a launch changed.',
+                title: 'Signup trends in release context',
+                detail: 'Review older release markers for context on traffic, sources, and signups. Open the live marker to compare signup funnel conversion.',
                 href: '/features/insights',
             },
         ],
@@ -3096,8 +3096,8 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Compare before and after a deploy, and let a regression start a diagnosis',
-                detail: 'Compare p95 latency and funnel conversion before and after a deploy. An armed regression Workflow opens a diagnosis session when your threshold triggers.',
+                title: 'Compare the live release and investigate regressions',
+                detail: 'Open the live release marker to compare equal windows. An armed regression Workflow opens a diagnosis session when your threshold triggers.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {
