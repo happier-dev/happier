@@ -884,6 +884,46 @@ describe('the site surface', () => {
       (call.action as { localId: string }).localId === SEO_ACTION_IDS.sitesList)).toHaveLength(1);
   });
 
+  it('reuses unchanged history when reopening a previously viewed site', async () => {
+    const [first, second] = SITES;
+    const perSite = (siteId: string, pagesTotal: number) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: [{ ...CRAWLS[0], siteId, pagesTotal }], searchSyncedAt: NOW }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const snapshots = new Map([[first!.id, perSite(first!.id, 121)], [second!.id, perSite(second!.id, 262)]]);
+    let selected = first!.id;
+    const operand = (input: unknown) => (input as { siteId?: string } | undefined)?.siteId ?? selected;
+    const calls: string[] = [];
+    const watches: { siteId: string; signal: AbortSignal }[] = [];
+    mounted = await mountSeoSurface(renderSeoSurface, { ...handlers(false, []),
+      readResource({ input }) {
+        const siteId = operand(input);
+        calls.push(siteId);
+        return snapshots.get(siteId)!;
+      },
+      watchResource({ resource, input, signal }) {
+        if (typeof resource === 'object' && 'localId' in resource && resource.localId !== SEO_HISTORY_RESOURCE.localId) return {};
+        const siteId = operand(input);
+        watches.push({ siteId, signal });
+        return { digest: snapshots.get(siteId)!.digest };
+      },
+    }, { siteId: selected });
+    await settle(mounted, '121 pages');
+    expect(mounted.text()).toContain('121 pages');
+    selected = second!.id;
+    await act(async () => mounted!.kit.updateLaunchInput({ siteId: selected }));
+    await settle(mounted, '262 pages');
+    expect.soft(mounted.text()).toContain('262 pages');
+    expect.soft(watches[0]?.signal.aborted).toBe(true);
+    selected = first!.id;
+    await act(async () => mounted!.kit.updateLaunchInput({ siteId: selected }));
+    await settle(mounted, '121 pages');
+    expect(mounted.text()).toContain('121 pages');
+    expect(watches.map(watch => watch.siteId)).toEqual([first!.id, second!.id, first!.id]);
+    expect(watches.map(watch => watch.signal.aborted)).toEqual([true, true, false]);
+    expect(calls).toEqual([first!.id, second!.id]);
+  });
+
   it('loads the report and audit while the machine label is pending', async () => {
     const boundary = handlers(false, []);
     const label = Promise.withResolvers<Awaited<ReturnType<typeof boundary.readMachineDisplayName>>>();

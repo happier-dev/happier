@@ -191,7 +191,7 @@ export function SeoSiteSurface(
   );
 
   // Crawls are pushed: the history Resource re-reads crawls.list whenever a crawl or sync commits on the home Machine.
-  const { resource: historyResource, refresh: refreshHistory } = useSeoHistory(initialSite?.id);
+  const { resource: historyResource, refresh: refreshHistory } = useSeoHistory(siteId);
   const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
     const crawls = parseHistory(historyResource.value);
     return {
