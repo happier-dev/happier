@@ -12,7 +12,7 @@ import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/ma
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
-import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId } from '../actions/actionIds.js';
+import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
@@ -95,6 +95,15 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     && !origin.machineId && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
+  }
+  // An unsigned host MCP answer is a proposal for the person, even with a
+  // contextual Machine. The deciding app uses its existing Session permission
+  // path. The original Artifact retains MCP provenance and exact operands.
+  if (actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 && request.approval?.flow === 'deferred'
+    && origin.surface === 'mcp' && origin.caller.kind === 'host' && origin.authority === 'account_automation'
+    && origin.accountId && origin.serverIdentityId
+    && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId) {
+    return { kind: 'app', placement: 'session' };
   }
   // Workflow model invitations reserve a slot; the Workflow owns Session start.
   // Keep that caller on its daemon, just as Session publications keep theirs.

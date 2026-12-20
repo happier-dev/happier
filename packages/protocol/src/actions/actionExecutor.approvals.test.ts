@@ -2070,6 +2070,47 @@ describe('createActionExecutor (approvals)', () => {
     expect(await executor.execute('session.permission.respond', input, context)).toEqual({ ok: true, result: { ok: true } });
     expect(delivered).toEqual(['permission-1']);
   });
+  it.each(['cli', 'ui'] as const)('delivers the exact deferred Stdio permission answer from the deciding %s', async surface => {
+    const artifactId = 'stdio-permission';
+    const input = { sessionId: 'target-session', requestId: 'permission-1', turnId: 'turn-1', decision: 'deny' };
+    const account = { serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'owner' };
+    const target = { kind: 'machine', machineId: 'session-machine' } as const;
+    let request: ApprovalRequest | null = null;
+    const delivered: Array<{ sessionId: string; requestId?: string | null; turnId?: string | null; accountId?: string }> = [];
+    const executor = createExecutor({
+      readActionsSettings: () => defaultActionsSettings,
+      approvalsCreate: async ({ request: created }) => { request = created; return { artifactId }; },
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next }) => {
+        if (!request) throw new Error('Expected the opened Stdio permission request');
+        const transition = decideApprovalRequestTransition(request, next);
+        if (!transition.ok) return transition;
+        request = next;
+        return { ok: true };
+      },
+      sessionPermissionRespond: async ({ sessionId, requestId, turnId, context }) => {
+        if (context?.authority !== 'present_user') return { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'RPC_FORBIDDEN' };
+        delivered.push({ sessionId, requestId, turnId, accountId: context.runtimeAccountId });
+        return { ok: true };
+      },
+    });
+    const caller = { kind: 'host' } as const;
+    expect(await executor.execute('session.permission.respond', input, {
+      ...account, surface: 'mcp', authority: 'account_automation', actionCaller: caller,
+      defaultSessionId: input.sessionId, defaultSessionMachineId: target.machineId, externalActionTarget: target,
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+    expect(request).toMatchObject({ status: 'open', executionOriginV1: {
+      surface: 'mcp', authority: 'account_automation', caller, target,
+    } });
+    expect(delivered).toEqual([]);
+    expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      ...account, surface, authority: 'present_user', actionCaller: caller,
+    })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(delivered).toEqual([{ sessionId: input.sessionId, requestId: input.requestId, turnId: input.turnId, accountId: 'owner' }]);
+    expect(request).toMatchObject({ status: 'executed', executionOriginV1: {
+      surface: 'mcp', authority: 'account_automation', caller, target,
+    } });
+  });
   it('copies an Account widget definition into the exact shared approval payload before publication', async () => {
     const boundary = createWorkBoardArtifactBoundary();
     const definitions = createWidgetDefinitionArtifactPortV1({ ...boundary.transport,

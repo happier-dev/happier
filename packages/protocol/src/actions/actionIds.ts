@@ -197,9 +197,10 @@ export function isProjectSessionDefaultsPreparationReadActionIdV1(actionId: stri
 export function isSessionSpawnHomeDefaultsReadEffectV1(rootActionId: string, effectActionId: string): boolean {
   return rootActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && effectActionId === 'home.governance.get';
 }
+export const SESSION_PERMISSION_RESPOND_ACTION_ID_V1 = 'session.permission.respond' as const;
 export const SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 = 'session.permission_mode.set' as const;
 export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boolean {
-  return actionId === 'session.permission.respond'
+  return actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1
     || actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1
     || actionId === 'session.approval_reviewer.set';
 }
@@ -317,7 +318,7 @@ export const PROJECT_ACCOUNT_ROW_ACTION_IDS_V1 = ['projects.list', 'projects.wor
 export function isProjectAccountRowActionIdV1(actionId: string): actionId is (typeof PROJECT_ACCOUNT_ROW_ACTION_IDS_V1)[number] {
     return (PROJECT_ACCOUNT_ROW_ACTION_IDS_V1 as readonly string[]).includes(actionId);
 }
-export const DECISION_ACTION_IDS = ['approval.request.decide', 'session.permission.respond'] as const;
+export const DECISION_ACTION_IDS = ['approval.request.decide', SESSION_PERMISSION_RESPOND_ACTION_ID_V1] as const;
 /** Actions that answer a question, plan or setup prompt waiting for a person. */
 export const PERSON_PROMPT_ANSWER_ACTION_IDS = [SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, 'action.operations.task.respond',
   'machines.add.ssh.respond', 'machines.managed.bootstrap.respond'] as const;
