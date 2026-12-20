@@ -505,7 +505,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
     const { passage: draftPassage, setPassage: setDraftPassage } = draft;
     const contextItems = React.useMemo(() => draftPassage || sourceRefused ? [createDiscussionPassageBadge({
         passage: sourceRefused ? null : draftPassage,
-        onOpen: draftPassage ? () => newRouter.push(artifactViewRoute(draftPassage.ref.artifactId) as Href) : undefined,
+        onOpen: draftPassage ? () => newRouter.push(artifactViewRoute(draftPassage.ref.artifactId, { serverId: draftPassage.ref.serverId }) as Href) : undefined,
         onRemove: () => setDraftPassage(null),
     })] : NO_CONTEXT_ITEMS, [draftPassage, newRouter, setDraftPassage, sourceRefused]);
     const createFailure = mutation && !isTransientMutationStatus(mutation) ? mutationStatusLabel(mutation) : null;
@@ -796,10 +796,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // anchored to the same Doc, so the Doc marks the passage and brings its card beside it.
     const discussionAnchor = discussion?.anchor;
     const openQuotedPassage = React.useCallback((passage: DocPassageRefV1) => {
-        const artifactId = passage.ref.artifactId;
-        const thread = discussionId && discussionAnchor?.kind === 'doc' && discussionAnchor.doc.ref.artifactId === artifactId
-            ? { thread: discussionId } : undefined;
-        router.push(artifactViewRoute(artifactId, thread) as Href);
+        const { artifactId, serverId } = passage.ref;
+        const thread = discussionId && discussionAnchor?.kind === 'doc'
+            && discussionAnchor.doc.ref.artifactId === artifactId && discussionAnchor.doc.ref.serverId === serverId
+            ? discussionId : undefined;
+        router.push(artifactViewRoute(artifactId, { serverId, thread }) as Href);
     }, [discussionAnchor, discussionId, router]);
     // A suggested edit is decided through the Doc Actions on this Discussion's own Home.
     const proposalClient = React.useMemo(() => createArtifactActionsClient(props.scope), [props.scope]);
@@ -910,11 +911,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 } };
         }
         if (anchor.kind === 'doc' || anchor.kind === 'canvas') {
-            const artifactId = anchor.kind === 'doc' ? anchor.doc.ref.artifactId : anchor.canvas.ref.artifactId;
+            const { artifactId, serverId } = anchor.kind === 'doc' ? anchor.doc.ref : anchor.canvas.ref;
             const name = anchorDocTitle || t('artifacts.browser.kindOne.document');
             return { key: 'anchor', text: name, icon: 'file-text', testID: 'session-discussion-anchor',
                 accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name }),
-                onPress: () => router.push(artifactViewRoute(artifactId) as Href) };
+                onPress: () => router.push(artifactViewRoute(artifactId, { serverId }) as Href) };
         }
         if (embeddedItemThread) return null;
         const task = taskSources.resolve(anchor.entry);
@@ -1071,7 +1072,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }));
         if (draftPassage) items.push(createDiscussionPassageBadge({
             passage: sourceRefused ? null : draftPassage,
-            onOpen: () => router.push(artifactViewRoute(draftPassage.ref.artifactId) as Href),
+            onOpen: () => router.push(artifactViewRoute(draftPassage.ref.artifactId, { serverId: draftPassage.ref.serverId }) as Href),
             onRemove: () => setDraftPassage(null),
         }));
         return items;

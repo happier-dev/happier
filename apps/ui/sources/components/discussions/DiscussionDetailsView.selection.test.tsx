@@ -176,11 +176,12 @@ function openedMessage(
 ): DiscussionOpenedMessageV1 {
   if (message.content === null)
     throw new Error('The committed fixture requires opened content');
+  const { reactions: _openedReactions, ...committed } = message;
   return {
     ...message,
     messageRef: createDiscussionMessageRefV1(
       { serverId, discussionId: message.discussionId },
-      { ...message, content: { t: 'plain', v: message.content } },
+      { ...committed, content: { t: 'plain', v: message.content } },
     ),
   };
 }
@@ -943,20 +944,29 @@ describe('DiscussionDetailsView selection', () => {
     },
   );
 
-  it('opens a Design canvas Discussion without reading its anchor as a Task', async () => {
-    snapshot.threads['discussion-a'].summary.anchor = {
-      kind: 'canvas',
-      canvas: { ref: { serverId: 'srv_discussion_selection_a', artifactId: 'design-work' }, revision: { headerVersion: 1, bodyVersion: 2 } },
-    };
-    const rendering = renderScreen(
-      <DiscussionDetailsView
-        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
-        active
-      />,
+  it.each(['doc', 'canvas'] as const)('opens a %s Discussion anchor on its Home', async (kind) => {
+    deviceType.current = 'phone';
+    const ref = { serverId: 'srv_discussion_selection_a', artifactId: 'design-work' };
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    snapshot.threads['discussion-a'].summary.anchor = kind === 'doc'
+      ? { kind, doc: { ref: { kind: 'doc', ...ref }, revision } }
+      : { kind, canvas: { ref, revision } };
+    const screen = await renderScreen(
+      <SurfaceStateSizeProvider size="phone">
+        <DiscussionDetailsView
+          target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+          active
+          standaloneSurface
+        />
+      </SurfaceStateSizeProvider>,
     );
-    await expect(rendering).resolves.toBeDefined();
-    const screen = await rendering;
     expect(screen.getTextContent()).toContain('Check this');
+    const openAnchor: (() => void) | undefined = screen.findAll((node) =>
+      node.props.triggerTestID === 'session-discussion-actions-menu' && Array.isArray(node.props.actions),
+    )[0]?.props.actions.find((action: { id: string }) => action.id === 'open-anchor')?.onSelect;
+    if (!openAnchor) throw new Error('Expected the mounted Discussion source action');
+    await act(async () => { openAnchor(); });
+    expect(routerPush).toHaveBeenCalledWith('/artifacts/design-work?serverId=srv_discussion_selection_a');
   });
 
   it('shows a private Task source and reply as unavailable without guessing a configured connection or exposing raw ids', async () => {
@@ -1191,7 +1201,7 @@ describe('DiscussionDetailsView selection', () => {
     draftState.setPassage.mockClear();
     routerPush.mockClear();
     await act(async () => { badge.onPress?.(); });
-    expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook');
+    expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook?serverId=srv_discussion_selection_a');
     await act(async () => { badge.onRemove?.(); });
     expect(draftState.setPassage).toHaveBeenCalledWith(null);
   });
@@ -1217,6 +1227,8 @@ describe('DiscussionDetailsView selection', () => {
     expect(screen.findByTestId('discussion-draft-passage-quote')).toBeNull();
     const badge = readComposerBadge('discussion-composer-passage');
     expect(badge.label).toBe(draftState.passage.quote);
+    await act(async () => { badge.onPress?.(); });
+    expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook?serverId=srv_discussion_selection_a');
     await act(async () => { badge.onRemove?.(); });
     expect(draftState.setPassage).toHaveBeenCalledWith(null);
   });
@@ -1256,6 +1268,8 @@ describe('DiscussionDetailsView selection', () => {
         },
       }),
     };
+    const anchor = snapshot.threads['discussion-a'].summary.anchor;
+    snapshot.threads['discussion-a'].summary.anchor = { kind: 'doc', doc: { ref, revision: passage.revision } };
     try {
       const screen = await renderScreen(
         <DiscussionDetailsView
@@ -1271,6 +1285,8 @@ describe('DiscussionDetailsView selection', () => {
         screen.findByTestId(`discussion-reply-quote-${first.id}.text`)?.props
           .children,
       ).toBe(passage.quote);
+      await press(screen, `discussion-reply-quote-${first.id}`);
+      expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook?thread=discussion-a&serverId=srv_discussion_selection_a');
       expect(
         screen.findByTestId(`discussion-reply-quote-${second.id}`),
       ).toBeNull();
@@ -1278,6 +1294,7 @@ describe('DiscussionDetailsView selection', () => {
         screen.findByTestId(`discussion-proposal-${second.id}`),
       ).not.toBeNull();
     } finally {
+      snapshot.threads['discussion-a'].summary.anchor = anchor;
       messages[0] = first;
       messages[1] = second;
     }
