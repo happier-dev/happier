@@ -426,7 +426,7 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Aa');
     expect(view.text()).toContain('7 tokens · from DESIGN.md');
     // A Work this page cannot draw keeps its card, named as before.
-    expect(view.text()).toContain('Not linked to a Project');
+    expect(view.text()).toContain('No Project');
     const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId).sort();
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
     await view.pressStarting('Design systems', 'radio');
@@ -451,7 +451,10 @@ describe('Design Home (native)', () => {
       }
       return catalog(id, input);
     });
-    if (layout === 'list') await view.pressStarting('List', 'radio');
+    if (layout === 'list') {
+      await view.press('View options');
+      await view.pressStarting('List', 'menuitemradio');
+    }
     expect(waiting).toBe(true);
     // Another design's slow read holds no cover back.
     expect(view.text()).toContain('7 tokens · from DESIGN.md');
@@ -553,7 +556,8 @@ describe('Design Home (native)', () => {
       for (const inView of [true, false, true]) await show('design.home.work.scratch:card', inView);
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       // List keeps each record's own facts, under the same rule.
-      await view.pressStarting('List', 'radio');
+      await view.press('View options');
+      await view.pressStarting('List', 'menuitemradio');
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       await show('design.home.system.northstar', true);
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch', 'northstar']);
@@ -807,7 +811,21 @@ describe('Design Home (native)', () => {
   const order = () => testIds('design.home.')
     .filter((id) => /^design\.home\.(work|system)\.[a-z]+$/u.test(id)).map((id) => id.split('.').at(-1));
 
-  it('sorts from the folded toolbar’s More, with New folder beside it', async () => {
+  it('offers layout, sorting and New folder through a single options control', async () => {
+    const view = await mount(renderHome, catalog);
+    await fold(view);
+    expect(await view.page.queryByRole('radio', { name: 'List' })).toBeUndefined();
+    await view.press('View options');
+    expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeDefined();
+    expect(await view.page.queryByRole('menuitemradio', { name: 'Name' })).toBeDefined();
+    await view.pressStarting('List', 'menuitemradio');
+    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).toBeNull();
+    await view.press('View options');
+    await view.pressStarting('Grid', 'menuitemradio');
+    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
+  });
+
+  it('sorts from the folded view options, with New folder beside it', async () => {
     const edited: Record<string, number> = { pricing: 1, scratch: 3, northstar: 2 };
     const view = await mount(renderHome, (id, input) => {
       const answer = catalog(id, input);
@@ -818,8 +836,8 @@ describe('Design Home (native)', () => {
     await fold(view);
     expect(order()).toEqual(['scratch', 'northstar', 'pricing']);
     expect(await view.page.queryByRole('button', { name: 'Sort designs' })).toBeUndefined();
-    expect(await view.page.queryByRole('button', { name: 'More' })).toBeDefined();
-    await view.press('More');
+    expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
+    await view.press('View options');
     expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
     await view.pressStarting('Name', 'menuitemradio');
     expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
@@ -982,8 +1000,8 @@ describe('Design Home (native)', () => {
       });
 
       await view.pressStarting('Open folder Marketing');
-      expect(await view.page.queryByRole('button', { name: 'More' })).toBeDefined();
-      await view.press('More');
+      expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
+      await view.press('View options');
       await view.pressStarting('New folder', 'menuitem');
       await view.type('design.home.folder.new.name', 'Brand');
       await view.press('Create folder');
@@ -991,6 +1009,23 @@ describe('Design Home (native)', () => {
       expect(created).toMatchObject({ name: 'Brand', parentId: 'marketing', expectedRevision: 4 });
       await view.pressStarting('Open folder Brand');
       expect(textOf('design.home.folders.path')).toContain('Brand');
+    });
+
+    it('puts phone folders behind their section label while leaving the first design reachable', async () => {
+      const folders = Array.from({ length: 10 }, (_, index) => [`folder-${index}`, `Folder ${index}`, null] as const);
+      const view = await mount(renderHome, (id, input) => id === 'artifact.folders.list'
+        ? folderList(folders, ['pricing', 'northstar', 'scratch'].map(id => [id, null]))
+        : catalog(id, input));
+      for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
+        const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
+        if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
+      }
+      await view.settle();
+      expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
+      expect(textOf('design.home.folder.folder-9')).toBeNull();
+      await view.press('Folders');
+      await view.pressStarting('Open folder Folder 9');
+      expect(textOf('design.home.folders.path')).toContain('Folder 9');
     });
 
     it.each(['grid', 'list'] as const)('scrolls all phone folders and designs together in %s view', async (presentation) => {
@@ -1002,7 +1037,11 @@ describe('Design Home (native)', () => {
         const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
         if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
       }
-      if (presentation === 'list') await view.pressStarting('List', 'radio');
+      if (presentation === 'list') {
+        await view.press('View options');
+        await view.pressStarting('List', 'menuitemradio');
+      }
+      await view.press('Folders');
       await view.settle();
 
       const scroller = (element: HTMLElement) => {
@@ -1118,12 +1157,12 @@ describe('Design Home (native)', () => {
       expect(textOf('design.home.folders.all')).toContain('3');
     });
 
-    it('keeps the folded More named, with Sort alone, while the folders cannot be read', async () => {
+    it('keeps view and sort available while the folders cannot be read', async () => {
       const view = await mount(renderHome, (id, input) =>
         id === 'artifact.folders.list' ? { status: 'unavailable', reason: 'catalog_unavailable' } : filed(id, input));
       await fold(view);
-      expect(await view.page.queryByRole('button', { name: 'More' })).toBeDefined();
-      await view.press('More');
+      expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
+      await view.press('View options');
       expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeUndefined();
       await view.pressStarting('Name', 'menuitemradio');
       expect(order()).toEqual(['northstar', 'pricing', 'scratch']);

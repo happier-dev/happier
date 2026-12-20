@@ -85,11 +85,11 @@ export function useHappierCollectionLayout(): HappierCollectionLayoutState | nul
  *
  * @internal Provided only by the split geometry (`HappierListDetailLayout`) around its list pane.
  */
-export const HappierListPanePushesContext = createContext(false);
+export const HappierListPanePushesContext = createContext<boolean | null>(null);
 
 /** @internal */
 export function useHappierListPanePushes(): boolean {
-  return useContext(HappierListPanePushesContext);
+  return useContext(HappierListPanePushesContext) === true;
 }
 
 /**

@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 
+import { MarkSlotGlyphPx } from '../../components/pageHeaderMark.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
+import { HappierListPanePushesContext } from '../collection/collectionLayout.js';
 import { HappierDisclosureChevron } from '../collection/DisclosureChevron.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT } from '../collection/CollectionList.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../collection/CollectionRowContent.js';
@@ -265,7 +267,13 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
       : HAPPIER_TREE_ROW_METRICS.minHeightPx;
   // A phone-narrow tree (lab c-art Tp) takes the touch rhythm whatever the pointer; a row is its own hit
   // area, so no finger floor grows it (DESIGN.md → touch targets are hit areas, not drawn sizes).
-  const lineHeight = props.touch || props.compact ? heights.touch : heights.precise;
+  // A tree inside the navigation rail follows its column's rhythm, even when the pane is phone-narrow.
+  const inListRail = useContext(HappierListPanePushesContext) === false;
+  const navigationRail = inListRail && props.presentation !== 'table' && !props.touch;
+  const compact = !navigationRail && props.compact;
+  const lineHeight = navigationRail ? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight
+    : props.touch || compact ? heights.touch : heights.precise;
+  const glyphGap = navigationRail ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap : HAPPIER_TREE_ROW_METRICS.glyphGapPx;
   return (
     <HappierPressable
       testID={props.testID}
@@ -306,7 +314,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
           flexDirection: 'row',
           // An editor may grow beneath its field; the row's glyphs stay on its first line.
           alignItems: editing ? 'flex-start' : 'center',
-          gap: HAPPIER_TREE_ROW_METRICS.glyphGapPx,
+          gap: glyphGap,
           minWidth: 0,
           minHeight: lineHeight,
           paddingLeft: resolveHappierTreeRowIndentPx(node.depth),
@@ -357,15 +365,16 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
               hitReach={{
                 top: Math.max(0, (lineHeight - HAPPIER_TREE_ROW_METRICS.disclosureBoxPx) / 2),
                 bottom: Math.max(0, (lineHeight - HAPPIER_TREE_ROW_METRICS.disclosureBoxPx) / 2),
-                left: HAPPIER_TREE_ROW_METRICS.glyphGapPx / 2,
-                right: HAPPIER_TREE_ROW_METRICS.glyphGapPx / 2,
+                left: glyphGap / 2,
+                right: glyphGap / 2,
               }}
               testID={props.disclosure?.testID}
             />}
             {props.selection ?? null}
             {props.mark ? (
-              <View aria-hidden style={{ alignItems: 'center', justifyContent: 'center' }}>
-                {props.mark}
+              <View aria-hidden style={{ alignItems: 'center', justifyContent: 'center',
+                ...(navigationRail ? { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox } : {}) }}>
+                {navigationRail ? <MarkSlotGlyphPx glyphPx={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}>{props.mark}</MarkSlotGlyphPx> : props.mark}
               </View>
             ) : null}
             {props.selectionMark ?? null}
@@ -374,7 +383,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
         return (
           <>
             {editing ? (
-              <View style={{ height: lineHeight, flexDirection: 'row', alignItems: 'center', gap: HAPPIER_TREE_ROW_METRICS.glyphGapPx }}>
+              <View style={{ height: lineHeight, flexDirection: 'row', alignItems: 'center', gap: glyphGap }}>
                 {glyphs}
               </View>
             ) : glyphs}
@@ -385,13 +394,13 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
             ) : (
               <>
                 <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
-                  <View style={{ minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: HAPPIER_TREE_ROW_METRICS.glyphGapPx }}>
+                  <View style={{ minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: glyphGap }}>
                     {/* One title size for every row (lab `.ca-row .t`), the reading step on a phone; a branch is the bolder line. */}
                     <HappierText
                       numberOfLines={1}
                       ellipsizeMode={branch ? 'middle' : 'tail'}
                       style={{
-                        ...(props.compact
+                        ...(compact
                           ? resolveHappierTypeRoleStyle('reading', theme, typography, branch ? 'semiBold' : undefined)
                           : resolveHappierTextStepStyle(
                             HAPPIER_COLLECTION_LIST_TEXT[branch ? 'rowTitleSelected' : 'rowTitle'],
