@@ -1383,6 +1383,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (pendingCancellation?.turnId === hostTurnId && !(error instanceof Error) && isOpenCodeNativeAbortError(error)) {
       return await settleCancelledTurn(hostTurnId);
     }
+    // OpenCode 2.6 ends a rejected permission by aborting the assistant message;
+    // the denial, not a provider failure, is that Turn's cause.
+    const permissionRejectionMessage = !(error instanceof Error) && isOpenCodeNativeAbortError(error)
+      ? currentTurnPermissionRejectionMessage
+      : null;
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
     if (!turnId) return false;
     const emittedAtMs = Date.now();
@@ -1393,7 +1398,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       scope: params.scope,
       turnId,
       emittedAtMs,
-      issue: buildOpenCodeProviderErrorIssue({
+      issue: permissionRejectionMessage !== null ? buildOpenCodeRuntimeIssue({
+        code: 'opencode_permission_denied',
+        source: 'permission_blocked',
+        message: permissionRejectionMessage,
+        occurredAt: emittedAtMs,
+      }) : buildOpenCodeProviderErrorIssue({
         code: 'opencode_provider_session_error',
         error,
         occurredAt: emittedAtMs,

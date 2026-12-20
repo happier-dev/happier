@@ -4777,6 +4777,63 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
   });
 
+  it('keeps the permission denial cause when OpenCode aborts the denied assistant message', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const { ctx, harness, runtimeEvents } = createContextFixture({
+      onPermissionDecision: async () => ({ decision: 'denied', rationale: 'QA denied shell access' }),
+    });
+    const client = createClientFixture();
+    vi.mocked(client.sessionPromptImplementation).mockResolvedValueOnce(undefined);
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+
+    beginTestHostTurn(runtime);
+    const { providerUserMessageId } = await runtime.sendTurnPrompt('hello');
+    await runtime.handleProviderEvent({
+      payload: {
+        type: 'permission.asked',
+        properties: { sessionID: 'ses-1', id: 'per_denied_aborted', permission: 'bash', patterns: ['pwd'] },
+      },
+    });
+
+    // OpenCode 2.6 ends a rejected permission by aborting the assistant message.
+    client.setMessages([
+      {
+        info: { id: providerUserMessageId, role: 'user', sessionID: 'ses-1', time: { created: 1_000 } },
+        parts: [{ id: 'part-user-1', type: 'text', text: '[opencode prompt stack]\nhello' }],
+      },
+      {
+        info: {
+          id: 'msg-denied-aborted',
+          parentID: providerUserMessageId,
+          role: 'assistant',
+          sessionID: 'ses-1',
+          time: { created: 1_010, completed: 1_020 },
+          error: { name: 'MessageAbortedError', data: { message: 'The operation was aborted.' } },
+        },
+        parts: [{
+          id: 'part-denied-aborted-tool',
+          type: 'tool',
+          sessionID: 'ses-1',
+          messageID: 'msg-denied-aborted',
+          callID: 'call-denied-aborted-tool',
+          tool: 'bash',
+          state: { status: 'error', input: { command: 'pwd' }, error: 'The user rejected permission to use this specific tool call.' },
+        }],
+      },
+    ]);
+
+    await runtime.waitForTurnCompletion();
+
+    const failures = runtimeEvents.filter((event) => event.kind === 'turn-failed');
+    expect(failures).toEqual([
+      expect.objectContaining({
+        issue: expect.objectContaining({ code: 'opencode_permission_denied', source: 'permission_blocked' }),
+      }),
+    ]);
+    expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
+  });
+
   it('reports user-denied OpenCode permissions as permission failures when no assistant history is recorded', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
