@@ -2,6 +2,7 @@ import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBar
 import * as React from 'react';
 import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 import { Modal } from '@/modal';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -9,6 +10,8 @@ import { t } from '@/text';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
+import type { InboxItemFocus } from './inboxItemFocus';
+import { findInboxItemForFocus } from './inboxItemNavigation';
 import type { InboxItem } from './inboxItems';
 import { projectInboxBulkTargets } from './inboxBulkTargets';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
@@ -31,9 +34,29 @@ const InboxRowSelectionContext = React.createContext<InboxRowSelectionBinding | 
  * the selection itself (the selected fill, a checkbox in its mark slot while a set is being built), so the
  * scope adds no box or control of its own. Rows subscribe locally; selecting one does not rebuild the Inbox.
  */
-export function InboxRowSelectionScope({ item, store, children }: React.PropsWithChildren<{ item: InboxItem; store: HappierListMultiSelectionStore }>) {
+export function InboxRowSelectionScope({ item, store, children }: React.PropsWithChildren<{ item: Pick<InboxItem, 'key'>; store: HappierListMultiSelectionStore }>) {
     const binding = React.useMemo(() => ({ store, key: item.key }), [store, item.key]);
     return <InboxRowSelectionContext.Provider value={binding}>{children}</InboxRowSelectionContext.Provider>;
+}
+
+/** Returning from an Inbox split detail brings focus back to its row in the same list. */
+export function InboxSplitDetailFocusReturn({ focus, items }: Readonly<{
+    focus: InboxItemFocus | null;
+    items: readonly Pick<InboxItem, 'key' | 'focus'>[];
+}>) {
+    const binding = React.useContext(CollectionRowSelectionContext);
+    const previous = React.useRef<{ scopeKey: string; rowKey: string } | null>(null);
+    React.useEffect(() => {
+        if (!binding) return;
+        const { scopeKey } = binding.store.getSnapshot();
+        const closed = previous.current;
+        const row = findInboxItemForFocus(items, focus);
+        previous.current = row ? { scopeKey, rowKey: row.key } : null;
+        if (focus === null && closed?.scopeKey === scopeKey && items.some(item => item.key === closed.rowKey)) {
+            binding.requestFocus(closed.rowKey);
+        }
+    }, [binding, focus, items]);
+    return null;
 }
 
 /** The enclosing Inbox row's selection, through the Collection row owner; inert outside the Inbox list. */
