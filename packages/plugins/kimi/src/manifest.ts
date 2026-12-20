@@ -118,7 +118,7 @@ export const KIMI_PLUGIN = definePlugin({
           displayName: 'Kimi Code CLI',
           executable: {
             binaryName: 'kimi',
-            knownUserBinDirSuffixes: ['.local/bin'],
+            knownUserBinDirSuffixes: ['.local/bin', '.kimi-code/bin'],
             sourcePreference: 'system-first',
             systemCommandResolutionStrategy: 'path-first',
           },

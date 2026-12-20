@@ -3499,7 +3499,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "executable": {
       "binaryName": "kimi",
       "knownUserBinDirSuffixes": [
-        ".local/bin"
+        ".local/bin",
+        ".kimi-code/bin"
       ],
       "sourcePreference": "system-first",
       "systemCommandResolutionStrategy": "path-first"
