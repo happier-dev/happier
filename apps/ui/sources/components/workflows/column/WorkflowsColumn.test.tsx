@@ -1355,7 +1355,8 @@ describe('WorkflowsColumn', () => {
         const { collectionSpaceSettingRefs } = await import('@/components/settings/session/collectionSpaceSettings');
         const { HostCollection } = await import('@happier-dev/plugin-ui');
         const otherMachine = 'machine-2';
-        answerLists({ ...waiting, machineId: otherMachine, where: null });
+        const releaseAutomationId = 'release-automation';
+        answerLists({ ...waiting, origin: { kind: 'automation', automationId: releaseAutomationId }, machineId: otherMachine, where: null });
         const allRuns = createDefaultCollectionSpaceV1('workflowRun');
         const results = { include: ['succeeded' as const], exclude: [] };
         const saved = { ...allRuns, id: 'succeeded', name: 'Succeeded runs', filter: { results } };
@@ -1391,6 +1392,14 @@ describe('WorkflowsColumn', () => {
             const row = section?.items.find(candidate => candidate.key === waiting.id);
             expect(row).toBeDefined();
             expect(section?.group).toMatchObject({ key: row![grouping].key, title: row![grouping].title });
+            if (grouping === 'workflow') {
+                expect(section?.group).toMatchObject({ key: releaseAutomationId, title: 'Prepare the release' });
+                expect(section?.items.map(item => item.key)).toEqual([waiting.id]);
+                const runningSection = model?.sections.find(candidate => candidate.items.some(item => item.key === running.id));
+                expect(runningSection?.group).toMatchObject({ title: 'Fix a failing test' });
+            } else {
+                expect(section?.items.map(item => item.key)).toContain(running.id);
+            }
         }
         await act(async () => { screen.pressByTestId('workflow-runs:view'); });
 
