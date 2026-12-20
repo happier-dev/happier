@@ -18,32 +18,25 @@ Important:
 
 ## When to choose mTLS vs OIDC
 
-- Choose **mTLS** when your enterprise already distributes device certificates (MDM) and wants “login with device certificate”.
+- Choose **mTLS** when a managed device must present a certificate to your gateway. Use a personal certificate identity if the certificate also signs the person in to Happier.
 - Choose **OIDC** (Okta/Azure AD/Auth0/Keycloak) when you want identity provider UX, group-based policies, or SSO workflows in the browser.
 
-## Two deployment modes
+## Forwarded mTLS
 
-Happier supports both modes; operators choose using environment variables.
+The self-hosted server accepts certificate sign-in in forwarded mode. Your
+gateway terminates HTTPS, verifies the client certificate, and forwards the
+verified identity to Happier. This keeps the certificate authority and TLS
+configuration at the gateway.
 
-### Mode A: Forwarded mTLS (recommended)
+Restrict access to the Happier listener so only the trusted gateway can send
+identity assertions. Configure the gateway to strip client-supplied identity
+headers and to set its own only after client certificate verification succeeds.
 
-In this mode, a reverse proxy / load balancer terminates TLS, enforces client certificates, and forwards a **trusted identity** to Happier (for example, a certificate fingerprint or a user principal).
-
-Why this is recommended:
-
-- centralizes TLS policy at the edge,
-- avoids running the app server with HTTPS configuration,
-- matches how many production setups already work.
-
-Security note:
-
-- forwarded identity headers must be **stripped and overwritten at the edge** so clients cannot spoof them.
-
-### Mode B: Direct mTLS (app server terminates TLS)
-
-In this mode, the Happier API itself listens on HTTPS and verifies the client certificate chain against a configured CA bundle.
-
-This is appropriate when you want a single-node deployment without a separate proxy, or when your platform makes it easy to manage TLS materials directly on the app server.
+A device certificate can give a managed device access through the gateway while
+the person signs in to Happier with an existing method. To use certificates for
+account sign-in, your certificate authority must issue a personal identifier
+that remains unique to the same person. Keep another working administrator
+sign-in route before requiring certificates at the gateway.
 
 ## Stable identity mapping (multi-device behavior)
 
@@ -106,7 +99,7 @@ Note: switching encryption mode does not retroactively decrypt or re-encrypt his
 ### Enable mTLS
 
 - `HAPPIER_FEATURE_AUTH_MTLS__ENABLED` (`0`/`1`)
-- `HAPPIER_FEATURE_AUTH_MTLS__MODE` (`forwarded` | `direct`)
+- `HAPPIER_FEATURE_AUTH_MTLS__MODE=forwarded`
 - `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION` (`0`/`1`)
 
 ### Identity mapping
@@ -173,18 +166,6 @@ For the full canonical list, see [Deployment → Environment variables](/self-ho
 2. Configure your proxy to forward a stable identity (fingerprint and/or user principal).
 3. Ensure the proxy strips any incoming identity headers from the public internet and overwrites them with verified values.
 4. Enable forwarded mode in Happier and enable auto-provisioning if desired.
-
-### Direct mode
-
-1. Ensure you have:
-   - server certificate + private key (for HTTPS),
-   - a CA bundle that issued your client certificates.
-2. Configure the Happier server to listen on HTTPS with:
-   - client cert verification required,
-   - CA chain configured for verification.
-3. Enable direct mode in Happier and confirm the API rejects requests without a valid client cert.
-
-Note: Direct mode is not implemented yet in the self-hosted server; use forwarded mode for now.
 
 ## Troubleshooting
 
