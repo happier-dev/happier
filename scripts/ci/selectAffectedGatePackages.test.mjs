@@ -20,16 +20,16 @@ test('gate selection includes changed workspace consumers, including peer consum
   await writeManifest('apps/ui', { name: '@happier-dev/app', peerDependencies: { '@happier-dev/shared': '*' } });
   await writeManifest('apps/server', { name: '@happier-dev/server' });
   await writeManifest('apps/stack', { name: '@happier-dev/stack' });
-  await writeManifest('packages/shared', { name: '@happier-dev/shared', dependencies: { '@happier-dev/protocol': '*' } });
+  await writeManifest('packages/shared', { name: '@happier-dev/shared', scripts: { test: 'node --test' }, dependencies: { '@happier-dev/protocol': '*' } });
   await writeManifest('packages/protocol', { name: '@happier-dev/protocol' });
   await writeManifest('packages/plugins/agent', { name: '@happier-dev/plugins-agent', dependencies: { '@happier-dev/protocol': '*' } });
 
-  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['packages/shared/src/value.ts'] }), ['cli', 'ui']);
-  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['packages/protocol/src/wire.ts'] }), ['cli', 'plugins', 'protocol', 'ui']);
+  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['packages/shared/src/value.ts'] }), ['cli', 'packages/shared', 'ui']);
+  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['packages/protocol/src/wire.ts'] }), ['cli', 'packages/shared', 'plugins', 'protocol', 'ui']);
   assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['apps/server/sources/route.ts'] }), ['server']);
   assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['apps/stack/scripts/value.mjs'] }), ['stack']);
-  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['packages/plugins/deleted/package.json'] }), ['cli', 'plugins', 'protocol', 'server', 'stack', 'ui']);
-  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['pnpm-lock.yaml'] }), ['cli', 'plugins', 'protocol', 'server', 'stack', 'ui']);
+  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['packages/plugins/deleted/package.json'] }), ['cli', 'packages/shared', 'plugins', 'protocol', 'server', 'stack', 'ui']);
+  assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['pnpm-lock.yaml'] }), ['cli', 'packages/shared', 'plugins', 'protocol', 'server', 'stack', 'ui']);
   assert.deepEqual(await selectAffectedGatePackages({ rootDir, changedPaths: ['docs/testing.md', '.project/plans/lane.md'] }), []);
 
   const output = join(rootDir, 'github-output');
@@ -56,7 +56,7 @@ test('gate selection includes changed workspace consumers, including peer consum
   const unitOutput = join(rootDir, 'github-unit-output');
   execFileSync(process.execPath, ['--experimental-loader', pathToFileURL(loader).href, fileURLToPath(new URL('./selectAffectedGatePackages.mjs', import.meta.url))], {
     cwd: rootDir,
-    env: { ...process.env, GITHUB_OUTPUT: unitOutput },
+    env: { ...process.env, GITHUB_EVENT_NAME: 'push', GITHUB_OUTPUT: unitOutput },
     input: 'pnpm-lock.yaml\0apps/server/prisma/schema.prisma\0',
   });
   const unitLines = await readFile(unitOutput, 'utf8');
@@ -64,12 +64,20 @@ test('gate selection includes changed workspace consumers, including peer consum
   assert.ok(matrixLine, 'the gate must emit runnable unit partitions, not one unpartitioned UI job');
   const { include } = JSON.parse(matrixLine.slice('unit_matrix='.length));
   const selectedPackages = JSON.parse(unitLines.split('\n').find((line) => line.startsWith('packages=')).slice('packages='.length));
-  assert.deepEqual(selectedPackages, ['cli', 'plugins', 'protocol', 'server', 'stack', 'ui']);
+  assert.deepEqual(selectedPackages, ['cli', 'packages/shared', 'plugins', 'protocol', 'server', 'stack', 'ui']);
   assert.match(unitLines, /^server_db_contract=true$/m);
+  const manualOutput = join(rootDir, 'manual-output');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./selectAffectedGatePackages.mjs', import.meta.url))], {
+    cwd: rootDir, env: { ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_OUTPUT: manualOutput },
+    input: 'packages/protocol/src/wire.ts\0',
+  });
+  const manualMatrix = JSON.parse((await readFile(manualOutput, 'utf8')).match(/^unit_matrix=(.+)$/m)[1]);
+  assert.deepEqual(manualMatrix.include[0].unitPackages, ['cli', 'packages/shared', 'plugins'],
+    'manual Protocol has its own full suite while affected consumers retain theirs');
   const automaticJobs = include.length + 1; // preparation owns compiler/artifacts; host units also own the selected DB contract
   assert.ok(automaticJobs <= 10, `the automatic v0.3 gate must use at most 10 jobs, received ${automaticJobs}`);
   assert.deepEqual(include.filter((row) => row.package !== 'ui'), [
-    { package: 'group', packages: ['cli', 'plugins', 'protocol', 'server', 'stack'], unitPackages: ['cli', 'plugins', 'protocol', 'server', 'stack'], part: 1, parts: 1, selected: false },
+    { package: 'group', packages: ['cli', 'packages/shared', 'plugins', 'protocol', 'server', 'stack'], unitPackages: ['cli', 'packages/shared', 'plugins', 'protocol', 'server', 'stack'], part: 1, parts: 1, selected: false },
   ]);
   assert.deepEqual([...new Set(include.flatMap((row) => row.packages))].sort(), selectedPackages,
     'partitioning must retain every selected package suite');

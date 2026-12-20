@@ -99,3 +99,17 @@ test('a first hotfix push selects changes since the canonical stable release rat
   assert.deepEqual(await selectAffectedGatePackages({ rootDir: repoRoot, changedPaths: git('diff', '--name-only', base, head).split('\n') }), ['ui']);
   assert.deepEqual(requests, [], 'hotfix changes use the stable release owner, not a prior CI run');
 });
+
+test('manual v0.3 uses the last successful dispatch or the requested ancestor, otherwise full', async t => {
+  const { repoRoot, commit } = await repository(t);
+  const first = await commit('first');
+  const latest = await commit('latest');
+  const headSha = await commit('head');
+  const api = githubApi({ runs: [first, latest].map((head_sha, id) => ({ id, head_sha, conclusion: 'success' })) });
+  const input = { repoRoot, eventName: 'workflow_dispatch', branch: 'v0.3', repository: 'o/r', runId: '4', headSha, ghApi: api.ghApi };
+  assert.equal(await resolveGateBaseSha(input), latest);
+  assert.match(api.requests[0], /event=workflow_dispatch&branch=v0\.3&status=success/);
+  assert.equal(await resolveGateBaseSha({ ...input, baseSha: first }), first);
+  assert.equal(await resolveGateBaseSha({ ...input, baseSha: 'HEAD' }), '');
+  assert.equal(await resolveGateBaseSha({ ...input, ghApi: githubApi({ runs: [] }).ghApi }), '');
+});

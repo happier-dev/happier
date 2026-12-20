@@ -95,6 +95,10 @@ async function readCanonicalSourceSuiteEvidence(expected) {
     if (download.error || download.status !== 0) throw new Error('Source suite summary unavailable');
     const summary = JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8'));
     if (expected.manualCi) {
+      for (const id of ['gate-prepare', 'gate-source-policy', 'gate-compiler', 'gate-build-artifacts', 'gate-protocol', 'gate-ui-smoke', 'e2e-core']) {
+        const lanes = Array.isArray(summary?.lanes) ? summary.lanes.filter(lane => lane?.id === id) : [];
+        if (lanes.length !== 1 || lanes[0].result !== 'success') throw new Error(`Missing successful manual CI lane: ${id}`);
+      }
       // tests.yml records this invocation for the release-contracts job.
       const contract = { ...summary, lanes: Array.isArray(summary?.lanes)
         ? summary.lanes.filter((lane) => lane?.id === 'release-contracts')

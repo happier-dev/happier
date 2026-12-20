@@ -27,6 +27,11 @@ export async function selectAffectedGatePackages({ rootDir = process.cwd(), chan
     manifest: JSON.parse(await readFile(path, 'utf8')),
   })));
   const workspacePackageNames = new Set(workspaces.map(({ manifest }) => manifest.name));
+  // Shared workspaces own mixed suites (for example SDK runs Vitest and Node tests).
+  // Keep their public test script intact instead of treating them as Vitest projects.
+  const shared = new Set(workspaces.filter(({ directory, manifest }) =>
+    directory.startsWith('packages/') && !resolveGatePackageForWorkspaceDirectory(directory)
+    && manifest.scripts?.test).map(({ directory }) => directory));
   const affected = new Set();
   const selected = new Set();
   for (const rawPath of changedPaths) {
@@ -38,7 +43,7 @@ export async function selectAffectedGatePackages({ rootDir = process.cwd(), chan
       affected.add(owner.manifest.name);
     } else if (!path.startsWith('docs/') && !path.startsWith('.project/') && !/^[^/]+\.md$/i.test(path)) {
       // Global tooling, lockfiles and removed workspaces can affect any gate package.
-      return gatePackages;
+      return [...gatePackages, ...shared].sort();
     }
   }
   let changed = true;
@@ -62,6 +67,7 @@ export async function selectAffectedGatePackages({ rootDir = process.cwd(), chan
     if (!affected.has(manifest.name)) continue;
     const gatePackage = resolveGatePackageForWorkspaceDirectory(directory);
     if (gatePackage) selected.add(gatePackage);
+    else if (shared.has(directory)) selected.add(directory);
   }
   return [...selected].sort();
 }
@@ -88,7 +94,7 @@ export function planGateUnitMatrix({ packages, integrationPackages = [], units, 
     && (status(name) !== 'none' || integrationPackages.includes(name)));
   const groupedUnits = grouped.filter((name) => status(name) !== 'none');
   const include = grouped.length ? [{ package: 'group', packages: grouped, unitPackages: groupedUnits,
-    part: 1, parts: 1, selected: groupedUnits.every((name) => status(name) === 'files') }] : [];
+    part: 1, parts: 1, selected: groupedUnits.every((name) => name.startsWith('packages/') || status(name) === 'files') }] : [];
   let uiParts = 0;
   if (packages.includes('ui')) {
     const ui = status('ui');
@@ -135,6 +141,12 @@ export async function listGateIntegrationWorkspaces(rootDir, packages) {
   return integrations.filter(({ gatePackage }) => packages.includes(gatePackage)).map(({ directory }) => directory);
 }
 
+function matrixPackages(packages) {
+  // A manual candidate always runs Protocol independently, even on a docs-only diff.
+  return process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+    ? packages.filter(name => name !== 'protocol') : packages;
+}
+
 async function main() {
   const planIndex = process.argv.indexOf('--unit-plan');
   if (planIndex >= 0) {
@@ -144,7 +156,7 @@ async function main() {
     const units = planPath ? JSON.parse(await readFile(planPath, 'utf8')).units : {};
     const { directories, integrations } = await gateWorkspaces(process.cwd());
     const unitMatrix = planGateUnitMatrix({
-      packages: JSON.parse(process.env.GATE_PACKAGES ?? '[]'), units, directories,
+      packages: matrixPackages(JSON.parse(process.env.GATE_PACKAGES ?? '[]')), units, directories,
       integrationPackages: integrations.map(({ gatePackage }) => gatePackage), uiWeights: loadVitestUnitDurations(),
     });
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `unit_matrix=${JSON.stringify(unitMatrix)}\n`);
@@ -164,7 +176,7 @@ async function main() {
   const packages = metadata.metadataOnly ? [] : await selectAffectedGatePackages({ changedPaths });
   if (process.env.GITHUB_OUTPUT) {
     const serverDbContract = changedPaths.some((path) => path.startsWith('apps/server/prisma/'));
-    const unitMatrix = planGateUnitMatrix({ packages, units: {}, directories: {}, uiWeights: new Map() });
+    const unitMatrix = planGateUnitMatrix({ packages: matrixPackages(packages), units: {}, directories: {}, uiWeights: new Map() });
     await appendFile(process.env.GITHUB_OUTPUT,
       `packages=${JSON.stringify(packages)}\nunit_matrix=${JSON.stringify(unitMatrix)}\nserver_db_contract=${serverDbContract}\nmetadata_only=${metadata.metadataOnly}\nmetadata_base_sha=${metadata.baseSha}\nmetadata_base_run_id=${metadata.baseRunId}\n`);
   }

@@ -64,9 +64,9 @@ test('Gate unit shell invokes one selected project suite and fails closed on nat
   assert.equal(ui.status, 0, ui.stderr);
   assert.match(fs.readFileSync(calls, 'utf8').trim().split('\n').at(-1), /^2\|--filter @happier-dev\/app run test:unit\b/);
   fs.unlinkSync(calls);
-  const stack = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'stack server' });
+  const stack = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'stack packages/sdk server' });
   assert.equal(stack.status, 0, stack.stderr);
-  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['1|--dir apps/stack run test:unit', '2|run test:gate-unit server']);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['1|--dir apps/stack run test:unit', '1|--dir packages/sdk run test', '2|run test:gate-unit server']);
 });
 
 test('Gate integration shell derives selected scripts from manifests and preserves failures across packages', (t) => {
@@ -405,7 +405,7 @@ test('a workspace package build failure fails the compiler and artifact gates wh
   assert.equal(fs.readFileSync(path.join(consumer, 'packages/iroh-native/native/iroh.node'), 'utf8'), 'native-output');
 });
 
-test('the Gate reuses package outputs only inside one build epoch and saves them on a push key miss', (t) => {
+test('the Gate reuses package outputs only inside one build epoch and saves them on a branch key miss', (t) => {
   const { root, workspace, runnerTemp } = fixture(t);
   const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
   const steps = workflow.jobs['gate-prepare'].steps;
@@ -431,7 +431,7 @@ test('the Gate reuses package outputs only inside one build epoch and saves them
   assert.equal(restore.with.key, `${output('prefix')}${output('packages')}`);
   assert.equal(restore.with['restore-keys'], output('prefix'));
   assert.equal(save.with.key, '${{ steps.workspace-build-cache.outputs.cache-primary-key }}');
-  assert.equal(save.if, "${{ github.event_name == 'push' && steps.workspace-build-cache.outputs.cache-hit != 'true' }}");
+  assert.equal(save.if, "${{ github.event_name != 'pull_request' && steps.workspace-build-cache.outputs.cache-hit != 'true' }}");
 
   // The epoch partitions cached trees by install policy and the build owner's
   // global source inputs. Individual builds fingerprint their resolved dependencies.

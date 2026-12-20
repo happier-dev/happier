@@ -76,7 +76,7 @@ test('workflow changes run the condition contract before the v0.3 package and co
   assert.equal(prepare.steps[index].if, undefined);
   assert.notEqual(prepare.steps[index]['continue-on-error'], true);
   const admitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${prepare.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
-  for (const [event_name, ref_name, base_ref] of [['push', 'v0.3', ''], ['push', 'hotfix/0.3.1', ''], ['pull_request', '', 'v0.3']]) {
+  for (const [event_name, ref_name, base_ref] of [['workflow_dispatch', 'v0.3', ''], ['push', 'hotfix/0.3.1', '']]) {
     assert.equal(admitted({}, { event_name, ref_name, base_ref }), true);
   }
   assert.ok(ci.jobs['release-contracts'].steps.some(step => step.run?.includes('test:release:contracts')));
