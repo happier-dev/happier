@@ -15,6 +15,7 @@ import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere
 import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { applyViewerMarkReadBatchInTx } from "@/app/session/personal/readState";
 import { afterTx, inTx } from "@/storage/inTx";
+import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import {
     areSessionOrganizationDisplayEnvelopesAllowedForAccount,
     isSessionOrganizationDisplayEnvelopeAllowedForAccount,
@@ -60,6 +61,9 @@ type ImportLegacySessionOrganizationErrorCode =
     | "session-organization-folder-limit-exceeded"
     | "session-organization-tag-limit-exceeded"
     | "session-organization-label-limit-exceeded";
+
+// Both write paths must finish rolling back before returning their existing typed refusal.
+class SessionOrganizationFolderIdConflict extends Error {}
 
 class SessionOrganizationImportKnownError extends Error {
     constructor(readonly code: ImportLegacySessionOrganizationErrorCode) {
@@ -314,6 +318,9 @@ export async function importLegacySessionOrganization(params: Readonly<{
     } catch (error) {
         if (error instanceof SessionOrganizationImportKnownError) {
             return { error: error.code };
+        }
+        if (error instanceof SessionOrganizationFolderIdConflict) {
+            return { error: "invalid-session-organization-import" };
         }
         throw error;
     }
@@ -933,6 +940,16 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
             createdAt: true,
             updatedAt: true,
         },
+    }).catch((error: unknown) => {
+        if (params.request.folderId) {
+            const constraint = readPrismaUniqueConstraint(error);
+            if (constraint && (constraint.index === "SessionOrganizationFolder_pkey"
+                || constraint.index === "PRIMARY"
+                || (constraint.fields?.length === 1 && constraint.fields[0] === "id"))) {
+                throw new SessionOrganizationFolderIdConflict("Folder id is already in use");
+            }
+        }
+        throw error;
     });
 
     if (repairs) await updateSessionOrganizationFolderSortKeysInTx(tx, params.accountId, repairs, folder.updatedAt);
@@ -949,7 +966,14 @@ export async function upsertSessionOrganizationFolder(params: Readonly<{
     accountId: string;
     request: SessionOrganizationFolderWriteRequest;
 }>): Promise<UpsertSessionOrganizationFolderResult> {
-    return await inTx(async (tx) => await upsertSessionOrganizationFolderInTx(tx, params), { isolationLevel: "ReadCommitted" });
+    try {
+        return await inTx(tx => upsertSessionOrganizationFolderInTx(tx, params), { isolationLevel: "ReadCommitted" });
+    } catch (error) {
+        if (error instanceof SessionOrganizationFolderIdConflict) {
+            return { error: "invalid-session-organization-folder" };
+        }
+        throw error;
+    }
 }
 
 /** Archive one folder, moving its direct children and own assignments to its parent. */

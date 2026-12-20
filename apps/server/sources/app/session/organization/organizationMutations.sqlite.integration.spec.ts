@@ -18,6 +18,7 @@ import {
     SessionOrganizationChangeHintSchema,
 } from "@happier-dev/protocol/changes";
 import { SessionArchiveActionResultV1Schema } from "@happier-dev/protocol/sessions/control/contract";
+import type { ImportLegacySessionOrganizationRequest } from "@happier-dev/protocol/sessions/organization/mutations";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -222,6 +223,45 @@ describe("session organization mutations on SQLite", () => {
             expect((await db.sessionTagAssignment.findMany({ where: { accountId: account.id, sessionId: session.id } })).map(row => row.tagId).sort())
                 .toEqual([tags[0]!.id, tags[2]!.id, tags[3]!.id].sort());
         } finally { await app.close(); }
+    });
+
+    it("refuses a duplicate client-selected Folder id through import and direct writes", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const headers = { "x-test-user-id": account.id };
+        const folder = {
+            folderId: randomUUID(),
+            folderKey: "retained-root",
+            parentFolderId: null,
+            parentFolderKey: null,
+            sortKey: null,
+            display: null,
+        };
+        const importFolders = (folders: ImportLegacySessionOrganizationRequest["folders"]) => app.inject({
+            method: "POST", url: "/v2/session-organization/import", headers,
+            payload: { folders, pins: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] },
+        });
+        try {
+            const created = await importFolders([folder]);
+            expect(created.statusCode, created.body).toBe(200);
+            const conflicting = { ...folder, folderKey: "retained-other" };
+            const first = { ...folder, folderId: randomUUID(), folderKey: "retained-before-conflict", sortKey: "a0" };
+            const refusedImport = await importFolders([first, { ...conflicting, sortKey: "a1" }]);
+            expect(refusedImport.statusCode, refusedImport.body).toBe(400);
+            expect(refusedImport.json()).toEqual({ error: "invalid-session-organization-import" });
+            const refusedWrite = await app.inject({
+                method: "POST", url: "/v2/session-organization/folders", headers, payload: conflicting,
+            });
+            expect(refusedWrite.statusCode, refusedWrite.body).toBe(400);
+            expect(refusedWrite.json()).toEqual({ error: "invalid-session-organization-folder" });
+            expect(await db.sessionOrganizationFolder.findMany({
+                where: { accountId: account.id }, select: { id: true, folderKey: true },
+            })).toEqual([{ id: folder.folderId, folderKey: folder.folderKey }]);
+        } finally {
+            await app.close();
+        }
     });
 
     it("moves a branch that fits at depth eight and refuses the same branch at depth nine", async () => {
