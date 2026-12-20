@@ -1,0 +1,66 @@
+import { appendFileSync, readFileSync, watch } from 'node:fs';
+import { join } from 'node:path';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import {
+    PluginServiceListFieldResourceInputV1Schema,
+    PluginServiceListFieldResourceResultV1Schema,
+} from '@happier-dev/plugin-sdk/ui';
+
+import { environmentId, fixturePath } from './binding';
+const seriesEnd = Date.UTC(2026, 11, 18, 12);
+const capacityPath = join(fixturePath, 'dispatch-capacity');
+const fields = [
+    { id: 'dispatches', title: 'Dispatch capacity', unit: '{dispatch}', value: 7 },
+    { id: 'latency', title: 'Dispatch latency', unit: 'ms', value: 120, points: [50, 180, 120] },
+    { id: 'errors', title: 'Dispatch errors', unit: '{error}', value: 3, points: [6, 1, 3] },
+] as const;
+
+const plugin = definePlugin({
+    id: 'cedar-qa.dispatch-column',
+    version: '1.0.0',
+    resources: {
+        dispatches: {
+            source: 'dynamic', kind: 'asset', contentType: 'application/json', scope: 'surface',
+            execution: { target: 'daemon' },
+            runtime: {
+                read({ context }) {
+                    if (context.kind !== 'surface') throw new TypeError('Expected the Deployment surface');
+                    const input = PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput);
+                    if (!input.environmentIds.includes(environmentId)) return JSON.stringify({ items: [] });
+                    appendFileSync(join(fixturePath, 'dispatch-demand.jsonl'), JSON.stringify(input.trendFacts ?? []) + '\n');
+                    const dispatchCapacity = Number(readFileSync(capacityPath, 'utf8'));
+                    const facts = Object.fromEntries(fields.map(field => [field.id, {
+                        value: field.id === 'dispatches' ? dispatchCapacity : field.value,
+                        ...('points' in field && input.trendFacts?.includes(field.id) ? {
+                            trend: field.points.map((value, index) => ({ at: seriesEnd - (field.points.length - 1 - index) * 60_000, value })),
+                        } : {}),
+                    }]));
+                    return JSON.stringify(PluginServiceListFieldResourceResultV1Schema.parse({
+                        items: [{ environmentId, value: dispatchCapacity, facts }],
+                    }));
+                },
+                observe(invalidate, { context }) {
+                    if (context.kind !== 'surface') throw new TypeError('Expected the Deployment surface');
+                    const input = PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput);
+                    if (!input.environmentIds.includes(environmentId)) return { dispose() {} };
+                    const observer = watch(capacityPath, () => invalidate());
+                    return { dispose: () => observer.close() };
+                },
+            },
+        },
+    },
+    ui: { listExtensions: { dispatch: {
+        entity: 'service',
+        filterFields: fields.map(field => ({
+            id: field.id,
+            title: field.title,
+            source: { resource: 'dispatches', fact: field.id, ...('points' in field ? { trend: true as const } : {}) },
+            value: { kind: 'number' as const, unit: field.unit },
+            column: { title: field.title, width: 124, align: 'end' as const, priority: 18, defaultHidden: true },
+            ...('points' in field ? { byline: true as const } : {}),
+        })),
+    } } },
+});
+
+export const manifest = plugin.manifest;
+export const activate = plugin.activate;

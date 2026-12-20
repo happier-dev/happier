@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { parseArgs } from 'node:util';
+
+import { chromium } from '@playwright/test';
+
+import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload.ts';
+import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../../../../../apps/stack/scripts/runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
+import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
+import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scripts/runtime/shared/source_bundle_record.mjs';
+import { createPqEnrolledTestAccount } from '../auth.ts';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
+import { startTestDaemon } from '../daemon/daemon.ts';
+import { buildCredentialsAuthBootstrapStorageSnapshot } from '../uiE2e/buildAuthBootstrapStorageSnapshot.ts';
+import { runCliJson } from '../uiE2e/cliJson.ts';
+import { installAuthBootstrapStorageSnapshot } from '../uiE2e/readLegacyAuthSecretFromLocalStorage.ts';
+
+export function databaseWorkbenchConfiguration(options = {}) {
+    const { values } = parseArgs({ options: {
+        'bed-url': { type: 'string' },
+        'home-url': { type: 'string' },
+        'loaded-sha': { type: 'string' },
+        'daemon-stack': { type: 'string' },
+        'storage-scope': { type: 'string', default: '' },
+        'check-config': { type: 'boolean' },
+        ...options,
+    } });
+    const origin = name => {
+        const url = new URL(values[name] ?? '');
+        assert.equal(url.protocol, 'https:');
+        assert.equal(url.href, url.origin + '/');
+        return url.origin;
+    };
+    assert.match(values['loaded-sha'] ?? '', /^[a-f0-9]{40}$/u, 'Pass the observed App and daemon source SHA');
+    assert.ok(isAbsolute(values['daemon-stack'] ?? ''), 'Pass the local prepared daemon stack path');
+    return { app: origin('bed-url'), home: origin('home-url'), values };
+}
+
+export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
+    const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
+    assert.equal(capture.sourceCapture.revision, values['loaded-sha']);
+    assert.ok(!capture.sourceCapture.overlayDigest, 'Use an origin-backed daemon capture');
+    const spec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: {
+        entrypoint: capture.entrypoint, cliDir: capture.cliDir, env: capture.env ?? {},
+    } });
+    const baseline = await fetch(new URL('/v1/features', home));
+    assert.equal(baseline.status, 200);
+    const homeId = (await baseline.json()).capabilities?.serverIdentity?.serverIdentityId;
+    assert.ok(homeId);
+    process.umask(0o077);
+    const testDir = await mkdtemp(join(tmpdir(), 'dbw-live-'));
+    const cliHome = join(testDir, 'cli');
+    const cleanupFailures = [];
+    let failed = false;
+    let auth;
+    let daemon;
+    try {
+        const enrolled = await createPqEnrolledTestAccount(home, homeId);
+        auth = enrolled.auth;
+        const accountId = readAccountIdFromToken(auth.token);
+        assert.ok(accountId);
+        const account = { mode: 'dataKey', auth };
+        const signed = await seedCliAuthForTestAccount({
+            cliHome, serverUrl: home, expectedHomeServerIdentityId: homeId, mode: 'dataKey', auth: enrolled.terminal,
+        });
+        const env = await sourceDaemonCommandEnv({ cliHomeDir: cliHome, cliLaunchSpec: spec,
+            env: applyCliRuntimeLaunchProvenanceEnv({ cliLaunchSpec: spec, env: {
+                ...process.env, HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: home, HAPPIER_PUBLIC_SERVER_URL: home,
+                HAPPIER_LOCAL_SERVER_URL: home, HAPPIER_WEBAPP_URL: app, HAPPIER_NO_BROWSER_OPEN: '1',
+                HAPPIER_MANAGED_TOOLS_ROOT: join(testDir, 'tools'), XDG_CONFIG_HOME: join(testDir, 'agent-config'),
+                XDG_DATA_HOME: join(testDir, 'agent-data'), OPENCODE_AUTH_CONTENT: '{}',
+            } }),
+        });
+        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, requireMachineControlReady: true, env, cliLaunchSpec: spec });
+        const cli = async (label, args, stdin) => {
+            const response = await runCliJson({ testDir, cliHomeDir: cliHome, serverUrl: home, webappUrl: app,
+                label: label + '-' + randomUUID(), args: [...args, '--json'], cliLaunchSpec: spec, env,
+                ...(stdin === undefined ? {} : { stdin }), acceptedExitCodes: [1] });
+            if (!response.ok || response.data?.ok === false) {
+                throw new Error(label + ' failed (' + (response.error?.code ?? response.data?.errorCode ?? response.kind) + ')');
+            }
+            return response.data;
+        };
+        let storage;
+        const browserStep = async operation => {
+            const browser = await chromium.launch({ args: ['--renderer-process-limit=3'] });
+            try {
+                const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US',
+                    ...(storage ? { storageState: storage } : {}) });
+                const page = await context.newPage();
+                page.setDefaultTimeout(65_000);
+                if (!storage) {
+                    await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
+                        serverUrl: home, credentials: buildTestAccountCliAuthCredentials(account),
+                        serverIdentityId: homeId, storageScope: values['storage-scope'],
+                    }));
+                }
+                const open = (path, params = {}) => {
+                    const url = new URL(path, app);
+                    url.search = new URLSearchParams({ serverId: homeId, server: home, happier_hmr: '0', ...params }).toString();
+                    return page.goto(url.href, { waitUntil: 'commit' });
+                };
+                await operation(page, open);
+                storage = await context.storageState();
+            } finally {
+                await browser.close();
+            }
+        };
+        const action = (id, input, { onMachine = true, change = false, wait = false } = {}) => cli(id, [
+            'actions', 'invoke', id, '--input-json', JSON.stringify(input), '--server-id', signed.serverId,
+            ...(onMachine ? ['--machine-id', signed.machineId] : []), ...(change ? ['--yes'] : []), ...(wait ? ['--wait'] : []),
+        ]);
+        async function reviewed(actionId, call, matches) {
+            const first = await call;
+            if (first?.kind !== 'approval_request_created') return first;
+            const { artifactId } = first;
+            const read = () => action('approval.request.get', { artifactId });
+            const pending = await read();
+            assert.equal(pending.artifactId, artifactId);
+            assert.equal(pending.request.actionId, actionId);
+            assert.equal(pending.request.status, 'open');
+            assert.ok(matches(pending.request.actionArgs));
+            await action('approval.request.decide', { artifactId, decision: 'approve' }, { change: true });
+            const { request } = await read();
+            assert.equal(request.decision?.kind, 'approve');
+            assert.equal(request.status, 'executed');
+            return request.execution.result;
+        }
+        const { installationId } = JSON.parse(await readFile(join(cliHome, 'installation-identity.json'), 'utf8'));
+        assert.ok(installationId);
+        await run({ action, reviewed, cli, browserStep, signed, accountId, homeId, home, app, installationId, testDir, spec, env, capture, auth });
+    } catch (error) {
+        failed = true;
+        throw error;
+    } finally {
+        if (daemon) await daemon.stop().catch(() => cleanupFailures.push('stop disposable Machine'));
+        if (auth) {
+            try {
+                const headers = { authorization: 'Bearer ' + auth.token, 'content-type': 'application/json' };
+                const retired = await fetch(new URL('/v1/auth/account/delete', home), {
+                    method: 'POST', headers, body: JSON.stringify({ confirmation: 'DELETE' }),
+                });
+                assert.equal(retired.status, 200);
+                assert.equal((await fetch(new URL('/v1/account/profile', home), { headers })).status, 401);
+            } catch {
+                cleanupFailures.push('retire disposable Account');
+            }
+        }
+        if (cleanupFailures.length === 0) await rm(testDir, { recursive: true, force: true });
+        else {
+            console.error('Cleanup incomplete in %s (%s)', testDir, cleanupFailures.join(', '));
+            if (!failed) process.exitCode = 1;
+        }
+    }
+}
+
+export async function retireDatabaseWorkbenchEnvironment({ action, accountId, homeId, signed }, { environmentId, sourceId, linkId }) {
+    const address = { serverId: homeId, environmentId };
+    const { environment } = await action('deployments.environments.get', address);
+    assert.equal(environment.id, environmentId);
+    assert.equal(environment.projectSourceId, sourceId);
+    assert.equal(environment.createdByAccountId, accountId);
+    assert.equal(environment.runtimeTargetLinkId, linkId);
+    assert.equal(environment.controllerMachineId, signed.machineId);
+    const request = { ...address, reason: 'manual', targetLinkId: linkId, removeEnvironment: true };
+    const preview = await action('deployments.teardown', { ...request, mode: 'preview' });
+    assert.ok(preview.volumes.every(volume => volume.machineId === signed.machineId));
+    const volumes = preview.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name }));
+    const removed = await action('deployments.teardown', { ...request, volumes }, { change: true, wait: true });
+    assert.equal(removed.environmentRemoved, true);
+    const source = await action('projects.sources.read', { serverId: homeId, sourceId }, { onMachine: false });
+    assert.equal(source.source.id, sourceId);
+    assert.equal(source.canManage, true);
+    assert.deepEqual(source.source.audience, []);
+    const deleted = await action('projects.sources.delete', { serverId: homeId, sourceId,
+        expectedRevision: source.source.revision }, { onMachine: false, change: true });
+    assert.equal(deleted.sourceId, sourceId);
+}
