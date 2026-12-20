@@ -4664,6 +4664,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
   }
 
         if (subcommand === 'release') {
+          if (rest.some((arg) => arg === '--run' || arg.startsWith('--run='))) {
+            const { runLocalRelease } = await import('./release/release-local.mjs');
+            return runLocalRelease(rest, repoRootFromHere());
+          }
           const { values, tokens } = parseArgs({
             args: rest,
             tokens: true,

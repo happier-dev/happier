@@ -36,6 +36,10 @@ const PRODUCT_SOURCES = Object.freeze({
     githubTagPrefix: 'support-v',
     npmPackage: '@happier-dev/support',
   }),
+  desktop: Object.freeze({
+    githubTagPrefix: 'ui-desktop-v',
+    npmPackage: '',
+  }),
   'ui-web': Object.freeze({
     githubTagPrefix: 'ui-web-v',
     npmPackage: '',

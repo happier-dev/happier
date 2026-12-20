@@ -114,7 +114,10 @@ test('alpha rehearsal reaches build nodes without authorizing signing or publica
   const { projectNodeDispatch, admitNodeDispatch } = await operation;
   for (const node of RELEASE_NODES) {
     const rehearsal = { ...request, product: node.product, rehearsal: true };
-    if (node.phase !== 'build') {
+    if (node.localOnly) {
+      assert.throws(() => admitNodeDispatch(projectNodeDispatch(node, { ...rehearsal, run: 'local' }), github),
+        /requires local placement/, node.id);
+    } else if (node.phase !== 'build') {
       assert.throws(() => admitNodeDispatch(projectNodeDispatch(node, rehearsal), github),
         /outside the admitted rehearsal graph/, node.id);
     } else {

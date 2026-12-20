@@ -184,6 +184,20 @@ are skipped. The Docker relay, dev-box, and Homebrew builders still require
 published artifacts. Collect the job timings and remove the rehearsal's
 artifacts and caches after the run.
 
+For an iOS and macOS desktop alpha build rehearsal on a Mac, check out the
+exact `v0.3` commit with a clean worktree and successful manual `tests.yml`
+evidence. Run the native build nodes with:
+
+```bash
+node scripts/pipeline/run.mjs release --run local --channel alpha --dry-run \
+  --source-sha "$source_sha" --ci-run-id "$ci_run_id" --products ios,desktop
+```
+
+The local command uses a disposable checkout, reports admission and build
+times, and removes its candidate outputs. The iOS producer uses frozen EAS
+credentials and local build numbering. Desktop compiles and packs the unsigned
+candidate for the Mac's architecture.
+
 The dev and production workflows still call the shared channel planner and
 scheduler. Desktop continues through `build-tauri.yml`, `publish-ui-release.yml`,
 and `publish-github-release.yml`. Operator promotion, protected deployments,
