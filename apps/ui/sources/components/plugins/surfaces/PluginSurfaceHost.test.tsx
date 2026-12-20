@@ -20626,11 +20626,14 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { router } = await import('expo-router');
+        const { Modal } = await import('@/modal');
         resetSessionDraftRepositoryForTests();
         actionOperationStore.reset();
         await prepareSessionDraftPersistenceStorage();
         const push = vi.spyOn(router, 'push');
         onTestFinished(() => push.mockRestore());
+        const show = vi.spyOn(Modal, 'show');
+        onTestFinished(() => show.mockRestore());
         const identity = { pluginId: 'acme.browser', localId: 'refresh-index' };
         const projected = PluginProjectedActionV2Schema.parse({ ...model.actionsById['acme.browser/refresh-index'],
             occurrenceId: 'browser-cross-path-generation-91', surfaces: ['ui', 'plugin'],
@@ -20705,8 +20708,6 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             [workspaceRouteFiles['']!]: { WorkspaceRouteBody: () => React.createElement('NativeHomeScreen') },
             [workspaceRouteFiles['plugins/[pluginId]/[localId]']!]: { WorkspaceRouteBody: ApprovalOriginRouteBody },
             [workspaceRouteFiles['inbox']!]: { WorkspaceRouteBody: () => React.createElement('NativeInboxScreen') },
-            // Native screen rendering is the platform boundary; its decision still executes against the real Home.
-            [workspaceRouteFiles['inbox/approvals/[id]']!]: { WorkspaceRouteBody: () => React.createElement('NativeApprovalScreen') },
         };
         registerWorkspaceRouteContext(Object.assign((key: string) => modules[key], { keys: () => Object.keys(modules) }));
         let navigation!: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
@@ -20762,8 +20763,10 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 expect(originContext.signal.aborted).toBe(false);
                 await vi.waitFor(() => expect(screen.findByTestId('plugin-surface-approval-pending.open')).not.toBeNull());
                 await screen.pressByTestIdAsync('plugin-surface-approval-pending.open');
-                await flushHookEffects();
-                expect(screen.root.findAllByType('NativeApprovalScreen')).toHaveLength(1);
+                await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                    props: expect.objectContaining({ artifactId: approvalId, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId }),
+                    chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+                })));
                 expect(await decideApprovalAsInbox(serverId, approvalId!, 'approve')).toMatchObject({
                     ok: true, result: { status: 'executed', execution: { ok: true } },
                 });
@@ -20804,7 +20807,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 .toBe('Review the selected pull request and explain the changes.');
             expect(originContext.signal.aborted).toBe(false);
             expect(hiddenContext.signal).toBe(originContext.signal);
-            expect(hiddenContext.activity?.active).toBe(false);
+            expect(hiddenContext.activity?.active).toBe(requireApproval);
             await runWithReactScheduler(async () => {
                 navigation.activateTab(originGroupId, originTabId);
                 await vi.waitFor(() => {
@@ -20829,9 +20832,9 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
         const { buildApprovalHref } = await import('@/components/approvals/approvalNavigation');
-        const { router } = await import('expo-router');
-        const push = vi.spyOn(router, 'push');
-        onTestFinished(() => push.mockRestore());
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show');
+        onTestFinished(() => show.mockRestore());
         const screen = await renderScreen(<PluginSurfacePlacementHost placement={placement} pluginUiProjection={model}
             machineId="machine_1" serverId={serverId} platform="web" reactNativeLoaderBackend={{
                 backendId: 'commonJs', available: true, loadInstalledBundle: vi.fn(async () => () => null),
@@ -20877,7 +20880,10 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             const { t } = await import('@/text');
             expect(screen.getTextContent()).toContain(t('approvals.waitingForYou'));
             await act(async () => { notice()!.props.onOpenApproval(); });
-            expect(push).toHaveBeenCalledWith(expectedApproval.href);
+            await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ artifactId: approvalId, serverId: serverIdentityId }),
+                chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+            })));
             if (disposition === 'retire') {
                 // React exposes an insertion-phase state update as this console diagnostic, not a typed error.
                 const reactErrors = vi.spyOn(console, 'error');
