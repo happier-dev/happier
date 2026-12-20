@@ -66,6 +66,12 @@ composed its environment. Direct Exec applies the unsets after composing the
 child environment. For requester RunAs, the matching
 launcher receives them and applies them after adding its native defaults.
 
+In 0.3 development, the host Exec owner defaults `HOME` on Unix or
+`USERPROFILE` on Windows to the Machine OS user's home for daemon-owned
+Provider children without a Project environment or requester identity. Explicit
+launch values and unsets still take precedence. Launches with a Project
+environment or requester identity use their admitted environment.
+
 In 0.3 development, Codex Cloud uses a native Exec observer on the selected
 Session controller. Fresh launches carry an opaque `providerEnvironment`
 selection through Session configuration. The selected Agent plugin validates it
