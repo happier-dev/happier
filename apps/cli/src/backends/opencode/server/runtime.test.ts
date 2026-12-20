@@ -7118,6 +7118,145 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it('resolves exact-parent terminal completion after superseded output-limit (length) continuations', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
+    let promptPromise: Promise<void> | null = null;
+    try {
+      const client = createFakeClient();
+      let promptUserMessageId = '';
+      let promptSubmitted = false;
+      client.sessionPromptAsync = vi.fn(async (input) => {
+        promptUserMessageId = input.messageId ?? '';
+        promptSubmitted = true;
+      });
+      client.sessionMessagesList = vi.fn(async () => (promptSubmitted
+        ? [
+            ...buildExactParentAssistantInventory({
+              promptMessageId: promptUserMessageId,
+              assistants: [
+                { id: 'msg_truncated_first', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'length', text: 'PARTIAL_1' },
+                { id: 'msg_truncated_second', createdAtMs: 1_025, completedAtMs: 1_030, finish: 'length', text: 'PARTIAL_2' },
+                { id: 'msg_final_after_length', createdAtMs: 1_040, completedAtMs: 1_050, finish: 'stop', text: 'FINAL_AFTER_LENGTH' },
+              ],
+            }),
+            {
+              info: { id: 'msg_idle_succeeded', role: 'idle', sessionID: 'ses_1', outcome: 'succeeded', time: { created: 1_055 } },
+              parts: [],
+            },
+          ]
+        : []));
+
+      const started = await beginOpenCodePromptForTest({
+        client,
+        session: mirrorLifecycleMarkersForTest(createFakeSession()),
+        localId: 'local-post-length-terminal-reconciliation',
+        env: {
+          ...process.env,
+          HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+          HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+        },
+      });
+      runtime = started.runtime;
+      promptPromise = started.promptPromise;
+      const outcome = observePromiseSettlement(promptPromise);
+
+      await started.client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await advanceTimersAndFlush(60);
+
+      expect(outcome.status).toBe('resolved');
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(1);
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
+      expect(started.session.sessionTurnLifecycle.failTurn).not.toHaveBeenCalled();
+      expect(JSON.stringify(getCommittedTranscriptRows(started.session, { type: 'message', sidechainId: null })))
+        .toContain('FINAL_AFTER_LENGTH');
+    } finally {
+      await runtime?.cancel().catch(() => {});
+      await promptPromise?.catch(() => undefined);
+      await runtime?.reset().catch(() => {});
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces OpenCode V2 authoritative idle failure when output-limit continuations exhaust without assistant error', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
+    let promptPromise: Promise<void> | null = null;
+    try {
+      const client = createFakeClient();
+      let promptUserMessageId = '';
+      let promptSubmitted = false;
+      client.sessionPromptAsync = vi.fn(async (input) => {
+        promptUserMessageId = input.messageId ?? '';
+        promptSubmitted = true;
+      });
+      client.sessionMessagesList = vi.fn(async () => (promptSubmitted
+        ? [
+            ...buildExactParentAssistantInventory({
+              promptMessageId: promptUserMessageId,
+              assistants: [
+                { id: 'msg_exhausted_1', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'length', text: 'TRUNC_1' },
+                { id: 'msg_exhausted_2', createdAtMs: 1_025, completedAtMs: 1_035, finish: 'length', text: 'TRUNC_2' },
+                { id: 'msg_exhausted_3', createdAtMs: 1_040, completedAtMs: 1_050, finish: 'length', text: 'TRUNC_3' },
+              ],
+            }),
+            {
+              info: {
+                id: 'msg_idle_output_limit_failed',
+                role: 'idle',
+                sessionID: 'ses_1',
+                outcome: 'failed',
+                error: { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' },
+                time: { created: 1_055 },
+              },
+              parts: [],
+            },
+          ]
+        : []));
+
+      const started = await beginOpenCodePromptForTest({
+        client,
+        session: mirrorLifecycleMarkersForTest(createFakeSession()),
+        localId: 'local-output-limit-idle-failure',
+        env: {
+          ...process.env,
+          HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+          HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+        },
+      });
+      runtime = started.runtime;
+      promptPromise = started.promptPromise;
+      const outcome = observePromiseSettlement(promptPromise);
+
+      await started.client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await advanceTimersAndFlush(25);
+
+      expect(outcome.status).toBe('rejected');
+      await expect(promptPromise).rejects.toThrow('Response still truncated after two output token limit continuations');
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'opencode_idle_without_terminal_assistant' }),
+      ]));
+      expect(started.session.sessionTurnLifecycle.failTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime?.cancel().catch(() => {});
+      await promptPromise?.catch(() => undefined);
+      await runtime?.reset().catch(() => {});
+      vi.useRealTimers();
+    }
+  });
+
   it('projects accepted live V2 frames while excluding known pre-prompt transcript history', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));

@@ -2498,15 +2498,38 @@ export function createOpenCodeServerRuntime(params: {
       info: Record<string, unknown>;
       providerError: unknown | null;
       providerErrorFingerprint: string | null;
+      finish: string | null;
       text: string;
       createdAtMs: number;
     }>>();
+    let inCurrentUserTurn = false;
+    let currentTurnIdleFailure: Readonly<{ error: unknown; createdAtMs: number }> | null = null;
     for (const rawMessage of rawMessages) {
       const message = asRecord(rawMessage);
       if (!message) continue;
       const info = asRecord(message.info);
       if (!info) continue;
       if (normalizeString(info.sessionID) !== sessionId) continue;
+      const rawRole = normalizeString(info.role).trim().toLowerCase();
+      if (rawRole === 'user') {
+        inCurrentUserTurn = readNonBlankOpaqueIdentifier(info.id) === currentUserMessageId;
+        continue;
+      }
+      if (inCurrentUserTurn && rawRole === 'idle') {
+        const outcome = normalizeString(info.outcome).trim().toLowerCase();
+        if (outcome === 'failed' && info.error != null) {
+          currentTurnIdleFailure = {
+            error: info.error,
+            createdAtMs: readOpenCodeTimestampMs(
+              readOpenCodeNestedRecord(info, 'time')?.created,
+              { allowSecondsNumber: false },
+            ) ?? 0,
+          };
+        } else if (outcome === 'succeeded') {
+          currentTurnIdleFailure = null;
+        }
+        continue;
+      }
       const projection = classifyOpenCodeMessageForProjection(info);
       const messageId = readNonBlankOpaqueIdentifier(projection.messageId);
       if (projection.kind !== 'assistant_transcript' || !messageId) continue;
@@ -2519,9 +2542,10 @@ export function createOpenCodeServerRuntime(params: {
           readOpenCodeNestedRecord(info, 'time')?.completed,
           { allowSecondsNumber: false },
         );
+      const completion = classifyOpenCodeAssistantCompletion(info);
       if (
         providerErrorCompletedAtMs === null
-        && classifyOpenCodeAssistantCompletion(info).kind !== 'terminal_success'
+        && completion.kind !== 'terminal_success'
       ) {
         continue;
       }
@@ -2550,11 +2574,34 @@ export function createOpenCodeServerRuntime(params: {
         info,
         providerError,
         providerErrorFingerprint,
+        finish: completion.finish,
         text,
         createdAtMs: projection.createdAtMs,
       });
     }
-    if (candidatesByMessageId.size === 0) return false;
+    if (candidatesByMessageId.size === 0 && currentTurnIdleFailure === null) return false;
+
+    const rejectTurnWithProviderError = async (providerError: unknown): Promise<false> => {
+      const failureText = extractOpenCodeErrorText(providerError);
+      const failureError = failureText
+        ? new Error(failureText)
+        : providerError instanceof Error
+          ? providerError
+          : new Error('OpenCode provider session error');
+      const terminalMarkerId = ensureActiveLifecycleMarkerId();
+      setThinking(false);
+      await flushAndClearStreamWriters({
+        reason: 'abort',
+        interruptedReason: 'provider_session_error',
+      });
+      if (isAbortLikeError(failureError)) {
+        params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
+      } else {
+        surfaceOpenCodeRuntimeFailure('session_error', providerError, terminalMarkerId);
+      }
+      rejectTurn(failureError);
+      return false;
+    };
 
     // A recovered provider attempt records a completed assistant message carrying `error` before the
     // retry produces the terminal completion. Order the candidates by provider creation time (the sort
@@ -2564,7 +2611,25 @@ export function createOpenCodeServerRuntime(params: {
     const orderedCandidates = [...candidatesByMessageId.entries()]
       .sort((left, right) => left[1].createdAtMs - right[1].createdAtMs);
     const terminalCandidates = orderedCandidates.filter(([, candidate]) => candidate.providerError === null);
-    if (terminalCandidates.length > 1) return false;
+    if (
+      currentTurnIdleFailure !== null
+      && (
+        orderedCandidates.length === 0
+        || currentTurnIdleFailure.createdAtMs >= orderedCandidates[orderedCandidates.length - 1]![1].createdAtMs
+        || terminalCandidates.every(([, candidate]) => candidate.finish === 'length')
+      )
+    ) {
+      return await rejectTurnWithProviderError(currentTurnIdleFailure.error);
+    }
+    // OpenCode V2 automatically continues after `finish: "length"` (and may compact) until a final
+    // non-`length` completion finishes the turn. Earlier `length` truncations are superseded by a
+    // unique later non-`length` completion, while multiple non-`length` completions remain ambiguous.
+    const nonLengthTerminalCandidates = terminalCandidates.filter(([, candidate]) => candidate.finish !== 'length');
+    const hasUniquePostLengthTerminal =
+      terminalCandidates.length > 1
+      && nonLengthTerminalCandidates.length === 1
+      && nonLengthTerminalCandidates[0] === terminalCandidates[terminalCandidates.length - 1];
+    if (terminalCandidates.length > 1 && !hasUniquePostLengthTerminal) return false;
     let chosenCandidate: (typeof orderedCandidates)[number] | null = null;
     if (terminalCandidates.length === 0) {
       // Ambiguous provider-error history is not a completion; keep failing closed through the
@@ -2582,25 +2647,7 @@ export function createOpenCodeServerRuntime(params: {
     const [messageId, candidate] = chosenCandidate;
     if (!messageId || !candidate) return false;
     if (candidate.providerError !== null) {
-      const failureText = extractOpenCodeErrorText(candidate.providerError);
-      const failureError = failureText
-        ? new Error(failureText)
-        : candidate.providerError instanceof Error
-          ? candidate.providerError
-          : new Error('OpenCode provider session error');
-      const terminalMarkerId = ensureActiveLifecycleMarkerId();
-      setThinking(false);
-      await flushAndClearStreamWriters({
-        reason: 'abort',
-        interruptedReason: 'provider_session_error',
-      });
-      if (isAbortLikeError(failureError)) {
-        params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
-      } else {
-        surfaceOpenCodeRuntimeFailure('session_error', candidate.providerError, terminalMarkerId);
-      }
-      rejectTurn(failureError);
-      return false;
+      return await rejectTurnWithProviderError(candidate.providerError);
     }
     if (candidate.text) {
       enableDurableCommitsForLiveMessageProjection(sessionId, messageId);
