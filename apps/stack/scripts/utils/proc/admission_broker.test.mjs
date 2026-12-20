@@ -2220,6 +2220,44 @@ test('installed memory margin preserves an older turn without blocking fitting w
   await (await older.admit()).release();
 });
 
+test('jobs-slice memory pressure governs admission while host exhaustion still stops it', linux, async t => {
+  const jobs = `/sys/fs/cgroup/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice`;
+  const realRead = fs.readFileSync;
+  const gib = 1024 * 1024;
+  let hostAvailableKiB = 104 * gib;
+  let jobsPressure = 0;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === '/proc/meminfo') return `MemTotal: ${251 * gib} kB\nMemAvailable: ${hostAvailableKiB} kB\n`;
+    if (path === '/proc/pressure/memory') return 'full avg10=49.00 avg60=49.00 avg300=49.00 total=9000\n';
+    if (path === `${jobs}/memory.high`) return String(200 * gib * 1024);
+    if (path === `${jobs}/memory.max`) return 'max';
+    if (path === `${jobs}/memory.current`) return String(54 * gib * 1024);
+    if (path === `${jobs}/memory.stat`) return 'inactive_file 0\n';
+    if (path === `${jobs}/memory.pressure`) {
+      if (jobsPressure === undefined) throw Object.assign(new Error('PSI unavailable'), { code: 'ENOENT' });
+      return `full avg10=${jobsPressure} avg60=0.00 avg300=0.00 total=0\n`;
+    }
+    return realRead(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const { root } = await fixture(t, { readMemory: admissionMemory.readLinuxAdmissionMemory,
+    readHostMemory: admissionMemory.readLinuxHostMemory });
+  const acquireOne = () => acquire(root, gib, t, { noWait: true });
+  const expectBusy = async () => assert.equal((await (await acquireOne()).next()).reason, 'HSTACK_MEMORY_BUSY');
+
+  await (await (await acquireOne()).admit()).release();
+  jobsPressure = 10.01;
+  await expectBusy();
+  jobsPressure = undefined;
+  await expectBusy();
+  jobsPressure = 0;
+  hostAvailableKiB = 25 * gib;
+  await expectBusy();
+  hostAvailableKiB = 104 * gib;
+  await (await (await acquireOne()).admit()).release();
+});
+
 test('full memory pressure above ten percent stops new offers and clears at the boundary', linux, async t => {
   let memoryFullPressureAvg10 = 10.01;
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,

@@ -1914,9 +1914,11 @@ ceiling. Each offer must leave at least 10% of installed host memory available
 after unmeasured grants, focused test startup growth and the largest
 observed working-set rebound. The
 broker checks physical headroom and full memory pressure again at READY.
-When Linux full memory PSI avg10 exceeds 10%, new grants wait for recovery
-on the broker's existing observation path. Running work retains its grants. Hosts without PSI use their existing
-byte budget. A package distribution build without exact identity history uses
+When full memory PSI avg10 in `happier-jobs.slice` exceeds 10%, new grants
+wait on the broker's existing observation path. Sibling slices throttling
+at their own memory limit do not trigger this gate. Hosts without jobs-slice
+PSI use host PSI, and hosts without either measurement use the byte budget.
+Running work retains its grants. A package distribution build without exact identity history uses
 the measured cold envelope because smaller related builds can be warm.
 Retained brokers adopt these changes when they next start with current source.
 

@@ -725,9 +725,9 @@ export function createAdmissionBroker({ root,
   }
   // Full PSI counts time when every non-idle task is stalled on memory.
   const memoryFullPressureThreshold = 10;
-  const hostMemoryStalled = (memory = sample) => memory.memoryFullPressureAvg10 > memoryFullPressureThreshold;
+  const admissionMemoryStalled = (memory = sample) => memory.memoryFullPressureAvg10 > memoryFullPressureThreshold;
   function memoryWaitReason(check, requiredKiB, availableKiB, memory = sample) {
-    return hostMemoryStalled(memory)
+    return admissionMemoryStalled(memory)
       ? { check: 'psi', requiredKiB, thresholdPercent: memoryFullPressureThreshold, observedPercent: memory.memoryFullPressureAvg10 }
       : { check, requiredKiB, availableKiB };
   }
@@ -749,7 +749,7 @@ export function createAdmissionBroker({ root,
     const memoryCheck = hostKiB < balanceKiB ? 'host-growth' : 'memory-budget';
     return { growthKiB, memoryCheck, reservedMemoryKiB, totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
       unreservedCpuCores: Math.max(0, totalCpuCores - reservedCpuCores - pressure),
-      unreservedMemoryKiB: hostMemoryStalled() ? 0 : Math.max(0, Math.min(balanceKiB, hostKiB)) };
+      unreservedMemoryKiB: admissionMemoryStalled() ? 0 : Math.max(0, Math.min(balanceKiB, hostKiB)) };
   }
   function canRepriceCpu(slot) {
     return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
@@ -1848,7 +1848,7 @@ export function createAdmissionBroker({ root,
    * memory, there is no projection (null). */
   function projectedArrivalStartMs(now, arrival, budget = slotResourceBudget(), namedPlacement = false) {
     const namedFloor = namedPlacement ? minimumFloor(arrival) : arrival?.floorKiB;
-    if (hostMemoryStalled() || (namedFloor ?? 1) > sample.achievableMemoryKiB) return null;
+    if (admissionMemoryStalled() || (namedFloor ?? 1) > sample.achievableMemoryKiB) return null;
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
     const queued = waiting.filter(item => !item.slot && canHoldHead(item, budget)
@@ -2730,7 +2730,7 @@ export function createAdmissionBroker({ root,
             const host = unscoped ? sample : readHostMemory();
             const { growthKiB } = slotResourceBudget();
             const roomKiB = hostRoomKiB(host);
-            if (hostMemoryStalled(host) || !(roomKiB >= growthKiB)) {
+            if (admissionMemoryStalled(host) || !(roomKiB >= growthKiB)) {
               hostMemoryFits = false;
               item.waitReason = memoryWaitReason('host-growth', growthKiB, roomKiB, host);
             } else if (checkHostMemoryFloor) {

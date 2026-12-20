@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 /** Match native_process_priority.sh's user-systemd payload placement, even
  * when the broker itself runs outside the jobs slice. */
 const jobsSlice = uid => `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice`;
+const jobsSliceDirectory = () => `/sys/fs/cgroup${jobsSlice(process.getuid())}`;
 
 /** Remote dispatch wrappers place queued admission clients inside the jobs
  * slice (nl1 2026-11-14: 103 clients, 8,066 MiB PSS), so their own pages are
@@ -199,17 +200,20 @@ export function readLinuxRamDiskUsage() {
   } catch { return null; }
 }
 
-export function readLinuxFullPressureAvg10(resource) {
+function readFullPressureAvg10(path, optional = false) {
   try {
-    const pressure = readFileSync(`/proc/pressure/${resource}`, 'utf8');
+    const pressure = readFileSync(path, 'utf8');
     const average = /^full avg10=(\d+(?:\.\d+)?)\s/m.exec(pressure);
     return average ? Number(average[1]) : undefined;
   } catch (error) {
-    // Some workers lack I/O PSI. Memory admission retains its error policy.
-    if (resource === 'io') return undefined;
-    if (['ENOENT', 'ENOTDIR', 'EOPNOTSUPP'].includes(error.code)) return undefined;
+    if (optional || ['ENOENT', 'ENOTDIR', 'EOPNOTSUPP'].includes(error.code)) return undefined;
     throw error;
   }
+}
+
+export function readLinuxFullPressureAvg10(resource) {
+  // Some workers lack I/O PSI. Keep existing I/O fallback behavior.
+  return readFullPressureAvg10(`/proc/pressure/${resource}`, resource === 'io');
 }
 
 export function readLinuxHostMemory() {
@@ -224,7 +228,11 @@ export function readLinuxHostMemory() {
   // MemAvailable already charges resident Shmem and the resident swap cache.
   // Keep headroom for pages currently held only in swap to return to RAM.
   const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
-  const memoryFullPressureAvg10 = readLinuxFullPressureAvg10('memory');
+  // Sibling slices can stall at their own memory.high with plenty of host
+  // RAM left. Admission gates on its jobs slice, with host PSI for hosts
+  // without that slice or cgroup PSI. MemAvailable still bounds both cases.
+  const memoryFullPressureAvg10 = readFullPressureAvg10(`${jobsSliceDirectory()}/memory.pressure`)
+    ?? readLinuxFullPressureAvg10('memory');
   return { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB,
     ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
 }
@@ -234,8 +242,7 @@ export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waiting
   const { hostAvailableMemoryKiB, hostTotalMemoryKiB, swappedOutKiB } = hostMemory;
   const availableMemoryKiB = Math.max(0,
     Math.min(hostTotalMemoryKiB, hostAvailableMemoryKiB + waitingResidentMemoryKiB) - swappedOutKiB);
-  const uid = process.getuid();
-  const cgroup = `/sys/fs/cgroup${jobsSlice(uid)}`;
+  const cgroup = jobsSliceDirectory();
   const readLimit = name => {
     try {
       const value = readFileSync(`${cgroup}/${name}`, 'utf8').trim();
