@@ -25,9 +25,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, createRefusal }:
+    { modelId, modelCatalogStatus = 200, modeId = null, submitRefusal }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null;
-        createRefusal?: { body: unknown; headers: Record<string, string> } } = {},
+        submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> } } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
@@ -61,8 +61,8 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         }
         if (request.method === 'POST') {
           submissions.push(body.prompt.text);
-          if (path === '/v1/agents' && createRefusal) {
-            return { status: 400, finalUrl: request.url, headers: createRefusal.headers, body: json(createRefusal.body) };
+          if (path === submitRefusal?.path) {
+            return { status: submitRefusal.status ?? 400, finalUrl: request.url, headers: submitRefusal.headers, body: json(submitRefusal.body) };
           }
           if (outcome === 'ambiguous') throw new Error('Connection lost after the vendor received the body');
         }
@@ -298,33 +298,51 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
-  it('preserves the Cursor v1 creation refusal and its request ID without copying credentials', async () => {
-    const { session, calls, send } = await openFixture('success', { createRefusal: {
+  it.each([
+    { path: '/v1/agents', followUp: false },
+    { path: '/v1/agents/' + agentId + '/runs', followUp: true },
+  ])('preserves a typed Cursor refusal at $path without copying credentials', async ({ path, followUp }) => {
+    const { session, calls, send } = await openFixture('success', { submitRefusal: {
+      path,
       body: { error: { code: 'validation_error', message: '[invalid_argument] Error\nAuthorization: Bearer synthetic-credential', context: 'private' } },
       headers: { 'x-request-id': 'req-cloud-123', authorization: 'Bearer another-synthetic-credential' },
     } });
     try {
-      const result = await send('first', 'Start here');
+      if (followUp) await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      const result = await send('refused', 'Refuse this prompt');
       expect(result).toMatchObject({ status: 'rejected', diagnostic: {
-        code: 'validation_error', severity: 'error',
-        details: { httpStatus: 400, requestId: 'req-cloud-123' },
+        code: 'provider_request_rejected', severity: 'error',
+        details: { httpStatus: 400, requestId: 'req-cloud-123', vendorCode: 'validation_error' },
       } });
-      if (result.status !== 'rejected') throw new Error('Expected the creation refusal');
+      if (result.status !== 'rejected') throw new Error('Expected the prompt submission refusal');
       expect(result.diagnostic.message).toContain('[invalid_argument] Error');
-      expect(result.diagnostic.details).toEqual({ httpStatus: 400, requestId: 'req-cloud-123' });
+      expect(result.diagnostic.details).toEqual({ httpStatus: 400, requestId: 'req-cloud-123', vendorCode: 'validation_error' });
       expect(JSON.stringify(result)).not.toContain('synthetic-credential');
-      expect(calls.filter(([method]) => method === 'POST')).toHaveLength(1);
+      expect(calls.filter(([method, target]) => method === 'POST' && target === path)).toHaveLength(1);
     } finally {
       await session.dispose();
     }
   });
 
-  it('reports an ambiguous POST without automatically resending it', async () => {
-    const { session, submissions, events, send, signal } = await openFixture('ambiguous');
+  it.each(['connection lost', 'upstream unavailable'] as const)('reports an ambiguous POST without resending: %s', async (outcome) => {
+    const { session, submissions, events, send, signal } = await openFixture('ambiguous',
+      outcome === 'connection lost' ? undefined : { submitRefusal: {
+        path: '/v1/agents', status: 503, headers: {},
+        body: { error: { code: 'service_unavailable', requestId: 'req-cloud-503', message: 'private upstream message' } },
+      } });
     try {
       await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
       await session.readCloudTranscript!({ after: null, signal });
       cloudProviderConformance.ambiguousSubmit(events, submissions, 'first', 'Start here');
+      if (outcome === 'upstream unavailable') {
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'input-custody-unknown', diagnostic: expect.objectContaining({
+            code: 'cursor_cloud_http_failed',
+            details: { httpStatus: 503, requestId: 'req-cloud-503', vendorCode: 'service_unavailable' },
+          }),
+        }));
+        expect(JSON.stringify(events)).not.toContain('private upstream message');
+      }
     } finally {
       await session.dispose();
     }

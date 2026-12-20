@@ -177,7 +177,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       try {
         const response = await requestJson('POST', run.path + '/cancel', signal);
         if (response.status === 409) return { status: 'notRunning' };
-        const receipt = readJson(response);
+        const receipt = readJson(response, 'POST');
         if (!isRecord(receipt) || receipt.id !== run.id) return { status: 'unavailable', diagnostic: unconfirmed };
         return { status: 'requested', turnId };
       } catch (error) {

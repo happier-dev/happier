@@ -12,26 +12,39 @@ export function cursorCloudRequestBinding(method: 'GET' | 'POST') {
     origin: CURSOR_CLOUD_ORIGIN, method, headerNames: ['authorization'] } as const;
 }
 
-function readBadRequest(response: HttpResponse): PluginError | undefined {
-  let payload: unknown;
+function readRefusalPayload(response: HttpResponse): unknown {
   try {
-    payload = JSON.parse(decoder.decode(response.body));
+    return JSON.parse(decoder.decode(response.body));
   } catch {
     return undefined;
   }
-  if (!isRecord(payload) || !isRecord(payload.error)) return undefined;
-  const { code, message, requestId: errorRequestId } = payload.error;
-  if (typeof code !== 'string' || !/^[a-z][a-z0-9_]*$/i.test(code) || typeof message !== 'string') return undefined;
-  const safeMessage = redactBugReportSensitiveText(message).trim();
-  if (!safeMessage) return undefined;
-  const requestId = [errorRequestId, payload.requestId, response.headers['x-request-id']].find(
+}
+
+function readRefusal(
+  response: HttpResponse,
+  method: 'GET' | 'POST',
+  fallbackCode: 'cursor_cloud_http_failed' | 'cursor_cloud_environment_http_failed',
+): PluginError {
+  const { status } = response;
+  const clientRefusal = status >= 400 && status < 500;
+  const payload = readRefusalPayload(response);
+  const envelope = isRecord(payload) ? payload : undefined;
+  const error = isRecord(envelope?.error) ? envelope.error : undefined;
+  const vendorCode = typeof error?.code === 'string' && /^[a-z][a-z0-9_]*$/i.test(error.code) ? error.code : undefined;
+  const safeMessage = clientRefusal && typeof error?.message === 'string' ? redactBugReportSensitiveText(error.message).trim() : undefined;
+  const requestId = [error?.requestId, envelope?.requestId, response.headers['x-request-id']].find(
     (value): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value),
   );
+  const code = status === 401 || status === 403 ? 'provider_endpoint_auth_required'
+    : status === 409 ? 'turn_in_progress'
+      : status === 404 ? 'cursor_cloud_target_unavailable'
+        : clientRefusal ? 'provider_request_rejected' : fallbackCode;
+  const message = safeMessage || 'Cursor Cloud refused the request.';
   return new PluginError({
     code,
-    message: requestId ? `${safeMessage} (Cursor request ID ${requestId})` : safeMessage,
-    details: { httpStatus: response.status, ...(requestId ? { requestId } : {}) },
-    effectAttempted: false,
+    message: requestId ? `${message} (Cursor request ID ${requestId})` : message,
+    details: { httpStatus: status, ...(vendorCode ? { vendorCode } : {}), ...(requestId ? { requestId } : {}) },
+    effectAttempted: method === 'POST' && status >= 500,
   });
 }
 
@@ -43,23 +56,20 @@ export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
     return http.request(input, { signal });
   }
 
-  function readJson(response: Awaited<ReturnType<typeof request>>) {
+  function readJson(
+    response: HttpResponse,
+    method: 'GET' | 'POST',
+    fallbackCode: 'cursor_cloud_http_failed' | 'cursor_cloud_environment_http_failed' = 'cursor_cloud_http_failed',
+  ) {
     if (response.status < 200 || response.status >= 300) {
-      const code = response.status === 401 || response.status === 403 ? 'provider_endpoint_auth_required'
-        : response.status === 409 ? 'turn_in_progress'
-          : response.status === 404 ? 'cursor_cloud_target_unavailable' : 'cursor_cloud_http_failed';
-      throw new PluginError({ code, message: 'Cursor Cloud refused the request.', effectAttempted: response.status >= 500 });
+      throw readRefusal(response, method, fallbackCode);
     }
     return JSON.parse(decoder.decode(response.body)) as unknown;
   }
 
   async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
     const response = await request(method, path, signal, body);
-    if (method === 'POST' && path === '/v1/agents' && response.status === 400) {
-      const refusal = readBadRequest(response);
-      if (refusal) throw refusal;
-    }
-    return readJson(response);
+    return readJson(response, method);
   }
 
   return { request, readJson, json };
