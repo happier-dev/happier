@@ -12035,6 +12035,7 @@ export const zhHans: TranslationStructure = {
       remembered: '已保存',
       answeringBelow: '在下方回答',
       askedLead: '已提问',
+      offlineRetry: '无法连接到此 Home。请重试以发送答案。',
       replyInOwnWords: '或用你自己的话回复…',
       trayAsks: ({ name }: { name: string }) => `${name} 在提问 · 它的回合在等你`,
       trayWaits: '它的回合在等你',

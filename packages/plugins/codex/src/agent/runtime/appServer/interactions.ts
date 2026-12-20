@@ -252,7 +252,6 @@ function normalizeAsyncQuestions(
 
 function buildQuestionsRequest(
   questions: readonly CodexQuestion[],
-  title: string,
 ): InteractionTransientQuestionsAuthorRequestV1 | null {
   if (questions.length === 0) return null;
   const pluginQuestions = questions.map(toPluginQuestion) as [
@@ -261,7 +260,6 @@ function buildQuestionsRequest(
   ];
   const parsed = InteractionTransientAuthorRequestV1Schema.safeParse({
     kind: 'questions',
-    title,
     questions: pluginQuestions,
   });
   return parsed.success && parsed.data.kind === 'questions' ? parsed.data : null;
@@ -280,11 +278,10 @@ async function askQuestionsRequest(
 async function askQuestions(
   ui: InteractionUi | undefined,
   questions: readonly CodexQuestion[],
-  title: string,
   signal?: AbortSignal,
 ): Promise<Readonly<Record<string, InteractionTransientQuestionAnswerV1>> | null> {
   if (!ui) return null;
-  const request = buildQuestionsRequest(questions, title);
+  const request = buildQuestionsRequest(questions);
   if (!request) return null;
   try {
     return await askQuestionsRequest(ui, request, signal);
@@ -408,7 +405,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     if (!ui || !sendUserMessage || !matchesCurrentThread(raw, params.getThreadId)) return false;
     const item = readCodexAsyncUserInputItem(raw);
     if (!item) return false;
-    const request = buildQuestionsRequest(normalizeAsyncQuestions(item), 'Codex has questions');
+    const request = buildQuestionsRequest(normalizeAsyncQuestions(item));
     if (!request) return false;
     if (handledAsyncQuestionItemIds.has(item.itemId)) return true;
     handledAsyncQuestionItemIds.add(item.itemId);
@@ -553,7 +550,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         }, signal);
         return replyForOutcome(approvalOutcome(result));
       }
-      const answers = await askQuestions(params.ui, questions, 'Codex question', signal);
+      const answers = await askQuestions(params.ui, questions, signal);
       if (!answers) return { answers: {} };
       return {
         answers: buildCodexRequestUserInputAnswers({

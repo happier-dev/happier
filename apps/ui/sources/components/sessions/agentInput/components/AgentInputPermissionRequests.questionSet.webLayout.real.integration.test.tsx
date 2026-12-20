@@ -107,7 +107,7 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         const homeDown = async () => { throw new HappyError('The Home is unavailable', true, { code: 'http_error' }); };
         const container = await renderAnsweredSet(390, 300, true, homeDown);
         const viewport = { width: 390, height: 844 };
-        await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        const before = await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
         const scroller = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.scroll"]')!;
         expect(scroller.scrollTop).toBe(0);
         await act(async () => { container.querySelector<HTMLElement>('[data-testid="question-group-send"]')!.click(); });
@@ -117,6 +117,8 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         expect(scroller.scrollTop).toBeGreaterThan(0);
         expect(outcome.top).toBeGreaterThanOrEqual(questions.top);
         expect(outcome.bottom).toBeLessThanOrEqual(questions.bottom);
+        expect(container.querySelector('[data-testid="question-group-summary"]')).toBeNull();
+        expect(layout.rect('question-group-send').bottom).toBeCloseTo(before.rect('question-group-send').bottom, 0);
         // The failed question is still there to answer again.
         expect(container.querySelector('[data-testid="question-group-send"]')).not.toBeNull();
     });

@@ -127,7 +127,6 @@ async function answerClaudeQuestions(
   }
   const result = await context.services.interactions.askQuestions({
     kind: 'questions',
-    title: 'Claude question',
     questions: [
       toHostQuestion(firstQuestion),
       ...remainingQuestions.map(toHostQuestion),

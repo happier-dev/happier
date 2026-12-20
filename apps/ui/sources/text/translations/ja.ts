@@ -12622,6 +12622,7 @@ localTailscale: {
       remembered: '保存しました',
       answeringBelow: '下で回答中',
       askedLead: '質問',
+      offlineRetry: 'この Home に接続できません。回答を送信するには、もう一度お試しください。',
       replyInOwnWords: 'または自分の言葉で返信…',
       trayAsks: ({ name }: { name: string }) => `${name} が質問中 · このターンは回答待ち`,
       trayWaits: 'このターンは回答待ち',

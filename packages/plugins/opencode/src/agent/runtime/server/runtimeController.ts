@@ -1564,7 +1564,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     try {
       const result = await params.ctx.ui.askQuestions({
         kind: 'questions',
-        title: 'OpenCode question',
         questions: hostQuestions as [typeof hostQuestions[number], ...typeof hostQuestions[number][]],
       }, childAttention ? { lifetime: 'occurrence', signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : undefined)
         .catch(() => undefined);

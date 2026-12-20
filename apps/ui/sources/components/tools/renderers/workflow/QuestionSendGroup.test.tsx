@@ -18,7 +18,7 @@ vi.mock('@/text', async () => {
   });
 });
 
-const { QuestionGroupAsker, QuestionSendGroup, ReadyQuestionEntry } =
+const { InlineQuestionSet, QuestionGroupAsker, QuestionSendBar, QuestionSendGroup, ReadyQuestionEntry, useInlineQuestionSendGroup } =
   await import('./QuestionSendGroup');
 
 function question(id: string) {
@@ -116,5 +116,30 @@ describe('QuestionSendGroup', () => {
       </QuestionSendGroup>,
     );
     expect(screen.findByTestId('question-group-send')).toBeNull();
+  });
+
+  it('keeps only the readiness count when the inline tray sent no answers', async () => {
+    const first = { id: 'q1', label: 'Choose a destination', send: async () => ({ failure: 'Home unavailable' }) };
+    const second = question('q2');
+    function Tray() {
+      const group = useInlineQuestionSendGroup(true);
+      if (!group) return null;
+      return (
+        <>
+          <InlineQuestionSet group={group} onResults={() => {}}>
+            <ReadyQuestionEntry question={first} ready />
+            <ReadyQuestionEntry question={second} ready={false} />
+          </InlineQuestionSet>
+          <QuestionSendBar group={group} chrome="inline" />
+        </>
+      );
+    }
+
+    const screen = await renderScreen(<Tray />);
+    await screen.pressByTestIdAsync('question-group-send');
+
+    expect(screen.findByTestId('question-group-summary')).toBeNull();
+    expect(screen.getTextContent()).toContain('Home unavailable');
+    expect(screen.getTextContent()).toContain('sessionWork.needsYou.answered:{"answered":1,"total":2}');
   });
 });

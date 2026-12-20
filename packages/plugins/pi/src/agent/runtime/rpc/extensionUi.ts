@@ -78,7 +78,6 @@ export function buildPiExtensionUiQuestionRequest(request: PiBlockingExtensionUi
     if (!first) throw new Error('Pi select dialog requires at least one option');
     return {
       kind: 'questions' as const,
-      title: 'Pi question',
       questions: [{
         id: request.id,
         prompt: request.title,
@@ -94,7 +93,6 @@ export function buildPiExtensionUiQuestionRequest(request: PiBlockingExtensionUi
   if (request.method === 'confirm') {
     return {
       kind: 'questions' as const,
-      title: 'Pi question',
       questions: [{
         id: request.id,
         prompt: request.title,
@@ -111,7 +109,6 @@ export function buildPiExtensionUiQuestionRequest(request: PiBlockingExtensionUi
   const description = request.method === 'input' ? request.placeholder : null;
   return {
     kind: 'questions' as const,
-    title: 'Pi question',
     questions: [{
       id: request.id,
       prompt: request.title,

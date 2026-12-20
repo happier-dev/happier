@@ -329,6 +329,15 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.networkError'));
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
     });
+    it('explains how to retry a question answer when the Home could not be reached', () => {
+        const options = { retryIntent: 'send-question-answer' } as const;
+        const offline = new HappyError('server_unreachable', true, { code: 'server_unreachable', kind: 'network' });
+        const unconfirmed = new RpcError('Disconnected after sending', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+
+        expect(resolveActionExecutionErrorMessage(offline, 'fallback', options)).toMatch(/no connection.*retry.*send your answer/i);
+        expect(resolveActionExecutionErrorMessage(offline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage(unconfirmed, 'fallback', options)).toBe(t('errors.scmOutcomeUnknown'));
+    });
     it('says the Home did not answer when a Home read fails in transport or behind its proxy, never its code', () => {
         for (const code of ['network_error', 'http_error']) {
             expect(resolveActionExecutionErrorMessage(new HappyError(code, false, { kind: 'network', code }), 'fallback'))

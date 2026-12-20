@@ -56,7 +56,7 @@ describe('createClaudeNativePermissionEngine', () => {
   });
 
   it('routes AskUserQuestion through the canonical interactions service and preserves every provider-native answer', async () => {
-    const askQuestions = vi.fn(async () => ({
+    const askQuestions = vi.fn<InteractionsService['askQuestions']>(async () => ({
       requestId: 'questions-1',
       kind: 'questions' as const,
       status: 'answered' as const,
@@ -108,6 +108,7 @@ describe('createClaudeNativePermissionEngine', () => {
       },
     });
     expect(askQuestions).toHaveBeenCalledOnce();
+    expect(askQuestions.mock.calls[0]?.[0]).not.toHaveProperty('title');
   });
 
   it('preserves the native tool identity and input at the canonical approval owner', async () => {

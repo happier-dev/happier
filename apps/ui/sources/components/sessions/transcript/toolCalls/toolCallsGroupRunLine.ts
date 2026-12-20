@@ -39,14 +39,15 @@ function digestClause(kind: ToolWorkKind, count: number, leads: boolean): string
     }
 }
 
-/** "Read 3 files, edited 2, ran a command": the calls by kind, in the order each kind first ran. Null for none. */
+/** "Read 3 files, edited 2, ran a command": the calls by kind, in the order each kind first ran. */
 export function resolveToolCallsDigest(toolMessages: readonly ToolCallMessage[]): string | null {
     const counts = new Map<ToolWorkKind, number>();
     for (const message of toolMessages) {
         const kind = digestKind(message);
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
-    if (counts.size === 0) return null;
+    // A generic digest repeats the group label and count as soon as the first call settles.
+    if (counts.size === 0 || (counts.size === 1 && counts.has('other'))) return null;
     const digest = [...counts].map(([kind, count], index) => digestClause(kind, count, index === 0))
         .join(t('session.toolCallsDigest.separator'));
     return digest.charAt(0).toLocaleUpperCase() + digest.slice(1);

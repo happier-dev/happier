@@ -1328,7 +1328,6 @@ describe('createPiRuntimeOperations', () => {
     await vi.waitFor(() => expect(capture.questionRequests).toHaveLength(1));
     expect(capture.questionRequests?.[0]).toEqual({
       kind: 'questions',
-      title: 'Pi question',
       questions: [{
         id: 'pi-dialog-1',
         prompt: 'Choose scope',
@@ -1472,7 +1471,6 @@ describe('createPiRuntimeOperations', () => {
 
     await vi.waitFor(() => expect(capture.questionRequests).toContainEqual({
       kind: 'questions',
-      title: 'Pi question',
       questions: [{
         id: 'pi-dialog-editor',
         prompt: 'Edit release notes',

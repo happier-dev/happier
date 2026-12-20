@@ -13438,6 +13438,7 @@ const enTools = {
     remembered: 'Saved',
     answeringBelow: 'Answering below',
     askedLead: 'Asked',
+    offlineRetry: 'No connection to this Home. Retry to send your answer.',
     replyInOwnWords: 'Or reply in your own words…',
     trayAsks: ({ name }: { name: string }) => `${name} asks · its turn waits on this`,
     trayWaits: 'Its turn waits on this',

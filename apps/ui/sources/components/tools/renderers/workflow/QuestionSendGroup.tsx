@@ -212,6 +212,7 @@ function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: Rea
     const sent = results.filter(({ result }) => result === 'sent').length;
     return (
         <QuestionSendFrame chrome={chrome} testID="question-group-results">
+            {sent > 0 || chrome === 'card' ? (
                 <View style={styles.resultsHead}>
                     <Icon name="paper-plane-tilt" size={14} color={theme.colors.text.secondary} />
                     <Text testID="question-group-summary" numberOfLines={1} style={styles.summary}>
@@ -220,7 +221,8 @@ function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: Rea
                             : t('sessionWork.questions.sentSome', { sent, total: results.length })}
                     </Text>
                 </View>
-                {results.map((outcome, index) => <QuestionSendResult key={outcome.id} outcome={outcome} first={index === 0} />)}
+            ) : null}
+            {results.map((outcome, index) => <QuestionSendResult key={outcome.id} outcome={outcome} first={index === 0} />)}
         </QuestionSendFrame>
     );
 }

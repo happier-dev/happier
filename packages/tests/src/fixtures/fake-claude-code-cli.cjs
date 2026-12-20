@@ -795,11 +795,14 @@ async function runSdkStreamUntilEof() {
         request.request.tool_use_id = toolUseId;
         return { toolUseId, request };
       });
-      const answers = requests.map(async ({ request }, index) => {
+      const answers = requests.map(async ({ toolUseId, request }, index) => {
         const response = await stdinReader.awaitControlResponse(request.request_id);
+        const behavior = response?.response?.behavior;
+        const answer = response?.response?.updatedInput?.answers?.[input.questions[0].question];
         safeAppendJsonl(logPath, { type: 'parallel_run_question_answer', invocationId,
-          requestId: request.request_id, nativeQuestion: index + 1, behavior: response?.response?.behavior,
-          answer: response?.response?.updatedInput?.answers?.[input.questions[0].question] });
+          requestId: request.request_id, nativeQuestion: index + 1, behavior, answer });
+        return { type: 'tool_result', tool_use_id: toolUseId,
+          content: behavior === 'allow' ? (answer ?? 'Answered') : 'Question declined', is_error: behavior !== 'allow' };
       });
       emitSdk(createAssistantMessage(requests.map(({ toolUseId }) => ({
         type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input,
@@ -807,7 +810,7 @@ async function runSdkStreamUntilEof() {
       emitSdk(requests[0].request);
       await waitForRuntimeContinuityReleaseFile();
       emitSdk(requests[1].request);
-      await Promise.all(answers);
+      emitSdk(createUserMessage(await Promise.all(answers)));
       emitSdk(createAssistantMessage([{ type: 'text', text: 'Both native questions settled.' }]));
       emitSdk(createResultSuccess());
       continue;

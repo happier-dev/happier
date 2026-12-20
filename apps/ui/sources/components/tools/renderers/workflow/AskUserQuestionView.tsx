@@ -424,7 +424,9 @@ function isDismissedQuestion(tool: ToolViewProps['tool']): boolean {
 
 /** Why an answer did not go out, in words: the failure's own code belongs to Technical details. */
 function describeQuestionResponseFailure(error: unknown): string {
-    return resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'));
+    return resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
+        retryIntent: 'send-question-answer',
+    });
 }
 
 function reportQuestionResponseFailure(error: unknown, requestKey: string): void {

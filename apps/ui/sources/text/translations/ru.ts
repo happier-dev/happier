@@ -12240,6 +12240,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       remembered: 'Сохранено',
       answeringBelow: 'Ответ ниже',
       askedLead: 'Вопрос',
+      offlineRetry: 'Нет подключения к этому Home. Повторите попытку, чтобы отправить ответ.',
       replyInOwnWords: 'Или ответьте своими словами…',
       trayAsks: ({ name }: { name: string }) => `${name} спрашивает · его ход ждёт ответа`,
       trayWaits: 'Его ход ждёт ответа',
