@@ -155,7 +155,8 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
     const preciseReason = preciseCause
         ? `${resolvePluginExecutionOriginReasonDetail(preciseCause)} ${t('pluginSurfaces.originReason.recovery')}` : undefined;
     if ((available || hasContent) && !wasLoaded) setWasLoaded(true);
-    return wasLoaded
+    // A chosen source still connecting is resolving, never offline: loaded content waits for it without an offline line.
+    return wasLoaded && sourceCause !== 'connecting'
         ? {
             title: sourceCause === 'unknown'
                 ? t('pluginSurfaces.state.sourceUnavailable.title')
@@ -169,7 +170,7 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
             title: t('pluginSurfaces.state.connecting.title'),
             reason: t('pluginSurfaces.state.connecting.reason'),
             accessibilityLabel: undefined,
-            nothingLoaded: !available,
+            nothingLoaded: !available && !wasLoaded,
             kind: 'loading',
         }
         : sourceCause === 'unavailable' || preciseCause ? {

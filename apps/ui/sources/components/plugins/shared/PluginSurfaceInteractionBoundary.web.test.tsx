@@ -151,6 +151,25 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.findByTestId('claimant')?.props.children.join('')).toBe(`${t('pluginSurfaces.state.offline.nothingCached')} + ${t('common.retry')}`);
     });
 
+    it('says nothing is offline while its chosen source is still connecting (Design home "Plugin runs on" resolving)', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceSourceCauseContext } = await import('./pluginSurfaceInteractionAvailability');
+        const { useClaimedPluginUiSurfaceNotice } = await import('@happier-dev/plugin-ui/advanced');
+        function Claimant() {
+            return <span data-testid="claimant">{useClaimedPluginUiSurfaceNotice(true) ?? 'own loading'}</span>;
+        }
+        const screen = await renderScreen(
+            <PluginSurfaceSourceCauseContext.Provider value="connecting">
+                <PluginSurfaceInteractionBoundary surfaceId="design-home" snapshotTitle="Design" enabled={false} hasContent>
+                    <Claimant />
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceSourceCauseContext.Provider>,
+        );
+        expect(screen.findByTestId('claimant')?.props.children).toBe('own loading');
+        expect(screen.findByTestId('plugin-surface-offline-summary:design-home')).toBeNull();
+        expect(screen.findByTestId('plugin-surface-snapshot:design-home')?.props).toMatchObject({ inert: true });
+    });
+
     it('keeps an offline summary perceivable while the executable snapshot is inert', async () => {
         const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
         const offlineSnapshot = (enabled: boolean) => (

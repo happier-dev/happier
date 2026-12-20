@@ -358,6 +358,20 @@ describe('PluginSurfaceInteractionBoundary.native', () => {
         expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.sourceUnavailable.title'));
         expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.state.offline.titleNothingLoaded'));
     });
+    it('keeps loaded content without an offline line while its chosen source is still connecting', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.native');
+        const { PluginSurfaceSourceCauseContext } = await import('./pluginSurfaceInteractionAvailability');
+        const screen = await renderScreen(
+            <PluginSurfaceSourceCauseContext.Provider value="connecting">
+                <PluginSurfaceInteractionBoundary surfaceId="surface-native-connecting" snapshotTitle="Design" enabled={false} hasContent>
+                    <PluginNativeSnapshot testID="saved-content" />
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceSourceCauseContext.Provider>,
+        );
+        expect(screen.findByTestId('saved-content')).toBeTruthy();
+        expect(screen.findByTestId('plugin-surface-offline-summary:surface-native-connecting')).toBeNull();
+        expect(screen.findByTestId('plugin-surface-offline-state:surface-native-connecting')).toBeNull();
+    });
 });
 
 function hasInaccessibleAncestor(node: ReactTestInstance): boolean {

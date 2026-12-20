@@ -50,8 +50,10 @@ export function PluginSurfaceInteractionBoundary(
     const machineRecovery = React.useContext(PluginSurfaceMachineRecoveryContext);
     // A body with nothing cached claims the offline notice as its one line; the boundary then draws none. It is offered
     // whenever the boundary would draw that line: offline, or its Machine unreachable while the surface is still enabled.
+    // A source still connecting is resolving: the surface waits inert and says nothing is offline.
+    const resolving = offlineNotice.kind === 'loading';
     const offlineClaim = useClaimableOfflineNotice({
-        offline: (!props.enabled || Boolean(machineRecovery)) && !offlineNotice.nothingLoaded && !companion,
+        offline: (!props.enabled || Boolean(machineRecovery)) && !offlineNotice.nothingLoaded && !companion && !resolving,
         ...(machineRecovery?.retry ? { retry: machineRecovery.retry } : {}),
     });
     const interactionEnabled = props.enabled && props.focusEligible !== false;
@@ -173,7 +175,7 @@ export function PluginSurfaceInteractionBoundary(
                     style={styles.loadedRuntimeMarker}
                 />
             ) : null}
-            {!props.enabled && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
+            {!props.enabled && !resolving && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
                 <View
                     testID={`plugin-surface-offline-summary:${props.surfaceId}`}
                     accessible
