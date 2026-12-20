@@ -4185,6 +4185,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.delivery.machine'
     | 'plugins.social.compose.description'
     | 'plugins.social.compose.designChecked'
+    | 'plugins.social.compose.designChecks'
+    | 'plugins.social.compose.designChecks.altText'
+    | 'plugins.social.compose.designChecks.contrast'
+    | 'plugins.social.compose.designChecks.imageResolution'
+    | 'plugins.social.compose.designChecks.issues'
+    | 'plugins.social.compose.designChecks.missingAlt'
+    | 'plugins.social.compose.designChecks.notChecked'
+    | 'plugins.social.compose.designChecks.passed'
+    | 'plugins.social.compose.designChecks.result'
+    | 'plugins.social.compose.designChecks.safeZone'
     | 'plugins.social.compose.designMissing'
     | 'plugins.social.compose.designVisual'
     | 'plugins.social.compose.designVisual.description'
@@ -10141,6 +10151,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.delivery.machine",
   "plugins.social.compose.description",
   "plugins.social.compose.designChecked",
+  "plugins.social.compose.designChecks",
+  "plugins.social.compose.designChecks.altText",
+  "plugins.social.compose.designChecks.contrast",
+  "plugins.social.compose.designChecks.imageResolution",
+  "plugins.social.compose.designChecks.issues",
+  "plugins.social.compose.designChecks.missingAlt",
+  "plugins.social.compose.designChecks.notChecked",
+  "plugins.social.compose.designChecks.passed",
+  "plugins.social.compose.designChecks.result",
+  "plugins.social.compose.designChecks.safeZone",
   "plugins.social.compose.designMissing",
   "plugins.social.compose.designVisual",
   "plugins.social.compose.designVisual.description",

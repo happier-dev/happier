@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Image } from 'react-native';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
   Badge,
   Button,
@@ -18,6 +19,7 @@ import {
   usePluginHostApi,
   usePluginUiFocusTarget,
   usePluginTranslation,
+  usePublishCurrentUiContext,
 } from '@happier-dev/plugin-ui';
 import {
   accountKey,
@@ -135,6 +137,7 @@ export type SocialComposerProps = Readonly<{
   design: SocialOptionalPlugin;
   seo: SocialOptionalPlugin;
   intents: SocialComposerIntents;
+  contextHost?: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
   /** Images handed over with the new post (Happier Design's Send to Social). */
   initialMedia?: readonly SocialComposeMedia[];
   /** The post text carried through Design visual and back. */
@@ -152,10 +155,43 @@ function mediaKind(attachment: StoredAttachment): string {
 
 /** Alt text and the public link are optional in the stored part, never empty. */
 function sentMedia(attachment: SocialComposeMedia): StoredAttachment {
-  const { altText, mediaDeliveryUrl, designChecks: _designChecks, ...rest } = attachment;
+  const { altText, mediaDeliveryUrl, designReport: _designReport, ...rest } = attachment;
   const alt = altText?.trim();
   const link = mediaDeliveryUrl?.trim();
   return { ...rest, ...(alt ? { altText: alt } : {}), ...(link ? { mediaDeliveryUrl: link } : {}) };
+}
+
+const DESIGN_VISUAL_CHECKS = ['contrast', 'safeZone', 'imageResolution'] as const;
+
+function DesignPreflightSummary({ images, missingAlt }: Readonly<{
+  images: readonly { report: NonNullable<SocialComposeMedia['designReport']> }[];
+  missingAlt: boolean;
+}>) {
+  const t = usePluginTranslation();
+  const labels = {
+    contrast: t('plugins.social.compose.designChecks.contrast', 'Contrast AA'),
+    safeZone: t('plugins.social.compose.designChecks.safeZone', 'Safe zone'),
+    imageResolution: t('plugins.social.compose.designChecks.imageResolution', 'Image resolution'),
+  };
+  const words = {
+    issues: t('plugins.social.compose.designChecks.issues', 'Issues'),
+    not_checked: t('plugins.social.compose.designChecks.notChecked', 'Not checked'),
+    passed: t('plugins.social.compose.designChecks.passed', 'Passed'),
+  };
+  return (
+    <Row gap="small" align="center" wrap testID="social.compose.designPreflight">
+      <Text variant="meta" value={t('plugins.social.compose.designChecks', 'Design checks')} />
+      {DESIGN_VISUAL_CHECKS.map(check => {
+        const statuses = images.map(({ report }) => report.checks?.[check] ?? 'not_checked');
+        const status = statuses.includes('issues') ? 'issues' : statuses.includes('not_checked') ? 'not_checked' : 'passed';
+        return <Text key={check} variant="meta" tone={status === 'issues' ? 'warning' : 'secondary'}
+          value={t('plugins.social.compose.designChecks.result', '{check}: {status}', { check: labels[check], status: words[status] })} />;
+      })}
+      <Text variant="meta" tone={missingAlt ? 'warning' : 'secondary'} value={missingAlt
+        ? t('plugins.social.compose.designChecks.missingAlt', 'Missing alt text')
+        : t('plugins.social.compose.designChecks.altText', 'Alt text')} />
+    </Row>
+  );
 }
 
 type OverrideDraft = Readonly<{ text: string; title: string }>;
@@ -309,8 +345,33 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const over = chosen.filter((target) => target.state === 'over');
   const missingRequirement = chosen.some((target) => target.requirement !== null);
   const unlinked = chosen.filter((target) => target.needsPublicMediaLink);
-  const missingDesignAlt = media.some(attachment => attachment.designChecks && !attachment.altText?.trim());
-  const designWarnings = media.some(attachment => attachment.designChecks?.length);
+  const nextDesignPreflight = useMemo(() => media.flatMap(attachment => {
+    const report = attachment.designReport;
+    if (report === undefined) return [];
+    return [{ artifactId: attachment.artifactId, artifactRevision: attachment.artifactRevision,
+      report, altTextMissing: !attachment.altText?.trim() }];
+  }), [media]);
+  const [designPreflight, setDesignPreflight] = useState(nextDesignPreflight);
+  // Keep the host context stable while a person edits ALT without changing whether it is missing.
+  if (nextDesignPreflight !== designPreflight && (
+    nextDesignPreflight.length !== designPreflight.length
+    || nextDesignPreflight.some((next, index) => {
+      const current = designPreflight[index]!;
+      return next.report !== current.report
+        || next.artifactId !== current.artifactId
+        || next.artifactRevision.headerVersion !== current.artifactRevision.headerVersion
+        || next.artifactRevision.bodyVersion !== current.artifactRevision.bodyVersion
+        || next.altTextMissing !== current.altTextMissing;
+    })
+  )) {
+    setDesignPreflight(nextDesignPreflight);
+  }
+  const designContext = useMemo<PluginUiContextEnrichmentV1 | null>(() => designPreflight.length > 0
+    ? { detail: { designPreflight } }
+    : null, [designPreflight]);
+  usePublishCurrentUiContext(props.contextHost, designContext);
+  const missingDesignAlt = designPreflight.some(image => image.altTextMissing);
+  const designWarnings = designPreflight.some(({ report }) => report.issues.length > 0);
   const preview =
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const known = props.campaigns.find((entry) => entry.tag === tag);
@@ -444,6 +505,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         {media.map((attachment, index) => {
           const file = fileName(attachment.path);
           const described = Boolean(draft.media?.[index]?.altText);
+          const report = attachment.designReport;
+          const hasIssues = (report?.issues.length ?? 0) > 0;
+          const passed = DESIGN_VISUAL_CHECKS.every(check => report?.checks?.[check] === 'passed');
           return (
             <Row key={`${attachment.artifactId ?? attachment.path}:${index}`} gap="small" align="flex-end" testID={`social.compose.media.${index}`}>
               <Stack grow gap="xsmall" style={{ flexBasis: 0, minWidth: 0 }}>
@@ -453,14 +517,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   <Badge tone={described ? 'success' : 'attention'} testID={`social.compose.media.${index}.alt-${described ? 'described' : 'missing'}`}>
                     {described ? t('plugins.social.compose.altPresent', 'ALT') : t('plugins.social.compose.altMissing', 'Missing ALT')}
                   </Badge>
-                  {attachment.designChecks ? <Badge tone={attachment.designChecks.length ? 'attention' : 'success'}>
-                    {attachment.designChecks.length ? t('plugins.social.compose.designWarnings', 'Design warnings')
-                      : t('plugins.social.compose.designChecked', 'Design checked')}
-                  </Badge> : null}
+                  {hasIssues ? <Badge tone="attention">{t('plugins.social.compose.designWarnings', 'Design warnings')}</Badge>
+                    : passed ? <Badge tone="success">{t('plugins.social.compose.designChecked', 'Design checked')}</Badge> : null}
                 </Row>
-                {attachment.designChecks?.length ? (
+                {hasIssues && report ? (
                   <Stack gap="xsmall" testID={`social.compose.media.${index}.checks`}>
-                    {attachment.designChecks.map((check, slot) => <Text key={slot} variant="meta" tone="warning" value={check.message} />)}
+                    {report.issues.map((issue, slot) => <Text key={slot} variant="meta" tone={issue.severity === 'error' ? 'danger' : 'warning'} value={issue.message} />)}
                   </Stack>
                 ) : null}
                 <TextField
@@ -614,6 +676,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               />
             )}
           </Stack>
+        ) : null}
+        {designPreflight.length > 0 ? (
+          <DesignPreflightSummary images={designPreflight} missingAlt={missingDesignAlt} />
         ) : null}
         {media.length > 0 ? null : props.design === 'available' ? (
           <Text

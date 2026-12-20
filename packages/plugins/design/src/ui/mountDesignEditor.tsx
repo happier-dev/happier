@@ -8,7 +8,7 @@
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import { createRoot, type Root } from 'react-dom/client';
 
-import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { DesignLintResultV1Schema, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -41,7 +41,6 @@ import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesign
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
-import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
   decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
@@ -1894,7 +1893,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const captures = await Promise.all(scenes.map(async ({ addressed, check, altText }) => ({
       result: await captureImage(addressed, filledValues),
       altText,
-      designChecks: check.issues,
+      designReport: check,
     })));
     const launch = designSocialLaunch(captures, input.socialDraftText);
     if (!launch) throw new Error('The saved image could not be attached.');

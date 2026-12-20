@@ -215,9 +215,12 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
     if (!parsed.success) return null;
     const { media } = parsed.data.compose;
     return async (target: PluginUiHostApi, signal: AbortSignal) => {
-      const settled = await Promise.allSettled(media.map(async ({ designChecks, ...entry }): Promise<SocialComposeMedia> => {
+      const settled = await Promise.allSettled(media.map(async ({ designReport, ...entry }): Promise<SocialComposeMedia> => {
         const prepared = await target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal });
-        return { ...attachment.parse(prepared), ...(designChecks === undefined ? {} : { designChecks }) };
+        const verified = attachment.parse(prepared);
+        if (designReport === undefined) return verified;
+        // Preparation verified the capture at this revision against its recorded Artifact body.
+        return { ...verified, artifactId: entry.artifactId, artifactRevision: entry.artifactRevision, designReport };
       }));
       const attached = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       // Each refused image keeps its hand-over position and the owner's typed rejection for the page to project.

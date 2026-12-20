@@ -4,6 +4,7 @@
  * Cross-plugin contribution authoring lives on the sibling `/contributions`
  * entrypoint so the two public owners remain disjoint.
  */
+export { DesignLintResultV1Schema } from './designLintReport.js';
 export { HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema } from './hostedDataViews.js';
 export {
     GITHUB_CHANNEL_ACTION_IDS,

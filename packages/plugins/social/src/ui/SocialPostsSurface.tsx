@@ -370,6 +370,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
       ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}) } : {})}
+    composerContextHost={hostApi}
     composer={{
       submit: submitDraft,
       nextSlot: readNextSlot,

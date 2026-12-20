@@ -54,6 +54,7 @@ export type { DeploymentSecretBindingSourceV1 } from './deployment.js';
 export type { DeploymentSourceIntentV1 } from './deployment.js';
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
 export { DeploymentTargetPreviewChoicesV1ProtocolSchema } from '../deploymentTargets.js';
+export { DesignLintResultV1Schema } from './designLintReport.js';
 export type { DiscussionMessageContentV1 } from './discussionContent.js';
 export type { DiscussionMessagePartV1 } from './discussionContent.js';
 export type { EnvVarRequirement } from './environmentVariables.js';

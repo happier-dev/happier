@@ -1,34 +1,13 @@
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/plugin-sdk/ui';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
-import { z } from 'zod/v4';
+import type { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import type { DesignRasterScale } from './designExport.js';
 import { designPresetSafeZone } from './designFramePresets.js';
 import { describeDesignParameterBindingMismatch } from './designParameters.js';
 
-const issue = z.strictObject({
-    code: z.enum(['font_size_too_small', 'low_contrast', 'contrast_not_checked', 'safe_zone_overflow', 'outside_frame',
-        'missing_alt', 'low_resolution_image', 'invalid_parameter_binding']),
-    severity: z.enum(['error', 'warning']),
-    frameId: z.string(),
-    nodeId: z.string(),
-    message: z.string(),
-});
-const checkState = z.enum(['passed', 'issues', 'not_checked']);
-const checks = z.strictObject({
-    contrast: checkState,
-    safeZone: checkState,
-    imageResolution: checkState,
-    altText: checkState,
-});
-export type DesignLintChecksV1 = z.output<typeof checks>;
-
-export const DesignLintResultV1Schema = z.object({
-    // Earlier render workers returned issues and counts only.
-    checks: checks.optional(),
-    issues: z.array(issue),
-    summary: z.strictObject({ errors: z.number().int().nonnegative(), warnings: z.number().int().nonnegative() }),
-});
-export type DesignLintIssueV1 = z.output<typeof issue>;
+export type DesignLintResultV1 = ReturnType<typeof DesignLintResultV1Schema.parse>;
+export type DesignLintChecksV1 = NonNullable<DesignLintResultV1['checks']>;
+export type DesignLintIssueV1 = DesignLintResultV1['issues'][number];
 
 type Size = Readonly<{ width: number; height: number }>;
 type Viewport = Size & Readonly<{ id: string }>;

@@ -1,6 +1,6 @@
 import {
   defineProtocolArray,
-  defineProtocolLiteral,
+  DesignLintResultV1Schema,
   defineProtocolObject,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -33,13 +33,7 @@ export const socialComposeLaunchInput = defineProtocolObject(
               mimeType,
               size: timestamp.optional(),
               altText: text.optional(),
-              designChecks: defineProtocolArray(defineProtocolObject({
-                code: text,
-                severity: defineProtocolLiteral('warning'),
-                frameId: text,
-                nodeId: text,
-                message: text,
-              }, closed)).optional(),
+              designReport: DesignLintResultV1Schema.optional(),
             },
             closed,
           ),
@@ -56,5 +50,10 @@ export type SocialComposeLaunch = ReturnType<
   typeof socialComposeLaunchInput.parse
 >;
 
-/** Warnings belong to the exact attached capture and stay in the draft UI. */
-export type SocialComposeMedia = StoredAttachment & Pick<SocialComposeLaunch['compose']['media'][number], 'designChecks'>;
+type Capture = SocialComposeLaunch['compose']['media'][number];
+
+/** The report belongs to the exact attached capture and lives with the Composer draft. */
+export type SocialComposeMedia = StoredAttachment & (
+  { designReport?: undefined }
+  | (Pick<Capture, 'artifactId' | 'artifactRevision'> & { designReport: NonNullable<Capture['designReport']> })
+);

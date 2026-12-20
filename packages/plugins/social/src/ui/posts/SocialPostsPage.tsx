@@ -99,6 +99,7 @@ export type SocialPostsPageProps = Readonly<{
   plugins?: SocialOptionalPlugins;
   /** Present when the page can publish and schedule a new post itself: the header then offers New post. */
   composer?: Omit<SocialComposerIntents, 'close'>;
+  composerContextHost?: SocialComposerProps['contextHost'];
   onComposerClose?: () => void;
   campaignIntents?: SocialCampaignIntents;
   /** Open the composer first (a Session journey that asks for a new post). */
@@ -1093,6 +1094,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           design={plugins.design}
           seo={plugins.seo}
           intents={{ ...composer, close: (result) => { setComposing(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
+          {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
           {...(props.initialComposeText ? { initialText: props.initialComposeText } : {})}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}

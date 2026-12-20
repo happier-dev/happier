@@ -11,7 +11,10 @@ import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
+import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
 import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -453,6 +456,11 @@ describe('hosted Design editor mounted observation', () => {
             actions: { execute: artifactGet },
         } as never });
         let composer: PluginUiTestkit | undefined;
+        let latestReport: ReturnType<typeof DesignLintResultV1Schema.parse> | undefined;
+        const publishContext = vi.fn<(enrichment: PluginUiContextEnrichmentV1 | null) => void>();
+        const publishBoundary = vi.fn(async (_input: JsonValue) => {
+            throw new PluginError({ code: 'fixture_publication_boundary', message: 'Provider delivery is outside this mounted fixture.' });
+        });
         const effects: DesignRenderEffects = {
             requesterAccountId: 'designer', signal: lifetime.signal,
             open,
@@ -483,7 +491,9 @@ describe('hosted Design editor mounted observation', () => {
                 frameRevision: work.frames[selected.frameId]!.frameRevision };
             if (id === DESIGN_ACTION_IDS.lint) {
                 expect(value).toMatchObject(exact);
-                return runDesignRenderAction(id, value, effects);
+                const result = await runDesignRenderAction(id, value, effects);
+                latestReport = DesignLintResultV1Schema.parse(result);
+                return result;
             }
             if (id !== DESIGN_ACTION_IDS.screenshot) throw new Error(id);
             expect(value).toMatchObject({ ...exact, destination: 'artifact' });
@@ -497,9 +507,11 @@ describe('hosted Design editor mounted observation', () => {
                 surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
                 adapter: createPluginUiRnwSemanticSurfaceAdapter(),
                 handlers: {
+                    publishCurrentUiContext: ({ enrichment }) => publishContext(enrichment),
                     executeAction: ({ action, input }) => {
                         const id = typeof action === 'string' ? action : action.localId;
-                        if (id === 'media/prepare') return social.invokeAction(id, input, { surface: 'ui' });
+                        if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
+                        if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
                         if (id === 'scheduled-list') return { items: [], nextCursor: null };
                         if (id === 'connectedServices.accounts.list') return { accounts: [{
                             account: { ref: { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } },
@@ -553,8 +565,6 @@ describe('hosted Design editor mounted observation', () => {
             expect(openSurface).not.toHaveBeenCalled();
         }
 
-        const designChecks = hasHeadline ? [{ code: 'contrast_not_checked', severity: 'warning', frameId,
-            nodeId: work.frames[frameId]!.layerTree.roots[0]!, message: 'The text backdrop could not be measured.' }] : [];
         await click('Send to Social');
         if (carousel) {
             // Select a later slide first. Export follows the Work's slide order.
@@ -591,8 +601,10 @@ describe('hosted Design editor mounted observation', () => {
             return;
         }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
-            text: 'Pricing is live.', media: [{ artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
-                mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}), designChecks }],
+            text: 'Pricing is live.', media: [expect.objectContaining({
+                artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
+                mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}),
+            })],
         } }, { signal: lifetime.signal });
         const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]')!;
         const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
@@ -608,7 +620,12 @@ describe('hosted Design editor mounted observation', () => {
         await editAlt('');
         expect(submit.getAttribute('aria-disabled')).toBe('true');
         expect(hint.textContent).toContain('Add alt text');
+        const blankAltContext = publishContext.mock.lastCall?.[0];
+        const blankAltPublicationCount = publishContext.mock.calls.length;
+        await editAlt('Pricing plans');
+        expect(publishContext).toHaveBeenCalledTimes(blankAltPublicationCount + 1);
         await editAlt('Pricing plans for solo and Team accounts.');
+        expect(publishContext).toHaveBeenCalledTimes(blankAltPublicationCount + 1);
         expect(submit.getAttribute('aria-disabled')).not.toBe('true');
         if (hasHeadline) {
             // The footer points at the per-image list instead of naming one warning as if it were the only one.
@@ -622,6 +639,28 @@ describe('hosted Design editor mounted observation', () => {
         const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
             .map(([, request]) => typeof request === 'object' && request && 'scale' in request ? request.scale : 1);
         expect(lintScales).toEqual(hasHeadline ? [1, 2, 1] : [1]);
+        if (hasHeadline) {
+            const report = latestReport;
+            expect(report?.issues).toContainEqual(expect.objectContaining({ code: 'contrast_not_checked', severity: 'warning' }));
+            const editedAltContext = publishContext.mock.lastCall?.[0];
+            await act(async () => { (submit as HTMLElement).click(); });
+            await vi.waitFor(() => expect(publishBoundary).toHaveBeenCalledTimes(1));
+            expect(publishBoundary).toHaveBeenCalledWith(expect.objectContaining({ targets: [expect.objectContaining({
+                parts: [expect.objectContaining({ media: [{
+                    artifactId: 'saved-png', artifactRevision: revision, path: 'attachment.png', sha256: digest,
+                    mimeType: 'image/png', size: 64, altText: 'Pricing plans for solo and Team accounts.',
+                }] })],
+            })] }));
+            const preflight = document.querySelector('[data-testid="social.compose.designPreflight"]');
+            expect(preflight?.textContent).toContain('Contrast AA: Not checked');
+            expect(preflight?.textContent).toContain('Image resolution: Not checked');
+            expect(blankAltContext?.detail).toEqual({ designPreflight: [{
+                artifactId: 'saved-png', artifactRevision: revision, report, altTextMissing: true,
+            }] });
+            expect(editedAltContext?.detail).toEqual({ designPreflight: [{
+                artifactId: 'saved-png', artifactRevision: revision, report, altTextMissing: false,
+            }] });
+        }
     });
 
     it.each(['agent layer edit', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {

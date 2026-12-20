@@ -2041,7 +2041,10 @@ describe('Social surface: Send to Social', () => {
   it('lists every Design warning under its image and names each refused image with the owner’s reason', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const check = (code: string, message: string) => ({ code, severity: 'warning', frameId: 'f1', nodeId: 'n1', message });
-    const warned = { ...capture, designChecks: [check('contrast', 'Headline contrast is 3.1:1.'), check('safe_zone', 'Logo sits in the Story chrome.')] };
+    const warned = { ...capture, designReport: {
+      issues: [check('contrast_not_checked', 'Headline backdrop could not be measured.'), check('safe_zone_overflow', 'Logo sits in the Story chrome.')],
+      summary: { errors: 0, warnings: 2 },
+    } };
     await mountNative(surface, {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
@@ -2056,7 +2059,7 @@ describe('Social surface: Send to Social', () => {
       },
     }, { compose: { media: [warned, { ...capture, artifactId: 'denied-card' }, { ...capture, artifactId: 'gone-card' }] } });
     const checks = byTestId('social.compose.media.0.checks')?.textContent;
-    expect(checks).toContain('Headline contrast is 3.1:1.');
+    expect(checks).toContain('Headline backdrop could not be measured.');
     expect(checks).toContain('Logo sits in the Story chrome.');
     expect(byTestId('social.compose.media.1')).toBeNull();
     expect(byTestId('social.compose.handoffRefused.1')?.textContent).toContain('This isn’t allowed here.');
