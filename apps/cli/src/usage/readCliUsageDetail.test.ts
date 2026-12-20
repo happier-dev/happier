@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import { io } from 'socket.io-client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { getUsageQueryKey, normalizeUsageQuery, usageQueryToAnalyticsRequest, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAccountingReads, resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -13,7 +13,6 @@ import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@h
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCompactSessionListRowFixture, createSessionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema, projectUsageSessionEvidenceStream, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -38,7 +37,7 @@ import { observeSqliteRequests } from '../../../server/sources/testkit/observeSq
 import { db } from '../../../server/sources/storage/db';
 import { withAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
-import { registerSessionEvidenceRoute } from '../../../server/sources/app/usage/query/registerSessionEvidenceRoute';
+import { registerAccountUsageRoutes } from '../../../server/sources/app/api/routes/account/registerAccountUsageRoutes';
 import { readCliUsageDetail } from './readCliUsageDetail';
 
 vi.mock('socket.io-client', async importOriginal => ({
@@ -652,40 +651,44 @@ describe('CLI Usage Session evidence demand', () => {
             await db.session.createMany({ data: [shared, workOnly].map(id => ({ id, tag: id, accountId: account.id,
                 encryptionMode: 'plain', metadata: JSON.stringify({ path: '/repo', agent: 'claude' }) })) });
             const activity = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: [shared],
-                includeTranscriptEvidence: false, includeSessionEvidence: true, includeWorkEvidence: false });
+                includeComparison: false, includeTranscriptEvidence: false, includeSessionEvidence: true, includeWorkEvidence: false });
             const work = normalizeUsageQuery({ ...activity, session: [shared, workOnly],
                 includeSessionEvidence: false, includeWorkEvidence: true });
-            const accounting = [[activity, [shared]], [work, [shared, workOnly]]] as const;
-            const deliveredAccounting = accounting.map(([query, sessionIds]) => {
-                const analyticsQuery = usageQueryToAnalyticsRequest(query);
-                const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
-                const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
-                const value = UsageAnalyticsQueryResponseSchema.parse({
-                    v: 1,
-                    totals: { eventCount: sessionIds.length, tokens: { ...tokens, input: sessionIds.length, total: sessionIds.length }, cost },
-                    contributions: sessionIds.map(sessionId => ({
-                        id: `event-${sessionId}`, observedAtMs: 150, sessionId, turnId: `turn-${sessionId}`, agentId: 'claude',
-                        modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'session', tokens, cost,
-                    })),
-                });
-                const deliver = prepareUsageAnalyticsBatchResultDelivery({ contributionQueries: [], sessionQueries: [analyticsQuery] });
-                const projected = deliver({ query: analyticsQuery, value });
-                if ('error' in projected) throw new Error('Expected compact Accounting delivery');
-                return { query, status: 'available' as const, value: projected.value };
-            });
             const stop = observeSqliteRequests({ before(request) {
                 if (request.model === 'SessionTurn' && request.action === 'findMany') {
                     throw new Error('test turns storage unavailable');
                 }
             } });
             try {
-                await withAuthenticatedTestApp(registerSessionEvidenceRoute, async app => {
+                await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                    const homeHeaders = { 'x-test-user-id': account.id, ...currentAccountStoredContentCompatibilityHeaders };
+                    for (const sessionId of [shared, workOnly]) {
+                        const ingest = await app.inject({ method: 'POST', url: '/v2/usage-events', headers: homeHeaders,
+                            payload: { sessionId, turnId: `turn-${sessionId}`, observedAt: 150, agentId: 'claude',
+                                externalKey: `event-${sessionId}`, source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                                tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+                                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+                        expect(ingest.statusCode, ingest.body).toBe(200);
+                    }
+                    const deliveredAccounting = await readUsageAccountingSnapshots({
+                        reads: resolveUsagePageAccountingReads([activity, work], 200), nowMs: 200,
+                        readCompactSupport: async () => true,
+                        post: async (path, body, accept) => {
+                            const result = await app.inject({ method: 'POST', url: path, payload: JSON.stringify(body),
+                                headers: { ...homeHeaders, 'content-type': 'application/json',
+                                    accept: format === 'json' ? 'application/json' : accept } });
+                            return { response: { status: result.statusCode, data: format === 'json' ? result.json() : result.body } };
+                        },
+                    });
+                    expect(deliveredAccounting).toMatchObject([
+                        { status: 'available', value: { sessionIds: [shared] } },
+                        { status: 'available', value: { sessionIds: expect.arrayContaining([shared, workOnly]) } },
+                    ]);
                     let corrupt = false;
                     let delivered: UsageSessionEvidenceResponse | undefined;
                     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                         const response = await app.inject({ method: 'POST', url: new URL(url).pathname, payload: JSON.stringify(body),
-                            headers: { 'x-test-user-id': account.id, ...currentAccountStoredContentCompatibilityHeaders,
-                                'content-type': 'application/json', accept: format === 'json' ? 'application/json' : 'application/x-ndjson' } });
+                            headers: { ...homeHeaders, 'content-type': 'application/json', accept: format === 'json' ? 'application/json' : 'application/x-ndjson' } });
                         const headers = { 'content-type': String(response.headers['content-type']) };
                         const frames: unknown[] = format === 'ndjson'
                             ? response.body.trimEnd().split('\n').map(line => JSON.parse(line) as unknown) : [];
