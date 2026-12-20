@@ -25,7 +25,8 @@ import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/
 import { storage } from '@/sync/domains/state/storage';
 import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { LOCAL_SETTINGS_STORAGE_KEY } from '@/sync/domains/state/persistenceStorageKeys';
-import { createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { createDiscardedPendingMessageFixture, createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -3033,6 +3034,39 @@ describe('PendingMessagesTranscriptBlock', () => {
             displayText: 'hello\nfrom queue',
             message,
         });
+    });
+
+    it('shows the exact textless sticker in both queued and retained failed prompts', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const sticker = (assetId: string, label: string) => ({
+            text: '',
+            rawRecord: { meta: { happierStructuredInputV1: {
+                v: 1,
+                composerAttachments: [{
+                    v: 1,
+                    instanceId: assetId,
+                    attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+                    key: `pinned-pack:${assetId}`,
+                    value: { kind: 'pack_asset', packId: 'pinned-pack', assetId, version: '1.0.0', label },
+                    presentation: { label, typeLabel: 'Sticker' },
+                }],
+            } } },
+        });
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [createPendingMessageFixture({
+                ...sticker('blue', 'Pinned blue'), id: 'queued-sticker', localId: 'queued-sticker',
+            })],
+            discardedMessages: [createDiscardedPendingMessageFixture({
+                ...sticker('violet', 'Pinned violet'), id: 'failed-sticker', localId: 'failed-sticker',
+                discardedReason: 'attachment_unavailable',
+            })],
+        }));
+
+        expect(screen.findByTestId('transcript-composer-expression:queued-sticker:blue')).not.toBeNull();
+        expect(screen.findByTestId('transcript-composer-expression:failed-sticker:violet')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(':Pinned blue:');
+        expect(screen.getTextContent()).toContain(':Pinned violet:');
     });
 
     it('shows discarded action icons without hover on web', async () => {
