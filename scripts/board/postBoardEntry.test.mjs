@@ -638,9 +638,9 @@ test('action addressees with ended status are refused with their orchestrator', 
   const heading = (minutesAgo, sender, subject) =>
     `### ${utcHeading(now - minutesAgo * 60_000)} UTC — ${sender} → Voice ORCH (info) — CLAIM — ${subject}\n\n`;
   const f = await fixture(t, header
-    + heading(10, 'VOICE-DONE', 'Working on it')
-    + heading(2, 'VOICE-RESUMED', 'Back in progress')
     + heading(1, 'VOICE-DONE', 'DONE: verified')
+    + heading(2, 'VOICE-RESUMED', 'Back in progress')
+    + heading(10, 'VOICE-DONE', 'Working on it')
     + heading(5, 'VOICE-RESUMED', 'PARKED: waiting')
     + heading(3, 'VOICE-PARKED', 'PARKED: handed back')
     + heading(4, 'Voice ORCH', 'Ready to route'));

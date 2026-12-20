@@ -337,9 +337,9 @@ async function inspectNames(board, headings, entries, actions) {
   let covered = false;
   const files = async function* () {
     yield board;
-    const recent = actions.length && (!covered || missingLive.size)
+    const recent = missingLive.size
       ? await liveBoardArchives(board, cutoff, { covered }) : [];
-    yield* recent;
+    yield* recent.sort().reverse();
     // An outdated roster entry can otherwise revive a lane after its final post rotates.
     const needsRosterStatus = () => [...actionNames].some(key =>
       orchByLane.has(key) && !ended.has(key) && !latest.has(key));
@@ -369,19 +369,18 @@ async function inspectNames(board, headings, entries, actions) {
         const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
         const key = liveNameKey(parsed.sender);
         if (file === board && when < cutoff) covered = true;
+        // The writer prepends publications, including ones whose heading is backdated.
         if (file !== ARCHIVED_BOARD_PATH && actionNames.has(key) && when <= now) {
-          if (!latest.has(key) || when > latest.get(key).when) latest.set(key, { parsed, when, file });
+          if (!latest.has(key)) latest.set(key, { parsed, file });
           const owner = parsed.entries.map(item => item.role ? item.base : item.raw)
             .find(name => orchestrators.has(liveNameKey(name)) || /\borch(?:estrator)?\b/iu.test(name));
-          if (owner && (!boardOwners.has(key) || when > boardOwners.get(key).when)) {
-            boardOwners.set(key, { owner, when });
-          }
+          if (owner && !boardOwners.has(key)) boardOwners.set(key, owner);
         }
         if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) {
           live.set(key, parsed.sender);
           missingLive.delete(key);
         }
-        if (!actions.length && !ended.size && !missing.size && !missingLive.size) break history;
+        if (!ended.size && !missing.size && !missingLive.size) break history;
       }
     } finally {
       await handle.close();
@@ -401,7 +400,7 @@ async function inspectNames(board, headings, entries, actions) {
   const successor = (lane) => claims.find((sender) => sender.toLowerCase() === `${lane} (fresh)`.toLowerCase());
   const orchestratorFor = lane => {
     const key = liveNameKey(lane);
-    return orchByLane.get(key) ?? boardOwners.get(key)?.owner;
+    return orchByLane.get(key) ?? boardOwners.get(key);
   };
   return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, orchestratorFor, live };
 }
