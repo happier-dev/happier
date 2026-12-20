@@ -1189,6 +1189,24 @@ describe('the mounted GitHub write controls', () => {
     });
   });
 
+  it('keeps a moved range round comment-only while warning that its head moved', async () => {
+    const reviewedHead = 'f'.repeat(40);
+    nextAdmittedReview = { reviewId: 'review-publication', roundOrdinal: 2 };
+    nextRoundRevision = { roundOrdinal: 2, reviewedHead,
+      range: { kind: 'revisionRange', baseOid: 'a'.repeat(40), headOid: reviewedHead } };
+    const detail = await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', [], undefined, 'actions');
+    await openPublication(detail);
+    await writePublicationSummary('Review findings for the previous commit.');
+    await vi.waitFor(async () => {
+      await expect(detail.getByText('The pull request has new commits. Review the current commit before publishing this verdict.'))
+        .resolves.toBeDefined();
+    });
+
+    expect(await detail.queryByRole('radio', { name: 'Approve' })).toBeUndefined();
+    expect(await detail.queryByRole('radio', { name: 'Request changes' })).toBeUndefined();
+    expect(actionHost(detail).presentation('Publish review')?.disabled).toBe(true);
+  });
+
   it('keeps approve inert until its separate verdict summary is supplied', async () => {
     const detail = await mountDetail(
       { presentation: 'active', nativeLabel: 'Open' },

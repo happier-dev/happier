@@ -283,14 +283,15 @@ export function useHappierReviewPublicationEvidence(
   const evidence = newerOrdinal === undefined ? detail : newerDetail;
   return useMemo(() => {
     if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal, supportedVerdicts: FULL_REVIEW_VERDICTS };
-    if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead, supportedVerdicts: FULL_REVIEW_VERDICTS };
+    const boundVerdicts = boundRevision?.range === undefined ? FULL_REVIEW_VERDICTS : RANGE_REVIEW_VERDICTS;
+    if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead, supportedVerdicts: boundVerdicts };
     if (matchingOrdinal !== undefined) return { status: 'current', roundOrdinal: matchingOrdinal, reviewedHead: observedHead,
       supportedVerdicts: range === undefined ? FULL_REVIEW_VERDICTS : RANGE_REVIEW_VERDICTS,
       range, quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
     if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved',
-      supportedVerdicts: FULL_REVIEW_VERDICTS };
+      supportedVerdicts: boundVerdicts };
     return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown', supportedVerdicts: FULL_REVIEW_VERDICTS };
-  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
+  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, boundRevision?.range, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
 }
 
 /** Read/refresh the current Resource snapshot without opening a watch. */
