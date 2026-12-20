@@ -269,7 +269,7 @@ describe('BundledConversationSettingsSection', () => {
     await screen.unmount();
   });
   it('stages the Browser share at summon with the preferred access first and waits for consent', async ({ skip }) => {
-    const { VoiceBrowserControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+    const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
     const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
     const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
     const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
@@ -302,7 +302,7 @@ describe('BundledConversationSettingsSection', () => {
     }, null, { accountScope: account.scope, conversationScope: null });
     const feature = await getRegisteredVoiceVisualFeature();
     if (!feature?.available) return skip();
-    const screen = await render(account.settings.voice, <VoiceBrowserControls processor="Voice" />);
+    const screen = await render(account.settings.voice, <VoiceVisualControls processor="Voice" canUseBrowserTools />);
     const useLabel = t('computerUse.picker.accessValue');
     const seeLabel = t('computerUse.picker.accessSee');
     await flushHookEffects();
@@ -322,9 +322,10 @@ describe('BundledConversationSettingsSection', () => {
     await screen.unmount();
   });
 
-  it('proposes See only for a Machine that permits use and shares that access after confirmation', async ({ skip }) => {
+  it('proposes See only for a Machine that permits use and retains the confirmed Voice share across pane remounts', async ({ skip }) => {
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+    const { publishComputerActionAnswer, publishComputerStreamReceipt } = await import('@/sync/domains/computer/computerControlClient');
     const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) throw new Error('Expected the mounted Home');
@@ -347,8 +348,9 @@ describe('BundledConversationSettingsSection', () => {
     function MachineShare() {
       return useMachineComputerVoiceShare(input).controls;
     }
-    const screen = await render(account.settings.voice,
+    const mountPane = () => render(account.settings.voice,
       <InjectedAuthProvider credentials={account.credentials}><MachineShare /></InjectedAuthProvider>);
+    const screen = await mountPane();
     await screen.pressByTestIdAsync('computer-voice-share');
     const confirmId = 'web-modal-confirm';
     await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
@@ -356,7 +358,56 @@ describe('BundledConversationSettingsSection', () => {
     expect(feature.readComputerShare()).toBeNull();
     await screen.pressByTestIdAsync(confirmId);
     await vi.waitFor(() => expect(feature.readComputerShare()).toMatchObject({ access: 'see', sourceId: 'machine-source' }));
+    const binding = feature.readComputerShare();
     await screen.unmount();
+    expect(feature.readComputerShare()).toBe(binding);
+
+    const split = await mountPane();
+    try {
+      expect(split.findByTestId('computer-voice-stop')).not.toBeNull();
+      await split.pressByTestIdAsync('computer-voice-stop');
+      expect(feature.readComputerShare()).toBeNull();
+
+      await split.pressByTestIdAsync('computer-voice-share');
+      await vi.waitFor(() => expect(split.findHostByTestId(confirmId)).toBeTruthy());
+      await split.pressByTestIdAsync(confirmId);
+      await vi.waitFor(() => expect(feature.readComputerShare()).not.toBeNull());
+      await act(async () => publishComputerActionAnswer(
+        { ...input.scope, serverId: account.scope.serverId }, 'computer.target.close', {
+          status: 'dispatched', sourceId: 'machine-source', provider: 'cua', target: input.selection.selectedTarget,
+          targetLabel: 'Display',
+        },
+      ));
+      expect(feature.readComputerShare()).toBeNull();
+
+      await split.pressByTestIdAsync('computer-voice-share');
+      await vi.waitFor(() => expect(split.findHostByTestId(confirmId)).toBeTruthy());
+      await split.pressByTestIdAsync(confirmId);
+      await vi.waitFor(() => expect(feature.readComputerShare()).not.toBeNull());
+      const sourceScope = { ...input.scope, serverId: account.scope.serverId };
+      await act(async () => publishComputerStreamReceipt(sourceScope, 'machine-source', {
+        terminal: true, reasonCode: 'machine_unreachable',
+      }));
+      expect(feature.readComputerShare()).not.toBeNull();
+      await act(async () => publishComputerStreamReceipt(sourceScope, 'other-source', {
+        terminal: true, reasonCode: 'target_not_found',
+      }));
+      expect(feature.readComputerShare()).not.toBeNull();
+      await act(async () => publishComputerStreamReceipt(sourceScope, 'machine-source', {
+        terminal: true, reasonCode: 'target_not_found',
+      }));
+      expect(feature.readComputerShare()).toBeNull();
+
+      await split.pressByTestIdAsync('computer-voice-share');
+      await vi.waitFor(() => expect(split.findHostByTestId(confirmId)).toBeTruthy());
+      await split.pressByTestIdAsync(confirmId);
+      await vi.waitFor(() => expect(feature.readComputerShare()).not.toBeNull());
+      await act(async () => lifetime.abort());
+      expect(feature.readComputerShare()).toBeNull();
+      expect(split.findByTestId('computer-voice-stop')).toBeNull();
+    } finally {
+      await split.unmount();
+    }
   });
 
   it('shows the configured signup offer, its disclosure and a plain link in ElevenLabs saved-key setup', async () => {

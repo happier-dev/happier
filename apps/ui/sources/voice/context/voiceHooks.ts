@@ -310,7 +310,7 @@ export const voiceHooks = {
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
     const sessionId = address.sessionId;
-    const sink = getVoiceContextSinkForSession(sessionId);
+    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
@@ -365,7 +365,7 @@ export const voiceHooks = {
     if (messages.length === 0) return;
     const sessionId = address.sessionId;
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
-    const sink = getVoiceContextSinkForSession(sessionId);
+    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     const policy = resolvePolicy(address);
     const level = policy.level;
@@ -440,7 +440,7 @@ export const voiceHooks = {
     if (!address) return;
     const sessionId = address.sessionId;
     if (VOICE_CONFIG.DISABLE_READY_EVENTS) return;
-    const sink = getVoiceContextSinkForSession(sessionId);
+    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 
     reportSession(sink, address);

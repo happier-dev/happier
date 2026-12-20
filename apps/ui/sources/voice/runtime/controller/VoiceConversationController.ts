@@ -194,6 +194,7 @@ export type VoiceConversationController = Readonly<{
   >;
   noteSyntheticResponseRequested(attemptId: number): void;
   getActiveControlSessionId(): string | null;
+  hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
   beginHoldToTalk(): VoiceHeldInput | null;
@@ -1394,6 +1395,7 @@ export function createVoiceConversationController(
     sendClientControl,
     noteSyntheticResponseRequested,
     getActiveControlSessionId,
+    hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,
     beginHoldToTalk,

@@ -11,7 +11,6 @@ import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/u
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 
 import { VoiceGlance } from './VoiceGlance';
-import { VoiceBrowserControls } from './VoiceBrowserControls';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -136,11 +135,43 @@ afterEach(async () => {
 });
 
 describe('VoiceGlance', () => {
-    it.each([false, true])('mounts Browser sharing only when the live carrier supports its tools (%s)', async canUseBrowserTools => {
-        screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
-            ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
-        }, { providerLabel: canUseBrowserTools ? null : 'Voice service' })} />);
-        expect(screen.findAllByType(VoiceBrowserControls)).toHaveLength(canUseBrowserTools ? 1 : 0);
+    it.for([false, true])('shows a Computer share admitted while Glance is open and stops it (Browser tools: %s)', async (canUseBrowserTools, { skip }) => {
+        const profileScope = storage.getState().profileScope;
+        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        const attemptSnapshot = {
+            adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true,
+        } as const;
+        storage.setState({ profileScope: scope });
+        setVoiceSessionSnapshot(attemptSnapshot, null, { accountScope: scope, conversationScope: null });
+        try {
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) return skip();
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
+            }, { providerLabel: canUseBrowserTools ? null : 'Voice service' })} />);
+            const browserPickerIsVisible = () => screen!.getTextContent().includes(t('voicePresence.browser.chooseTab'));
+            if (canUseBrowserTools) await vi.waitFor(() => expect(browserPickerIsVisible()).toBe(true));
+            else expect(browserPickerIsVisible()).toBe(false);
+            const review = feature.reviewComputerShare({
+                source: { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'display' } },
+                access: 'see', processingDestination: 'Voice',
+            }, {
+                sourceId: 'shared-display', signal: new AbortController().signal,
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            });
+            await act(async () => { await review.share(); });
+            expect(screen.getTextContent()).toContain(t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') }));
+            expect(browserPickerIsVisible()).toBe(false);
+            await screen.pressByTestIdAsync('voice-glance-computer-stop');
+            expect(feature.readComputerShare()).toBeNull();
+            expect(screen.findByTestId('voice-glance-computer-stop')).toBeNull();
+            expect(browserPickerIsVisible()).toBe(canUseBrowserTools);
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            resetVoiceSessionStoreForTests();
+            storage.setState({ profileScope });
+        }
     });
 
     describe('Global Voice hold', () => {

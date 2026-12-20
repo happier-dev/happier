@@ -54,10 +54,11 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     model: string;
     availableForConnection: boolean;
     greetOnOpen: boolean;
+    replayEarlierTurns: boolean;
     inputCommitRequired: boolean;
     // Each provider socket starts with an empty conversation. These are the
     // completed turns of this attempt, carried into its reconnected sockets.
-    completedTurns: CompletedTurn[];
+    completedTurns: CompletedTurn[] | null;
   }>>();
   let activePcmAttemptId: number | null = null;
   let hostedImageInputAvailable: (() => boolean) | null = null;
@@ -113,6 +114,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       if (signal.aborted) return { kind: 'aborted' };
       const admitted = preparedAuthByAttemptId.get(attemptId);
       if (reason !== 'initial') {
+        if (admitted?.completedTurns === null) return { kind: 'declined', code: 'voice_auth_expired' };
         // Reconnect reuses this attempt's admitted authority, including its endpoint.
         // A new Start is the boundary for changes to a selected connection or credential.
         if (
@@ -132,6 +134,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           preparationId: ++nextPreparationId,
           availableForConnection: true,
           greetOnOpen: false,
+          replayEarlierTurns: reason === 'reconnect',
         });
         preparedAuthByAttemptId.set(attemptId, reconnectPreparation);
         return {
@@ -214,6 +217,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           greetOnOpen: preparedAdmission.kind !== 'hosted'
             && attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
+          replayEarlierTurns: false,
           completedTurns: [],
         }),
       );
@@ -230,6 +234,9 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     refreshAuth: async () => false,
     async releasePrepared({ attemptId }) {
       const prepared = preparedAuthByAttemptId.get(attemptId);
+      // Retire dialogue before remote cleanup. A cleanup retry still owns the lease.
+      const retired = prepared && { ...prepared, availableForConnection: false, completedTurns: null };
+      if (retired) preparedAuthByAttemptId.set(attemptId, retired);
       const admission = prepared?.admission;
       if (activePcmAttemptId === attemptId) {
         activePcmAttemptId = null;
@@ -242,7 +249,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           await admission.hostedConversation.abort();
         }
       }
-      if (preparedAuthByAttemptId.get(attemptId) === prepared) preparedAuthByAttemptId.delete(attemptId);
+      if (preparedAuthByAttemptId.get(attemptId) === retired) preparedAuthByAttemptId.delete(attemptId);
     },
   });
 
@@ -280,7 +287,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       if (admission.kind !== 'official') {
         const { pcm } = admission;
         const { completedTurns } = activePreparedAuth;
-        const earlierTurns = completedTurns.slice();
+        if (!completedTurns) throw new Error('voice_webrtc_preparation_invalid');
+        const earlierTurns = activePreparedAuth.replayEarlierTurns ? completedTurns.slice() : [];
         let output: PcmMedia | null = null;
         let admittedImageInput = false;
         const driver = createOpenAiPcmDriver({

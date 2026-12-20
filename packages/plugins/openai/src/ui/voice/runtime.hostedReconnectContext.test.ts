@@ -82,9 +82,12 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const tool = { name: 'openProject', description: 'Open a project.', parameters: { type: 'object', properties: {} } };
   const signal = new AbortController().signal;
   vi.stubGlobal('WebSocket', WebSocket);
+  const wire = vi.spyOn(WebSocket.prototype, 'send');
+  cleanup.push(() => { wire.mockRestore(); });
+  const conversationFramesSince = (index: number) => wire.mock.calls.slice(index).map(([data]) => JSON.parse(String(data)))
+    .filter(event => event.type === 'conversation.item.create' || event.type === 'response.create');
 
-  const connect = async (reason: 'initial' | 'reconnect') => {
-    const prepared = await leaf.protocol.prepare({
+  const prepare = (reason: 'initial' | 'reconnect') => leaf.protocol.prepare({
       controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
       providerConfig: {
         model: { kind: 'pinned', id: 'gpt-realtime' }, voice: 'marin', instructions: null,
@@ -92,6 +95,8 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
       },
       credentials: { phase: 'prepare', mediated: null, raw: null }, hostedConversation, signal,
     });
+  const connect = async (reason: 'initial' | 'reconnect') => {
+    const prepared = await prepare(reason);
     if (prepared.kind !== 'prepared') throw new Error(`prepare ${reason}: ${JSON.stringify(prepared)}`);
     await leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [tool], execution: { kind: 'direct_media' } });
     const { driver, onInputChunk } = media.createPcmConnection.mock.lastCall![0];
@@ -139,7 +144,10 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const [refusedTurn] = leaf.encodeTextTurn('Delete the cache');
   await expect(first.driver.sendControl(refusedTurn!)).rejects.toThrow('voice_connection_not_open');
   await vi.waitFor(() => expect(leaseOpen).toBe(false));
+  const beforeReconnect = wire.mock.calls.length;
   const second = await connect('reconnect');
+  expect(conversationFramesSince(beforeReconnect).map(frame => frame.type)).toEqual(Array(4).fill('conversation.item.create'));
+  expect(modelRequests).toHaveLength(3);
   await second.speak();
   await vi.waitFor(() => expect(second.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_audio_transcript.done', transcript: 'Its last test passed.',
@@ -161,4 +169,20 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   expect(followUp.some(message => message.role === 'tool' || 'tool_calls' in message)).toBe(false);
   expect(second.controls.some(event => event.type === 'response.function_call_arguments.done')).toBe(false);
   expect(modelRequests).toHaveLength(4);
+
+  const finishCompletion = Promise.withResolvers<void>();
+  hostedConversation.complete.mockReturnValueOnce(finishCompletion.promise);
+  const end = leaf.protocol.releasePrepared!({ controlSessionId: 'voice', attemptId: 1, reason: { code: 'user_stop' } });
+  try {
+    expect(await prepare('reconnect')).toMatchObject({ kind: 'declined' });
+  } finally {
+    finishCompletion.resolve();
+    await end;
+  }
+  await vi.waitFor(() => expect(leaseOpen).toBe(false));
+  const beforeStart = wire.mock.calls.length;
+  const fresh = await connect('initial');
+  expect(conversationFramesSince(beforeStart)).toEqual([]);
+  expect(modelRequests).toHaveLength(4);
+  await fresh.driver.close({ code: 'user_stop' });
 });

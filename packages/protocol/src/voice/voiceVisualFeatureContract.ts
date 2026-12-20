@@ -414,6 +414,7 @@ export type VoiceVisualFeatureModule = Readonly<{
         sourceId: string; accountLifetime: AccountLifetime; signal: AbortSignal;
     }>): ComputerShareReview;
     readComputerShare(): VoiceVisualComputerBinding | null;
+    subscribeComputerShare(listener: () => void): () => void;
     executeComputerAction(actionId: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>> | null,
         scope: AccountScope, dispatch: ComputerVoiceActionDispatch, signal?: AbortSignal): Promise<ActionExecuteResult>;
     executeComputerAnnotation(request: MediaAnnotationActionRequestV1):

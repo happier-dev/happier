@@ -3,7 +3,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import type { ComputerGrantStatusV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createComputerControlClient, getComputerSessionProjection } from './computerControlClient';
+import { createComputerControlClient, getComputerSessionProjection, publishComputerActionAnswer } from './computerControlClient';
 
 const target = { kind: 'window', displayId: ':73', pid: 42, windowId: 123 } as const;
 const selection = {
@@ -167,6 +167,42 @@ describe('computer Action-answer projection', () => {
             grants = { capture: 'granted', input: 'granted' };
             await projection.refresh();
             expect(projection.getSnapshot().selection?.sourceId).toBeUndefined();
+        } finally { unsubscribe(); }
+    });
+
+    it('publishes a held Machine capture without re-reading its healthy live selection or control status', async () => {
+        const scope = { machineId: 'machine', serverId: 'home', source: { kind: 'machine-person', personId: 'alice' } } as const;
+        const calls: string[] = [];
+        const projection = getComputerSessionProjection(scope, async actionId => {
+            calls.push(actionId);
+            if (actionId === 'computer.target.get') return { ok: true, result: selection };
+            if (actionId === 'computer.control.status') return { ok: true, result: {
+                target, sourceId: selection.sourceId, controller: 'human', controlEpoch: 1, stopping: false, uncertain: false,
+                grants: { capture: 'granted', input: 'granted' },
+            } };
+            throw new Error(`Unexpected remote Computer Action: ${actionId}`);
+        });
+        const unsubscribe = projection.subscribe(() => {});
+        try {
+            await projection.refresh();
+            expect(projection.getSnapshot().status?.sourceId).toBe(selection.sourceId);
+            const capture = {
+                status: 'captured', sourceId: selection.sourceId, target, provider: 'cua', captureId: 'held-capture',
+                geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
+                    originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } },
+                frame: { mimeType: 'image/png', base64: 'cG5n' },
+            };
+            calls.length = 0;
+            publishComputerActionAnswer(scope, 'computer.capture', capture);
+            expect(calls).toEqual([]);
+
+            // A capture that discovers the selected window disappeared still
+            // reconciles that source through the ordinary owner reads.
+            publishComputerActionAnswer(scope, 'computer.capture', {
+                status: 'failed', sourceId: selection.sourceId, target, provider: 'cua', code: 'computer_target_not_open',
+            });
+            await projection.refresh();
+            expect(calls).toEqual(['computer.target.get', 'computer.control.status']);
         } finally { unsubscribe(); }
     });
 

@@ -25,6 +25,8 @@ import type { VoiceVisualWatchState } from '@happier-dev/protocol/voice/voiceVis
 
 type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
 type Choice = Readonly<{ item: DropdownMenuItem; share(): Promise<void> }>;
+const readNoComputerShare = () => null;
+const noSubscription = () => () => {};
 const EMPTY_CHOICES: ReadonlyMap<string, Choice> = new Map();
 const execute = createFrontDoorActionExecute();
 const styles = StyleSheet.create(theme => ({
@@ -32,14 +34,17 @@ const styles = StyleSheet.create(theme => ({
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));
 
-export function VoiceBrowserControls({ processor }: Readonly<{ processor: string }>) {
+type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string }>;
+
+export function VoiceVisualControls({ canUseBrowserTools, processor }: VisualControlsProps) {
     const scope = useStorage(state => state.profileScope);
     const readAttempt = () => getGlobalVoiceVisualAttemptId(scope ?? null);
     const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
-    return attemptId ? <AttemptBrowserControls key={attemptId} attemptId={attemptId} processor={processor} /> : null;
+    return attemptId ? <AttemptVisualControls key={attemptId} attemptId={attemptId}
+        canUseBrowserTools={canUseBrowserTools} processor={processor} /> : null;
 }
 
-function AttemptBrowserControls({ attemptId, processor }: Readonly<{ attemptId: string; processor: string }>) {
+function AttemptVisualControls({ attemptId, canUseBrowserTools, processor }: VisualControlsProps & Readonly<{ attemptId: string }>) {
     const [mounted, setMounted] = React.useState<{ feature: Feature; signal: AbortSignal } | null>(null);
     React.useEffect(() => {
         const registration = getRegisteredVoiceVisualFeature(attemptId);
@@ -50,7 +55,20 @@ function AttemptBrowserControls({ attemptId, processor }: Readonly<{ attemptId: 
         }), { tag: 'VoiceBrowser.register' });
         return () => mount.abort();
     }, [attemptId]);
-    return mounted ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} /> : null;
+    const readShare = mounted?.feature.readComputerShare ?? readNoComputerShare;
+    const computerShare = React.useSyncExternalStore(
+        mounted?.feature.subscribeComputerShare ?? noSubscription, readShare, readShare,
+    );
+    if (computerShare) {
+        const status = t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') });
+        return <View style={styles.column}>
+            <Text variant="meta">{status}</Text>
+            <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement" transitionKey="computer-shared" announcement={status} />
+            <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop"
+                title={t('computerUse.picker.stopSharing')} onPress={computerShare.release} />
+        </View>;
+    }
+    return mounted && canUseBrowserTools ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} /> : null;
 }
 
 function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
@@ -148,11 +166,11 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             {selection && <RoundButton size="small" display="secondary"
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.clearVoiceVisualTarget(selection)} />}
         </View>
-        {selection && <Text variant="caption">
+        {selection && <Text variant="meta">
             {[selection.source?.title || selection.source?.url || t('computerUse.presentation.sourceBrowser'),
                 browserAccessLabel(selection.access)].join(' · ')}
         </Text>}
-        {shareUnavailable && <Text variant="caption">{t('voicePresence.browser.shareUnavailable')}</Text>}
+        {shareUnavailable && <Text variant="meta">{t('voicePresence.browser.shareUnavailable')}</Text>}
         {selection && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}
             feature={feature} selection={selection} signal={signal} />}
     </View>;
@@ -193,7 +211,7 @@ function BrowserConditionWatch({ feature, selection, signal }: Readonly<{
                     }} />
             </> : <RoundButton size="small" display="secondary"
                 title={t('voicePresence.browser.watch')} onPress={() => setEditing(true)} />}
-        {message ? <Text variant="caption">{message}</Text> : null}
+        {message ? <Text variant="meta">{message}</Text> : null}
         <PoliteAccessibilityStatus statusTestID="voice-browser-watch-announcement"
             transitionKey={state?.status ?? 'idle'} announcement={message} />
     </View>;

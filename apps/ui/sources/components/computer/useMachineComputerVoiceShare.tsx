@@ -6,19 +6,20 @@ import { resolveComputerAccess, type ComputerSelectedTargetResponseV1 } from '@h
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { Modal } from '@/modal';
-import type { ComputerActionExecute, ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
+import { subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { desktopHostKind, desktopHostPlatform } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
-import type { VoiceVisualComputerBinding, VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
+import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
 import type { ComputerScreenPicture } from './computerPicture';
 
 const noSubscription = () => () => {};
+const readNoComputerShare = () => null;
 const styles = StyleSheet.create(theme => ({
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s8 },
 }));
@@ -33,7 +34,10 @@ export function useMachineComputerVoiceShare(input: Readonly<{
 }>) {
     const { feature, scope, accountLifetime, selection, targetTitle, execute } = input;
     const sourceId = selection?.sourceId;
-    const [binding, setBinding] = React.useState<VoiceVisualComputerBinding | null>(null);
+    const readShare = feature?.readComputerShare ?? readNoComputerShare;
+    const binding = React.useSyncExternalStore(feature?.subscribeComputerShare ?? noSubscription, readShare, readShare);
+    const active = binding && binding.sourceId === sourceId && binding.source.machineId === scope.machineId
+        && areServerAccountScopesEqual(binding.accountScope, accountLifetime.scope) ? binding : null;
     const [editing, setEditing] = React.useState(false);
     const [pending, setPending] = React.useState(false);
     const mount = React.useRef<AbortController | null>(null);
@@ -42,11 +46,13 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         mount.current = lifetime;
         setPending(false);
         setEditing(false);
-        setBinding(null);
         return () => lifetime.abort();
     }, [accountLifetime, feature, sourceId]);
 
-    const active = feature && binding?.sourceId === sourceId && !binding?.signal.aborted ? binding : null;
+    React.useLayoutEffect(() => {
+        setEditing(false);
+        setPending(false);
+    }, [active]);
     const subscribe = active?.marks.subscribe ?? noSubscription;
     const readPicture = () => active?.marks.read()?.picture ?? null;
     const readGuidance = () => active?.marks.read()?.voice ?? null;
@@ -98,7 +104,6 @@ export function useMachineComputerVoiceShare(input: Readonly<{
 
     function stopVoiceSharing() {
         active?.release();
-        setBinding(null);
         setEditing(false);
         setPending(false);
     }
@@ -117,7 +122,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 source: { machineId: scope.machineId, target, provider },
                 access: availableAccess === 'use' ? defaultAccess : availableAccess,
                 processingDestination,
-            }, { sourceId, accountLifetime, signal: lifetime.signal });
+            }, { sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal });
             const disclosure = review.disclosure;
             const title = targetTitle || t('computerUse.presentation.tabFallback');
             const see = t('computerUse.picker.accessSeeHint', { agent: disclosure.processingDestination });
@@ -131,14 +136,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             if (!confirmed) return;
             const next = await review.share();
             if (!('marks' in next) || next.signal.aborted) return;
-            next.signal.addEventListener('abort', () => {
-                if (!lifetime.signal.aborted) {
-                    setBinding(current => current === next ? null : current);
-                    setPending(false);
-                    setEditing(false);
-                }
-            }, { once: true });
-            setBinding(next);
+            subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId }, next.sourceId, next.signal, next.release);
         } finally {
             if (!lifetime.signal.aborted) setPending(false);
         }
@@ -147,6 +145,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     async function annotate() {
         if (!active || active.signal.aborted) return;
         if (picture?.uri) { setEditing(true); return; }
+        const paneSignal = mount.current?.signal;
+        if (!paneSignal || paneSignal.aborted) return;
         setPending(true);
         try {
             const answer = await execute('computer.capture', { ...active.source, sourceId: active.sourceId }, {
@@ -155,11 +155,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             });
             if (active.signal.aborted) return;
             const presented = registered.presentComputerCapture(active, answer);
+            if (paneSignal.aborted) return;
             if (presented.ok && active.marks.read()?.picture.uri) setEditing(true);
             else Modal.alert(t('computerUse.presentation.screenUnavailableTitle', { machine: targetTitle ?? scope.machineId }),
                 t('computerUse.presentation.screenUnavailableBody'));
         } finally {
-            if (!active.signal.aborted) setPending(false);
+            if (!active.signal.aborted && !paneSignal.aborted) setPending(false);
         }
     }
 

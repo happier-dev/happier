@@ -29,10 +29,20 @@ function refuse(code: VoiceVisualRefusal['errorCode']): VoiceVisualRefusal {
 }
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
-    let selected: Readonly<
+    type Selection = Readonly<
         | { kind: 'browser'; binding: VoiceVisualSelection; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; release(): void }
         | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
-    > | null = null;
+    > | null;
+    let selected: Selection = null;
+    const computerShareListeners = new Set<() => void>();
+    const readComputerShare = () => selected?.kind === 'computer' ? selected.binding : null;
+    function setSelected(next: Selection): void {
+        const previousComputerShare = readComputerShare();
+        selected = next;
+        if (previousComputerShare !== readComputerShare()) {
+            for (const listener of computerShareListeners) listener();
+        }
+    }
 
     function clearVoiceVisualTarget(selection: VoiceVisualSelection): void {
         if (selected?.binding === selection) selected.release();
@@ -58,16 +68,16 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             target: view.target, source: view.row, machineId: input.machineId, access, signal: controller.signal,
         };
         let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
-        selected = {
+        setSelected({
             kind: 'browser',
             binding,
             platform,
             release: () => {
-                if (selected?.binding === binding) selected = null;
+                if (selected?.binding === binding) setSelected(null);
                 retirement?.dispose();
                 controller.abort();
             },
-        };
+        });
         retirement = input.accountLifetime.onRetire(() => clearVoiceVisualTarget(binding));
         if (controller.signal.aborted) retirement.dispose();
         previous?.release();
@@ -105,21 +115,23 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     ...share, sourceId: input.sourceId, accountScope: input.accountLifetime.scope, signal: controller.signal,
                     marks: createVoicePictureMarks(controller.signal),
                     release() {
-                        if (selected?.binding === binding) selected = null;
-                        input.signal.removeEventListener('abort', binding.release);
+                        if (selected?.binding === binding) setSelected(null);
                         retirement?.dispose();
                         controller.abort();
                     },
                 };
-                selected = { kind: 'computer', binding, release: binding.release };
-                input.signal.addEventListener('abort', binding.release, { once: true });
+                setSelected({ kind: 'computer', binding, release: binding.release });
                 retirement = input.accountLifetime.onRetire(binding.release);
                 if (controller.signal.aborted) retirement.dispose();
                 previous?.release();
                 return controller.signal.aborted ? refuse('tool_cancelled') : binding;
             });
         },
-        readComputerShare: () => selected?.kind === 'computer' ? selected.binding : null,
+        readComputerShare,
+        subscribeComputerShare(listener) {
+            computerShareListeners.add(listener);
+            return () => { computerShareListeners.delete(listener); };
+        },
         async executeComputerAction(actionId, operands, scope, dispatch, signal) {
             const share = selected?.kind === 'computer' ? selected.binding : null;
             if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');

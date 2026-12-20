@@ -963,6 +963,30 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected' });
       expect(getVoiceSessionSnapshot()).not.toHaveProperty('hostedLeaseWarningMinutes', 1);
       expect(dock.findByTestId('voice-glance-quota-low')).toBeNull();
+      await act(async () => { await lifecycle.toggle(null); });
+      const fresh = XaiVoiceWebSocket.instances.at(-1)!;
+      expect(mintRequests).toHaveBeenCalledTimes(2);
+      const startFrame = fresh.sent.length;
+      const { voiceHooks } = await import('@/voice/context/voiceHooks');
+      // Replay the newly applied Ready notification that can arrive from sync
+      // just after the new socket connects, before this attempt has speech.
+      const coding = createSessionFixture({ id: 'late-coding-ready', serverId: getActiveServerSnapshot().serverId });
+      storage.setState(state => ({ sessions: { ...state.sessions, [coding.id]: coding } }));
+      await act(async () => voiceHooks.onReady({ sessionId: coding.id, serverId: getActiveServerSnapshot().serverId }));
+      const responseFrames = () => fresh.sent.slice(startFrame).map(frame => JSON.parse(frame).type)
+        .filter(type => type === 'conversation.item.create' || type === 'response.create');
+      expect(responseFrames()).toEqual([]);
+
+      await act(async () => {
+        fresh.emit('message', { data: JSON.stringify({
+          type: 'input_audio_buffer.committed', event_id: 'fresh-commit', item_id: 'fresh-input',
+        }) });
+      });
+      // The same Session observation is still delivered after genuine input.
+      await vi.waitFor(async () => {
+        await act(async () => voiceHooks.onReady({ sessionId: coding.id, serverId: getActiveServerSnapshot().serverId }));
+        expect(responseFrames()).toContain('response.create');
+      });
     } finally {
       await dock.unmount();
       unsubscribe();

@@ -54,6 +54,7 @@ export type VoiceAdapterContextChannel = Readonly<{
   /** Context reaches the provider without becoming the person's visible request. */
   sendTextMessage(text: string, context?: string): void;
   announceAssistantText?(text: string): void;
+  canReceiveAutomaticSessionUpdates?(): boolean;
 }>;
 
 export type VoiceAdapterRuntimeActionResult =
