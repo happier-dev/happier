@@ -27,6 +27,9 @@ import type { ExecutionRunRetainedInteractionScope } from '@/agent/runtime/bridg
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveBackendEngineAdapterResolution } from '@/agent/runtime/registry/engineRegistry';
 import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throwIfPluginRuntimeStartBlocked';
+import { logger } from '@/ui/logger';
+import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
@@ -571,7 +574,25 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 const result = await incumbent.recoverRuntimeFailure(input);
                 input.signal.throwIfAborted();
                 if (result.status !== 'continue') return { status: 'failed' };
+                const quota = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
+                const previous = quota?.kind === 'usage_limit' && quota.quotaScope === 'account' && quota.groupId
+                    ? readConnectedServiceChildMemberLogContextFromEnv(incumbent.env)
+                        .find(member => member.serviceId === quota.serviceId && member.groupId === quota.groupId)
+                    : undefined;
                 return {
+                    ...(previous ? {
+                        onResumed() {
+                            if (!connectedServicesEnv) return;
+                            const next = readConnectedServiceChildMemberLogContextFromEnv(connectedServicesEnv.env)
+                                .find(member => member.serviceId === previous.serviceId && member.groupId === previous.groupId);
+                            if (next && next.profileId !== previous.profileId) {
+                                logger.infoFile('[Execution Run] Reopened after account quota', {
+                                    runId: opts.runId, reason: 'usage_limit', groupId: previous.groupId,
+                                    fromProfileId: previous.profileId, toProfileId: next.profileId,
+                                });
+                            }
+                        },
+                    } : {}),
                     status: 'continue',
                     input: result.input,
                     async prepareResume() {

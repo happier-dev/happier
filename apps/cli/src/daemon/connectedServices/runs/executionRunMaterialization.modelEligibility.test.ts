@@ -45,8 +45,11 @@ import type {
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ApiClient } from '@/api/api';
+import { logger } from '@/ui/logger';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import {
   parseQualifiedConnectedAccountCredentialPlaintextV1,
@@ -132,11 +135,18 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
-// Node's HTTP owner uses the declared Undici entry, not global fetch. Substitute
-// only its external transport; keep HTTP, refresh and Connected Account owners real.
+// Keep Undici paired with its dispatcher for real loopback requests. A test
+// that stubs global fetch still replaces only the external transport.
 vi.mock('undici/index.js', async (importOriginal) => {
   const runtime = await importOriginal<typeof import('undici')>();
-  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+  const nativeFetch = globalThis.fetch;
+  return {
+    ...runtime,
+    fetch: (...args: Parameters<typeof globalThis.fetch>) =>
+      globalThis.fetch === nativeFetch
+        ? runtime.fetch(...(args as Parameters<typeof runtime.fetch>))
+        : globalThis.fetch(...args),
+  };
 });
 
 const codexProcessCleanups = new Set<() => Promise<void>>();
@@ -2670,9 +2680,12 @@ describe('composed finite Run model recovery', () => {
     },
   );
 
-  it('binds retained Run creation to daemon capacity recovery and continues partial work without replay', async () => {
+  it.each(['capacity', 'quota with free account', 'quota with exhausted pool'] as const)(
+    'binds retained Run creation to daemon recovery without replay (%s)', async (failureKind) => {
     const composedRunId = 'composed-create-recovery';
+    const checkpointId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca9';
     const opened: AgentSessionOpenRequest[] = [];
+    const log = vi.spyOn(logger, 'infoFile');
     const prompts: string[] = [];
     let failProviderTurn: (() => void) | undefined;
     type NativeEvent = AgentSessionRuntimeEvent extends infer Event
@@ -2716,7 +2729,7 @@ describe('composed finite Run model recovery', () => {
               listener = handler;
               publish({
                 kind: 'provider-session-id',
-                providerSessionId: 'native-partial-thread',
+                providerSessionId: checkpointId,
               });
               return {
                 dispose() {
@@ -2734,22 +2747,50 @@ describe('composed finite Run model recovery', () => {
               });
               publish({ kind: 'turn-start', turnId, startedBy: 'host' });
               if (input.input.text !== 'Continue where you left off') {
+                if (request.kind === 'create' && failureKind !== 'capacity') {
+                  // The provider records resumable partial work in the home this activation received.
+                  const home = request.launchEnvironment?.values.CODEX_HOME;
+                  if (!home) throw new Error('The provider did not receive its materialized Codex home');
+                  const rollout = join(home, 'sessions', '2026', '09', '07',
+                    `rollout-2026-09-07T12-00-00-${checkpointId}.jsonl`);
+                  await mkdir(dirname(rollout), { recursive: true });
+                  await writeFile(rollout, JSON.stringify({
+                    type: 'session_meta', payload: { id: checkpointId, cwd: scenario.root },
+                  }) + '\n', 'utf8');
+                }
                 publish({
                   kind: 'message-delta',
                   turnId,
                   channel: 'assistant',
                   text: 'partial work already committed',
                 });
-                failProviderTurn = () =>
+                failProviderTurn = () => {
+                  const quotaFailure = createCodexAppServerTurnFailure({
+                    value: { turn: { error: {
+                      codexErrorInfo: 'UsageLimitExceeded',
+                      message: "You've hit your usage limit. Try again at 5:00 PM.",
+                      retryAfterMs: 60_000,
+                    } } },
+                    authContext: { profileId: 'first', groupId: 'pool' },
+                  });
+                  const runtimeAuthClassification: unknown = Reflect.get(quotaFailure, 'runtimeAuthClassification') ?? null;
                   publish({
                     kind: 'turn-failed',
                     turnId,
-                    diagnostic: {
+                    diagnostic: failureKind === 'capacity' ? {
                       code: 'server_overloaded',
                       message: 'Service temporarily overloaded',
                       severity: 'error',
+                    } : {
+                      code: 'usage_limit',
+                      message: quotaFailure.message,
+                      severity: 'error',
+                      details: normalizeStrictJsonValue({
+                        runtimeAuthClassification,
+                      }),
                     },
                   });
+                };
               } else {
                 publish({
                   kind: 'message-delta',
@@ -2915,28 +2956,49 @@ describe('composed finite Run model recovery', () => {
       await host.deliverInput(runtimeId, { text: 'original charged work' });
       const waiting = scenario.nextRecoveryArmed();
       const completion = host.waitForTurnCompletion!();
+      if (failureKind === 'quota with exhausted pool') scenario.exhaustPoolUntil(61_000);
       failProviderTurn!();
-      expect(
-        await Promise.race([
-          waiting.then(() => 'waiting'),
-          completion.then(
-            () => 'completed',
-            () => 'failed',
-          ),
-        ]),
-      ).toBe('waiting');
-      expect(opened.map((request) => request.kind)).toEqual(['create']);
-      expect(prompts).toEqual(['original charged work']);
+      const disposition = await Promise.race([
+        waiting.then(() => 'waiting'),
+        completion.then(() => 'completed', () => 'failed'),
+      ]);
       const key = connectedServiceRecoveryScopeKey({
         kind: 'run',
         runId: composedRunId,
       });
+      if (failureKind === 'quota with free account') {
+        expect(disposition).toBe('completed');
+        expect(opened).toHaveLength(2);
+        expect(opened[1]).toMatchObject({
+          kind: 'resume',
+          providerSessionId: checkpointId,
+          configuration: opened[0]?.configuration,
+        });
+        expect(prompts).toEqual(['original charged work', 'Continue where you left off']);
+        expect(messages.join('')).toContain('partial work already committed');
+        expect(messages.join('')).toContain('continued partial work');
+        expect(scenario.commits).toEqual(['second']);
+        expect(log.mock.calls.filter(([message]) => message === '[Execution Run] Reopened after account quota')).toEqual([
+          ['[Execution Run] Reopened after account quota', expect.objectContaining({
+            runId: composedRunId, fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit',
+          })],
+        ]);
+        expect(scenario.recoveryScheduler.read(key)).toBeNull();
+        return;
+      }
+      expect(disposition).toBe('waiting');
+      expect(opened.map((request) => request.kind)).toEqual(['create']);
+      expect(prompts).toEqual(['original charged work']);
       const scheduled = scenario.recoveryScheduler.read(key);
       expect(scheduled).toMatchObject({
         scope: { kind: 'run', runId: composedRunId },
         status: 'waiting',
       });
       expect(scheduled?.nextRetryAtMs).toBeGreaterThan(1000);
+      if (failureKind === 'quota with exhausted pool') {
+        expect(scenario.commits).toEqual([]);
+        return;
+      }
       if (scheduled?.nextRetryAtMs == null)
         throw new Error('Run recovery did not schedule a retry');
       scenario.setRecoveryClock(scheduled.nextRetryAtMs);
@@ -2948,7 +3010,7 @@ describe('composed finite Run model recovery', () => {
       expect(opened).toHaveLength(2);
       expect(opened[1]).toMatchObject({
         kind: 'resume',
-        providerSessionId: 'native-partial-thread',
+        providerSessionId: checkpointId,
       });
       expect(prompts).toEqual([
         'original charged work',
@@ -2997,6 +3059,7 @@ describe('composed finite Run model recovery', () => {
       ]);
       expect(scenario.recoveryScheduler.read(key)).toBeNull();
     } finally {
+      log.mockRestore();
       await host?.dispose();
       await app.close();
       vi.unstubAllEnvs();

@@ -480,7 +480,8 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
       ? { connectedServiceRecovery: 'available' }
       : {}),
     ...(classification.quotaScope === 'provider' ||
-    classification.quotaScope === 'model'
+    classification.quotaScope === 'model' ||
+    (classification.kind === 'usage_limit' && classification.quotaScope === 'account')
       ? { quotaScope: classification.quotaScope }
       : {}),
     ...(providerLimitId ? { providerLimitId } : {}),

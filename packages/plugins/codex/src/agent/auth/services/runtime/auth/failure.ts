@@ -24,7 +24,7 @@ export type CodexConnectedServiceRuntimeFailureClassification = Readonly<{
   resetsAtMs: number | null;
   retryAfterMs: number | null;
   connectedServiceRecovery?: 'available';
-  quotaScope?: 'provider' | 'model';
+  quotaScope?: 'provider' | 'model' | 'account';
   providerLimitId?: string | null;
   planType: string | null;
   sourceProviderAccountId?: string | null;
@@ -163,6 +163,13 @@ function containsTemporaryThrottleMessage(text: string): boolean {
 function containsStableUsageLimitMessage(text: string): boolean {
   return /\byou(?:'ve|\s+have)\s+hit\s+your\s+usage\s+limit\b/iu.test(text)
     && /\btry\s+again\s+at\b/iu.test(text);
+}
+
+// Codex's unqualified reset notice is tied to the selected ChatGPT account.
+function readAccountUsageLimitScope(text: string): 'account' | undefined {
+  return /\byou(?:['’]ve|\s+have)\s+hit\s+your\s+usage\s+limit\.\s+try\s+again\s+at\b/iu.test(text)
+    ? 'account'
+    : undefined;
 }
 
 function readResetAtMs(value: unknown): number | null {
@@ -326,6 +333,7 @@ export function classifyCodexConnectedServiceAuthFailure(
     return buildClassification(input, {
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
+      quotaScope: readAccountUsageLimitScope(text),
       resetsAtMs:
         readProviderResetAtMs(record)
         ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
@@ -401,6 +409,7 @@ export function classifyCodexConnectedServiceAuthFailure(
     return buildClassification(input, {
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
+      quotaScope: readAccountUsageLimitScope(text),
       resetsAtMs: readProviderResetAtMs(record)
         ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
       retryAfterMs: readRetryAfterMs(record),

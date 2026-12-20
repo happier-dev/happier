@@ -35,6 +35,7 @@ export async function continueNativeRuntimeAfterFailure(params: Readonly<{
     signal.throwIfAborted();
     await params.resumeNative(environment);
     signal.throwIfAborted();
+    result.onResumed?.();
     await params.sendContinuation(result.input);
     return true;
 }

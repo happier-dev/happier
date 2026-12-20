@@ -317,6 +317,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
         input: string;
         /** Called after the failed native occurrence has released its state. */
         prepareResume(): Promise<AgentLaunchEnvironment | undefined>;
+        onResumed?(): void;
     }> | Readonly<{ status: 'failed' }>>;
 }>;
 

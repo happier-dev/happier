@@ -4316,6 +4316,13 @@ runtime-auth recovery remains the switch owner. Sidechain and passive quota
 observations retain their normal quota policy and do not fail the parent turn.
 Delivery failures remain visible through the existing host logger and retry owner.
 
+A Codex Run with a selected Connected Account group keeps the provider's
+account-scoped usage-limit evidence through diagnostic redaction. When the
+group can select another account and automatic continuation is enabled, the Run
+reopens its native conversation on the replacement and continues the
+interrupted turn with its admitted requester and launch configuration. When no
+account is available, the runtime-auth scheduler owns the wait.
+
 The runtime-auth scheduler treats typed pool-switch lease contention as a local
 retry without spending normal provider attempts. Runtime-auth and usage-limit
 recovery have no attempt ceiling or age-based terminal-record expiry. Real

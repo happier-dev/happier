@@ -97,6 +97,8 @@ export async function classifyConnectedServiceRuntimeFailureForTarget(input: Rea
   const adapter = await getConnectedServiceRuntimeAuthAdapter(agentId);
   if (!adapter) return null;
   for (const selection of input.target.connectedServiceSelections) {
+    if (declaredFailure?.kind === 'usage_limit' && declaredFailure.quotaScope === 'account'
+      && declaredFailure.serviceId === selection.serviceId) return declaredFailure;
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(adapter.classifyRuntimeAuthFailure({
       target: { agentId, targetId: input.target.materializationKey }, error: input.diagnostic,
       selection: { ...selection },
