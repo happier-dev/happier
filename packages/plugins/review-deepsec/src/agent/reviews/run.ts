@@ -278,7 +278,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     const nestedClaude = params.provider?.agent === 'claude' || params.claudeSubscription === true
       || (params.gateway === true && params.agentCli === 'claude');
     const privateHome = params.provider?.agent === 'claude' ? await params.tempFiles.createPrivateHome() : undefined;
-    let environment = privateHome ? { ...dataEnvironment, HOME: privateHome, USERPROFILE: privateHome } : dataEnvironment;
+    let environment: Readonly<Record<string, string>> = privateHome ? { ...dataEnvironment, HOME: privateHome, USERPROFILE: privateHome } : dataEnvironment;
     if (nestedClaude) {
       const bundledClaude = await findDeepSecBundledClaude(grant.executablePath);
       if (!bundledClaude) throw new PluginError({ code: 'deepsec_claude_launcher_unavailable',
