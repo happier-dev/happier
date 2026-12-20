@@ -629,6 +629,7 @@ export async function prepareRunnerDaemonPluginServices(
                 kind: 'plugin_services.prepare_v1',
                 requestId: randomUUID(),
                 invocationId: input.invocationId,
+                ...(input.processOwner?.kind === 'run' ? { executionRunId: input.processOwner.runId } : {}),
                 ...(input.executionRunCwd ? { executionRunCwd: input.executionRunCwd } : {}),
                 ...(managedProviderRetention
                     ? { managedProviderRetention }

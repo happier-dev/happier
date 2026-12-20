@@ -126,7 +126,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
       retainedAgent,
       executionRunSnapshotId,
       runnerRetainedAgent,
-      invocationId,
+      correlationId,
       executionRunCwd,
       witness,
       managedProviderRetention,
@@ -139,7 +139,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           ? runnerExecutionRunSnapshots.read(executionRunSnapshotId, { sessionId, runner, retainedAgent: runnerRetainedAgent })
           : null;
         const admittedRunnerAgent = runSnapshot ? runnerRetainedAgent! : retainedAgent;
-        if (runSnapshot?.provider.request && runSnapshot.provider.request.runId !== invocationId) {
+        if (runSnapshot?.provider.request && runSnapshot.provider.request.runId !== correlationId) {
           throw new PluginError({ code: 'credential_scope_denied', retryable: false,
             message: 'Execution Run Provider material belongs to a different Run' });
         }
@@ -203,7 +203,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution;
         const connectedAccountBinding = readRunnerConnectedAccountBinding({
           sessionId,
-          ...(runSnapshot ? { runKey: invocationId } : {}),
+          ...(runSnapshot ? { runKey: correlationId } : {}),
           connectedServiceRuntimeRegistry,
           requester: tracked.requesterSessionRuntimeContext,
           requesterWorkAttribution: requesterAttribution,
@@ -324,7 +324,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               allowIdleCurrentGeneration: runSnapshot ? true : options?.requireActiveTurn !== true,
               onRefused: options?.recordRefusal ? predicate => logger.debug(
                 '[PluginExec] Native launch runner authority refusal', { predicate, sessionId,
-                  ...(runSnapshot ? { executionRunId: invocationId } : {}) }) : undefined,
+                  ...(runSnapshot ? { executionRunId: correlationId } : {}) }) : undefined,
             });
           preparationStage = 'turn_authority';
           if (!authorizeOperation(witness)) {
@@ -1173,7 +1173,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 sourceCustodies: [],
                 qualifiedDependencyIds: [],
               },
-            correlationId: invocationId,
+            correlationId,
             cwd: invocationContext.cwd,
             environment: invocationContext.environment,
             ...(invocationContext.agentCliLaunch
@@ -1212,7 +1212,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   binding: retainedAgent,
                   runnerSnapshotIdentity: runner.snapshotIdentity,
                   sessionId,
-                  correlationId: invocationId,
+                  correlationId,
                   signal,
                   readActiveTurnAdmissionWitness: () => operationWitness ?? null,
                   isOccurrenceCurrent: () =>
@@ -1269,7 +1269,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1297,7 +1297,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1326,7 +1326,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1407,7 +1407,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   binding: retainedAgent,
                   runnerSnapshotIdentity: runner.snapshotIdentity,
                   sessionId,
-                  correlationId: invocationId,
+                  correlationId,
                   signal,
                   isOccurrenceCurrent: () => authorizeOperation(undefined),
                 }),
@@ -1464,7 +1464,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1555,7 +1555,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   return await runWithServerHttpBaseUrl(account.serverHttpBaseUrl, async () => {
                     const controlSignal = shutdownCancellationDomains.daemonWorkSignal;
                     return await callSessionRpc({ token: credentials.token, sessionId, method: `${sessionId}:${method}`,
-                      request: { runId: invocationId }, signal: controlSignal, timeoutMs: null,
+                      request: { runId: correlationId }, signal: controlSignal, timeoutMs: null,
                       ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal: controlSignal,
                         unavailable: () => new PluginError({
                           code: 'execution_run_target_unavailable', message: 'Run controller transport is unavailable' }) }) });
@@ -1563,7 +1563,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 };
                 projectLaunchInvocation ??= createRunnerAgentProjectLaunchInvocation({
                   cwd: invocationContext.cwd, signal, sessionId,
-                  ...(runSnapshot ? { executionRun: { runId: invocationId,
+                  ...(runSnapshot ? { executionRun: { runId: correlationId,
                     read: async () => ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run,
                     stop: async () => ExecutionRunStopResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)),
                   } } : {}),
@@ -1653,7 +1653,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       read: async () => await runSnapshot.provider.preparation } } : {}),
               });
             }
-            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, invocationId, launch);
+            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, correlationId, launch);
           } : undefined;
           const readMemberTranscriptFilesystem = runSnapshot ? async () => {
             const operation = await prepareNativeOperation?.(signal);

@@ -17894,6 +17894,24 @@ facet or Composer V2 callback in the relevant SDK, Protocol, and CLI runtime
 paths. Those unpublished author contracts therefore create no reverse adapter or
 rollback obligation.
 
+### Runner PluginServices invocation identity (0.3 development)
+
+The private runner preparation frame accepts an optional `executionRunId`.
+Current runners allocate one `invocationId` for each PluginServices lifetime
+and reuse it on reattachment. The daemon uses that identity for service lookup
+and close. The Run ID supplies the correlation for the existing Run snapshot,
+Provider and Project owners. Each invocation still requires its live Run
+snapshot.
+
+An older runner omits `executionRunId` and sends the Run ID as its invocation
+identity. A current daemon reads that frame using its existing legacy
+correlation. Two live invocations from the same old runner and Run carry the
+same identity on prepare, operation and close. The duplicate refusal preserves
+the first lifetime. Concurrent chat and commit require a current runner.
+Earlier strict development daemons reject the new field, so the daemon must
+be updated before a current runner uses it. This private frame has no 0.2
+counterpart or persisted format.
+
 ## Session read observations (0.3 development)
 
 An ordinary 0.3 CLI transcript or event read against a 0.2 Home can use the

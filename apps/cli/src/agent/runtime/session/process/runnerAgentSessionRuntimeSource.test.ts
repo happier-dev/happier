@@ -473,6 +473,102 @@ describe('runner Agent session runtime source', () => {
         }
     });
 
+    it.each(['current', 'legacy'] as const)('reattaches %s Run PluginServices and keeps live lifetimes distinct', async (version) => {
+        const { createRunnerDaemonPluginServicesHost } = await import('@/daemon/agentRuntime/runnerDaemonPluginServicesHost');
+        const { createUnavailablePluginServices } = await import('@/plugins/runtime/invocation/services/unavailable');
+        const { RunnerDaemonPluginServiceOperationV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } =
+            await import('./agentRuntimeDaemonPluginServicesProtocol');
+        const { prepareRunnerDaemonPluginServices } = await vi.importActual<typeof import('./runnerDaemonPluginServices')>('./runnerDaemonPluginServices');
+        const services = createUnavailablePluginServices();
+        const runId = 'run_shared_by_chat_and_commit';
+        const daemonCustody = () => {
+            const disposed: string[] = [];
+            const correlations: unknown[] = [];
+            const host = createRunnerDaemonPluginServicesHost({
+                async createInvocation(params) {
+                    const { invocationId } = params;
+                    correlations.push('correlationId' in params ? params.correlationId : invocationId);
+                    return { services, resourceDescriptors: {},
+                        subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [],
+                            resourceWatches: [], notificationPreferencesWatch: false },
+                        dispose() { disposed.push(invocationId); }, authorizeOperation: () => true,
+                        executeCurrentGlobalAction: services.actions.execute,
+                        currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+                },
+            });
+            return { host, disposed, correlations };
+        };
+        const before = daemonCustody();
+        const after = daemonCustody();
+        let daemon = before;
+        const preparedIds = new Map([[before, [] as string[]], [after, [] as string[]]]);
+        const parent = authority();
+        mocks.createOperationServices.mockReturnValue(services);
+        mocks.bindManagedServices.mockReturnValue(services.managedServices);
+        mocks.prepareRunnerDaemonPluginServices.mockImplementation(prepareRunnerDaemonPluginServices);
+        // Keep the runner and its admitted parent alive while swapping the
+        // daemon's PluginServices custody at the private transport boundary.
+        const dispatch: Parameters<typeof prepareRunnerDaemonPluginServices>[0]['dispatch'] = async sent => {
+            const operation = RunnerDaemonPluginServiceOperationV1Schema.parse(JSON.parse(JSON.stringify(sent)));
+            const { value } = await daemon.host.dispatch({ sessionId: parent.sessionId, runner: parent.runner,
+                retainedAgent: parent.retainedAgent, runnerRetainedAgent: parent.retainedAgent,
+                executionRunSnapshotId: '4fdff73a-35d8-470c-a228-ddfcaf39ec20', operation });
+            if (operation.kind === 'plugin_services.prepare_v1') preparedIds.get(daemon)!.push(operation.invocationId);
+            return decodeRunnerDaemonPluginServiceWireValueV1(value);
+        };
+        mocks.dispatch.mockImplementation(({ operation }) => dispatch(operation));
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source', publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        if (!source) throw new Error('Missing claimed runner source');
+        const chatLifetime = new AbortController();
+        const commitLifetime = new AbortController();
+        const open = (signal: AbortSignal) => version === 'legacy'
+            // Pre-fix runnerAgentSessionRuntimeSource passed the Run ID as the
+            // invocation ID and the private prepare frame had no executionRunId.
+            ? prepareRunnerDaemonPluginServices({ invocationId: runId, signal, dispatch, local: services })
+            : source.createInvocationServices({
+                pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'codex',
+                occurrenceId: 'immutable-generation-1', correlationId: runId, cwd: '/repo', environment: {},
+                processOwner: { kind: 'run', runId, sessionId: parent.sessionId },
+                providerBindingActive: false, signal, isOccurrenceCurrent: () => true,
+            });
+        try {
+            const chat = await open(chatLifetime.signal);
+            const commit = open(commitLifetime.signal);
+            if (version === 'legacy') {
+                await expect(commit).rejects.toMatchObject({ code: 'plugin_services_invocation_duplicate' });
+                await expect(chat.sessions.external.capabilities()).resolves.toBeDefined();
+            } else {
+                await expect(commit).resolves.toBeDefined();
+                const [chatId, commitId] = preparedIds.get(before)!;
+                expect(chatId).not.toBe(commitId);
+            }
+            await before.host.dispose();
+            daemon = after;
+            await expect(chat.sessions.external.capabilities()).resolves.toBeDefined();
+            if (version === 'current') {
+                const commitServices = await commit;
+                await expect(commitServices.sessions.external.capabilities()).resolves.toBeDefined();
+                commitLifetime.abort();
+                const commitId = preparedIds.get(before)![1];
+                await vi.waitFor(() => expect(after.disposed).toEqual([commitId]));
+                await expect(chat.sessions.external.capabilities()).resolves.toBeDefined();
+            }
+            expect(preparedIds.get(after)).toEqual(preparedIds.get(before));
+            const expectedCorrelations = version === 'current' ? [runId, runId] : [runId];
+            expect(before.correlations).toEqual(expectedCorrelations);
+            expect(after.correlations).toEqual(expectedCorrelations);
+        } finally {
+            chatLifetime.abort();
+            commitLifetime.abort();
+            await source.retire?.();
+            await after.host.dispose();
+            await before.host.dispose();
+        }
+    });
+
     it('forwards connected-account observations through the admitted daemon service and surfaces refusal', async () => {
         const source = await createRunnerAgentSessionRuntimeSource({
             happyHomeDir: '/tmp/happier-runner-source', publicReleaseRing: 'stable',

@@ -526,6 +526,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
         retainedAgent: AgentExecutionRunRunnerBindingV1;
         invocationId: string;
+        correlationId: string;
         executionRunCwd?: string;
         witness: AgentInvocationTurnAdmissionWitness | undefined;
         managedProviderRetention?:
@@ -1038,6 +1039,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     runner,
                     retainedAgent,
                     invocationId: operation.invocationId,
+                    // Surviving runners sent the Run ID in the invocation field.
+                    correlationId: operation.executionRunId ?? operation.invocationId,
                     ...(operation.executionRunCwd ? { executionRunCwd: operation.executionRunCwd } : {}),
                     witness: operation.witness,
                     ...(operation.managedProviderRetention

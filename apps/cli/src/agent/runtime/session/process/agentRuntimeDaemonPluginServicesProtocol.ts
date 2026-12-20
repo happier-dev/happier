@@ -571,6 +571,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         kind: z.literal('plugin_services.prepare_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
+        executionRunId: z.optional(BoundedIdSchema),
         executionRunCwd: z.optional(z.string().check(z.minLength(1))),
         managedProviderRetention:
             z.optional(RunnerDaemonManagedProviderRetentionV1Schema),
