@@ -48,6 +48,30 @@ describe('retained metadata projection', () => {
     expect(projectSessionObservedControlsV1(suppressed)).toBeUndefined();
   });
 
+  it('reports the current native thought level from the selected model in Session Status', () => {
+    const thoughtLevel = {
+      id: 'thought_level',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: 'low',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    };
+    const catalog = {
+      currentModelId: 'gemini-4-hydrogen',
+      availableModels: [
+        { id: 'other-model', modelOptions: [{ ...thoughtLevel, currentValue: 'high' }] },
+        { id: 'gemini-4-hydrogen', modelOptions: [thoughtLevel] },
+      ],
+    };
+    expect(projectSessionObservedControlsV1({ sessionModelsV1: catalog })).toEqual({
+      model: { id: 'gemini-4-hydrogen', reasoningEffort: 'low' },
+    });
+    expect(projectSessionObservedControlsV1({ sessionModelsV1: {
+      ...catalog,
+      availableModels: [catalog.availableModels[0]],
+    } })).toEqual({ model: { id: 'gemini-4-hydrogen' } });
+  });
+
   it('projects the hidden retained linked-session descriptor without losing its native Agent state', () => {
     const descriptor = { v: 1, agentId: 'example-agent', agent: { nativeState: { keep: true } } };
     const link = { v: 1, agentId: 'example-agent', machineId: 'machine', remoteSessionId: 'native',

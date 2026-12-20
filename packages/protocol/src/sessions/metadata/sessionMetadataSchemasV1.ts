@@ -1066,9 +1066,12 @@ export function projectSessionObservedControlsV1(
   const selectedModel = Array.isArray(models?.availableModels)
     ? readRecord(models.availableModels.find((candidate: unknown) => readRecord(candidate)?.id === current.data))
     : null;
-  const effort = Array.isArray(selectedModel?.modelOptions)
-    ? readRecord(selectedModel.modelOptions.find((option: unknown) => readRecord(option)?.id === PROVIDER_REASONING_EFFORT_OPTION_ID))
-    : null;
+  const modelOptions: readonly unknown[] = Array.isArray(selectedModel?.modelOptions) ? selectedModel.modelOptions : [];
+  const effort = readRecord(modelOptions.find(option => readRecord(option)?.id === PROVIDER_REASONING_EFFORT_OPTION_ID)
+    ?? modelOptions.find(option => {
+      const control = readRecord(option);
+      return control?.category === 'thought_level' && control.type === 'select';
+    }));
   const currentEffort = SessionOwnerCatalogIdentifierV1Schema.safeParse(effort?.currentValue);
   return {
     model: { id: current.data, ...(currentEffort.success ? { reasoningEffort: currentEffort.data } : {}) },
