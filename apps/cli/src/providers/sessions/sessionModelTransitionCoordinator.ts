@@ -3,6 +3,7 @@ import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/pro
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderRuntimeBindingBasisV1, SessionModelTransitionResultV1, SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { areConnectedAccountSessionModelRefsEqual, SessionModelRefSchema, type ConnectedAccountSessionModelRefV2, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -84,6 +85,20 @@ function projectSessionModelTransitionReason(
 ): string {
   if (typeof value !== 'string' || value.trim().length === 0) return fallback;
   return projectPluginFailureMessage(value);
+}
+
+function projectSessionModelTransitionException(error: unknown, fallback: string): Readonly<{
+  reason: string;
+  failureCause: SessionRuntimeIssueV1['failureCause'];
+}> {
+  const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'turn_start' });
+  const providerCode = ProviderErrorCodeV1Schema.safeParse(issue.code);
+  return {
+    reason: providerCode.success
+      ? providerCode.data
+      : projectSessionModelTransitionReason(error instanceof Error ? error.message : null, fallback),
+    failureCause: issue.failureCause,
+  };
 }
 
 function projectActiveModelPublicationFailureCause(error: unknown): SessionRuntimeIssueV1['failureCause'] {
@@ -655,14 +670,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     } catch (error) {
       return {
         status: 'unproven',
-        reason: projectSessionModelTransitionReason(
-          error instanceof Error ? error.message : null,
-          'runtime_apply_failed',
-        ),
         readbackAfterCompletion: true,
-        failureCause: classifyPrimarySessionRuntimeIssue({
-          cause: 'session_error', error, startupPhase: 'turn_start',
-        }).failureCause,
+        ...projectSessionModelTransitionException(error, 'runtime_apply_failed'),
       };
     }
   };
@@ -1251,17 +1260,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
     } catch (error) {
       if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
+      const { reason, failureCause } = projectSessionModelTransitionException(error, 'model_transition_authorization_failed');
       await settleBeforeRuntimeEffect(proposal, failure(
         'unsupported',
         activeTarget.selection,
         proposal.selection,
-        projectSessionModelTransitionReason(
-          error instanceof Error ? error.message : null,
-          'model_transition_authorization_failed',
-        ),
-        classifyPrimarySessionRuntimeIssue({
-          cause: 'session_error', error, startupPhase: 'turn_start',
-        }).failureCause,
+        reason,
+        failureCause,
       ));
       return;
     }
@@ -1510,11 +1515,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           applied = await safelyApply(target);
         } catch (error) {
           const lifetimeEnded = restart.getRuntimeLifetimeSignal?.()?.aborted === true;
-          applied = { status: 'unproven', readbackAfterCompletion: !lifetimeEnded,
-            reason: projectSessionModelTransitionReason(error instanceof Error ? error.message : null, 'runtime_apply_failed'),
-            failureCause: classifyPrimarySessionRuntimeIssue({
-              cause: 'session_error', error, startupPhase: 'turn_start',
-            }).failureCause };
+          applied = {
+            status: 'unproven',
+            readbackAfterCompletion: !lifetimeEnded,
+            ...projectSessionModelTransitionException(error, 'runtime_apply_failed'),
+          };
           if (lifetimeEnded) {
             observedAppliedTarget = null;
             awaitingRuntimeConfirmation = null;

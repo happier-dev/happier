@@ -22,6 +22,7 @@ import {
   type SessionProviderBindingMetadataV1,
   SessionProviderBindingMetadataV1Schema,
 } from '@happier-dev/protocol';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { createModelIntentMetadataCasCandidate, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
@@ -382,6 +383,36 @@ function createHarness(params?: Readonly<{
     },
   };
 }
+
+it('preserves the daemon compatibility refusal when a replacement closes the native runtime', async () => {
+  const initialTarget = authorized(native('old'));
+  const selection = provider('pc_replacement', 'next');
+  const authorize = createSessionModelTransitionAuthorizer({ sessionId: 'session-1', machineId: 'machine-1', agentId: 'claude',
+    agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'restart_session', readActiveTarget: () => initialTarget });
+  const { coordinator, publishActive } = createHarness({ initialTarget, authorize });
+  const runtime = new AbortController();
+  const code = 'provider_compatibility_unverified';
+  const runWithActiveSelection = vi.fn(async () => {
+    throw new Error('The refused prompt must never dispatch');
+  });
+  try {
+    await expect(coordinator.submit(selection, {
+      source: 'prompt',
+      runWithActiveSelection,
+      restartRuntime: { required: true, getRuntimeLifetimeSignal: () => runtime.signal, async run() {
+        runtime.abort();
+        throw new PluginError({
+          code, retryable: false, details: { cause: { stage: 'invocation_projection', code } },
+          message: 'Runner PluginServices preparation failed (invocation_projection: provider_compatibility_unverified)',
+        });
+      } },
+    })).resolves.toMatchObject({ ok: false, status: 'apply_failed', reason: code,
+      activeSelection: initialTarget.selection, promptInputRejectedBeforeDispatch: true,
+    });
+    expect(runWithActiveSelection).not.toHaveBeenCalled();
+    expect(publishActive).not.toHaveBeenCalled();
+  } finally { await coordinator.dispose(); }
+});
 
 it('retains the external Agent source-read cause during native model authorization', async () => {
   const failureCause = { phase: 'turn_start', failureReason: 'rate_limit' } as const;
