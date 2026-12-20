@@ -219,6 +219,12 @@ from the lane directory. For other routed checks use
 coordinating checkout. For live previews use the next shared cut or an approved
 test bed with your declared lane overlay.
 
+On Linux rotational workers, a directly routed finite Vitest run using the
+prepared installation yields its writer turn after workspace preparation and
+before starting the test. The broker still reserves disk space, memory and CPU
+through test exit. Watchers, explicit snapshot updates, and download launchers
+keep the write turn.
+
 Submit the tested GREEN patch with `node scripts/git/commitFromPrivateIndex.mjs
 --message-file <file> --patch-file <green.patch>` in its own systemd user unit
 from the coordinating checkout. Verify the commit on origin, then run

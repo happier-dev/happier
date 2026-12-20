@@ -961,7 +961,7 @@ function admissionExecutableName(token) {
   return String(token ?? '').split(/[/\\]/u).at(-1).replace(/\.(?:cmd|exe)$/iu, '');
 }
 
-function admissionPayloadArgv(commandArgs) {
+function admissionPayloadArgv(commandArgs, { localOnly = false } = {}) {
   let tokens = commandArgs;
   // Environment and package-manager launchers only start the admitted payload.
   for (;;) {
@@ -970,13 +970,15 @@ function admissionPayloadArgv(commandArgs) {
       tokens = tokens.slice(1);
       while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[0] ?? '')) tokens = tokens.slice(1);
     } else if (['corepack', 'npx', 'bunx'].includes(executable)) {
+      if (localOnly) return tokens;
       tokens = tokens.slice(1);
     } else if (['pnpm', 'npm', 'yarn'].includes(executable)) {
       let index = 1;
       while (/^(?:--(?:dir|cwd|filter|prefix)|-[CF])(?:=|$)/u.test(tokens[index] ?? '')) {
         index += tokens[index].includes('=') ? 1 : 2;
       }
-      if (!['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
+      if (localOnly ? executable !== 'pnpm' || tokens[index] !== 'exec'
+        : !['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
       tokens = tokens.slice(index + 1);
     } else {
       return tokens;
@@ -984,8 +986,8 @@ function admissionPayloadArgv(commandArgs) {
   }
 }
 
-function isFiniteDirectVitestCommand(commandArgs) {
-  const [executable, ...args] = admissionPayloadArgv(commandArgs);
+function isFiniteDirectVitestCommand(commandArgs, { forDiskHandoff = false } = {}) {
+  const [executable, ...args] = admissionPayloadArgv(commandArgs, { localOnly: forDiskHandoff });
   const program = admissionExecutableName(executable);
   let vitestArgs = args;
   if (program !== 'vitest') {
@@ -997,6 +999,8 @@ function isFiniteDirectVitestCommand(commandArgs) {
   if (subcommand === 'watch' || subcommand === 'dev') return false;
   let finite = subcommand === 'run';
   for (const arg of vitestArgs) {
+    if (forDiskHandoff && (/^-[^-:=]*[uw][^=]*(?:=|$)/u.test(arg)
+      || /^--(?:update|coverage|outputFile|output-file|browser)(?:[.=]|$)/u.test(arg))) return false;
     if (['--run', '--run=true', '--watch=false', '--no-watch'].includes(arg)) finite = true;
     else if (/^(?:--watch(?:=|$)|--no-run$|--run=)/u.test(arg)) return false;
   }
@@ -1214,6 +1218,16 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const launch = async (env, signal, onProgress, beginStallSettlement) => {
+      // Routed validation has finished checkout, dependency and native setup.
+      // Yield just this invocation's write turn, keeping its byte and compute
+      // reservations. Exact-tree and inherited phases retain their own owner.
+      if (env.HAPPIER_ADMISSION_DISK_SLOT && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT
+        && !exactAdmission && !options.requireInherited && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
+        && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN && validationPreparation?.validationKind === 'source-test'
+        && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className) || options.className === 'validation')
+        && authoredArgs && isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
+        await setCommitAdmissionDiskIdle(env, true);
+      }
       payloadStartedAt = Date.now();
       let payloadCommand = command;
       let payloadArgs = args;

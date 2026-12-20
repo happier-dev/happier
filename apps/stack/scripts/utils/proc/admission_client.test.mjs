@@ -20,7 +20,7 @@ import { createAdmissionBroker, readAdmissionMemorySample } from './admission_br
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { requestAdmissionSample, runAdmissionCommand } from './admission_client.mjs';
 import * as admissionClient from './admission_client.mjs';
-import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.mjs';
 import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
 
@@ -241,6 +241,96 @@ test('a finite checkout and an exact phase contend for the same worker filesyste
       await checkout;
     }
     assert.equal(await exact(async () => 'exact phase entered after seat finished'), 'exact phase entered after seat finished');
+  });
+
+test('a routed finite Vitest yields only its own rotational writer through payload exit',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const { native } = fixture;
+    const root = native.admissionRoot;
+    const availableBytes = 40_000_000_000;
+    const diskOptions = request => ({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes, totalBytes: 50_000_000_000 }) });
+    const memoryKiB = 128 * 1024 * 1024;
+    const memory = () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB });
+    const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, readMemory: memory, readProcesses: () => new Map() }),
+      readHostMemory: memory, readCpuCapacity: () => 128, readCpuPressure: () => 0, readHostLoad: () => 0,
+      readIoFullPressure: () => 0, readRotationalDisk: () => true,
+      admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+      checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
+    await broker.start();
+    t.after(() => broker.close());
+
+    const cacheBaseDir = join(fixture.root, 'cache');
+    const scratch = join(fixture.root, 'scratch');
+    await mkdir(scratch, { mode: 0o700 });
+    // The pinned package-manager binary is the subprocess boundary. Keep
+    // the real client CLI, routed shell and broker protocol below this stub.
+    const { binPath: pnpm } = writeFakeBin({ root: fixture.root, name: 'pnpm', content: [
+      '#!/bin/sh', 'printf "vitest entered\\n"', 'cat >/dev/null',
+    ].join('\n') + '\n' });
+    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
+      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
+      HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
+    const options = { root, machine: 'fixture', floorKiB: 1, repoDir: fixture.root, cacheBaseDir, env, noWait: true };
+    const probe = (minimumFreeBytes = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES) => admissionClient.runAdmittedTask({
+      ...options, className: 'validation', env: { ...env, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: minimumFreeBytes },
+    }, () => requestAdmissionSample(root));
+    const refusesWriter = () => assert.rejects(probe(), {
+      code: 'HSTACK_DISK_UNAVAILABLE', cause: 'rotational disk already has an active writer',
+    });
+    const vitestArgs = (...args) => [pnpm, ...args, 'useDaemonVoiceModelCatalogState.test.tsx'];
+    const withPayload = async (authoredArgs, check, { payloadEnv = env, className = 'focused-validation-ui' } = {}) => {
+      const { child, closed } = fixture.own(spawn(process.execPath, [native.admissionClientPath, '--run',
+        `--root=${root}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
+        `--repo=${fixture.root}`, `--repo-dir=${fixture.root}`, '--component-relative-dir=apps/ui', '--validation-kind=source-test',
+        ...authoredArgs.map(arg => `--identity-arg=${arg}`), '--',
+        'bash', '-c', 'exec "$@"', 'routed-validation', ...authoredArgs],
+      { env: payloadEnv, stdio: ['pipe', 'pipe', 'pipe'] }));
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      const lines = createInterface({ input: child.stdout });
+      try {
+        const first = await Promise.race([once(lines, 'line').then(([line]) => line), closed.then(() => stderr)]);
+        assert.equal(first, 'vitest entered');
+        await check();
+      } finally {
+        lines.close();
+        child.stdin.end();
+        assert.deepEqual(await closed, [0, null], stderr);
+      }
+    };
+
+    for (const [mode, args] of [
+      ['watch', vitestArgs('exec', 'vitest', 'run', '-w')],
+      ['snapshot update', vitestArgs('exec', 'vitest', 'run', '--update')],
+      ['package download', vitestArgs('dlx', 'vitest', 'run')],
+      ['an authored shell command', ['bash', '-c', 'exec "$@"', 'authored-shell', ...vitestArgs('exec', 'vitest', 'run')]],
+    ]) {
+      await t.test(mode + ' keeps the writer', () => withPayload(args, refusesWriter));
+    }
+    await t.test('a nested Vitest cannot yield its parent writer', () => admissionClient.runAdmittedTask({
+      ...options, className: 'focused-validation-ui',
+    }, payloadEnv => withPayload(vitestArgs('exec', 'vitest', 'run'), refusesWriter, { payloadEnv })));
+
+    for (const className of ['validation', 'focused-validation-ui']) {
+      await t.test(`${className} permits an independent writer while retaining byte and compute reservations`, async () => {
+        await withPayload(vitestArgs('exec', 'vitest', 'run'), async () => {
+          const before = await requestAdmissionSample(root);
+          assert.equal(before.activeCount, 1);
+          assert.ok(before.reservedMemoryKiB > 0);
+          assert.ok(before.reservedCpuCores > 0);
+          const overlap = await probe();
+          assert.equal(overlap.activeCount, 2);
+          await assert.rejects(probe(String(availableBytes - workerDiskAdditionalBytes('validation'))), error => {
+            assert.equal(error.code, 'HSTACK_DISK_UNAVAILABLE');
+            assert.doesNotMatch(error.cause, /rotational disk/u, 'the idle test still charges bytes');
+            return true;
+          });
+        }, { className });
+      });
+    }
   });
 
 test('an exact compiler phase acquires its rotational write turn before cold preparation',
