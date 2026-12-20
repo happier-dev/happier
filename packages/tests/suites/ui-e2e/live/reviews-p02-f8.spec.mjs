@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { readHuntReview, saveReviewHunt } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { grantReviewView, readHuntReview, saveReviewHunt } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 
 const { buildReviewTriageTransitionRequestV1 } = await fromRepo('packages/protocol/src/reviews/comments/triageTransition.ts');
 
-await replayReviewJourney('P02-F8', async ({ action, browser, open, cwd }) => {
+await replayReviewJourney('P02-F8', async owner => {
+  const { action, browser, open, cwd } = owner;
   const hunt = await saveReviewHunt({ action, cwd });
   const unrelated = await saveReviewHunt({ action, cwd });
   async function run(saved) {
@@ -40,6 +41,17 @@ await replayReviewJourney('P02-F8', async ({ action, browser, open, cwd }) => {
   assert.equal((await readFinding(earlier)).reviewTriageStatus, 'accept');
   assert.equal((await readFinding(current)).reviewTriageStatus ?? null, null);
   assert.equal((await readFinding(control)).reviewTriageStatus ?? null, null);
+
+  const viewer = await owner.createAccount('current-review-viewer');
+  await grantReviewView(owner, viewer, current.reviewId);
+  await viewer.action('review.get', { reviewId: earlier.reviewId }, { expectRefusal: 'review_not_found' });
+  const viewerHistory = await viewer.action('review.history.list', {
+    workflowId: hunt.definitionId, reviewId: current.reviewId,
+  });
+  assert.ok(!viewerHistory.previousReviewId);
+  const viewerOccurrence = viewerHistory.items.find(row => row.findingIdentity === current.finding.findingIdentity);
+  assert.equal(viewerOccurrence?.priorReviewCount ?? 0, 0);
+  assert.equal(viewerOccurrence?.priorRunCount ?? 0, 0);
 
   async function openFromHistory(page, item) {
     await open(page, '/workflows/runs');

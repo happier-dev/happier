@@ -134,6 +134,13 @@ export async function replayReviewJourney(journey, run, options = {}) {
               const page = await client.contexts()[0].newPage();
               await page.setViewportSize({ width: 414, height: 900 });
               page.setDefaultTimeout(browserTimeout);
+              page.on('response', response => {
+                const url = new URL(response.url());
+                if (url.origin !== app || !url.pathname.endsWith('.bundle') || !response.ok()) return;
+                const headers = response.headers();
+                console.log(JSON.stringify({ journey, step, appBundle: url.pathname,
+                  revision: headers['x-metro-delta-id'] ?? headers.etag ?? null }));
+              });
               if (auth) await installAuthBootstrapStorageSnapshot(page, auth);
               return await fn(page);
             } finally {
@@ -171,6 +178,21 @@ export async function replayReviewJourney(journey, run, options = {}) {
         ...(directory ? ['--project-directory', directory] : []),
         '--yes', '--input-json', JSON.stringify(input)], expectRefusal);
     record.erase = async () => {
+      if (!record.daemon) {
+        // Terminal Connect can fail after sign-up. The new Account's own
+        // authenticated Profile request still scopes its normal erasure API.
+        assert.ok(record.authorization, 'Sign-up did not expose a scoped cleanup credential');
+        const headers = { Authorization: record.authorization, 'Content-Type': 'application/json' };
+        const profile = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
+        assert.equal(profile.status, 200);
+        assert.equal((await profile.json()).id, record.accountId);
+        const erased = await fetch(new URL('/v1/auth/account/delete', home), { method: 'POST',
+          headers, body: JSON.stringify({ confirmation: 'DELETE' }), redirect: 'error' });
+        assert.equal(erased.status, 200);
+        const after = await fetch(new URL('/v1/account/profile', home), { headers, redirect: 'error' });
+        assert.equal(after.status, 401);
+        return;
+      }
       await assertExactAccount();
       const erased = await action('account.delete', { serverId: homeId, accountId: record.accountId });
       assert.equal(erased.status, 'deleted', 'Disposable Account erasure must finish');
@@ -185,7 +207,9 @@ export async function replayReviewJourney(journey, run, options = {}) {
       record.daemon = await authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
         serverUrl: home, uiBaseUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
         beforeTerminalConnect: async () => {
-          ({ id: record.accountId } = await (await profile).json());
+          const signedProfile = await profile;
+          ({ id: record.accountId } = await signedProfile.json());
+          record.authorization = await signedProfile.request().headerValue('authorization');
           assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
           record.auth = await captureAuthBootstrapStorageSnapshot(page);
           await prepareAccount?.(page, open);
@@ -198,7 +222,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
     assert.equal(machines.length, 1, 'Expected one active Machine on the new Account');
     record.machineId = machines[0].id;
     return { action, command, browser: (stepLabel, fn) => managedBrowser(stepLabel, fn, record.auth),
-      accountId: record.accountId, machineId: record.machineId };
+      accountId: record.accountId, machineId: record.machineId, daemonState: record.daemon.state };
   }
 
   try {

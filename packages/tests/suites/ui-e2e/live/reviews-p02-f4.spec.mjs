@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { expect, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
+import { finishDetachedReview } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { createReviewTeam } from '../../../src/testkit/uiE2e/reviewTeamFixture.mjs';
+
+async function optOutOfEncryption(page, open) {
+  await open(page, '/settings/account');
+  const mode = visible(page, 'settings-account-encryption-mode-switch');
+  await expect(mode).toHaveAttribute('aria-checked', 'true');
+  await mode.click();
+  const confirm = page.getByRole('dialog').getByRole('button', { name: /turn off|disable|confirm|continue/i }).last();
+  await confirm.click();
+  await expect(mode).toHaveAttribute('aria-checked', 'false');
+}
+
+await replayReviewJourney('P02-F4', async encryptedOwner => {
+  const { open, homeId } = encryptedOwner;
+  const outsider = await encryptedOwner.createAccount('outsider');
+  for (const mode of ['e2ee', 'plain']) {
+    const preparation = mode === 'plain' ? optOutOfEncryption : undefined;
+    const owner = mode === 'e2ee' ? encryptedOwner : await encryptedOwner.createAccount('plain-owner', preparation);
+    const member = await encryptedOwner.createAccount(`member-${mode}`, preparation);
+    const teamId = await createReviewTeam({ ...owner, dispose: encryptedOwner.dispose, issuerAction: encryptedOwner.issuerAction }, member);
+    const group = await owner.action('teams.groups.create', { v: 1, teamId, groupId: randomUUID(),
+      name: `Disposable ${mode} Review readers`, requestKey: randomUUID() });
+    const groupId = group.groupId ?? group.id;
+    assert.ok(groupId);
+    await owner.action('teams.groups.members.add', { v: 1, teamId, groupId,
+      accountId: member.accountId, historyAccess: 'all_existing' });
+
+    const { reviewId } = await finishDetachedReview({ ...owner, cwd: encryptedOwner.cwd });
+    const review = await owner.action('review.get', { reviewId, includeHeaderArtifact: true });
+    assert.equal(review.review.reviewId, reviewId);
+    assert.equal(review.contentArtifact.encryptionMode ?? review.contentArtifact.mode, mode);
+    const body = `Owner discussion for the ${mode} Review`;
+    const comment = await owner.action('reviews.comments.create', { reviewId, roundOrdinal: 1,
+      anchor: { kind: 'line', filePath: 'README.md', line: 1 }, snapshot: { kind: 'none', capturedAt: Date.now() },
+      body, clientMutationId: randomUUID(), authorIntent: 'open' });
+    const commentId = comment.comment?.id ?? comment.id ?? comment.thread?.id;
+    assert.ok(commentId);
+    const principal = { kind: 'group', teamId, groupId };
+    await outsider.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
+    await member.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
+    await owner.action('artifact.access.grants.set', { artifactId: reviewId, principal, accessLevel: 'view' });
+    assert.equal((await member.action('review.get', { reviewId })).review.reviewId, reviewId);
+    const discussion = await member.action('reviews.comments.list', { reviewId, limit: 20 });
+    assert.ok(discussion.items.some(row => row.id === commentId && JSON.stringify(row).includes(body)));
+
+    const path = `/artifacts/${reviewId}?reviewServerId=${encodeURIComponent(homeId)}`;
+    const error = page => visible(page, 'artifact:notFound').or(visible(page, 'review-detail:missing'))
+      .or(visible(page, 'review-detail:failed'));
+    await member.browser(`observe withdrawal on the mounted ${mode} Review`, async page => {
+      const connected = page.waitForEvent('websocket', {
+        predicate: socket => new URL(socket.url()).host === new URL(encryptedOwner.home).host,
+      });
+      void connected.catch(() => {});
+      await open(page, path);
+      const socket = await connected;
+      const round = visible(page, 'review-detail:round');
+      await expect(round).toBeVisible();
+      const mounted = page.url();
+      await owner.action('artifact.access.grants.remove', { artifactId: reviewId, principal });
+      await expect(error(page).first()).toBeVisible();
+      await expect(round).toBeHidden();
+      assert.equal(page.url(), mounted);
+      assert.equal(socket.isClosed(), false);
+    });
+    await member.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
+    await outsider.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
+    await member.browser(`cold refused ${mode} link has a visible way back`, async page => {
+      await open(page, '/reviews');
+      await expect(visible(page, 'reviews:list').or(visible(page, 'reviews:column-list')).first()).toBeVisible();
+      await open(page, path);
+      await expect(error(page).first()).toBeVisible();
+      await page.getByRole('button', { name: /^(close|go back|back)$/i }).filter({ visible: true }).last().click();
+      await expect(visible(page, 'reviews:list').or(visible(page, 'reviews:column-list')).first()).toBeVisible();
+    });
+    await owner.browser(`cold reopen as the ${mode} Review Owner`, async page => {
+      await open(page, path);
+      await expect(visible(page, 'review-detail:round')).toBeVisible();
+    });
+    assert.equal((await owner.action('review.get', { reviewId })).review.reviewId, reviewId);
+  }
+});

@@ -63,7 +63,7 @@ export async function createSourceSession({ command, homeId, machineId, cwd }, s
     '--machine-id', machineId, '--path', cwd, '--agent', selection.engineId ?? 'claude',
     ...(selection.modelId ? ['--model', selection.modelId] : []),
     ...(selection.providerConnectionId ? ['--provider-connection', selection.providerConnectionId] : []),
-    '--permission-mode', 'read_only', '--title', 'Disposable Review source Session',
+    '--permission-mode', selection.permissionMode ?? 'read_only', '--title', 'Disposable Review source Session',
     '--spawn-attempt-id', randomUUID(), '--prompt', selection.prompt ?? 'Reply with a short readiness confirmation.', '--wait']);
   const sessionId = result.sessionId ?? result.session?.id;
   assert.ok(sessionId);
@@ -108,4 +108,12 @@ export async function nextDetachedRound(action, previousRunId, reviewId, ordinal
   assert.notEqual(next.runId, previousRunId);
   await waitForReviewRun(action, next.runId);
   return next;
+}
+
+export async function grantReviewView(owner, viewer, reviewId) {
+  await owner.action('friends.add', { uid: viewer.accountId });
+  await viewer.action('friends.add', { uid: owner.accountId });
+  await owner.action('artifact.access.grants.set', { artifactId: reviewId,
+    principal: { kind: 'account', accountId: viewer.accountId }, accessLevel: 'view' });
+  assert.equal((await viewer.action('review.get', { reviewId })).review.reviewId, reviewId);
 }

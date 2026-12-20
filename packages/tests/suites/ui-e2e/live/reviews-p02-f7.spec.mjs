@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { finishDetachedReview, reviewRow } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { finishDetachedReview, grantReviewView, reviewRow } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 
 const { getDefaultCollectionSpaceIdV1 } = await fromRepo('packages/protocol/src/collections/spaces/collectionSpacesV1.ts');
 const allReviews = getDefaultCollectionSpaceIdV1('review');
 const name = 'Release Reviews';
 
-await replayReviewJourney('P02-F7', async ({ action, browser, open, cwd, home }) => {
+await replayReviewJourney('P02-F7', async owner => {
+  const { action, browser, open, cwd, home } = owner;
   const { reviewId } = await finishDetachedReview({ action, cwd });
   const control = await finishDetachedReview({ action, cwd });
   async function chooseRowAction(page, label) {
@@ -34,7 +35,7 @@ await replayReviewJourney('P02-F7', async ({ action, browser, open, cwd, home })
       throw error;
     }
   }
-  const spaceId = await browser('add Review through its row menu', async page => {
+  async function addFromAll(page) {
     await open(page, '/reviews');
     await visible(page, 'reviews-space-title').click();
     await visible(page, 'reviews-space-menu-new').click();
@@ -47,7 +48,13 @@ await replayReviewJourney('P02-F7', async ({ action, browser, open, cwd, home })
     await expect(reviewRow(page, reviewId)).toBeVisible();
     await expect(reviewRow(page, control.reviewId)).toHaveCount(0);
     return id;
-  });
+  }
+  const viewer = await owner.createAccount('viewer');
+  await grantReviewView(owner, viewer, reviewId);
+  await viewer.action('review.get', { reviewId: control.reviewId }, { expectRefusal: 'review_not_found' });
+  const spaceId = await browser('add Review through its row menu', addFromAll);
+  const viewerSpaceId = await viewer.browser('View recipient organizes the shared Review independently', addFromAll);
+  assert.notEqual(viewerSpaceId, spaceId);
   const readSpace = async () => (await action('reviews.list', { spaceId, spaceMembershipMode: 'manual_only', limit: 10 })).items
     .map(item => item.reviewId);
   assert.deepEqual(await readSpace(), [reviewId]);
@@ -62,6 +69,16 @@ await replayReviewJourney('P02-F7', async ({ action, browser, open, cwd, home })
     await expect(reviewRow(page, control.reviewId)).toBeVisible();
   });
   assert.deepEqual(await readSpace(), []);
+  const viewerList = await viewer.action('reviews.list', {
+    spaceId: viewerSpaceId, spaceMembershipMode: 'manual_only', limit: 10,
+  });
+  assert.deepEqual(viewerList.items.map(item => item.reviewId), [reviewId]);
+  await viewer.browser('cold recipient membership survives the Owner removal', async page => {
+    await open(page, '/reviews');
+    await visible(page, `reviews-space-strip:${viewerSpaceId}`).click();
+    await expect(reviewRow(page, reviewId)).toBeVisible();
+    await expect(reviewRow(page, control.reviewId)).toHaveCount(0);
+  });
   await browser('cold empty saved space', async page => {
     await open(page, '/reviews');
     await visible(page, `reviews-space-strip:${spaceId}`).click();
