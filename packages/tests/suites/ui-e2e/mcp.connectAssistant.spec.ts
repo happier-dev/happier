@@ -580,7 +580,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 : null;
             const auth = enrolled?.auth ?? await createTestAccountRecoveryAuth(serverUrl, fixture);
             ownAccount(serverUrl, auth.token);
-            async function startAccountMachine(name: string) {
+            const startAccountMachine = async (name: string) => {
                 const cliHome = join(testDir, name);
                 const terminal = enrolled
                     ? { auth: await createTestTerminalAuth(serverUrl, enrolled.auth, 'ml-dsa-65'), mode: 'dataKey' as const }
@@ -596,7 +596,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 });
                 stop.unshift(() => daemon.stop());
                 return machineId;
-            }
+            };
 
             // Both are reachable Machines of this Account. Consent grants only the first.
             const machineId = await startAccountMachine('allowed-machine');
