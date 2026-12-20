@@ -14534,6 +14534,8 @@ const pluginSettingsPresentationTranslations = { ja: {
             listingNotFoundBody: 'ソースから削除されたか、このマシンが現在ソースに接続できない可能性があります。',
             developmentSourcesTitle: '開発中のプラグイン',
             chooseMachineInstalled: 'ヘッダーでマシンを選ぶと、そのプラグインが表示されます。',
+            chooseMachineDetail: 'ヘッダーでマシンを選ぶと、そのマシンでこのプラグインを管理できます。',
+            chooseMachineDevelopment: 'ヘッダーでマシンを選ぶと、そのマシンでプラグインを開発できます。',
             chooseMachineBrowse: 'ヘッダーでマシンを選ぶと、インストールできるプラグインを探せます。',
             openAsPage: 'ページで開く',
             detailInstalledLabel: 'インストール済みのプラグイン',

@@ -14602,6 +14602,8 @@ const pluginSettingsPresentationTranslations = { de: {
             listingNotFoundBody: 'Er wurde möglicherweise aus seiner Quelle entfernt, oder dieser Rechner erreicht die Quelle gerade nicht.',
             developmentSourcesTitle: 'Plugins in Entwicklung',
             chooseMachineInstalled: 'Wähle oben einen Rechner, um seine Plugins zu sehen.',
+            chooseMachineDetail: 'Wähle oben einen Rechner, um dieses Plugin darauf zu verwalten.',
+            chooseMachineDevelopment: 'Wähle oben einen Rechner, um darauf Plugins zu entwickeln.',
             chooseMachineBrowse: 'Wähle oben einen Rechner, um Plugins zu durchsuchen, die er installieren kann.',
             noSavedDetails: 'Für diesen Rechner sind keine Plugin-Details gespeichert.',
             projectionFailedTitle: 'Die Plugin-Registry dieses Rechners konnte nicht geladen werden',

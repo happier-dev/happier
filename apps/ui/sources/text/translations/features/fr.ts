@@ -14615,6 +14615,8 @@ const pluginSettingsPresentationTranslations = { fr: {
             listingNotFoundBody: 'Elle a peut-être été retirée de sa source, ou cette machine ne peut pas joindre la source pour le moment.',
             developmentSourcesTitle: 'Plugins en développement',
             chooseMachineInstalled: 'Choisis une machine dans l’en-tête pour voir ses plugins.',
+            chooseMachineDetail: 'Choisis une machine dans l’en-tête pour y gérer ce plugin.',
+            chooseMachineDevelopment: 'Choisis une machine dans l’en-tête pour y développer des plugins.',
             chooseMachineBrowse: 'Choisis une machine dans l’en-tête pour parcourir les plugins qu’elle peut installer.',
             openAsPage: 'Ouvrir en page',
             detailInstalledLabel: 'Plugin installé',

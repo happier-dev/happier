@@ -990,7 +990,7 @@ export function DevelopmentPluginsSection(props: Readonly<{
                 props.noTarget ? (
                     <Item
                         testID="settings.plugins.management.development.noTarget"
-                        title={t('settingsPlugins.surfaces.chooseMachineInstalled')}
+                        title={t('settingsPlugins.surfaces.chooseMachineDevelopment')}
                         showChevron={false}
                         mode="info"
                     />

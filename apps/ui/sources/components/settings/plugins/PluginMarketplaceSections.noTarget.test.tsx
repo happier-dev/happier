@@ -59,7 +59,8 @@ describe('Plugins page without a chosen machine', () => {
             onStartCreatedDevelopment={noop} onCreateWithAgentFromCreated={noop} onDevelopSourceRoot={noop}
             onEditWithAgent={noop} onRunAction={noop} />);
         const text = screen.getTextContent();
-        expect(text).toContain('settingsPlugins.surfaces.chooseMachineInstalled');
+        // Development says what choosing a machine lets you do here, not the installed list's copy.
+        expect(text).toContain('settingsPlugins.surfaces.chooseMachineDevelopment');
         expect(text).not.toContain('settingsPlugins.developmentEmpty');
     });
 

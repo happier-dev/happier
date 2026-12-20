@@ -14624,6 +14624,8 @@ const pluginSettingsPresentationTranslations = { ru: {
             listingNotFoundBody: 'Возможно, её удалили из источника, или эта машина сейчас не может связаться с источником.',
             developmentSourcesTitle: 'Плагины в разработке',
             chooseMachineInstalled: 'Выберите машину в заголовке, чтобы увидеть её плагины.',
+            chooseMachineDetail: 'Выберите машину в заголовке, чтобы управлять этим плагином на ней.',
+            chooseMachineDevelopment: 'Выберите машину в заголовке, чтобы разрабатывать на ней плагины.',
             chooseMachineBrowse: 'Выберите машину в заголовке, чтобы просмотреть плагины, которые она может установить.',
             openAsPage: 'Открыть страницей',
             detailInstalledLabel: 'Установленный плагин',

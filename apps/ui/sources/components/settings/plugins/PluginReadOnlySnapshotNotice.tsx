@@ -5,8 +5,8 @@ import { t } from '@/text';
 
 import type { PluginReadOnlySnapshotReason } from './model/pluginMarketplaceModel';
 
-function resolveNoticeSubtitle(reason: Exclude<PluginReadOnlySnapshotReason, 'refreshing'>): string {
-    if (reason === 'noTarget') return t('settingsPlugins.surfaces.chooseMachineInstalled');
+function resolveNoticeSubtitle(reason: Exclude<PluginReadOnlySnapshotReason, 'refreshing'>, noTargetDescription: string | undefined): string {
+    if (reason === 'noTarget') return noTargetDescription ?? t('settingsPlugins.surfaces.chooseMachineInstalled');
     if (reason === 'installationUnavailable') {
         return t('settingsPlugins.installationReadUnavailable');
     }
@@ -34,6 +34,8 @@ function resolveNoticeTitle(reason: Exclude<PluginReadOnlySnapshotReason, 'refre
 export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySnapshotNotice(props: Readonly<{
     testID: string;
     reason: PluginReadOnlySnapshotReason;
+    /** What choosing a machine gets on this page ("manage this plugin on it"); the plugin list's sentence otherwise. */
+    noTargetDescription?: string;
     onRetry?: () => void;
 }>) {
     // Retained content is already visible. Routine refresh is not a warning or a second
@@ -46,7 +48,7 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
             testID={props.testID}
             tone="warning"
             title={resolveNoticeTitle(props.reason)}
-            description={resolveNoticeSubtitle(props.reason)}
+            description={resolveNoticeSubtitle(props.reason, props.noTargetDescription)}
             accessibilityLiveRegion="polite"
             action={onRetry ? { label: t('common.retry'), onPress: onRetry, testID: `${props.testID}-retry` } : null}
         />
