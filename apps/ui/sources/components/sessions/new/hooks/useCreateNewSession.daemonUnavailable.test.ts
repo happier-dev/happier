@@ -1017,16 +1017,20 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it.each([
-    ['string', 'Draft commit refused', 'action_failed'],
-    ['typed object', { ok: false, error: 'Draft revision is unavailable', message: 'Draft revision is unavailable', errorCode: 'draft_revision_unavailable' }, 'draft_revision_unavailable'],
-  ])('preserves a %s rejection from submitted authoring', async (_kind, cause, code) => {
+    ['string', 'Draft commit refused', 'action_failed', 'newSession.failedToStart'],
+    ['typed object', { ok: false, error: 'Draft revision is unavailable', message: 'Draft revision is unavailable', errorCode: 'draft_revision_unavailable' }, 'draft_revision_unavailable', 'Draft revision is unavailable'],
+  ])('preserves a %s rejection from submitted authoring', async (_kind, cause, code, reason) => {
     const { useCreateNewSession, modalAlertSpy, storageState } = await setupHarness();
     const params = createRetryParams(storageState.settings, {
       flushAuthoringDraft: () => { throw cause; },
     });
     const hook = await renderHook(() => useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(typeof cause === 'string' ? cause : cause.message);
+    // The typed refusal's own sentence leads; its code stays behind Technical details.
+    const [, body, buttons] = modalAlertSpy.mock.calls.at(-1)!;
+    expect(body).toBe(reason);
+    const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
+    technical!.onPress!();
     expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
     await hook.unmount();
   });
@@ -3040,6 +3044,64 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect.stringContaining('newSession.launchStillPendingBody'),
       undefined,
     );
+
+    await hook.unmount();
+  });
+
+  it('presents a launch that fails to reach its Home as the start-failure sentence, with codes behind Technical details', async () => {
+    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    // A browser fetch that never reached its Home rejects with this exact TypeError.
+    sessionSpawnNewActionBoundarySpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const machineEnvPresence: UseMachineEnvPresenceResult = {
+      isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {},
+    };
+    const hook = await renderHook(() =>
+      useCreateNewSession({
+        launchIntentSignature: 'test-launch-intent',
+        router: { push: vi.fn(), replace: vi.fn() },
+        selectedMachineId: 'm1',
+        selectedPath: '/tmp',
+        selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
+        setIsCreating: vi.fn(),
+        setIsResumeSupportChecking: vi.fn(),
+        useProfiles: false,
+        selectedProfileId: null,
+        profileMap: new Map(),
+        recentMachinePaths: [],
+        agentType: 'codex' as any,
+        permissionMode: 'default' as PermissionMode,
+        modelMode: 'default' as ModelMode,
+        promptStore: createNewSessionPromptStore('Start here'),
+        resumeSessionId: '',
+        agentNewSessionOptions: null,
+        machineEnvPresence,
+        secrets: [],
+        secretBindingsByProfileId: {},
+        selectedSecretIdByProfileIdByEnvVarName: {},
+        resolveSavedSecretReference,
+        sessionOnlySecretValueByProfileIdByEnvVarName: {},
+        selectedMachineCapabilities: {},
+        targetServerId: undefined,
+        allowedTargetServerIds: undefined,
+      }),
+    );
+
+    await act(async () => {
+      await hook.getCurrent().handleCreateSession();
+    });
+    await flushHookEffects({ runOnlyPendingTimers: true });
+
+    const failureAlerts = modalAlertSpy.mock.calls.filter((call) => call[0] === 'common.error');
+    expect(failureAlerts).toHaveLength(1);
+    const [, body, buttons] = failureAlerts[0]!;
+    // One human sentence: no exception text, error code or technical field inlined.
+    expect(body).toBe('newSession.failedToStart');
+    const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
+    expect(technical).toBeDefined();
+    modalAlertSpy.mockClear();
+    technical!.onPress!();
+    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining('action_failed'), undefined);
+    expect(String(modalAlertSpy.mock.calls[0]?.[1])).not.toContain('Failed to fetch');
 
     await hook.unmount();
   });

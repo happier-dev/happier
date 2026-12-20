@@ -105,6 +105,7 @@ import {
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useNewSessionEmbeddedHost, useNewSessionHostCreationProfile, useNewSessionHostParams, useNewSessionHostSpawnExecutor } from '@/components/sessions/new/navigation/newSessionHost';
@@ -3090,15 +3091,17 @@ export function useCreateNewSession(params: Readonly<{
             });
             if (!mountedRef.current && !launchOutlivesSurfaceRef.current) return;
             // Instructions that could not be prepared keep the draft and say so (60s2/61s1).
+            // A thrown launch failure reads as its typed refusal's copy, or else the start-failure sentence;
+            // exception text ("Failed to fetch") and codes stay behind Technical details, never in the body.
             const failure = normalizeActionExecutorThrownError(error);
-            const errorMessage = error instanceof NewSessionInstructionsPreparationError
-                ? t('bots.create.documentFailed')
-                : getErrorMessage(error instanceof Error ? error : failure.error);
-            launchDialogs.alert(t('common.error'), [
-                t('errors.errorWithCode', { message: errorMessage, code: failure.errorCode }),
-                formatActionFailureDetails({ code: failure.errorCode,
-                    context: { requestId: failure.requestId ?? null }, failureCause: failure.failureCause }),
-            ].join('\n'));
+            alertActionFailure({
+                reason: error instanceof NewSessionInstructionsPreparationError
+                    ? t('bots.create.documentFailed')
+                    : resolveActionExecutionErrorMessage(error,
+                        resolveSessionSpawnNewActionFailureMessage({ ok: false, ...failure }, 'details')),
+                code: failure.errorCode, requestId: failure.requestId,
+                failureCause: failure.failureCause, context: readSafeFailureDetails(failure.details),
+            }, launchDialogs.alert);
             latestParamsRef.current.setIsCreating(false);
         } finally {
             try {
