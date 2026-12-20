@@ -33,6 +33,8 @@ export async function readReviewSessionStatusV1(ctx: ActionExecutorContext, sess
 export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx: ActionExecutorContext,
   sessionId: string | undefined, serverId: string | undefined, cwd: string | undefined,
   executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<string | undefined> {
+  // A scoped Review carries its own data key, not custody of the requester's Project rows.
+  if (ctx.externalActionExecutionAuthorization?.binding.restrictedReviewStartCodec) return undefined;
   let source: ProjectContextSourceResolutionV1 | undefined;
   if (sessionId && deps.sessionStatusGet) {
     const status = sessionStatus ?? await readReviewSessionStatusV1(ctx, sessionId, executeHostChild, true);

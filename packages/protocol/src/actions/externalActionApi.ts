@@ -1961,7 +1961,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
     || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
-    || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
+    || value.workflowActionOrigin
     || value.managedAdmission || value.managedContinuation || value.sessionPresetAcquisition
     || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
     || value.handoffPreflight)) {
@@ -2251,14 +2251,15 @@ export function isForeignProviderDescribeBindingV1(binding: ExternalActionExecut
 
 /**
  * A signed Session crosses to another Account's Machine only as a collector read with its one-request
- * codec, or as the contributed child its Account plugin caller invoked (Home binds that caller at issuance).
+ * codec, a scoped Review with its own data key, or the contributed child its Account plugin caller invoked.
+ * Home binds the plugin caller at issuance.
  */
 export function isExternalActionHomeRelayAccountEligible(
     binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin'
-      | 'telemetryCollectorCodec' | 'sessionPluginChild'>,
+      | 'telemetryCollectorCodec' | 'sessionPluginChild' | 'restrictedReviewStartCodec'>,
 ): boolean {
     return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true
-      || binding.sessionPluginChild !== undefined;
+      || binding.sessionPluginChild !== undefined || binding.restrictedReviewStartCodec === true;
 }
 
 /** The Session-origin child's immediate Account plugin caller, as Home binds it at issuance. */

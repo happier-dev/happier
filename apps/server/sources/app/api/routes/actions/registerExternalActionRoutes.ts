@@ -1114,13 +1114,13 @@ export function registerExternalActionRoutes(
                 if (denied) return sendExternalActionJson(reply, 403,
                     projectExternalActionMachineReachDeniedV1(denied.details, body.data.envelope.requestId));
             }
-            // Only a person's own start can travel sealed to the installation. Agents, Workflows,
-            // handoffs and retained roots keep the admission they have.
+            // Review starts, including Session requests, carry only their Review key to the installation.
             const isScopedStartAction = actionId.data === 'session.spawn_new' || actionId.data === 'review.start';
             const directSessionStart = isScopedStartAction && body.data.envelope.v === 2
                 && target.kind === 'machine' && target.machineId === receivingMachineId
                 && 'authentication' in principal && principal.authentication.kind === 'account'
-                && !body.data.sessionActionOrigin && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
+                && (actionId.data === 'review.start' || !body.data.sessionActionOrigin)
+                && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
@@ -1183,12 +1183,13 @@ export function registerExternalActionRoutes(
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
                 const scopedPersonStart = directSessionStart && !admission.sessionPresetAcquisition;
-                const scopedStartCodec = isScopedStartAction && requesterMode?.mode === 'e2ee'
+                const restrictedReviewStartCodec = actionId.data === 'review.start' && scopedPersonStart
+                    && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
+                const scopedStartCodec = restrictedReviewStartCodec || isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && readSessionStartOnMachine({ requesterAccountId: principal.accountId, custodianAccountId: admission.custodianAccountId,
                         effectiveAccessClass, installationAccessClass: machine?.accessClass,
                         postQuantumRequester: scopedPersonStart && requesterMode.postQuantum }) === 'scoped';
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === 'session.spawn_new';
-                const restrictedReviewStartCodec = scopedStartCodec && actionId.data === 'review.start';
                 if (scopedStartCodec && machine && !machine.installationXWingPublicKey) {
                     // Only an updated Happier registers the key this start is sealed to.
                     return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,

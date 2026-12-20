@@ -18,7 +18,7 @@ import { traceExternalActionStage } from '@/daemon/externalActions/externalActio
 import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { isRetainedSessionAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
@@ -161,8 +161,8 @@ export function registerExternalActionRpcHandler(
       options.resolveRestrictedMachineScope?.(), request.executionAuthorization,
     );
     const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
-      || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.restrictedTarget === true
-        && binding.accountId !== binding.custodianAccountId);
+      || ((binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
+        && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId);
     // A Home-admitted Local History PAT read uses the executor's requester
     // metadata projection. It does not open the requester's Account Settings.
     const machineAdmission = context?.machineAdmission;
@@ -183,6 +183,7 @@ export function registerExternalActionRpcHandler(
         && !installedRestrictedSpawn
         && !tokenLocalHistoryRead
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
+        && request.executionAuthorization.binding.restrictedReviewStartCodec !== true
         && (!options.prepareRequesterAccountContext || !request.executionAuthorization.requesterAccountContext
           && !isRetainedSessionAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;
     if (refusedTargetPhase) {

@@ -418,7 +418,8 @@ function currentControllerAuthorization(args: RunArgs, retainCombinedAccountRoot
     effectivePermissionMode: effective.effectiveMode,
     principal: principal(args),
     ...(original && (!('authentication' in original.binding) || retainCombinedAccountRoot) ? {
-      externalActionExecutionAuthorization: { v: original.v, token: original.token, binding: original.binding },
+      externalActionExecutionAuthorization: { v: original.v, token: original.token, binding: original.binding,
+        ...(original.requesterAccountContext ? { requesterAccountContext: original.requesterAccountContext } : {}) },
       ...(reviewed ? { reviewedChild: reviewed } : {}),
     } : {}),
     ...(args.context.actionCaller?.kind === 'workflowRun' && args.context.actionCaller.authorization.sourceAuthority

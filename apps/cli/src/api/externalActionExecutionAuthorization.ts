@@ -145,6 +145,7 @@ import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPubli
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -836,7 +837,8 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
     'installation_missing', 'installation_revoked', 'installation_replaced']),
 });
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
-  & Readonly<{ installationId: string; installationPublicKey?: string | null; installationKeySelfBindingV1?: string; accessClass?: MachineAccessClassV1 }>;
+  & Readonly<{ installationId: string; installationPublicKey?: string | null; installationKeySelfBindingV1?: string; accessClass?: MachineAccessClassV1;
+    metadata?: unknown }>;
 
 /** Fresh authenticated installation publication; offline is not revocation. */
 export async function readExternalActionInstalledMachineResult(input: Readonly<{
@@ -1280,8 +1282,14 @@ async function readTelemetryCollectorKeyPins(authorization: ExternalActionExecut
       readTelemetryEnvironmentContentV1(authorization.binding)) : undefined;
 }
 
-/** A Session collector read's one-request key stays in this process between its Home mint and its delivery. */
-const sessionTelemetryReadMaterial = new WeakMap<ExternalActionRequestEnvelope, Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>>();
+/** A Session invocation's one-request key stays in this process between its Home mint and delivery. */
+const sessionInvocationTransportMaterial = new WeakMap<ExternalActionRequestEnvelope, Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>>();
+
+function createRestrictedReviewBirth(contentRoot: Uint8Array, reviewDataKey: Uint8Array = randomBytes(32)) {
+  return { reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    suite: 'self', purpose: 'artifact', contentRoot, dataKey: reviewDataKey, randomBytes,
+  })) };
+}
 
 type OriginalAccountActionPreparation = ActionExecuteResult | Readonly<{
   deliver: () => Promise<ActionExecuteResult>;
@@ -1745,6 +1753,7 @@ async function prepareOriginalAccountAction(
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
   const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped';
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
+  const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   if (encryptedRestrictedSpawn && restrictedSpawnBeforeActionSelection === undefined) {
@@ -1794,7 +1803,7 @@ async function prepareOriginalAccountAction(
     workflowRecipient = { installed, installationPublicKey: installed.installationPublicKey, custodianAccountId: installed.access.custodian.accountId };
   }
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
-  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
+  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedForeignReview || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
   let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
@@ -2109,20 +2118,33 @@ async function prepareOriginalAccountAction(
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
     const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = minted.authorization;
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
+      || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
       || !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, restrictedSpawnBeforeActionSelection)
       || restrictedSpawn && (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
+    let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
     let restrictedInstallationKey: Uint8Array | undefined;
     let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     const teamDirectPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>> = [];
-    if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
+    if ((encryptedRestrictedSpawn || encryptedForeignReview) && sessionSpawnInstallation) {
       const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
-      if (!verified || !sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      if (!verified) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       restrictedInstallationKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
       installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
+    }
+    if (encryptedForeignReview) {
+      if (!installationXWing || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');
+      try {
+        const account = await phase('account_write_currentness', readAccountStorage);
+        if (account.mode !== 'e2ee' || !account.material.contentRoot || !await isCurrent()) return fail('requester_account_material_unavailable');
+        restrictedReviewBirth = createRestrictedReviewBirth(account.material.contentRoot, restrictedSessionDataKey);
+      } catch (error) { return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable'); }
+    }
+    if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
+      if (!sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
         if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) {
@@ -2188,10 +2210,13 @@ async function prepareOriginalAccountAction(
                 serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
             if (requiresPin && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerMaterial,
+              ...(encryptedForeignReview ? { executorKeyPin: installedPublication && typeof installedPublication.metadata === 'string'
+                ? await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode) : null } : {}),
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
               ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
               ...(invocation ? { invocation } : {}),
               ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
+              ...(restrictedReviewBirth ? { restrictedReviewBirth } : {}),
               ...(encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
               ...(installationXWing ? { installationXWing } : {}),
               installationPublicKey, randomBytes });
@@ -2424,14 +2449,16 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
   const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
     [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
-  const telemetryMaterial = telemetryRead ? sessionTelemetryReadMaterial.get(input.envelope) : undefined;
-  const accountMaterial = input.envelope.v === 2 && !telemetryRead ? resolveCliAccountScopedCryptoMaterial(input.credentials) : null;
-  if (input.envelope.v === 2 && !accountMaterial && !telemetryMaterial) return fail('content_unavailable');
-  const material = telemetryMaterial ?? (accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : undefined);
+  const invocationMaterial = telemetryRead || root.restrictedReviewStartCodec ? sessionInvocationTransportMaterial.get(input.envelope) : undefined;
+  if (root.restrictedReviewStartCodec && (!invocationMaterial || !input.authorization.requesterAccountContext)) return fail('content_unavailable');
+  const telemetryMaterial = telemetryRead ? invocationMaterial : undefined;
+  const accountMaterial = input.envelope.v === 2 && !invocationMaterial ? resolveCliAccountScopedCryptoMaterial(input.credentials) : null;
+  if (input.envelope.v === 2 && !accountMaterial && !invocationMaterial) return fail('content_unavailable');
+  const material = invocationMaterial ?? (accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : undefined);
   const actionInput = input.actionInput !== undefined
     ? input.actionInput : input.envelope.v === 1 ? input.envelope.input : undefined;
   // A Session's plugin child runs under the requester's own Account selection on the receiving Machine.
-  const consumesRequesterAccountContent = !telemetryRead && (root.sessionPluginChild !== undefined
+  const consumesRequesterAccountContent = !telemetryRead && !root.restrictedReviewStartCodec && (root.sessionPluginChild !== undefined
     || doesExternalActionConsumeRequesterAccountContentV1({ actionId: root.actionId, input: actionInput, target: root.target }));
   const existingRequesterAccountContext = consumesRequesterAccountContent
     ? input.authorization.requesterAccountContext : undefined;
@@ -2442,6 +2469,8 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
     v: 1,
     token: input.authorization.token,
     binding: root,
+    ...(root.restrictedReviewStartCodec && input.authorization.requesterAccountContext
+      ? { requesterAccountContext: input.authorization.requesterAccountContext } : {}),
     ...(existingRequesterAccountContext ? { requesterAccountContext: existingRequesterAccountContext } : {}),
   };
   if (consumesRequesterAccountContent && !existingRequesterAccountContext) {
@@ -3082,6 +3111,8 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   /** Unverified associated-data candidate, never an authentication decision. */
   tokenEpochHint: number;
   token: string;
+  /** Source-local requester custody; never serialized onto the execution carrier. */
+  credentials?: StoredCredentials;
   /** Only the incumbent authenticated Session host supplies this origin. */
   sessionActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin'];
   /** A Session child's immediate Account plugin caller; Home binds it into the Session proof. */
@@ -3127,6 +3158,9 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   let sessionActionOrigin: ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin'];
   // Another Machine's collector opens this read with its own one-request key, as an Account read does.
   let telemetryRead: DeploymentTelemetryReadAdmissionV1 | undefined;
+  let reviewMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
+  let reviewInstalled: InstalledMachine | undefined;
+  let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
   try {
     actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
     pendingResetStartAdmission = actionId === 'session.pending.resetStart.set'
@@ -3166,11 +3200,26 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       if (!Number.isSafeInteger(authentication.tokenEpoch)) return refused('preparation', 'requester_token_epoch');
       requesterIdentity = { authentication };
     }
+    if (sessionActionOrigin && actionId === 'review.start' && input.accountEncryptionMode === 'e2ee' && input.target.kind === 'machine') {
+      const installed = await readExternalActionInstalledMachineResult({ serverHttpBaseUrl: input.serverHttpBaseUrl,
+        machineId: input.target.machineId,
+        headers: { Authorization: `Bearer ${input.token}` },
+        ...(input.signal ? { signal: input.signal } : {}) });
+      if (!installed.ok || !installed.machine.access?.custodian.accountId) return refused('preparation', 'review_receiver_installation');
+      if (installed.machine.access.custodian.accountId !== input.accountId) {
+        const contentRoot = input.actionCrypto?.material.contentRoot;
+        if (!contentRoot) return refused('preparation', 'account_encryption_material');
+        reviewInstalled = installed.machine;
+        reviewMaterial = { type: 'dataKey', machineKey: randomBytes(32) };
+        restrictedReviewBirth = createRestrictedReviewBirth(contentRoot);
+      }
+    }
     const telemetry = sessionActionOrigin && input.sourceMachineId !== input.machineId && input.target.kind === 'machine' && !input.target.project
       ? projectDeploymentTelemetryReadAdmissionV1(actionId, input.input) : undefined;
     if (isSessionDeploymentTelemetryReadAdmissionV1(telemetry)) telemetryRead = telemetry;
     const telemetryMaterial = telemetryRead ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
-    const actionCrypto = telemetryMaterial ? { material: telemetryMaterial, writePolicy: 'invocation' as const } : input.actionCrypto;
+    const invocationMaterial = telemetryMaterial ?? reviewMaterial;
+    const actionCrypto = invocationMaterial ? { material: invocationMaterial, writePolicy: 'invocation' as const } : input.actionCrypto;
     if (input.accountEncryptionMode === 'e2ee' || telemetryMaterial) {
       if (!actionCrypto) return refused('preparation', 'account_encryption_material');
       envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -3190,8 +3239,8 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       });
       if (telemetryMaterial) {
         envelope = { ...envelope, telemetryCollectorCodec: true };
-        sessionTelemetryReadMaterial.set(envelope, telemetryMaterial);
       }
+      if (invocationMaterial) sessionInvocationTransportMaterial.set(envelope, invocationMaterial);
     } else {
       const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, input.input);
       envelope = ExternalActionRequestEnvelopeSchema.parse({
@@ -3238,6 +3287,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   }
   if (!await isCurrent()) return refused('binding', 'active_session_action');
   const binding = minted.authorization.binding;
+  if (Boolean(binding.restrictedReviewStartCodec) !== Boolean(reviewMaterial)) return refused('binding', 'review_receiver_codec');
   // Workflow requests are signed by their publisher and minted for the selected receiver.
   const receiverMachineId = input.workflowActionOrigin && input.target.kind === 'machine'
     ? input.target.machineId : input.machineId;
@@ -3266,8 +3316,33 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
     || !externalActionTargetsEqualV1(binding.target, input.target)) return refused('binding', 'home_authorization_binding');
   // The destination daemon owns HTTP effect signatures. A remote source only
   // forwards the same Home proof; it must not impersonate the destination signer.
+  let reviewAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
+  if (reviewMaterial && restrictedReviewBirth && reviewInstalled) {
+    const recipient = minted.authorization.sessionSpawnInstallation;
+    const verified = recipient && await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: recipient });
+    if (!verified || binding.installationId !== reviewInstalled.installationId
+      || binding.custodianAccountId !== reviewInstalled.access?.custodian.accountId) return refused('binding', 'review_receiver_recipient');
+    try {
+      const executorKeyPin = input.credentials && typeof reviewInstalled.metadata === 'string'
+        ? await readOwnInstalledExecutorKeyPin(reviewInstalled, input.credentials, 'e2ee') : null;
+      const authorization = sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: reviewMaterial,
+        restrictedReviewBirth, executorKeyPin,
+        invocation: { surface: 'agent', authority: 'account_automation', caller: sessionActionOrigin!.caller,
+          requesterPolicy: { actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: binding.requestId, approvalRequired: false } },
+        installationPublicKey: decodeBase64(verified.expected.installationEd25519Pk, 'base64url'),
+        installationXWing: { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() },
+        randomBytes });
+      reviewAuthorization = Object.freeze(authorization);
+    } catch (error) {
+      const failure = parseActionExecuteFailure(error);
+      if (failure) return { ...refused('binding', 'review_receiver_key'), code: failure.errorCode,
+        ...(failure.details === undefined ? {} : { details: failure.details }),
+        ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
+      throw error;
+    }
+  }
   if (remoteReceiver && !input.controllerCodecMaterial)
-    return { authorization: Object.freeze(minted.authorization), envelope };
+    return { authorization: reviewAuthorization ?? Object.freeze(minted.authorization), envelope };
   const continuationChecker = input.isContinuationCurrent;
   const continuationCurrent = sessionActionOrigin && continuationChecker
     ? async () => await continuationChecker(minted.authorization)
@@ -3287,13 +3362,13 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       || !installed.machine.installationPublicKey) return refused('binding', 'receiver_installation_key');
     codecPublicKey = decodeBase64(installed.machine.installationPublicKey);
   }
-  const carried = input.controllerCodecMaterial ? sealManagedControllerActionCodecV1({
+  const carried = reviewAuthorization ?? (input.controllerCodecMaterial ? sealManagedControllerActionCodecV1({
     authorization: minted.authorization, material: input.controllerCodecMaterial,
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     installationPublicKey: codecPublicKey ?? deriveEd25519KeyPair((typeof input.privateKey === 'string'
       ? decodeBase64(input.privateKey, 'base64url') : input.privateKey).slice(0, ED25519_PUBLIC_KEY_BYTES)).publicKey,
     randomBytes,
-  }) : minted.authorization;
+  }) : minted.authorization);
   if (remoteReceiver) return { authorization: Object.freeze(carried), envelope };
   const authorization = await projectExternalActionRequesterHttpAuthorization({
     authorization: carried,

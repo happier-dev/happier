@@ -687,6 +687,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
     const foreignSessionSpawn = foreignGuest && custody.sessionStart === 'scoped' && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
+    const encryptedForeignReview = foreignGuest && custody.accountMode === 'e2ee' && binding.actionId === 'review.start';
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
     const buildLogInstallationId = params.deploymentReadCarrier?.buildLogInstallationId;
@@ -695,7 +696,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (deploymentReadCarrier && (account.credentialAuthorityKind !== 'account' || binding.target.kind !== 'machine')) {
         return failure('admission_unavailable');
     }
-    const prepareManagedControllerCodec = encryptedRestrictedSpawn || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
+    const prepareManagedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
     // This invocation key is independent of every Account key and credential.
     const codecMaterial = prepareManagedControllerCodec ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined;
@@ -929,12 +930,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
         const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = authorization.data;
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
+            || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
             return failure('admission_unavailable');
         }
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
+        let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let restrictedInstallationPublicKey: Uint8Array | undefined;
         let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
+        if (encryptedForeignReview) {
+            if (!sessionSpawnInstallation || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
+            const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
+            if (!verified) return failure('admission_unavailable');
+            restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
+            installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
+            try {
+                const { material: ownerMaterial } = await resolveActionAccountOwnerCrypto(account, params.signal, 'fresh-authority');
+                if (!ownerMaterial.contentRoot) return failure('requester_account_material_unavailable');
+                const reviewDataKey = restrictedSessionDataKey ?? getRandomBytes(32);
+                restrictedReviewBirth = { reviewDataKey: encodeBase64(reviewDataKey),
+                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact',
+                        contentRoot: ownerMaterial.contentRoot, dataKey: reviewDataKey, randomBytes: getRandomBytes })) };
+            } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+            }
+        }
         if (foreignSessionSpawn) {
             if (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
                 || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
@@ -1019,7 +1040,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || (workflowDisclosure || deploymentReadCarrier) && params.invocation?.authority === 'account_automation')) {
             return failure('requester_account_material_unavailable');
         }
-        const managedControllerCodec = encryptedRestrictedSpawn || root.telemetryCollectorCodec === true || foreignGuest && isManagedControllerCodecActionV1(root);
+        const managedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true || foreignGuest && isManagedControllerCodecActionV1(root);
         if (managedControllerCodec !== Boolean(codecMaterial)) return failure('admission_unavailable');
         if (managedControllerCodec && codecMaterial) {
             const telemetryKey = telemetryRead ? telemetryReadInstallationPublicKey : undefined;
@@ -1039,10 +1060,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: codecMaterial, installationPublicKey, randomBytes: getRandomBytes,
-                    executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
+                    executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId)
+                        ?? (encryptedForeignReview ? null : undefined),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
                     ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
+                    ...(restrictedReviewBirth ? { restrictedReviewBirth } : {}),
                     ...(restrictedStartValues ? { startValues: restrictedStartValues } : {}),
                     ...(installationXWing ? { installationXWing } : {}),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });

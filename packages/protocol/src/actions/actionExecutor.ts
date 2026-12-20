@@ -3430,7 +3430,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Session selects the target and does not supply approval policy.
     const accountOnly = (ctx.surface === 'ui' || ctx.surface === 'cli') && isPresentUserHostInvocation(ctx)
       && ctx.approvalProfileId === undefined && ctx.approvalProfile === undefined;
-    const admittedRequesterPolicy = readExternalActionRequesterPolicy(actionId, ctx);
+    const requesterPolicyRoot = hostInternal ? readHostReviewedChildRootV1(ctx, actionId, input) : null;
+    const admittedRequesterPolicy = readExternalActionRequesterPolicy(actionId, ctx)
+      ?? (requesterPolicyRoot ? readExternalActionRequesterPolicy(requesterPolicyRoot.actionId, ctx) : undefined);
     let accountSettings: { settings: ReturnType<typeof readHostActionsSettings> } | undefined;
     // Workflow and Automation discovery may use a different policy surface than their own read admission.
     const discoverySettings = actionId === 'action.spec.search'
@@ -3448,7 +3450,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return accountOnly ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
         : readHostActionsSettings(caller);
     };
-    if (!existingAdmission && !admittedRequesterPolicy?.admittedSessionCollector) {
+    if (!existingAdmission && !admittedRequesterPolicy) {
       const readReference = !accountOnly && ctx.approvalProfileId === undefined ? deps.readActionApprovalProfileId : undefined;
       const readConsents = !accountOnly ? deps.readSessionApprovalConsents : undefined;
       const parallel = ctx.actionCaller?.kind === 'session' && readConsents !== undefined;
@@ -3483,7 +3485,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       ctx = { ...ctx, sessionApprovalConsents };
     }
-    if (!existingAdmission && !admittedRequesterPolicy?.admittedSessionCollector && ctx.approvalProfileId && ctx.approvalProfile === undefined) {
+    if (!existingAdmission && !admittedRequesterPolicy && ctx.approvalProfileId && ctx.approvalProfile === undefined) {
       try {
         ctx = { ...ctx, approvalProfile: deps.readApprovalProfile
           ? await deps.readApprovalProfile(ctx.approvalProfileId, ctx)
@@ -3507,7 +3509,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // another external ingress. Keep the original context for requester and
     // approval provenance, but do not apply its external exposure to the child.
     const enabled = options?.sessionTargetLeaf || existingAdmission && !liveEnvironmentScope ? true : hostInternal
-      ? isHostInternalActionEnabled(spec, ctx)
+      ? isHostInternalActionEnabled(spec, ctx, readInvocationSettings)
       : availability ? availability.available : isActionEnabled(spec, ctx);
     if (!existingAdmission && !enabled) {
       const unavailable = actionDisabled(availability);
@@ -4056,7 +4058,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const triggerWrite = isWorkflowTriggerMutationActionId(actionId);
       const resolved = ceiling ? await resolveActionAgentStartContextV1(deps,
         { ...ctx, callerPermissionMode: permission.effectiveCallerMode }, undefined,
-        triggerWrite ? { purpose: 'workflow_scope' } : undefined) : null;
+        triggerWrite || requesterPolicyRoot?.actionId === REVIEW_START_ACTION_ID_V1
+          ? { purpose: 'workflow_scope' } : undefined) : null;
       if (resolved && 'ok' in resolved) return resolved;
       if (!resolved || !ceiling) {
         return actionId.startsWith('workflow.definition.')

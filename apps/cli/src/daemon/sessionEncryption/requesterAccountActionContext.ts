@@ -64,6 +64,16 @@ export type RequesterAccountActionContext = Readonly<{
   dispose(): Promise<void>;
 }>;
 
+/** Private, admitted Review custody: no Account content key or sign-in. */
+export type RequesterReviewKey = Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
+const requesterReviewKeys = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey>();
+export function retainRequesterReviewKey(authorization: ExternalActionExecutionAuthorizationV1, key: RequesterReviewKey): void {
+  requesterReviewKeys.set(authorization, key);
+}
+export function readRequesterReviewKey(authorization?: ExternalActionExecutionAuthorizationV1): RequesterReviewKey | undefined {
+  return authorization ? requesterReviewKeys.get(authorization) : undefined;
+}
+
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');
 
 export const requesterTelemetryArtifact = Symbol('requesterTelemetryArtifact');

@@ -259,6 +259,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         accountEncryptionMode: encryption.mode,
         tokenEpochHint,
         token: credentials.token,
+        credentials,
         ...(actionCrypto ? { actionCrypto } : {}),
         serverId: params.serverId,
         serverIdentityId: origin.serverIdentityId,

@@ -393,17 +393,18 @@ const WorkflowAcceptedAuthorizationBaseV1Schema = lazyZodSchema(() => z.strictOb
 // A signed root can itself carry a Workflow origin. Name this recursive wire
 // boundary instead of asking inference to expand the root back into its Run.
 export type WorkflowAcceptedAuthorizationV1 = z.infer<typeof WorkflowAcceptedAuthorizationBaseV1Schema> & Readonly<{
-  externalActionExecutionAuthorization?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
+  externalActionExecutionAuthorization?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
   reviewedChild?: z.infer<typeof ReviewedActionChildHttpProofV1Schema>;
 }>;
 
 const WorkflowAcceptedExternalActionAuthorizationV1Schema: z.ZodMiniType<NonNullable<WorkflowAcceptedAuthorizationV1['externalActionExecutionAuthorization']>> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), token: z.string().check(z.minLength(1)),
   binding: ExternalActionExecutionAuthorizationV1Schema.shape.binding,
+  requesterAccountContext: ExternalActionExecutionAuthorizationV1Schema.shape.requesterAccountContext,
 }));
 
 export const WorkflowAcceptedAuthorizationV1Schema: z.ZodMiniType<WorkflowAcceptedAuthorizationV1> = lazyZodSchema(() => z.extend(WorkflowAcceptedAuthorizationBaseV1Schema, {
-  /** Original signed authority; no requester codec, Account material or host-private readers. */
+  /** Original signed authority and sealed requester custody; no host-private readers or unsealed Account material. */
   externalActionExecutionAuthorization: z.optional(WorkflowAcceptedExternalActionAuthorizationV1Schema),
   reviewedChild: z.optional(ReviewedActionChildHttpProofV1Schema),
 }).check(z.superRefine((value, context) => {

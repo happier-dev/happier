@@ -466,6 +466,12 @@ const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type RestrictedSessionBirthV1 = Readonly<z.infer<typeof RestrictedSessionBirthV1Schema>>;
 
+const RestrictedReviewBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
+  reviewDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+}));
+export type RestrictedReviewBirthV1 = Readonly<z.infer<typeof RestrictedReviewBirthV1Schema>>;
+
 const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(), purpose: z.strictObject({ kind: z.literal('managed_controller_codec') }),
   codec: z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }),
@@ -473,8 +479,11 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   machineSetupAppBlockIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
   restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
+  restrictedReviewBirth: z.optional(RestrictedReviewBirthV1Schema),
   startValues: z.optional(RestrictedSessionStartValuesV1Schema),
-}).check(z.refine(({ authorization, restrictedSessionBirth }) =>
+}).check(z.refine(({ authorization, restrictedReviewBirth }) =>
+  (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
+z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
 z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined),
 z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
@@ -874,6 +883,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: readonly string[];
   restrictedSessionBirth?: RestrictedSessionBirthV1;
+  restrictedReviewBirth?: RestrictedReviewBirthV1;
   startValues?: RestrictedSessionStartValuesV1;
   installationPublicKey: Uint8Array;
   /** The verified installation recipient. Required for a Session birth, which has no classical form. */
@@ -913,6 +923,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     ...(scoped?.contentKey ? { telemetryEnvironmentContentKey: encodeBase64(scoped.contentKey) } : {}),
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
+    ...(input.restrictedReviewBirth ? { restrictedReviewBirth: input.restrictedReviewBirth } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
@@ -1165,6 +1176,7 @@ export type ManagedControllerOpenedActionCodec = Readonly<{
   machineSetupAppBlockIds?: string[];
   telemetryEnvironmentContentKey?: Uint8Array;
   restrictedSessionBirth?: RestrictedSessionBirthV1;
+  restrictedReviewBirth?: RestrictedReviewBirthV1;
   startValues?: RestrictedSessionStartValuesV1;
 }>;
 export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput & Readonly<{ includeInvocation: true }>): ManagedControllerOpenedActionCodec | null;
@@ -1181,6 +1193,7 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
     ...(plaintext.telemetryEnvironmentContentKey ? { telemetryEnvironmentContentKey: decodeBase64(plaintext.telemetryEnvironmentContentKey) } : {}),
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
+    ...(plaintext.restrictedReviewBirth ? { restrictedReviewBirth: plaintext.restrictedReviewBirth } : {}),
     ...(plaintext.startValues ? { startValues: plaintext.startValues } : {}),
     ...('invocation' in plaintext && plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : material;
 }

@@ -682,8 +682,9 @@ resolveServerFeaturesSnapshot?: () =>
             || http.accountId !== binding.accountId || http.serverId !== params.serverId
             || http.serverIdentityId !== binding.serverIdentityId
             || http.accountEncryptionMode !== binding.accountEncryptionMode
-            // A Session start was opened once, at admission.
-            || !readRestrictedSessionBirthCarrier(authorization) && !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
+            // Scoped starts were opened once, at admission.
+            || !(binding.restrictedReviewStartCodec && context?.verifiedExternalActionRequester?.authorization === authorization)
+              && !readRestrictedSessionBirthCarrier(authorization) && !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
               installationId: installation.installationId, serverIdentityId: binding.serverIdentityId,
               installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })) return undefined;
           return { signal: context?.signal ?? new AbortController().signal,

@@ -515,7 +515,7 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
-        /** The select route proved an exact person's Session start: no Agent, Workflow, handoff or retained root. */
+        /** The select route proved an exact person's Session start or a scoped Review, including its Agent Session requester. */
         directSessionStart?: true;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
@@ -563,7 +563,9 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
         custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin,
         telemetryCollectorCodec: input.telemetryCollectorCodec ?? input.executionBinding?.telemetryCollectorCodec,
         sessionPluginChild: input.executionBinding ? input.executionBinding.sessionPluginChild
-            : projectExternalActionSessionPluginChildV1({ actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: origin }) })) {
+            : projectExternalActionSessionPluginChildV1({ actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: origin }),
+        restrictedReviewStartCodec: input.executionBinding?.restrictedReviewStartCodec
+            ?? (input.directSessionStart === true && input.actionId === REVIEW_START_ACTION_ID_V1 ? true : undefined) })) {
         return admission;
     }
     // Installed Agent lifecycle Actions use the requester's Account custody.
@@ -2291,6 +2293,10 @@ function isSpawnTeamCredentialCatalogRead(
 }
 
 /** The installed Review owner consumes selected visibility consent before detaching reviewers. */
+function isRestrictedDetachedReviewStart(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+    return binding.restrictedReviewStartCodec === true && binding.restrictedTarget === true;
+}
+
 function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, proof: ExternalActionExecutionRequestProof): boolean {
     if (binding.actionId !== REVIEW_START_ACTION_ID_V1 || effectActionId !== 'session.access.grant.set'
@@ -2384,8 +2390,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         projectPrepareReview: isProjectPrepareReviewEffect(binding.actionId, effectActionId),
         projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding.actionId, effectActionId, proof),
         reviewScmPreparation: isReviewScmPreparationEffectV1(binding.actionId, effectActionId),
-        reviewTeamVisibility: !binding.restrictedReviewStartCodec && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
-        reviewWorkflowAction: !binding.restrictedReviewStartCodec && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        reviewTeamVisibility: !isRestrictedDetachedReviewStart(binding) && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
+        reviewWorkflowAction: !isRestrictedDetachedReviewStart(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
             || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
                 && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1),
         projectSessionDefaults: isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, effectActionId),
@@ -5594,7 +5600,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         }
         // Scoped native detached Review starts confine Artifact storage strictly to the single
         // deterministic Review ID bound to the signed invocation.
-        if (verified.binding.restrictedReviewStartCodec) {
+        if (isRestrictedDetachedReviewStart(verified.binding)) {
             const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
             const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
@@ -5627,7 +5633,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             if (isArtifactJsonUpdateHttpPurpose(proof)) return true;
         }
     }
-    if (root === 'review.start' && verified.effectActionId === root && !verified.binding.restrictedReviewStartCodec
+    if (root === 'review.start' && verified.effectActionId === root && !isRestrictedDetachedReviewStart(verified.binding)
         && proof.sessionRouteTarget?.actionId === 'session.transcript.get') {
         // Source reads spend the original Review admission; Session routes keep
         // requester access. The Review grants no sibling reply/metadata purpose.

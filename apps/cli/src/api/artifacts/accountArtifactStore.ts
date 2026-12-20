@@ -8,6 +8,7 @@ import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTran
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1, ReviewWorkflowLinkV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import axios from '@/api/client/credentialAxios';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
@@ -561,6 +562,8 @@ function raceRetainedNoticeWaiter<T>(promise: Promise<T>, signal?: AbortSignal):
 }
 
 export function createAccountArtifactStore(params: Readonly<{
+  /** One admitted Review's data key, already wrapped by its requester. Never an Account key. */
+  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
   getAccountEncryptionMode: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   readOnlyAccountEncryptionMode?: (signal?: AbortSignal) => Promise<ConnectedServiceAccountEncryptionMode>;
   savedBy?: ArtifactSavedByV1;
@@ -904,7 +907,14 @@ export function createAccountArtifactStore(params: Readonly<{
     admittedMode?: Promise<ConnectedServiceAccountEncryptionMode>, history?: ResourceDataKeyHistory) => {
     await assertOwnerAccountMode(stored, timing, { ...options, allowHostedDeploymentRead: options?.allowHostedDeploymentRead ?? true }, admittedMode);
     const startedAt = performance.now();
-    try { return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint), history); }
+    try {
+      if (params.reviewKey) {
+        if (stored.encryptionMode !== 'e2ee' || stored.dataEncryptionKey !== params.reviewKey.dataEncryptionKey)
+          throw new ArtifactEncryptionMaterialUnavailableError();
+        return codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey);
+      }
+      return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint), history);
+    }
     finally { if (timing) timing.codecMs += performance.now() - startedAt; }
   };
   const openProvenanceCodec = async (stored: Pick<StoredArtifact, 'encryptionMode' | 'provenanceDataEncryptionKey'>,
@@ -1613,9 +1623,13 @@ export function createAccountArtifactStore(params: Readonly<{
     const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
     let createOwnerSealRecipient: ReturnType<typeof readOwnerSealRecipient> | undefined;
     const readCreateOwnerSealRecipient = () => createOwnerSealRecipient ??= readOwnerSealRecipient(input.signal, input.authorizationHeaders);
-    const codec = await createCodec({ credentials: contentCredentials, mode,
-      purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
-      readAccountRecipient: readCreateOwnerSealRecipient });
+    if (params.reviewKey && (mode !== 'e2ee' || input.header.kind !== REVIEW_ARTIFACT_KIND_V1))
+      throw new ArtifactEncryptionMaterialUnavailableError();
+    const codec = params.reviewKey
+      ? codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey)
+      : await createCodec({ credentials: contentCredentials, mode,
+        purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
+        readAccountRecipient: readCreateOwnerSealRecipient });
     let artifactId: string;
     let idScope = input.idScope;
     if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.noticeAccountId !== undefined) {

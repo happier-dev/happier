@@ -1,6 +1,8 @@
+import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
+import { retainRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
@@ -13,7 +15,7 @@ import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess
 import type { StoredCredentials } from '@/persistence';
 import { assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
@@ -440,6 +442,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && (executionAuthorization.data.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
+  let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
   let telemetryEnvironmentContentKey: Uint8Array | undefined;
@@ -466,6 +469,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }) : null;
     envelopeCodecMaterial = opened?.material ?? null;
     controllerInvocation = opened?.invocation;
+    restrictedReviewBirth = opened?.restrictedReviewBirth;
     restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
       startValues: opened.startValues, invocation: opened.invocation };
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
@@ -1262,6 +1266,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         : { ok: false, errorCode: 'content_unavailable', error: 'api_token_encryption_access_unavailable' }) });
     releaseTokenAccountProjection = projected?.dispose;
   }
+  if (admittedAuthorization && !admittedAuthorization.requesterAccountProjection
+    && admittedAuthorization.binding.accountEncryptionMode === 'plain'
+    && admittedAuthorization.binding.actionId === REVIEW_START_ACTION_ID_V1
+    && admittedAuthorization.binding.restrictedTarget === true) {
+    admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
+    const projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal, { metadataOnly: true });
+    releaseTokenAccountProjection = projected?.dispose;
+  }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
     ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
@@ -1273,6 +1285,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
   if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
+  if (admittedAuthorization && restrictedReviewBirth) retainRequesterReviewKey(admittedAuthorization, {
+    dataKey: decodeBase64(restrictedReviewBirth.reviewDataKey), dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey,
+  });
   // Home has already admitted this exact reduced lifetime effect, or the
   // signed child of the approved spawn. The marker is never read from Action
   // input; the verified root and exact managed admission remain effect authority.
@@ -1352,6 +1367,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }));
     },
   } : input.operationOwnerUpdate;
+  const restrictedReviewStart = admittedAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
+    && (restrictedReviewBirth !== undefined || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag } : {}),
@@ -1370,11 +1387,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // The verified Workflow receipt continues the coordinator's Automation admission.
     // A scoped start was decided on the person's own device: its Before rules ran there, and this
     // Machine's owner supplies neither rules nor Action settings.
-    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart ? { externalActionContinuation: true } : {}),
-    ...(admittedAuthorization && restrictedSessionStart ? { externalRequesterPolicy: {
+    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart ? { externalActionContinuation: true } : {}),
+    ...(admittedAuthorization && (restrictedSessionStart || restrictedReviewStart) ? { externalRequesterPolicy: {
       actionId: actionId.data, requestId: admittedAuthorization.binding.requestId, approvalRequired: false } } : {}),
     ...(approvedNativeLifetimeEffect || approvedDelegatedAcquire || approvedCreationRecovery || approvedManagedPower
-      || admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart ? { bypassApprovals: true } : {}),
+      || admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart ? { bypassApprovals: true } : {}),
     // The exact compute effect is already admitted by Home; reading a source
     // Session profile here would borrow the controller's Account credential.
     ...(approvedDelegatedAcquire ? { approvalProfileId: null } : {}),
@@ -1421,7 +1438,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
-      : (savedDescribeCodec || requesterContext?.recipientTransport) && invocation?.requesterPolicy
+      : (savedDescribeCodec || restrictedReviewBirth || requesterContext?.recipientTransport) && invocation?.requesterPolicy
         ? { externalRequesterPolicy: invocation.requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
     ...(sessionActionOrigin ? {

@@ -82,6 +82,8 @@ It consumes the existing Link preparation scope; it grants no sibling content,
 Artifact mutation, or generic reviewed-child authority. The ordinary Artifact
 route still decides requester access and persisted Account-mode disclosure.
 
+Review birth and settlement use a per-Review data key, wrapped for requester Account reading and sealed to the Machine installation's X-Wing key; the daemon receives no Account content root.
+
 ## Material entrusted to a shared Machine (unreleased 0.3)
 
 Browser login import uses private Machine RPC for selected native cookie values;
@@ -11064,3 +11066,5 @@ it does not use a table-specific variant of the storage codec. The 0.2 upgrade
 converter remains separately owned and consumes the same storage encoder for
 the domains it converts. Old server binaries reading new byte-backed rows are
 not a supported rollback direction.
+
+Accepted Workflow authorization preserves the sealed `requesterAccountContext` through persistence and settlement. Review settlement reopens that requester-scoped custody; it never substitutes the installed Account. This unreleased 0.3 shape requires matching Workflow producers and readers.

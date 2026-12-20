@@ -1,3 +1,4 @@
+import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -18,7 +19,7 @@ import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/art
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -286,13 +287,16 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
 ): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
   const http = authorization.requesterHttpProjection;
-  if (!('credentialId' in root)
+  const plainController = root.accountEncryptionMode === 'plain'
+    && (isManagedControllerCodecActionV1(root)
+      || root.actionId === REVIEW_START_ACTION_ID_V1 && 'restrictedTarget' in root && root.restrictedTarget === true);
+  if (!('credentialId' in root) && !plainController
     || !http || http.accountId !== root.accountId
     || http.serverIdentityId !== root.serverIdentityId || !root.accountEncryptionMode) return null;
   const mode = root.accountEncryptionMode;
   // A remote assistant through Home gets metadata custody only, unless the person allowed this
   // connection their encrypted content; then this Machine proves and copies its own keys.
-  const encryptedMcp = root.homeMcp === true && mode === 'e2ee';
+  const encryptedMcp = 'homeMcp' in root && root.homeMcp === true && mode === 'e2ee';
   const consentedMcp = encryptedMcp && hasRecordedRemoteAssistantContentConsent(root);
   if (root.sessionActionOrigin || root.workflowActionOrigin) {
     if (encryptedMcp && !consentedMcp && !options?.metadataOnly) throw createActionExecuteFailureError(E2EE_MACHINE_REQUIRED);
@@ -347,7 +351,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       // Content reads declare no content demand of their own, so the consent opens custody for every call.
       // A failed proof counts as none: content stays refused below and other calls still answer.
       encryption = await openOwnAccountEncryptionForConsentedMcp(authorization, options?.resolveEncryption, signal).catch(() => null);
-    } else if (mode === 'e2ee' && !encryptedMcp && !options?.metadataOnly) {
+    } else if ('credentialId' in root && mode === 'e2ee' && !encryptedMcp && !options?.metadataOnly) {
       const access = readApiTokenDeploymentContentAccess(authorization);
       if (!access) return null;
       const wrapped = AccountApiTokenEncryptionAccessResponseV1Schema.parse(await request('POST', ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, {}));

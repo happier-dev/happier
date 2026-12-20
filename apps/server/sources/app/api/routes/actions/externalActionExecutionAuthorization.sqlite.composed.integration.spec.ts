@@ -4811,9 +4811,11 @@ describe("external Action execution authorization", () => {
                 });
                 expect(minted.binding).not.toHaveProperty('restrictedSessionSpawnCodec');
                 expect(minted.binding).not.toHaveProperty('sessionCredentialGrants');
-                // Agent Session requester keeps its refusal.
-                expect((await shared.mint('review.start', reviewInput, { agent: true })).response.json())
-                    .toMatchObject({ code: 'pq_account_foreign_machine' });
+                // Agent Session requests use the same per-Review custody as person requests.
+                const agentReview = (await shared.mint('review.start', reviewInput, { agent: true })).response;
+                expect(agentReview.statusCode, agentReview.body).toBe(200);
+                expect(() => ExternalActionExecutionAuthorizationV1Schema.parse(agentReview.json())).not.toThrow();
+                expect(agentReview.json()).toMatchObject({ binding: { restrictedReviewStartCodec: true } });
 
                 // Confine Artifact reads/writes strictly to deriveAdmittedDetachedReviewIdV1(binding) and deny list/other IDs.
                 authorizationRequests.set(minted.token, { requestId: minted.binding.requestId, target: minted.binding.target, installationId: minted.binding.installationId });

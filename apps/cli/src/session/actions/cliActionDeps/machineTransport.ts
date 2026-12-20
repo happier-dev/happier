@@ -1,6 +1,6 @@
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -293,7 +293,7 @@ export function createCliMachineActionTransport(
     }
     // Opened requester custody is host-private. Sending it back through a
     // serialized self-RPC drops its private readers; spend it at this installed owner.
-    const [{ readRequesterAccountActionContext, readRequesterAccountActionTransportContext }, { callExactMachineRpc, callMachineRpc }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/session/transport/rpc/machineRpc")]);
+    const [{ readRequesterAccountActionContext, readRequesterAccountActionTransportContext }, { callExactMachineRpc, callMachineRpc, MachineRpcTargetNotCurrentError }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/session/transport/rpc/machineRpc")]);
     const requester = readRequesterAccountActionContext(input.context?.externalActionExecutionAuthorization);
     const normalSyncRoot = input.context?.externalActionExecutionAuthorization;
     if (direct?.workspaceSyncPreflightTarget && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
@@ -467,6 +467,19 @@ export function createCliMachineActionTransport(
       && await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseLocalRuntimeAccount(input.context,
         runtimeAccountId, input.serverId ?? input.context?.serverId ?? undefined,
         { requireOriginatingAttribution: caller === 'plugin' });
+    if (canInvokeDirect && retainedLocalRequester && retainedRequester && !admittedLocalAction) {
+      const retainedRoot = retainedRequester.authorization.binding;
+      const nativeEffect = resolveMachineRpcExternalActionEffectV1(input.method, retainedRoot,
+        { machineId: input.machineId, installationId: retainedRoot.installationId }, reviewedChild);
+      const issuedChild = reviewedChild?.actionId === input.effectActionId
+        && readHostReviewedChildOriginalAuthorizationV1(input.context) === retainedRequester.authorization;
+      // Retained requester custody supplies identity, not authority for another
+      // Action. Spend only this root or the existing issuer's admitted child.
+      if (nativeEffect !== input.effectActionId || retainedRoot.actionId !== input.effectActionId && !issuedChild
+        && !(input.effectActionId && isReviewScmPreparationEffectV1(retainedRoot.actionId, input.effectActionId))) {
+        throw new MachineRpcTargetNotCurrentError(input.machineId, 'child_not_derived');
+      }
+    }
     if (canInvokeDirect && !requiresOwnAccountIngress) {
       const localExecutionAuthorization = retainedLocalRequester
         ? retainedRequester?.authorization

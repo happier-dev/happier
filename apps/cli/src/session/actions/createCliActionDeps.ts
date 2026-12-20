@@ -1,3 +1,4 @@
+import { readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
@@ -192,7 +193,7 @@ import { configuration } from '@/configuration';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore,
+import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore,
   type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createCliInboxReadAction } from './inboxActions';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
@@ -320,7 +321,10 @@ export function projectCliAccountCallerContext(context: ActionExecutorContext, h
   const admittedPatAccountId = binding && 'credentialId' in binding && credential
     && binding.accountId === credential.accountId && binding.principalId === credential.principalId
     && binding.credentialId === credential.credentialId ? binding.accountId : null;
-  const accountId = admittedPatAccountId ?? homeAccountId;
+  const admittedAccountId = binding && 'authentication' in binding
+    && context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId === binding.accountId
+    ? binding.accountId : null;
+  const accountId = admittedPatAccountId ?? admittedAccountId ?? homeAccountId;
   return { ...context, ...(accountId ? { runtimeAccountId: accountId } : {}) };
 }
 
@@ -2139,7 +2143,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
     scmActionExecute: executeSessionBoundScmAction,
     ...executionRunActionDeps,
     ...(roleArtifactStore ? { reviewRecords: (context: ActionExecutorContext) => {
-      const binding = context.externalActionExecutionAuthorization?.binding;
+      const authorization = context.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      const reviewKey = readRequesterReviewKey(authorization);
+      const store = authorization ? (!reviewKey && readRequesterDeploymentArtifactStore(authorization)) || createAccountArtifactStore({
+        ...(reviewKey ? { reviewKey } : {}),
+        accountContent: { accountId: authorization.binding.accountId, encryption: null },
+        serverIdentityId: authorization.binding.serverIdentityId,
+        getAccountEncryptionMode: async () => authorization.binding.accountEncryptionMode ?? 'unknown',
+      }) : roleArtifactStore;
       // Contributed Review records use the native effect so the transport can select requester Account custody.
       const effectActionId = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1 && 'authentication' in binding
         ? REVIEW_START_ACTION_ID_V1
@@ -2149,11 +2161,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       return createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
-        withUpdate: (artifactId, operation, options) => invoke(() => roleArtifactStore.withUpdate(artifactId, operation,
+        withUpdate: (artifactId, operation, options) => invoke(() => store.withUpdate(artifactId, operation,
           { ...options, authorizationHeaders })),
-        read: (artifactId, options) => invoke(() => roleArtifactStore.read(artifactId, { ...options, authorizationHeaders })),
-        create: input => invoke(() => roleArtifactStore.create({ ...input, authorizationHeaders })),
-        update: input => invoke(() => roleArtifactStore.update({ ...input, authorizationHeaders })),
+        read: (artifactId, options) => invoke(() => store.read(artifactId, { ...options, authorizationHeaders })),
+        create: input => invoke(() => store.create({ ...input, authorizationHeaders })),
+        update: input => invoke(() => store.update({ ...input, authorizationHeaders })),
       }));
     } } : {}),
     ...(loadReviewCommentAction ? {
