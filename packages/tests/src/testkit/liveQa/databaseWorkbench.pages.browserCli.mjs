@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
+import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { replayPagesConsole } from './databaseWorkbenchPages.ts';
+
+const config = databaseWorkbenchConfiguration();
+const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
+
+async function replay(resources) {
+    const { accountId, home, homeId, installationId, signed, testDir } = resources;
+    const reviewed = (id, input) => resources.reviewed(
+        id,
+        resources.action(id, input, { change: true, wait: true }),
+        args => args != null && Object.entries(input).every(([key, value]) => isDeepStrictEqual(args[key], value)),
+    );
+    const mounted = exercise => resources.browserStep(async (page, open) => {
+        await exercise(page, async path => {
+            const [profile, navigation] = await Promise.all([
+                page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
+                    && new URL(response.url()).pathname === '/v1/account/profile'),
+                open(path),
+            ]);
+            assert(navigation?.ok(), 'The Workbench page loaded');
+            assert.equal((await profile.json()).id, accountId);
+        });
+    });
+    report('bed', { app: config.app, homeId, sha: config.values['loaded-sha'], journey: 'pages-console' });
+    await replayPagesConsole({
+        serverId: homeId, machineId: signed.machineId, accountId, installationId, testDir, reviewed, mounted, report,
+    });
+}
+
+if (config.values['check-config']) report('configuration-ok', { journey: 'pages-console' });
+else await withDatabaseWorkbenchAccount(config, replay);
