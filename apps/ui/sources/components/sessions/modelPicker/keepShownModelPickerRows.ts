@@ -6,16 +6,18 @@ import type {
 } from './buildSessionModelPickerSections';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 
-/** What the open picker has drawn, in order: each drawn section, the built section it came from, and its rows. */
+/** What the open picker has drawn, in order: each drawn section, the built section it came from, its heading and its rows. */
 export type ShownModelPickerLayout = readonly Readonly<{
   id: string;
   sourceId: string;
+  title: string | undefined;
   keys: readonly string[];
 }>[];
 
 type Placed = {
   id: string;
   sourceId: string;
+  title: string | undefined;
   section: SessionModelPickerSection;
   options: SessionModelPickerOption[];
 };
@@ -28,6 +30,7 @@ const optionKey = (option: SessionModelPickerOption) =>
  * arrives later joins its section only when nothing drawn sits below it; otherwise it goes after every drawn
  * row, under its section's own title (a Machine catalog answering after a Provider section was drawn). A new
  * section goes last. A section whose drawn rows are all gone takes its new rows in place, as a replacement.
+ * A drawn section keeps the heading it was drawn with, so a heading never appears above rows already shown.
  * The order the builder chose stands whenever everything was there when the list was first drawn.
  */
 export function keepShownModelPickerRows(
@@ -43,6 +46,7 @@ export function keepShownModelPickerRows(
       shown: sections.map((section) => ({
         id: section.id,
         sourceId: section.id,
+        title: section.title,
         keys: section.options.map(optionKey),
       })),
     };
@@ -60,7 +64,7 @@ export function keepShownModelPickerRows(
       const index = rows.findIndex((option) => optionKey(option) === key);
       return index < 0 ? [] : rows.splice(index, 1);
     });
-    placed.push({ id: entry.id, sourceId: entry.sourceId, section, options });
+    placed.push({ id: entry.id, sourceId: entry.sourceId, title: entry.title, section, options });
   }
   const ids = new Set(placed.map((entry) => entry.id));
   for (const section of sections) {
@@ -77,7 +81,7 @@ export function keepShownModelPickerRows(
       let id = ownDrawn.length > 0 ? `${section.id}:arrived` : section.id;
       for (let n = 2; ids.has(id); n += 1) id = `${section.id}:arrived:${n}`;
       ids.add(id);
-      placed.push({ id, sourceId: section.id, section, options: [...arrived] });
+      placed.push({ id, sourceId: section.id, title: section.title, section, options: [...arrived] });
     }
   }
   const drawn = placed.filter((entry) => entry.options.length > 0);
@@ -85,11 +89,13 @@ export function keepShownModelPickerRows(
     sections: drawn.map((entry) => ({
       ...entry.section,
       id: entry.id,
+      title: entry.title,
       options: entry.options,
     })),
     shown: drawn.map((entry) => ({
       id: entry.id,
       sourceId: entry.sourceId,
+      title: entry.title,
       keys: entry.options.map(optionKey),
     })),
   };

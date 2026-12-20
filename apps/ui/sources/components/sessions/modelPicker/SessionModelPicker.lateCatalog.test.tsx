@@ -17,6 +17,7 @@ vi.mock('react-native', async () => {
 });
 
 const { SessionModelPicker } = await import('./SessionModelPicker');
+const { SelectionList } = await import('@/components/ui/selectionList');
 const { sessionModelSelectionKey } = await import('./sessionModelSelectionKey');
 
 const AGENT = 'agent:happier.agent.opencode/opencode';
@@ -63,19 +64,44 @@ const optionId = (modelId: string, connectionId: string | null = null) =>
   `model-picker-overlay-option:${sessionModelSelectionKey({ agentTargetKey: AGENT, providerConnectionId: connectionId, modelId })}`;
 const flash = optionId('deepseek-v4.1-flash', 'pc_deepseek');
 
-function picker(nativeModels: readonly { value: string; label: string }[]) {
+function picker(
+  nativeModels: readonly { value: string; label: string }[],
+  providerGroups: readonly (typeof deepSeek)[] = [deepSeek],
+) {
   return (
     <SessionModelPicker
       multiColumn
       agentTargetKey={AGENT}
       nativeModels={nativeModels}
-      providerGroups={[deepSeek]}
+      providerGroups={providerGroups}
       providerProjectionAuthoritative
       selected={null}
       onSelect={() => {}}
     />
   );
 }
+/** The list as drawn: each section's heading and its option keys, in order. */
+function drawnLayout(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  return (
+    screen.findByType(SelectionList).props.rootStep.sections as ReadonlyArray<{
+      title?: string;
+      options: ReadonlyArray<{ id: string }>;
+    }>
+  ).map((section) => ({
+    title: section.title ?? '',
+    options: section.options.map((option) => option.id),
+  }));
+}
+const unavailableDeepSeek = createProviderModelProjectionGroupFixture({
+  connectionId: 'pc_deepseek',
+  providerName: 'DeepSeek',
+  connectionName: 'DeepSeek',
+  rows: [
+    { ...deepSeekRow('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'), endpointHealth: 'unreachable' },
+    { ...deepSeekRow('deepseek-v4-pro', 'DeepSeek V4 Pro'), endpointHealth: 'unreachable' },
+  ],
+});
+
 function drawnOptions(screen: Awaited<ReturnType<typeof renderScreen>>) {
   return collectRenderedTestIds(screen.tree.toJSON()).filter((id) =>
     id.startsWith('model-picker-overlay-option:['),
@@ -104,6 +130,35 @@ describe('SessionModelPicker when the Machine catalog answers after the list is 
       expect(drawn.indexOf(optionId('opencode/model-9'))).toBeLessThan(
         drawn.indexOf(flash),
       );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('adds no heading above a lone Built-in group when a Provider source arrives', async () => {
+    const screen = await renderScreen(picker(machineCatalog, []));
+    try {
+      const before = drawnLayout(screen);
+      expect(before).toHaveLength(1);
+      await screen.update(picker(machineCatalog));
+      const after = drawnLayout(screen);
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(after.slice(before.length).flatMap((section) => section.options).join(' ')).toContain('deepseek-v4.1-flash');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps drawn rows in place when a late unavailable source becomes selectable', async () => {
+    const screen = await renderScreen(picker(machineCatalog, [unavailableDeepSeek]));
+    try {
+      const before = drawnLayout(screen);
+      await screen.update(picker(machineCatalog));
+      const after = drawnLayout(screen);
+      // Every drawn selectable row and heading stays where it was; the disclosure gives way to the rows.
+      const selectable = before.filter((section) => !section.title.startsWith('common.unavailable'));
+      expect(after.slice(0, selectable.length)).toEqual(selectable);
+      expect(drawnOptions(screen)).toContain(flash);
     } finally {
       await screen.unmount();
     }

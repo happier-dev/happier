@@ -785,9 +785,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             }),
         ];
     }, [props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
-    // Rows already drawn stay put while the Machine catalog and source projections answer (DESIGN.md).
-    const shownSections = useKeepShownModelPickerRows(sections,
-        JSON.stringify([props.agentTargetKey, props.scope?.scope.connectionId ?? null]));
     // "Built-in" only tells the agent's own models apart from provider and team groups; over the
     // only group it is noise (0.2 had none). A selected account/pool is identity and stays visible.
     // Browsing one source, the scope bar already names it, so
@@ -804,7 +801,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         // row naming its source and a few words of why (the full reason stays its accessible label). A reason
         // several rows share ("Broker offline") heads their own group instead, said once.
         const folded = foldUnavailableRows<SessionModelPickerOption, SessionModelPickerSection>({
-            sections: shownSections,
+            sections,
             isUnavailable: (option) => option.availability === 'unavailable',
             reason: (option) => option.unavailableReason,
             group: (options, title, reason): SessionModelPickerSection => ({
@@ -825,7 +822,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             && ((suffixed[0]!.id === 'native' && !nativeSourceLabel) || browsing)
             ? [{ ...suffixed[0]!, title: undefined }]
             : suffixed;
-    }, [browsing, nativeSourceLabel, shownSections, selectedKey]);
+    }, [browsing, nativeSourceLabel, sections, selectedKey]);
+    // What is drawn stays put while the Machine catalog and source projections answer (DESIGN.md): rows and their
+    // headings, judged on the final list so a heading the lone-group rule adds later never lands above shown rows.
+    const shownSections = useKeepShownModelPickerRows(labeledSections,
+        JSON.stringify([props.agentTargetKey, props.scope?.scope.connectionId ?? null]));
     // The pane's failure line says why the current selection could not be listed; its row does not repeat it.
     const paneSaysUnavailable = props.probe?.failed === true || (props.notes ?? []).includes(t('agentInput.model.unavailable'));
     const selectedAttribution = props.selectedAttribution ?? null;
@@ -836,15 +837,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         : null;
     const presentedSections = React.useMemo((): ReadonlyArray<SessionModelPickerSection> => {
         const unavailable = t('agentInput.model.unavailable');
-        if (!paneSaysUnavailable && selectedAttribution === null) return labeledSections;
-        return labeledSections.map((section) => ({ ...section, options: section.options.map((option) => {
+        if (!paneSaysUnavailable && selectedAttribution === null) return shownSections;
+        return shownSections.map((section) => ({ ...section, options: section.options.map((option) => {
             const quiet = paneSaysUnavailable && section.id === 'current-selection-recovery' && option.description === unavailable
                 ? { ...option, description: undefined } : option;
             // Provenance lives on the selected picker row only (owner ruling 2026-11-16), never on the chip.
             return selectedAttribution !== null && sessionModelSelectionKey(option.value) === selectedKey
                 ? { ...quiet, attribution: selectedAttribution } : quiet;
         }) }));
-    }, [labeledSections, paneSaysUnavailable, selectedAttribution, selectedKey]);
+    }, [shownSections, paneSaysUnavailable, selectedAttribution, selectedKey]);
     const hiddenSources = props.hiddenSources ?? EMPTY_HIDDEN_SOURCES;
     const favoriteSlots = React.useMemo(() => assignFavoriteModelSlots(props.favoriteKeys ?? []), [props.favoriteKeys]);
     const favoriteOptions = React.useMemo<OptionPickerFavoriteOptions<SessionModelPickerOptionValue> | undefined>(() => {
