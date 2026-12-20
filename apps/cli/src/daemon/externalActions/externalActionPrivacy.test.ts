@@ -29,6 +29,7 @@ import {
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { connect } from '@happier-dev/sdk';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -58,6 +59,7 @@ import { executeExternalAction } from './executeExternalAction';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { logger } from '@/ui/logger';
+import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 
 const credentialId = '00000000-0000-4000-8000-000000000001';
 const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId,
@@ -110,6 +112,55 @@ function owner() {
 }
 
 describe('private external Action origins with the real CLI executor', () => {
+  it('reads the original requester’s Plain Project rows after Home MCP approval', () =>
+    withConfiguredDaemonTestHome({ prefix: 'plain-mcp-replay-' }, async () => {
+      const installation = await readOrCreateInstallationIdentity();
+      const actionId = 'projects.list';
+      const actionArgs = { serverId: binding.serverIdentityId, machineId: target.machineId };
+      const envelope = { v: 1 as const, requestId: binding.requestId, target, input: actionArgs };
+      const root = executionAuthorization(actionId, envelope);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
+        custodianAccountId: 'machine-owner', installationId: installation.installationId, accountEncryptionMode: 'plain', homeMcp: true,
+      } });
+      const workspace = { id: 'requester-project', serverId: binding.serverIdentityId, machineId: target.machineId,
+        rootPath: '/requester/project', label: 'Requester Project', createdAtMs: 42, projectKey: 'requester-project' };
+      const key = { kind: 'workspace-ref', serverId: workspace.serverId, id: workspace.id } as const;
+      const cipher = createProjectAccountRowCipherV1({ mode: 'plain' });
+      const app = fastify();
+      registerActionHttpBodyBoundary(app);
+      const home = 'https://plain-mcp-replay.test';
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async request => {
+        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+        expect(request.body).toMatchObject({ binding: authorization.binding });
+        return { ok: true };
+      });
+      app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, async request => {
+        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+        expect(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toEqual(expect.any(String));
+        expect(request.headers.authorization).toBeUndefined();
+        expect(request.body).toEqual({ key });
+        return { status: 'present', row: { key, revision: 1, content: cipher.seal({ key, value: workspace }) } };
+      });
+      const restore = installAxiosFastifyAdapter({ app, origin: home });
+      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
+        daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
+      });
+      let prepared: Awaited<ReturnType<typeof prepare>> = null;
+      try {
+        prepared = await prepare({ authorization, approvedAction: { actionId, actionArgs }, originalActionEnvelope: envelope });
+        expect(prepared).not.toBeNull();
+        await expect(readProjectAccountRows({
+          authorization: prepared!.authorization, effectActionId: actionId, selection: { key },
+        })).resolves.toMatchObject({ workspaceRefs: [workspace] });
+      } finally {
+        await prepared?.dispose?.();
+        restore();
+        await app.close();
+      }
+    }));
+
   it('restores signed Plain PAT replay without granting Account content to a spec lookup', () =>
     withConfiguredDaemonTestHome({ prefix: 'plain-pat-replay-' }, async () => {
       const installation = await readOrCreateInstallationIdentity();
