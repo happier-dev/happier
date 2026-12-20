@@ -212,12 +212,12 @@ export type DeploymentsActionInputById = {
             manager?: undefined | {
                 sessionId: string;
             };
+            modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
+            connectedServices?: ActionDtoShape_e29cc244f1469c58;
             primaryTeamId?: null | string | undefined;
             memoryEnabled?: boolean | undefined;
             approvalProfileId?: null | string | undefined;
             permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-            modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-            connectedServices?: ActionDtoShape_e29cc244f1469c58;
             roleId?: string | undefined;
             sessionPlacement?: ActionDtoShape_d100bd65a335bab5;
             capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
