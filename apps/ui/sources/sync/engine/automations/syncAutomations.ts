@@ -31,6 +31,7 @@ import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountSto
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 async function openAutomationListDisplays<T extends AutomationDefinitionListResponse['automations'][number]>(params: Readonly<{
     credentials: AuthCredentials;
@@ -93,7 +94,10 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
     }
 }
 
-/** Exact demanded definition names, opened by the same private-display owner as Automation lists. */
+/**
+ * Exact demanded definition names, opened by the same private-display owner as Automation lists.
+ * The trigger-set storage label is not a name anyone chose, so the shared name rule leaves it out.
+ */
 export async function readAutomationDefinitionDisplaysByIds(
     automationIds: readonly string[],
     options: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>,
@@ -128,8 +132,10 @@ export async function readAutomationDefinitionDisplaysByIds(
         const opened = await openAutomationListDisplays({ credentials: context.credentials, requestContext: context,
             serverId: context.serverId, serverUrl: context.endpointUrl, automations: rows, shouldContinue, signal: options.signal,
             readCurrentness: context.readBorrowedAccountEncryptionCurrentness });
-        return shouldContinue() ? opened.flatMap(row =>
-            row.name ? [{ automationId: row.id, displayName: row.name }] : []) : [];
+        return shouldContinue() ? opened.flatMap(row => {
+            const displayName = workflowTriggerDisplayNameV1({ name: row.name });
+            return displayName ? [{ automationId: row.id, displayName }] : [];
+        }) : [];
     } finally { context.dispose(); }
 }
 

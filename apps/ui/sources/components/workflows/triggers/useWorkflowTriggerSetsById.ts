@@ -1,11 +1,15 @@
 import * as React from 'react';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
+import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { describeAccountWorkflowName } from '../library/workflowLibraryCollection';
 
 type WorkflowLabelReader = {
     ids: ReadonlySet<string>;
@@ -24,6 +28,30 @@ type WorkflowLabelRead = {
 
 const NO_LABELS: ReadonlyMap<string, string> = new Map();
 const NO_LABEL_IDS: ReadonlySet<string> = new Set();
+const NO_HELD_SETS: ReadonlyMap<string, WorkflowTriggerSetV1> = new Map();
+
+/**
+ * The opened trigger sets this Account already holds for these ids, keyed by automationId. A pure store
+ * selection: it starts no read, and an id whose set no surface has opened is absent.
+ */
+export function useHeldWorkflowTriggerSets(automationIds: readonly string[], lifetime: ServerAccountScopeLifetime | null | undefined): ReadonlyMap<string, WorkflowTriggerSetV1> {
+    const idsKey = lifetime ? [...new Set(automationIds)].sort().join('\n') : '';
+    const scope = React.useMemo<StorageSubscriptionScope>(() => idsKey
+        ? { profileScope: true, workflowTriggerSetsById: idsKey.split('\n') } : EMPTY_STORAGE_SCOPE, [idsKey]);
+    const selector = React.useMemo(() => {
+        const ids = idsKey ? idsKey.split('\n') : [];
+        let previous = NO_HELD_SETS;
+        return (state: StorageState): ReadonlyMap<string, WorkflowTriggerSetV1> => {
+            if (ids.length === 0 || !lifetime || !state.profileScope || !areServerAccountScopesEqual(state.profileScope, lifetime.scope)) {
+                return previous = NO_HELD_SETS;
+            }
+            const held = ids.flatMap(id => state.workflowTriggerSetsById[id] ? [[id, state.workflowTriggerSetsById[id]!] as const] : []);
+            if (held.length === previous.size && held.every(([id, set]) => previous.get(id) === set)) return previous;
+            return previous = held.length === 0 ? NO_HELD_SETS : new Map(held);
+        };
+    }, [idsKey, lifetime]);
+    return useStorage(selector, scope);
+}
 
 function createWorkflowLabelReads(lifetime: ServerAccountScopeLifetime) {
     const reads = new Map<string, WorkflowLabelRead>();
@@ -146,7 +174,8 @@ const workflowLabelReads = new WeakMap<ServerAccountScopeLifetime, ReturnType<ty
 
 /**
  * The Run surfaces share the selected Automation summary read and its Home change subscription.
- * A hidden surface retains settled names, and only visible demand starts a read.
+ * A hidden surface retains settled names, and only visible demand starts a read. A held opened trigger
+ * set names its Workflow as the Library row does, by what it runs.
  */
 export function useWorkflowInlineLabelsById(automationIds: readonly string[], options: Readonly<{
     demanded: boolean;
@@ -179,5 +208,12 @@ export function useWorkflowInlineLabelsById(automationIds: readonly string[], op
         owner?.observe(reader, options.demanded ? ids : reader.ids, options.demanded);
     }, [owner, reader, ids, options.demanded]);
 
-    return React.useMemo(() => owner?.snapshot(ids) ?? NO_LABELS, [owner, ids, revision]);
+    const heldSets = useHeldWorkflowTriggerSets(automationIds, lifetime);
+    return React.useMemo(() => {
+        const labels = owner?.snapshot(ids) ?? NO_LABELS;
+        if (heldSets.size === 0) return labels;
+        const named = new Map<string, string | null>(labels);
+        for (const [id, set] of heldSets) named.set(id, describeAccountWorkflowName(null, set));
+        return named;
+    }, [owner, ids, revision, heldSets]);
 }

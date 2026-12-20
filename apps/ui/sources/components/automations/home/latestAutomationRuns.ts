@@ -1,6 +1,9 @@
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowRunStateV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import type { AutomationDefinition, AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
+import { describeAccountWorkflowName } from '@/components/workflows/library/workflowLibraryCollection';
+import { t } from '@/text';
 import { resolveWorkStatusTone, type WorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 
 /**
@@ -40,6 +43,8 @@ export type LatestAutomationRunRow = Readonly<{
 export function projectLatestAutomationRuns(input: Readonly<{
     automations: readonly AutomationDefinition[];
     runs: readonly AutomationDefinitionRun[];
+    /** Opened trigger sets already held, which name a Workflow as the Library does. */
+    triggerSets?: ReadonlyMap<string, WorkflowTriggerSetV1>;
     count: number;
 }>): LatestAutomationRunRow[] {
     const byId = new Map(input.automations.map((automation) => [automation.id, automation]));
@@ -48,7 +53,9 @@ export function projectLatestAutomationRuns(input: Readonly<{
         const automation = byId.get(run.automationId);
         rows.push({
             run,
-            automationName: automation?.name ?? null,
+            // A loaded definition always has a name: a Workflow whose name isn't held yet reads as one.
+            automationName: automation ? describeAccountWorkflowName(automation.name, input.triggerSets?.get(automation.id))
+                ?? t('workflows.destination.display.workflow') : null,
             targetType: automation?.targetType ?? null,
             at: run.createdAt,
             tone: automationRunTone(run.workflowRunState ?? run.state),

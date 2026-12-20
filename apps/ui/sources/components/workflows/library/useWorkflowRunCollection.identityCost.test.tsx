@@ -9,6 +9,7 @@ import { useWorkflowRunCollection, type WorkflowRunCollectionRow } from './useWo
 const mockState = vi.hoisted(() => ({
     rows: [] as WorkflowRunRow[],
     viewerName: 'Alice',
+    inlineTitles: new Map<string, string | null>(),
 }));
 
 vi.mock('@/text', async () => ({
@@ -66,7 +67,7 @@ vi.mock('../presentation/workflowReferenceOptions', () => ({
 
 vi.mock('../triggers/useWorkflowTriggerSets', () => ({
     useWorkflowTriggerSetsById: () => new Map(),
-    useWorkflowInlineLabelsById: () => new Map(),
+    useWorkflowInlineLabelsById: () => mockState.inlineTitles,
 }));
 
 vi.mock('../useWorkflowSourcePeople', () => ({
@@ -89,6 +90,7 @@ vi.mock('./workflowLibraryProjectGroups', () => ({
 }));
 
 afterEach(() => {
+    mockState.inlineTitles = new Map();
     standardCleanup();
     vi.clearAllMocks();
 });
@@ -110,6 +112,28 @@ function makeRun(id: string, state: 'running' | 'succeeded'): WorkflowRunRow {
 }
 
 describe('useWorkflowRunCollection workflow group title', () => {
+    it('names a queued trigger-started Run by its Workflow until the Run has its own name', async () => {
+        const automationId = '7c1e2d3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+        mockState.inlineTitles = new Map([[automationId, 'Morning digest']]);
+        mockState.rows = [{
+            id: 'run-queued',
+            summary: {
+                runId: 'run-queued', state: 'queued', ownerAccountId: 'account-1', startedBy: 'automation',
+                createdAt: '2026-11-29T10:00:00.000Z',
+                origin: { kind: 'automation', automationId },
+            },
+        } as unknown as WorkflowRunRow];
+        const snapshots: (readonly WorkflowRunCollectionRow[])[] = [];
+        function Harness() {
+            snapshots.push(useWorkflowRunCollection(true).rows);
+            return null;
+        }
+        await renderScreen(<Harness />);
+        const [row] = snapshots.at(-1)!;
+        expect(row?.title).toBe('Morning digest');
+        expect(row?.workflow).toEqual({ key: automationId, title: 'Morning digest' });
+    });
+
     it('names an inline Workflow whose label is unavailable by its Run, never by a raw id', async () => {
         mockState.rows = [{
             id: 'run-inline',

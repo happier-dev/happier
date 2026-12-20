@@ -19,6 +19,7 @@ import type { StorageState } from '@/sync/store/types';
 import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { retainAutomationCatalogDemand } from '@/sync/domains/automations/automationReadDemand';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -142,11 +143,13 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
         [visibleRuns],
     );
     const automationSlice = useVisibleAutomationDefinitions(visibleAutomationIds, presented);
+    const triggerSets = useHeldWorkflowTriggerSets(visibleAutomationIds, presented ? lifetime : null);
     const rows = React.useMemo(() => projectLatestAutomationRuns({
         automations: automationSlice.automations,
         runs: visibleRuns,
+        triggerSets,
         count: HOME_WIDGET_BODY_ROWS,
-    }), [automationSlice.automations, visibleRuns]);
+    }), [automationSlice.automations, triggerSets, visibleRuns]);
 
     const [definitions, setDefinitions] = React.useState<'loading' | 'loaded' | 'failed'>('loading');
     const [retryRevision, retryDefinitions] = React.useReducer((revision: number) => revision + 1, 0);

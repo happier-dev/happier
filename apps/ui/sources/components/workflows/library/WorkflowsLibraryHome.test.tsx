@@ -400,6 +400,40 @@ describe('workflow library page anatomy', () => {
         await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBeNull());
     });
 
+    it('names a trigger-set Workflow by what it runs, as the Library does, never by its storage label', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useWorkflowInlineLabelsById } = await import('../triggers/useWorkflowTriggerSetsById');
+        const { AutomationDefinitionListResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { WORKFLOW_TRIGGER_SET_STORAGE_NAME } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const id = 'trigger-set-workflow';
+        let requests = 0;
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname !== '/v3/automations/query' || init?.method !== 'POST') return undefined;
+            requests += 1;
+            return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [{
+                id, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null, enabled: true, templateVersion: 1,
+                workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null, lastRunAt: null,
+                createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+            }], nextCursor: null }));
+        };
+        const hook = await renderHook(() => useWorkflowInlineLabelsById([id], { demanded: true }));
+        await vi.waitFor(() => expect(hook.getCurrent().has(id)).toBe(true));
+        expect(requests).toBe(1);
+        // The storage label is not a name anyone chose.
+        expect(hook.getCurrent().get(id)).toBeNull();
+        // Once the opened trigger set is held, the Run surfaces name it as the Library row does: by what it runs.
+        await act(async () => storage.getState().applyWorkflowTriggerSetPage({ queryKey: 'account_all', sets: [WorkflowTriggerSetV1Schema.parse({
+            automationId: id, revision: 1, enabled: true, health: 'available', triggers: [],
+            target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [
+                { kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+                    input: { message: { kind: 'literal', value: 'The nightly build finished' } } },
+            ] } },
+        })] }));
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBe('workflows.triggers.then.notifyMe'));
+        expect(requests).toBe(1);
+    });
+
     it('draws "Your workflows" as the scene 8 table: Uses, Trigger, Steps, Last run, opt-in Next run, Last 8 runs, State', async () => {
         windowSize.width = 1440;
         const definitionId = '10000000-0000-4000-8000-000000000083';

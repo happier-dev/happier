@@ -201,10 +201,12 @@ export function useWorkflowRunCollection(focused: boolean) {
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
             const { summary } = run;
             const savedSourceTitle = summary?.sourceArtifactId ? savedWorkflowTitle(summary.sourceArtifactId) : null;
-            const displayName = resolveWorkflowRunDisplayName(run.metadata, undefined, savedSourceTitle);
-            const title = formatWorkflowRunDisplayName(displayName, summary?.state);
             const workflowId = summary?.sourceArtifactId
                 ?? (summary?.origin.kind === 'automation' ? summary.origin.automationId : run.automation?.automationId);
+            const inlineWorkflowTitle = !summary?.sourceArtifactId && workflowId ? inlineWorkflowTitles.get(workflowId) ?? null : null;
+            // A Run not yet named by its own content (a queued trigger Run) reads as its Workflow (scene 8 Runs).
+            const displayName = resolveWorkflowRunDisplayName(run.metadata, undefined, savedSourceTitle ?? inlineWorkflowTitle);
+            const title = formatWorkflowRunDisplayName(displayName, summary?.state);
             const project = summary?.where && runs.serverId ? census?.sessionProjectKeyResolver?.({
                 machineId: summary.where.machineId, path: summary.where.directory, workspaceId: summary.where.workspaceRefId,
             }, runs.serverId) : null;
@@ -237,7 +239,7 @@ export function useWorkflowRunCollection(focused: boolean) {
             const workflowTitle = summary?.sourceArtifactId
                 ? savedSourceTitle
                 // An inline Workflow whose label is unreadable is named by its Run, not by a raw id.
-                : workflowId ? inlineWorkflowTitles.get(workflowId) ?? (displayName.kind === 'name' ? displayName.value : undefined) : undefined;
+                : workflowId ? inlineWorkflowTitle ?? (displayName.kind === 'name' ? displayName.value : undefined) : undefined;
             return {
                 key: run.id, title, route: createWorkflowRunListRowRoute(run, runs.serverId), run, date,
                 project: { key: projectKey ?? 'noProject', title: projectTitle ?? t('workflows.destination.sections.noProject') },

@@ -94,6 +94,27 @@ describe('latest Automation runs', () => {
         expect(rows.map((row) => row.run.id)).toEqual(['unresolved-run', 'kept-run']);
     });
 
+    it('names a trigger-set Workflow by what it runs, as the Library does, never by its storage label', async () => {
+        const { WORKFLOW_TRIGGER_SET_STORAGE_NAME } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const { t } = await import('@/text');
+        const held = WorkflowTriggerSetV1Schema.parse({ automationId: 'held', revision: 1, enabled: true, health: 'available', triggers: [],
+            target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [
+                { kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+                    input: { message: { kind: 'literal', value: 'The nightly build finished' } } },
+            ] } } });
+        const rows = projectLatestAutomationRuns({
+            automations: [automation('held', 10, WORKFLOW_TRIGGER_SET_STORAGE_NAME), automation('unread', 10, WORKFLOW_TRIGGER_SET_STORAGE_NAME),
+                automation('named', 10, 'Morning triage')],
+            triggerSets: new Map([[held.automationId, held]]),
+            runs: [run('held-run', 'held', 30), run('unread-run', 'unread', 20), run('named-run', 'named', 10)],
+            count: 3,
+        });
+        expect(rows.map(row => row.automationName)).toEqual([
+            t('workflows.triggers.then.notifyMe'), t('workflows.destination.display.workflow'), 'Morning triage',
+        ]);
+    });
+
     it('reads every state the Protocol publishes as one of the glance tones, as the shared work status vocabulary does', () => {
         expect(automationRunTone('queued')).toBe('active');
         expect(automationRunTone('succeeded')).toBe('succeeded');
