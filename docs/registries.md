@@ -4,6 +4,22 @@ This page owns the registry source architecture in **0.3 development source**.
 It is not a release or loaded-runtime certification. The replacement registry
 UI remains capabilities-program work.
 
+## Community listing gallery media (unreleased 0.3)
+
+The Community Index owns gallery bytes by listing and SHA-256 content key. The
+existing publisher create and metadata update accept the ordered `galleryKeys`,
+an optional `cover`, and `galleryMedia` for new bytes. The Index rejects a key
+outside the listing's gallery with `unknown_gallery_key`. The first image is
+the default cover. A metadata update changes the gallery without creating a
+version. The Account's artifact storage budget includes the gallery bytes.
+
+Read an image at `GET /v1/community-index/listings/:slug/assets/:key`. The
+Index checks that the listing is live before answering a conditional read.
+Live images send an ETag and require revalidation. A missing, restricted, or
+withdrawn listing or an unknown key returns the unavailable response. Account
+erasure removes listing gallery bytes, including when published Asset Pack
+versions are retained for use in messages.
+
 ## Source authority
 
 The Account's existing prompt-library `registry-sources` entity row owns user

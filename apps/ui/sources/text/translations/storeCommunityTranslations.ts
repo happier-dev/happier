@@ -30,9 +30,13 @@ export type StoreCommunityTranslation = Readonly<{
     categoryLabel: string;
     categoryHint: string;
     coverLabel: string;
-    coverHint: string;
     galleryLabel: string;
-    galleryHint: string;
+    addImages: string;
+    makeCover: string;
+    moveImageEarlier: string;
+    imagePickFailed: string;
+    imageCaptureFailed: string;
+    imageCaptureUnavailable: string;
     licenceLabel: string;
     licenceHint: string;
     licences: Readonly<{
@@ -72,6 +76,7 @@ export type StoreCommunityTranslation = Readonly<{
       version_exists: string;
       byline_changed: string;
       invalid_payload: string;
+      unknown_gallery_key: string;
       listing_unavailable: string;
       not_found: string;
       too_large: string;
@@ -172,10 +177,14 @@ const en: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Category',
     categoryHint: 'Optional category shown in the Store.',
-    coverLabel: 'Cover image key',
-    coverHint: 'Optional uploaded asset key for the listing cover.',
-    galleryLabel: 'Gallery keys',
-    galleryHint: 'Optional comma-separated asset keys shown in the listing gallery.',
+    coverLabel: "Cover",
+    galleryLabel: "Gallery",
+    addImages: "Add images",
+    makeCover: "Use as cover",
+    moveImageEarlier: "Move earlier",
+    imagePickFailed: "Some images couldn’t be opened.",
+    imageCaptureFailed: "Couldn’t create images from the Work. You can add images manually.",
+    imageCaptureUnavailable: "This device can’t capture images from the Work. You can add images manually.",
     licenceLabel: 'Licence',
     licenceHint:
       'What people may do with their copy. You can change it later in My listings.',
@@ -232,6 +241,7 @@ const en: StoreCommunityTranslation = {
       byline_changed:
         'Your public profile shows a different name. Use that name as the byline.',
       invalid_payload: 'The Store couldn’t accept this content.',
+      unknown_gallery_key: "An image no longer belongs to this listing.",
       listing_unavailable: 'This listing can’t take changes right now.',
       not_found: 'Publishing to the Store is off on this Home.',
       too_large: 'This is too large to publish.',
@@ -333,10 +343,14 @@ const ca: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoria',
     categoryHint: 'Categoria opcional mostrada a la Store.',
-    coverLabel: 'Clau de la portada',
-    coverHint: 'Clau d’actiu opcional per a la portada.',
-    galleryLabel: 'Claus de la galeria',
-    galleryHint: 'Claus d’actius opcionals separades per comes per a la galeria.',
+    coverLabel: "Portada",
+    galleryLabel: "Galeria",
+    addImages: "Afegeix imatges",
+    makeCover: "Utilitza com a portada",
+    moveImageEarlier: "Mou endavant",
+    imagePickFailed: "No s’han pogut obrir algunes imatges.",
+    imageCaptureFailed: "No s’han pogut crear imatges del treball. Pots afegir-ne manualment.",
+    imageCaptureUnavailable: "Aquest dispositiu no pot capturar imatges del treball. Pots afegir-ne manualment.",
     licenceLabel: 'Llicència',
     licenceHint:
       'Què pot fer la gent amb la seva còpia. Ho pots canviar més tard a Els meus anuncis.',
@@ -393,6 +407,7 @@ const ca: StoreCommunityTranslation = {
       byline_changed:
         'El teu perfil públic mostra un altre nom. Fes servir aquest nom com a signatura.',
       invalid_payload: 'La Store no ha pogut acceptar aquest contingut.',
+      unknown_gallery_key: "Una imatge ja no pertany a aquest anunci.",
       listing_unavailable: 'Aquest anunci no pot rebre canvis ara mateix.',
       not_found: 'La publicació a la Store està desactivada en aquest Home.',
       too_large: 'És massa gran per publicar-lo.',
@@ -493,10 +508,14 @@ const de: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Kategorie',
     categoryHint: 'Optionale Kategorie im Store.',
-    coverLabel: 'Titelbild-Schlüssel',
-    coverHint: 'Optionaler hochgeladener Asset-Schlüssel für das Titelbild.',
-    galleryLabel: 'Galerie-Schlüssel',
-    galleryHint: 'Optionale kommagetrennte Asset-Schlüssel für die Galerie.',
+    coverLabel: "Titelbild",
+    galleryLabel: "Galerie",
+    addImages: "Bilder hinzufügen",
+    makeCover: "Als Titelbild verwenden",
+    moveImageEarlier: "Nach vorne verschieben",
+    imagePickFailed: "Einige Bilder konnten nicht geöffnet werden.",
+    imageCaptureFailed: "Bilder aus der Arbeit konnten nicht erstellt werden. Du kannst Bilder manuell hinzufügen.",
+    imageCaptureUnavailable: "Dieses Gerät kann keine Bilder aus der Arbeit aufnehmen. Du kannst Bilder manuell hinzufügen.",
     licenceLabel: 'Lizenz',
     licenceHint:
       'Was andere mit ihrer Kopie tun dürfen. Du kannst sie später unter Meine Einträge ändern.',
@@ -553,6 +572,7 @@ const de: StoreCommunityTranslation = {
       byline_changed:
         'Dein öffentliches Profil zeigt einen anderen Namen. Verwende diesen Namen als Autorennamen.',
       invalid_payload: 'Der Store konnte diesen Inhalt nicht annehmen.',
+      unknown_gallery_key: "Ein Bild gehört nicht mehr zu diesem Eintrag.",
       listing_unavailable: 'Dieser Eintrag kann gerade nicht geändert werden.',
       not_found: 'Das Veröffentlichen im Store ist in diesem Home deaktiviert.',
       too_large: 'Das ist zu groß zum Veröffentlichen.',
@@ -653,10 +673,14 @@ const es: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoría',
     categoryHint: 'Categoría opcional mostrada en la Store.',
-    coverLabel: 'Clave de portada',
-    coverHint: 'Clave de recurso opcional para la portada.',
-    galleryLabel: 'Claves de galería',
-    galleryHint: 'Claves de recursos opcionales separadas por comas para la galería.',
+    coverLabel: "Portada",
+    galleryLabel: "Galería",
+    addImages: "Añadir imágenes",
+    makeCover: "Usar como portada",
+    moveImageEarlier: "Mover antes",
+    imagePickFailed: "No se pudieron abrir algunas imágenes.",
+    imageCaptureFailed: "No se pudieron crear imágenes del trabajo. Puedes añadirlas manualmente.",
+    imageCaptureUnavailable: "Este dispositivo no puede capturar imágenes del trabajo. Puedes añadirlas manualmente.",
     licenceLabel: 'Licencia',
     licenceHint:
       'Lo que otras personas pueden hacer con su copia. Puedes cambiarla después en Mis publicaciones.',
@@ -713,6 +737,7 @@ const es: StoreCommunityTranslation = {
       byline_changed:
         'Tu perfil público muestra otro nombre. Usa ese nombre como firma.',
       invalid_payload: 'La Store no ha podido aceptar este contenido.',
+      unknown_gallery_key: "Una imagen ya no pertenece a esta publicación.",
       listing_unavailable: 'Esta publicación no admite cambios ahora mismo.',
       not_found: 'Publicar en la Store está desactivado en este Home.',
       too_large: 'Es demasiado grande para publicarlo.',
@@ -813,10 +838,14 @@ const fr: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Catégorie',
     categoryHint: 'Catégorie facultative affichée dans le Store.',
-    coverLabel: 'Clé de couverture',
-    coverHint: 'Clé de ressource facultative pour la couverture.',
-    galleryLabel: 'Clés de galerie',
-    galleryHint: 'Clés de ressources facultatives séparées par des virgules pour la galerie.',
+    coverLabel: "Couverture",
+    galleryLabel: "Galerie",
+    addImages: "Ajouter des images",
+    makeCover: "Utiliser en couverture",
+    moveImageEarlier: "Avancer",
+    imagePickFailed: "Certaines images n’ont pas pu être ouvertes.",
+    imageCaptureFailed: "Impossible de créer des images du travail. Vous pouvez en ajouter manuellement.",
+    imageCaptureUnavailable: "Cet appareil ne peut pas capturer les images du travail. Vous pouvez en ajouter manuellement.",
     licenceLabel: 'Licence',
     licenceHint:
       'Ce que les gens peuvent faire de leur copie. Vous pourrez la modifier plus tard dans Mes fiches.',
@@ -873,6 +902,7 @@ const fr: StoreCommunityTranslation = {
       byline_changed:
         'Votre profil public affiche un autre nom. Utilisez ce nom comme signature.',
       invalid_payload: 'Le Store n’a pas pu accepter ce contenu.',
+      unknown_gallery_key: "Une image ne fait plus partie de cette fiche.",
       listing_unavailable: 'Cette fiche ne peut pas être modifiée pour le moment.',
       not_found: 'La publication dans le Store est désactivée sur ce Home.',
       too_large: 'C’est trop volumineux pour être publié.',
@@ -973,10 +1003,14 @@ const it: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoria',
     categoryHint: 'Categoria facoltativa mostrata nello Store.',
-    coverLabel: 'Chiave copertina',
-    coverHint: 'Chiave risorsa facoltativa per la copertina.',
-    galleryLabel: 'Chiavi galleria',
-    galleryHint: 'Chiavi risorse facoltative separate da virgole per la galleria.',
+    coverLabel: "Copertina",
+    galleryLabel: "Galleria",
+    addImages: "Aggiungi immagini",
+    makeCover: "Usa come copertina",
+    moveImageEarlier: "Sposta prima",
+    imagePickFailed: "Impossibile aprire alcune immagini.",
+    imageCaptureFailed: "Impossibile creare immagini dal lavoro. Puoi aggiungerle manualmente.",
+    imageCaptureUnavailable: "Questo dispositivo non può acquisire immagini del lavoro. Puoi aggiungerle manualmente.",
     licenceLabel: 'Licenza',
     licenceHint:
       'Cosa possono fare le persone con la loro copia. Puoi cambiarla più tardi in Le mie schede.',
@@ -1033,6 +1067,7 @@ const it: StoreCommunityTranslation = {
       byline_changed:
         'Il tuo profilo pubblico mostra un altro nome. Usa quel nome come firma.',
       invalid_payload: 'Lo Store non ha potuto accettare questo contenuto.',
+      unknown_gallery_key: "Un’immagine non appartiene più a questa scheda.",
       listing_unavailable: 'Questa scheda non può essere modificata in questo momento.',
       not_found: 'La pubblicazione nello Store è disattivata su questo Home.',
       too_large: 'È troppo grande per essere pubblicato.',
@@ -1133,10 +1168,14 @@ const ja: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'カテゴリ',
     categoryHint: 'Store に表示される任意のカテゴリ。',
-    coverLabel: 'カバー画像キー',
-    coverHint: 'カバー画像用の任意のアセットキー。',
-    galleryLabel: 'ギャラリーキー',
-    galleryHint: 'ギャラリーに表示する任意のアセットキー（カンマ区切り）。',
+    coverLabel: "カバー",
+    galleryLabel: "ギャラリー",
+    addImages: "画像を追加",
+    makeCover: "カバーに設定",
+    moveImageEarlier: "前へ移動",
+    imagePickFailed: "一部の画像を開けませんでした。",
+    imageCaptureFailed: "作品から画像を作成できませんでした。画像を手動で追加できます。",
+    imageCaptureUnavailable: "このデバイスでは作品の画像をキャプチャできません。画像を手動で追加できます。",
     licenceLabel: 'ライセンス',
     licenceHint:
       'コピーを受け取った人にできることです。あとから「自分の掲載」で変更できます。',
@@ -1193,6 +1232,7 @@ const ja: StoreCommunityTranslation = {
       byline_changed:
         '公開プロフィールに別の名前が表示されています。その名前を表記名にしてください。',
       invalid_payload: 'Store がこの内容を受け付けられませんでした。',
+      unknown_gallery_key: "この掲載に含まれなくなった画像があります。",
       listing_unavailable: 'この掲載は現在変更できません。',
       not_found: 'この Home では Store への公開がオフになっています。',
       too_large: 'サイズが大きすぎて公開できません。',
@@ -1293,10 +1333,14 @@ const pl: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Kategoria',
     categoryHint: 'Opcjonalna kategoria wyświetlana w Store.',
-    coverLabel: 'Klucz okładki',
-    coverHint: 'Opcjonalny klucz zasobu dla okładki.',
-    galleryLabel: 'Klucze galerii',
-    galleryHint: 'Opcjonalne klucze zasobów oddzielone przecinkami dla galerii.',
+    coverLabel: "Okładka",
+    galleryLabel: "Galeria",
+    addImages: "Dodaj obrazy",
+    makeCover: "Ustaw jako okładkę",
+    moveImageEarlier: "Przesuń wcześniej",
+    imagePickFailed: "Nie udało się otworzyć niektórych obrazów.",
+    imageCaptureFailed: "Nie udało się utworzyć obrazów z pracy. Możesz dodać je ręcznie.",
+    imageCaptureUnavailable: "To urządzenie nie może przechwycić obrazów z pracy. Możesz dodać je ręcznie.",
     licenceLabel: 'Licencja',
     licenceHint:
       'Co inni mogą zrobić ze swoją kopią. Możesz ją zmienić później w Moich wpisach.',
@@ -1353,6 +1397,7 @@ const pl: StoreCommunityTranslation = {
       byline_changed:
         'Twój profil publiczny pokazuje inną nazwę. Użyj jej jako podpisu.',
       invalid_payload: 'Store nie mógł przyjąć tej treści.',
+      unknown_gallery_key: "Jeden z obrazów nie należy już do tej oferty.",
       listing_unavailable: 'Ten wpis nie przyjmuje teraz zmian.',
       not_found: 'Publikowanie w Store jest wyłączone w tym Home.',
       too_large: 'To jest zbyt duże, by opublikować.',
@@ -1481,10 +1526,14 @@ const pt: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoria',
     categoryHint: 'Categoria opcional exibida na Store.',
-    coverLabel: 'Chave da capa',
-    coverHint: 'Chave de recurso opcional para a capa.',
-    galleryLabel: 'Chaves da galeria',
-    galleryHint: 'Chaves de recursos opcionais separadas por vírgulas para a galeria.',
+    coverLabel: "Capa",
+    galleryLabel: "Galeria",
+    addImages: "Adicionar imagens",
+    makeCover: "Usar como capa",
+    moveImageEarlier: "Mover para antes",
+    imagePickFailed: "Não foi possível abrir algumas imagens.",
+    imageCaptureFailed: "Não foi possível criar imagens do trabalho. Você pode adicioná-las manualmente.",
+    imageCaptureUnavailable: "Este dispositivo não consegue capturar imagens do trabalho. Você pode adicioná-las manualmente.",
     licenceLabel: 'Licença',
     licenceHint:
       'O que as pessoas podem fazer com a cópia delas. Você pode mudar depois em Minhas listagens.',
@@ -1541,6 +1590,7 @@ const pt: StoreCommunityTranslation = {
       byline_changed:
         'Seu perfil público mostra outro nome. Use esse nome como assinatura.',
       invalid_payload: 'A Store não conseguiu aceitar este conteúdo.',
+      unknown_gallery_key: "Uma imagem já não pertence a esta publicação.",
       listing_unavailable: 'Esta listagem não aceita alterações agora.',
       not_found: 'A publicação na Store está desativada neste Home.',
       too_large: 'É grande demais para publicar.',
@@ -1641,10 +1691,14 @@ const ru: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Категория',
     categoryHint: 'Необязательная категория в Store.',
-    coverLabel: 'Ключ обложки',
-    coverHint: 'Необязательный ключ ресурса для обложки.',
-    galleryLabel: 'Ключи галереи',
-    galleryHint: 'Необязательные ключи ресурсов через запятую для галереи.',
+    coverLabel: "Обложка",
+    galleryLabel: "Галерея",
+    addImages: "Добавить изображения",
+    makeCover: "Использовать как обложку",
+    moveImageEarlier: "Переместить раньше",
+    imagePickFailed: "Не удалось открыть некоторые изображения.",
+    imageCaptureFailed: "Не удалось создать изображения работы. Их можно добавить вручную.",
+    imageCaptureUnavailable: "Это устройство не может сделать снимки работы. Их можно добавить вручную.",
     licenceLabel: 'Лицензия',
     licenceHint:
       'Что люди могут делать со своей копией. Позже её можно изменить в разделе «Мои публикации».',
@@ -1701,6 +1755,7 @@ const ru: StoreCommunityTranslation = {
       byline_changed:
         'В вашем публичном профиле указано другое имя. Используйте его как подпись.',
       invalid_payload: 'Store не смог принять это содержимое.',
+      unknown_gallery_key: "Одно из изображений больше не относится к этой публикации.",
       listing_unavailable: 'Эту публикацию сейчас нельзя менять.',
       not_found: 'Публикация в Store отключена в этом Home.',
       too_large: 'Слишком большой объём для публикации.',
@@ -1824,10 +1879,14 @@ const zhHans: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: '分类',
     categoryHint: '在 Store 中显示的可选分类。',
-    coverLabel: '封面资源键',
-    coverHint: '用于封面的可选已上传资源键。',
-    galleryLabel: '图库资源键',
-    galleryHint: '用于图库展示的可选资源键（逗号分隔）。',
+    coverLabel: "封面",
+    galleryLabel: "图库",
+    addImages: "添加图片",
+    makeCover: "设为封面",
+    moveImageEarlier: "向前移动",
+    imagePickFailed: "部分图片无法打开。",
+    imageCaptureFailed: "无法从作品生成图片。你可以手动添加图片。",
+    imageCaptureUnavailable: "此设备无法截取作品图片。你可以手动添加图片。",
     licenceLabel: '许可证',
     licenceHint: '别人可以怎样使用他们的副本。之后可在“我的条目”中修改。',
     licences: {
@@ -1879,6 +1938,7 @@ const zhHans: StoreCommunityTranslation = {
       version_exists: '此版本已发布。',
       byline_changed: '你的公开资料显示的是另一个名字。请使用该名字作为署名。',
       invalid_payload: 'Store 无法接受此内容。',
+      unknown_gallery_key: "有一张图片已不属于此条目。",
       listing_unavailable: '此条目目前无法修改。',
       not_found: '此 Home 已关闭发布到 Store。',
       too_large: '内容太大，无法发布。',
@@ -1974,10 +2034,14 @@ const zhHant: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: '分類',
     categoryHint: '在 Store 中顯示的可選分類。',
-    coverLabel: '封面資源鍵',
-    coverHint: '用於封面的可選已上傳資源鍵。',
-    galleryLabel: '圖庫資源鍵',
-    galleryHint: '用於圖庫展示的可選資源鍵（逗號分隔）。',
+    coverLabel: "封面",
+    galleryLabel: "圖庫",
+    addImages: "新增圖片",
+    makeCover: "設為封面",
+    moveImageEarlier: "往前移動",
+    imagePickFailed: "部分圖片無法開啟。",
+    imageCaptureFailed: "無法從作品產生圖片。你可以手動新增圖片。",
+    imageCaptureUnavailable: "此裝置無法擷取作品圖片。你可以手動新增圖片。",
     licenceLabel: '授權條款',
     licenceHint: '別人可以如何使用他們的副本。之後可在「我的項目」中修改。',
     licences: {
@@ -2029,6 +2093,7 @@ const zhHant: StoreCommunityTranslation = {
       version_exists: '此版本已發佈。',
       byline_changed: '你的公開個人檔案顯示的是另一個名字。請使用該名字作為署名。',
       invalid_payload: 'Store 無法接受此內容。',
+      unknown_gallery_key: "有一張圖片已不屬於此項目。",
       listing_unavailable: '此項目目前無法修改。',
       not_found: '此 Home 已關閉發佈到 Store。',
       too_large: '內容太大，無法發佈。',

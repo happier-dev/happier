@@ -6189,12 +6189,24 @@ model CommunityIndexListing {
     createdAt           DateTime  @default(now())
     updatedAt           DateTime  @updatedAt
     versions            CommunityIndexVersion[]
+    media               CommunityIndexListingMedia[]
     reports             CommunityIndexReport[]
     uses                CommunityIndexUse[]
     likes               CommunityIndexLike[]
 
     @@index([publisherAccountId, updatedAt, id], map: "community_listing_publisher_order")
     @@index([status, slug], map: "community_listing_discovery")
+}
+
+model CommunityIndexListingMedia {
+    listingId    String
+    listing      CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    key          String
+    mediaType    String
+    contentBytes Bytes @db.LongBlob
+    byteSize     BigInt
+
+    @@id([listingId, key])
 }
 
 model CommunityIndexVersion {

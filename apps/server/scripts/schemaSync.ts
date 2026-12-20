@@ -122,7 +122,7 @@ function generateProviderSchemaFromPostgres(
                 `$1 @db.VarChar(${MYSQL_USER_KV_KEY_MAX_CHARACTERS})`));
         // Artifact migrations use LONGBLOB for stored content and wrapped keys;
         // Prisma's default Bytes mapping is BLOB and would disagree with that storage contract.
-        body = body.replace(/^model\s+(?:Artifact|ArtifactRevision|ArtifactKeyEnvelope|CommunityIndexVersion)\s+\{[\s\S]*?^\}/gm,
+        body = body.replace(/^model\s+(?:Artifact|ArtifactRevision|ArtifactKeyEnvelope|CommunityIndexVersion|CommunityIndexListingMedia)\s+\{[\s\S]*?^\}/gm,
             (model) => model.replace(/^([ \t]*\w+\s+Bytes\??)(?!\?)(?![^\n]*@db\.)/gm, "$1 @db.LongBlob"));
         // Stored-content byte siblings retain the existing text/JSON document capacity.
         body = body.replace(/^([ \t]*\w+Bytes\s+Bytes\?)(?![^\n]*@db\.)/gm, "$1 @db.LongBlob");

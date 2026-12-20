@@ -3,7 +3,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { COMMUNITY_INDEX_HTTP_PATH_V1, type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, CommunityIndexMineV1Schema,
+    CommunityIndexPublishReceiptV1Schema, CommunityIndexListingUpdateReceiptV1Schema,
+    type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -11,8 +13,10 @@ import { registerCommunityIndexRoutes } from '@/app/api/routes/communityIndex/re
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { auth } from '@/app/auth/auth';
+import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
@@ -52,6 +56,153 @@ describe('exact pack assets through the server API', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-exact-asset-', initAuth: true, initEncrypt: true, initFiles: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('publishes ordered listing images and reopens metadata edits without exposing restricted bytes', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const operator = await db.account.create({ data: { publicKey: 'listing-gallery-operator', homeRole: 'owner' } });
+        const publisher = await db.account.create({ data: {
+            publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex'), encryptionMode: 'plain',
+        } });
+        const outsider = await db.account.create({ data: { publicKey: 'listing-gallery-outsider' } });
+        const publisherHeaders = bearer(await createToken(publisher.id));
+        const outsiderHeaders = bearer(await createToken(outsider.id));
+        const publication = pack('listing-gallery');
+        const { slug, version } = publication;
+        const listing = `${listings}/${slug}`;
+        const sand = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+        const upload = (bytes: Buffer) => ({
+            key: createHash('sha256').update(bytes).digest('hex'),
+            mediaType: 'image/png',
+            contentBase64: bytes.toString('base64'),
+        });
+        const first = upload(wave);
+        const second = upload(sand);
+        const blue = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOwyJgBAAIUATmAQ8BqAAAAAElFTkSuQmCC', 'base64');
+        const third = upload(blue);
+        const usedBytes = () => inReadSnapshot(async tx => (await readArtifactStorageUsageInTx(tx, publisher.id)).usedBytes);
+        const asset = (key: string) => `${listing}/assets/${key}`;
+
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const imageless = await app.inject({ method: 'POST', url: listings, headers: publisherHeaders,
+                payload: pack('listing-gallery-empty') });
+            expect(imageless.statusCode, imageless.body).toBe(201);
+            expect(CommunityIndexPublishReceiptV1Schema.parse(imageless.json()).slug).toBe('listing-gallery-empty');
+
+            const beforePublish = await usedBytes();
+            const published = await app.inject({ method: 'POST', url: listings, headers: publisherHeaders, payload: {
+                ...publication, galleryKeys: [second.key, first.key], cover: null, galleryMedia: [first, second],
+            } });
+            expect(published.statusCode, published.body).toBe(201);
+            expect(CommunityIndexPublishReceiptV1Schema.parse(published.json())).toEqual({ slug, version });
+            const beforePatch = await usedBytes();
+            expect(beforePatch - beforePublish).toBe(Buffer.byteLength(JSON.stringify(publication.payload)) + wave.length + sand.length);
+            const before = await app.inject(listing);
+            expect(before.statusCode, before.body).toBe(200);
+            expect(CommunityIndexListingReadV1Schema.parse(before.json())).toMatchObject({
+                galleryKeys: [second.key, first.key], cover: second.key,
+            });
+
+            const cold = await app.inject({ url: asset(first.key), headers: outsiderHeaders });
+            expect(cold.statusCode, cold.body).toBe(200);
+            expect(cold.rawPayload.equals(wave)).toBe(true);
+            expect(cold.headers['content-type']).toBe('image/png');
+            expect(cold.headers['cache-control']).toContain('no-cache');
+            expect(cold.headers.etag).toBeTypeOf('string');
+            const warmHeaders = { ...outsiderHeaders, 'if-none-match': cold.headers.etag! };
+            expect((await app.inject({ url: asset(first.key), headers: warmHeaders })).statusCode).toBe(304);
+
+            const foreign = await app.inject({ method: 'PATCH', url: `${listings}/listing-gallery-empty`, headers: publisherHeaders,
+                payload: { galleryKeys: [first.key], cover: first.key } });
+            expect(foreign.statusCode, foreign.body).toBe(400);
+            expect(foreign.json()).toEqual({ error: 'unknown_gallery_key' });
+
+            const revised = await app.inject({ method: 'PATCH', url: listing, headers: publisherHeaders,
+                payload: { galleryKeys: [first.key, third.key], cover: third.key, galleryMedia: [third] } });
+            expect(revised.statusCode, revised.body).toBe(200);
+            expect(CommunityIndexListingUpdateReceiptV1Schema.parse(revised.json())).toEqual({ slug });
+            const mine = await app.inject({ url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, headers: publisherHeaders });
+            expect(mine.statusCode, mine.body).toBe(200);
+            const reopened = CommunityIndexMineV1Schema.parse(mine.json()).listings.find(entry => entry.slug === slug);
+            expect(reopened).toMatchObject({ galleryKeys: [first.key, third.key], cover: third.key,
+                versions: [{ version }] });
+            expect(await usedBytes()).toBe(beforePatch + blue.length - sand.length);
+            expectUnavailable(await app.inject(asset(second.key)));
+            expect((await app.inject(asset(third.key))).rawPayload.equals(blue)).toBe(true);
+
+            const moderation = `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${slug}/restrict`;
+            const restricted = await app.inject({ method: 'POST', url: moderation, headers: bearer(await createToken(operator.id)),
+                payload: { reason: 'safety review' } });
+            expect(restricted.statusCode, restricted.body).toBe(200);
+            expectUnavailable(await app.inject({ url: asset(first.key), headers: warmHeaders }));
+            await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toMatchObject({ status: 'deleted' });
+            expect(await db.communityIndexListingMedia.count({ where: { listing: { slug } } })).toBe(0);
+        }, { authentication: 'real' });
+    });
+
+    it('replays the same published gallery but refuses a different order or cover', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const publisher = await db.account.create({ data: { publicKey: 'listing-gallery-replay', homeRole: 'owner' } });
+        const headers = bearer(await createToken(publisher.id));
+        const publication = pack('listing-gallery-replay');
+        const sand = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+        const galleryMedia = [wave, sand].map(bytes => ({ key: createHash('sha256').update(bytes).digest('hex'),
+            mediaType: 'image/png', contentBase64: bytes.toString('base64') }));
+        const first = galleryMedia[0]!.key, second = galleryMedia[1]!.key;
+        const galleryKeys = [first, second];
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const publish = (keys: string[], cover: string | null) => app.inject({ method: 'POST', url: listings, headers,
+                payload: { ...publication, galleryKeys: keys, cover, galleryMedia } });
+            const created = await publish(galleryKeys, null);
+            expect(created.statusCode, created.body).toBe(201);
+            const retry = await publish(galleryKeys, first);
+            expect(retry.statusCode, retry.body).toBe(201);
+            expect(retry.json()).toEqual(created.json());
+            const reordered = await publish([second, first], first);
+            expect(reordered.statusCode, reordered.body).toBe(409);
+            expect(reordered.json()).toEqual({ error: 'slug_taken' });
+            const changedCover = await publish(galleryKeys, second);
+            expect(changedCover.statusCode, changedCover.body).toBe(409);
+            const current = await app.inject(`${listings}/${publication.slug}`);
+            expect(CommunityIndexListingReadV1Schema.parse(current.json())).toMatchObject({ galleryKeys, cover: first });
+        }, { authentication: 'real' });
+    });
+
+    it('replaces an old hand-typed gallery from My listings with a readable upload', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const publisher = await db.account.create({ data: { publicKey: 'listing-gallery-legacy', homeRole: 'owner' } });
+        const headers = bearer(await createToken(publisher.id));
+        const publication = pack('listing-gallery-legacy');
+        const { slug, version } = publication;
+        const listing = `${listings}/${slug}`;
+        const key = createHash('sha256').update(wave).digest('hex');
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: listings, headers, payload: publication });
+            expect(created.statusCode, created.body).toBe(201);
+            // Old Index versions stored these references without any owned image bytes.
+            await db.communityIndexListing.update({ where: { slug }, data: { galleryKeys: ['old-hand-typed-key'], cover: 'old-hand-typed-key' } });
+            const readMine = async () => {
+                const response = await app.inject({ url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, headers });
+                return CommunityIndexMineV1Schema.parse(response.json()).listings.find(entry => entry.slug === slug)!;
+            };
+            const opened = await readMine();
+            expect(opened).toMatchObject({ galleryKeys: [], cover: null });
+            const publicListing = await app.inject(listing);
+            expect(CommunityIndexListingReadV1Schema.parse(publicListing.json())).toMatchObject({ galleryKeys: [], cover: null });
+            const saved = await app.inject({ method: 'PATCH', url: listing, headers,
+                payload: { galleryKeys: [...opened.galleryKeys, key], galleryMedia: [{ key, mediaType: 'image/png',
+                    contentBase64: wave.toString('base64') }] } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await readMine()).toMatchObject({ galleryKeys: [key], cover: key, versions: [{ version }] });
+            const asset = `${listing}/assets/${key}`;
+            const cached = await app.inject(asset);
+            expect(cached.statusCode, cached.body).toBe(200);
+            expect(cached.rawPayload).toEqual(wave);
+            expect(cached.headers.etag).toBeDefined();
+            const withdrawn = await app.inject({ method: 'DELETE', url: `${listing}/withdraw`, headers });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expectUnavailable(await app.inject({ url: asset, headers: { 'if-none-match': cached.headers.etag! } }));
+        }, { authentication: 'real' });
+    });
 
     it('serves the same uncacheable refusal for unknown Store assets or an outsider’s Discussion asset fetch', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });

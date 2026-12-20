@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
@@ -8,6 +9,7 @@ import {
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { t } from '@/text';
+import type { StorePublication } from './storePublication';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -16,6 +18,10 @@ vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({ renderCustomModals: true }).module;
 });
+
+const pickGalleryImages = vi.hoisted(() => vi.fn());
+// The only substituted boundary is the device photo picker.
+vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: pickGalleryImages }));
 
 const { Modal, ModalProvider } = await import('@/modal');
 const { showStorePublishSheet } = await import('./showStorePublishSheet');
@@ -38,12 +44,13 @@ const pack: RegistryAssetPackPayloadV1 = {
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 afterEach(async () => {
   Modal.hideAll();
+  pickGalleryImages.mockReset();
   await served?.dispose();
   served = null;
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null) {
+async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
@@ -57,7 +64,7 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
   showStorePublishSheet({
     scope: { serverId: served.homes.home!.id, accountId },
     name: 'Line icons',
-    publication: { registryKind: 'asset', payload: pack, removed: [] },
+    publication,
     onPublished,
   });
   const screen = await renderScreen(<ModalProvider />);
@@ -126,6 +133,101 @@ describe('Publish to Store', () => {
       expect(screen.getTextContent()).toContain('v6');
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('submits the added gallery images in the displayed order with a chosen cover', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=', 'base64');
+    const sand = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+    const key = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    pickGalleryImages.mockResolvedValue([
+      { kind: 'web', file: new File([new Uint8Array(png)], 'wave.png', { type: 'image/png' }) },
+      { kind: 'web', file: new File([new Uint8Array(sand)], 'sand.png', { type: 'image/png' }) },
+    ]);
+    const { screen, posts } = await open(
+      () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }), undefined, 'Public Creator',
+    );
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+      expect(screen.findByTestId('store.gallery.add')).not.toBeNull();
+      await screen.pressByTestIdAsync('store.gallery.add');
+      await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.cover.${key(sand)}`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`store.gallery.move-earlier.${key(sand)}`);
+      await screen.pressByTestIdAsync(`store.gallery.cover.${key(png)}`);
+      await screen.pressByTestIdAsync('store.publish.consent');
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]?.body).toMatchObject({ galleryKeys: [key(sand), key(png)], cover: key(png),
+        galleryMedia: expect.arrayContaining([png, sand].map(bytes => ({ key: key(bytes), mediaType: 'image/png',
+          contentBase64: bytes.toString('base64') }))),
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes ordered PNG candidates from the frozen Work and chooses its first frame as cover', async () => {
+    const { freezePublishedDesignArtifactV1 } = await import('@happier-dev/plugins-design/published-content');
+    const frame = (frameId: string, text: string) => ({
+      frameId, frameRevision: 1, stylesheet: '', styles: {},
+      layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text } } },
+    });
+    const work = {
+      v: 1, kind: 'design_work.v1', roots: ['second', 'first'],
+      nodes: {
+        first: { kind: 'frame', title: 'First frame', children: [] },
+        second: { kind: 'frame', title: 'Second frame', children: [] },
+      },
+      frames: { first: frame('first', 'Amber palette'), second: frame('second', 'Ocean palette') },
+      viewports: [], themeModes: [], assets: [],
+    };
+    const payload = {
+      kind: 'designTemplate' as const, version: '3',
+      contentBase64: Buffer.from(freezePublishedDesignArtifactV1('designTemplate', {
+        header: { kind: work.kind }, body: JSON.stringify(work),
+      })).toString('base64'),
+    };
+    const amber = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+    const ocean = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOwyJgBAAIUATmAQ8BqAAAAAElFTkSuQmCC', 'base64');
+    // The test runner has no browser canvas. The fake encodes each fixture based on the real compiled frame it receives.
+    const styles = new Map<string, { id: string; textContent: string }>();
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => styles.get(id) ?? null,
+      head: { appendChild: (style: { id: string; textContent: string }) => styles.set(style.id, style) },
+      createElement(tag: string) {
+        if (tag === 'style') return { id: '', textContent: '' };
+        if (tag === 'img') return { src: '', decode: async () => undefined };
+        if (tag !== 'canvas') throw new Error(`Unexpected raster element ${tag}`);
+        let image: Buffer | undefined;
+        return {
+          getContext: () => ({ drawImage: (source: { src: string }) => {
+            const svg = decodeURIComponent(source.src);
+            image = svg.includes('Ocean palette') ? ocean : svg.includes('Amber palette') ? amber : undefined;
+          } }),
+          toBlob: (callback: (png: Blob | null) => void) => callback(image ? new Blob([new Uint8Array(image)], { type: 'image/png' }) : null),
+        };
+      },
+    });
+    try {
+      const { screen, posts } = await open(
+        () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }), undefined, 'Public Creator',
+        { registryKind: payload.kind, payload },
+      );
+      try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+        await screen.pressByTestIdAsync('store.publish.consent');
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(posts).toHaveLength(1));
+        const galleryMedia = [ocean, amber].map(bytes => ({ key: createHash('sha256').update(bytes).digest('hex'),
+          mediaType: 'image/png', contentBase64: bytes.toString('base64') }));
+        expect(posts[0]?.body).toMatchObject({ payload, cover: galleryMedia[0]!.key,
+          galleryKeys: galleryMedia.map(({ key }) => key), galleryMedia });
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

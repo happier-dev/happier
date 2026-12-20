@@ -1,10 +1,13 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/published-content';
 import { freezeWave2StoreArtifactContentV1, isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
+    resolveCommunityIndexGalleryCoverV1,
     CommunityIndexVersionV1Schema,
     projectRegistryAssetPackListingV1,
+    type CommunityIndexGalleryMediaV1,
     type CommunityIndexMetadataPatchV1,
     type CommunityIndexPublishInputV1,
     type CommunityIndexRepublishInputV1,
@@ -18,11 +21,14 @@ import { checkArtifactStorageBudgetInTx, type ArtifactQuotaExceeded } from '@/ap
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
+import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
 import { versionOrder } from './read';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;
+const unknownGalleryKey = { status: 400, body: { error: 'unknown_gallery_key' } } as const;
 const occupiedSlug = { status: 409, body: { error: 'slug_taken' } } as const;
 const occupiedVersion = { status: 409, body: { error: 'version_exists' } } as const;
 const bylineChanged = { status: 409, body: { error: 'byline_changed' } } as const;
@@ -118,6 +124,37 @@ async function checkPublicationBudget(tx: Tx, accountId: string, size: number) {
     });
 }
 
+function prepareGalleryUploads(uploads: readonly CommunityIndexGalleryMediaV1[] = []) {
+    const prepared = new Map<string, { key: string; mediaType: string; contentBytes: Buffer<ArrayBuffer>; byteSize: bigint }>();
+    for (const { key, mediaType, contentBase64 } of uploads) {
+        const contentBytes = Buffer.from(contentBase64, 'base64');
+        if (contentBytes.length === 0 || computeSha256HexDigest(contentBytes) !== key) return null;
+        if (prepared.has(key)) return null;
+        prepared.set(key, { key, mediaType, contentBytes, byteSize: BigInt(contentBytes.length) });
+    }
+    return prepared;
+}
+
+type GalleryUploads = NonNullable<ReturnType<typeof prepareGalleryUploads>>;
+
+function projectListingGallery(
+    keys: readonly string[], cover: string | null, uploads: GalleryUploads,
+    existing: readonly Readonly<{ key: string; byteSize: bigint }>[],
+) {
+    const galleryKeys = [...new Set(keys)];
+    const selected = new Set(galleryKeys);
+    const stored = new Set(existing.map(record => record.key));
+    if (cover !== null && !selected.has(cover)) return null;
+    if (galleryKeys.some(key => !stored.has(key) && !uploads.has(key))) return null;
+    if ([...uploads.keys()].some(key => !selected.has(key))) return null;
+    const additions = [...uploads.values()].filter(record => !stored.has(record.key));
+    const removals = existing.filter(record => !selected.has(record.key));
+    const addedBytes = additions.reduce((total, record) => total + record.byteSize, 0n);
+    const removedBytes = removals.reduce((total, record) => total + record.byteSize, 0n);
+    return { galleryKeys, cover: resolveCommunityIndexGalleryCoverV1(cover, galleryKeys[0]), additions, removals,
+        byteDelta: Number(addedBytes - removedBytes) };
+}
+
 async function publishedVersionAlreadyMatches(tx: Tx, listingId: string, version: string, payloadBytes: Buffer): Promise<boolean> {
     const existing = await tx.communityIndexVersion.findUnique({
         where: { listingId_version: { listingId, version } },
@@ -127,24 +164,30 @@ async function publishedVersionAlreadyMatches(tx: Tx, listingId: string, version
 }
 
 export async function publishCommunityIndexListing(accountId: string, input: CommunityIndexPublishInputV1, env: NodeJS.ProcessEnv) {
-    const { version, changelog: _changelog, payload, ...metadata } = input;
+    const { version, changelog: _changelog, payload, galleryMedia, galleryKeys, cover, ...metadata } = input;
     const prepared = prepareVersion(input);
-    if (!prepared || payload.kind !== metadata.kind) return invalidPayload;
+    const uploads = prepareGalleryUploads(galleryMedia);
+    if (!prepared || !uploads || payload.kind !== metadata.kind) return invalidPayload;
+    const gallery = projectListingGallery(galleryKeys, cover, uploads, []);
+    if (!gallery) return unknownGalleryKey;
     return inTx(async tx => {
         await admitPublisher(tx, accountId);
         const existing = await tx.communityIndexListing.findUnique({
-            where: { slug: metadata.slug }, select: { id: true, publisherAccountId: true, status: true },
+            where: { slug: metadata.slug }, select: { id: true, publisherAccountId: true, status: true, ...listingGallerySelectionFields },
         });
         if (existing) {
-            return existing.publisherAccountId === accountId && existing.status === 'live'
+            if (existing.publisherAccountId !== accountId || existing.status !== 'live') return occupiedSlug;
+            const publishedGallery = readListingGallerySelection(existing);
+            return publishedGallery.cover === gallery.cover && sameStrictJsonValue(publishedGallery.galleryKeys, gallery.galleryKeys)
                 && await publishedVersionAlreadyMatches(tx, existing.id, version, prepared.payloadBytes)
                 ? created(metadata.slug, version) : occupiedSlug;
         }
         if (!await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
-        const quota = await checkPublicationBudget(tx, accountId, prepared.payloadBytes.length);
+        const quota = await checkPublicationBudget(tx, accountId, prepared.payloadBytes.length + gallery.byteDelta);
         if (quota) return quotaExceeded(quota);
         await tx.communityIndexListing.create({
-            data: { ...metadata, publisherAccountId: accountId, versions: { create: prepared } },
+            data: { ...metadata, galleryKeys: gallery.galleryKeys, cover: gallery.cover, publisherAccountId: accountId,
+                versions: { create: prepared }, ...(gallery.additions.length ? { media: { createMany: { data: gallery.additions } } } : {}) },
             select: { id: true },
         });
         return created(metadata.slug, version);
@@ -199,13 +242,39 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
 }
 
 export async function updateCommunityIndexListing(accountId: string, slug: string, patch: CommunityIndexMetadataPatchV1, env: NodeJS.ProcessEnv) {
+    const { galleryMedia, galleryKeys, cover, ...metadata } = patch;
+    const uploads = prepareGalleryUploads(galleryMedia);
+    if (!uploads) return invalidPayload;
     return inTx(async tx => {
         await admitPublisher(tx, accountId);
-        if (patch.publisherByline && !await bylineMatches(tx, accountId, patch.publisherByline, env)) return bylineChanged;
-        const result = await tx.communityIndexListing.updateMany({
-            where: { slug, publisherAccountId: accountId }, data: patch,
+        if (metadata.publisherByline && !await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
+        const where = { slug, publisherAccountId: accountId };
+        if (galleryMedia === undefined && galleryKeys === undefined && cover === undefined) {
+            const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
+            return result.count === 0 ? notFound : updated(slug);
+        }
+        const listing = await tx.communityIndexListing.findUnique({
+            where, select: { id: true, galleryKeys: true, cover: true, media: { select: { key: true, byteSize: true } } },
         });
-        return result.count === 0 ? notFound : updated(slug);
+        if (!listing) return notFound;
+        const storedGallery = readListingGallerySelection(listing);
+        const nextKeys = galleryKeys ?? storedGallery.galleryKeys;
+        const nextCover = cover === undefined ? storedGallery.cover : cover;
+        const gallery = projectListingGallery(nextKeys, cover === undefined && nextCover !== null && !nextKeys.includes(nextCover)
+            ? null : nextCover, uploads, listing.media);
+        if (!gallery) return unknownGalleryKey;
+        if (gallery.byteDelta > 0) {
+            const quota = await checkPublicationBudget(tx, accountId, gallery.byteDelta);
+            if (quota) return quotaExceeded(quota);
+        }
+        for (const chunk of portableQueryChunks({ values: gallery.removals.map(record => record.key), bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.communityIndexListingMedia.deleteMany({ where: { listingId: listing.id, key: { in: [...chunk] } } });
+        }
+        await tx.communityIndexListing.update({ where: { id: listing.id }, data: {
+            ...metadata, galleryKeys: gallery.galleryKeys, cover: gallery.cover,
+            ...(gallery.additions.length ? { media: { createMany: { data: gallery.additions } } } : {}),
+        }, select: { id: true } });
+        return updated(slug);
     });
 }
 
@@ -254,13 +323,13 @@ export async function readOwnedCommunityIndexListings(accountId: string) {
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
             select: {
                 id: true, slug: true, kind: true, status: true, restrictionReason: true, title: true, summary: true,
-                markdownDescription: true, galleryKeys: true, tags: true, cover: true, category: true, license: true, publisherByline: true,
+                markdownDescription: true, tags: true, category: true, license: true, publisherByline: true, ...listingGallerySelectionFields,
                 versions: { select: { version: true, changelog: true, createdAt: true }, orderBy: versionOrder },
                 _count: { select: { reports: true } },
             },
         });
-        return { listings: listings.map(({ _count, versions, ...listing }) => ({
-            ...listing, reportCount: _count.reports,
+        return { listings: listings.map(({ _count, versions, galleryKeys, cover, media, ...listing }) => ({
+            ...listing, ...readListingGallerySelection({ galleryKeys, cover, media }), reportCount: _count.reports,
             versions: versions.map(version => ({ ...version, createdAt: version.createdAt.getTime() })),
         })) };
     });

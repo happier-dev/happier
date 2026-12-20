@@ -17,6 +17,8 @@ const retainedAssetMetadata = {
 export async function removeCommunityIndexListingsInTx(tx: Tx, input: Readonly<{ accountId: string; slug?: string }>): Promise<number> {
     const filter = { publisherAccountId: input.accountId, ...(input.slug ? { slug: input.slug } : {}) };
     const removed = await tx.communityIndexListing.deleteMany({ where: { ...filter, kind: { not: 'asset' } } });
+    // Published message pack members survive erasure. Listing screenshots do not.
+    await tx.communityIndexListingMedia.deleteMany({ where: { listing: { ...filter, kind: 'asset' } } });
     const retained = await tx.communityIndexListing.updateMany({
         where: { ...filter, kind: 'asset', status: 'live' },
         data: { ...retainedAssetMetadata, galleryKeys: [], tags: [], status: 'erased' },

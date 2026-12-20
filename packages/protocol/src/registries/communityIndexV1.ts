@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PublicProfileHttpsUrlV1Schema } from '../account/publicProfile.js';
+import { RegistryAssetMediaTypeV1Schema } from './registryAssetPackV1.js';
 import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySourcesV1.js';
 
@@ -20,6 +21,25 @@ export const CommunityIndexSlugParamsV1Schema = z.strictObject({ slug: Community
 export const CommunityIndexVersionParamsV1Schema = z.strictObject({ slug: CommunityIndexSlugV1Schema, version: CommunityIndexVersionV1Schema });
 export const CommunityIndexCreatorParamsV1Schema = z.strictObject({ accountId: indexedText });
 export const CommunityIndexReportParamsV1Schema = z.strictObject({ reportId: indexedText });
+
+export const COMMUNITY_INDEX_LISTING_MEDIA_HTTP_ROUTE_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/:slug/assets/:key`;
+export const communityIndexListingMediaHttpPathV1 = (slug: string, key: string): string =>
+  COMMUNITY_INDEX_LISTING_MEDIA_HTTP_ROUTE_V1.replace(':slug', encodeURIComponent(slug)).replace(':key', encodeURIComponent(key));
+
+export const CommunityIndexGalleryKeyV1Schema = z.string().check(z.regex(/^[a-f0-9]{64}$/u));
+export const CommunityIndexListingMediaParamsV1Schema = z.strictObject({ slug: CommunityIndexSlugV1Schema, key: CommunityIndexGalleryKeyV1Schema });
+export const CommunityIndexGalleryMediaV1Schema = z.strictObject({
+  key: CommunityIndexGalleryKeyV1Schema,
+  mediaType: z.union([RegistryAssetMediaTypeV1Schema, z.literal('image/gif')]),
+  contentBase64: z.string().check(z.minLength(1), z.base64()),
+});
+export type CommunityIndexGalleryMediaV1 = z.infer<typeof CommunityIndexGalleryMediaV1Schema>;
+/** A gallery without an explicit cover uses its first selected image. */
+export function resolveCommunityIndexGalleryCoverV1(cover: string | null, firstKey: string | undefined): string | null {
+  return cover ?? firstKey ?? null;
+}
+
+const galleryUpload = z.optional(z.array(CommunityIndexGalleryMediaV1Schema));
 
 const listingMetadata = {
   title: indexedText,
@@ -62,12 +82,13 @@ export const CommunityIndexPublishInputV1Schema = lazyZodSchema(() => z.strictOb
   slug: CommunityIndexSlugV1Schema,
   kind: RegistryKindV1Schema,
   ...listingMetadata,
+  galleryMedia: galleryUpload,
   ...CommunityIndexVersionInputV1Schema.shape,
 }));
 export type CommunityIndexPublishInputV1 = z.infer<typeof CommunityIndexPublishInputV1Schema>;
 export const CommunityIndexMetadataPatchV1Schema = lazyZodSchema(() => {
   const fields = z.partial(z.strictObject(listingMetadata)).shape;
-  return z.strictObject(fields).check(z.refine(patch => Object.keys(patch).length > 0, 'Specify listing metadata to change'));
+  return z.strictObject({ ...fields, galleryMedia: galleryUpload }).check(z.refine(patch => Object.keys(patch).length > 0, 'Specify listing metadata to change'));
 });
 export type CommunityIndexMetadataPatchV1 = z.infer<typeof CommunityIndexMetadataPatchV1Schema>;
 
@@ -134,7 +155,7 @@ export const CommunityIndexFollowInputV1Schema = z.strictObject({ following: z.b
 export const CommunityIndexModerationReceiptV1Schema = z.strictObject({ ok: z.literal(true) });
 export const CommunityIndexActionErrorV1Schema = z.strictObject({ error: z.enum([
   'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken',
-  'version_exists', 'byline_changed', 'listing_unavailable',
+  'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key',
 ]) });
 export const CommunityIndexFollowingV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(RegistryItemSummaryV1Schema) }));
 export const CommunityIndexPublisherCredentialV1Schema = z.strictObject({ token: z.string() });

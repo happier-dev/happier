@@ -40,6 +40,9 @@ import { StoreItemMark } from '../catalog/StoreItemMark';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
 import { storeKindWord } from '../catalog/storeKindCopy';
+import { StoreFrozenDesignGalleryCapture, type StoreFrozenDesignGalleryCaptureProps, type StoreFrozenDesignGalleryFailure } from './StoreFrozenDesignGalleryCapture';
+import { StoreListingGalleryField } from './StoreListingGalleryField';
+import { appendStoreGalleryUploads, EMPTY_STORE_LISTING_GALLERY, type StoreListingGallery } from './storeListingGallery';
 import {
   buildStorePublishInput,
   deriveStoreListingSlug,
@@ -153,9 +156,25 @@ export function StorePublishSheet(
     },
     [],
   );
+  const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
+    setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
+  }, []);
   const byline = existingListing?.publisherByline ?? publicByline ?? draft.byline.trim();
-  const input = publisherFacts && !listingSlug ? buildStorePublishInput({ ...draft, byline }, props.publication) : null;
   const { setChrome, onClose, publishedAs, onPublished, publication } = props;
+
+  const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
+  const [galleryCapture, setGalleryCapture] = React.useState<'preparing' | 'done' | { reason: StoreFrozenDesignGalleryFailure }>('preparing');
+  const galleryPreparing = frozenGallery !== null && galleryCapture === 'preparing';
+  const input = !galleryPreparing && publisherFacts && !listingSlug
+    ? buildStorePublishInput({ ...draft, byline }, publication)
+    : null;
+  const completeGallery = React.useCallback<StoreFrozenDesignGalleryCaptureProps['onComplete']>(images => {
+    updateGallery(current => appendStoreGalleryUploads(current, images));
+    setGalleryCapture('done');
+  }, [updateGallery]);
+  const failGallery = React.useCallback<StoreFrozenDesignGalleryCaptureProps['onFailure']>(reason => {
+    setGalleryCapture({ reason });
+  }, []);
 
   const saveSourceLink = React.useCallback(async (receipt: PublicationReceipt) => {
     setPhase({ kind: 'published', ...receipt, sourceLink: 'saving' });
@@ -468,6 +487,18 @@ export function StorePublishSheet(
               testID="store.publish.description"
             />
           </HappierField>
+          {galleryPreparing && frozenGallery !== null ? <StoreFrozenDesignGalleryCapture
+            contentBase64={frozenGallery} onComplete={completeGallery} onFailure={failGallery} /> : null}
+          <StoreListingGalleryField gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
+            disabled={disabled || galleryPreparing} onChange={updateGallery} />
+          {typeof galleryCapture === 'object' ? (
+            <Text accessibilityLiveRegion="polite" testID={`store.gallery.capture.failure.${galleryCapture.reason}`}>
+              {galleryCapture.reason === 'native_frame_adapter_unavailable'
+                || galleryCapture.reason === 'hosted_web_profile_isolation_unavailable'
+                ? t('capabilities.store.community.publish.imageCaptureUnavailable')
+                : t('capabilities.store.community.publish.imageCaptureFailed')}
+            </Text>
+          ) : null}
           <HappierField
             label={t('capabilities.store.community.publish.tagsLabel')}
             hint={t('capabilities.store.community.publish.tagsHint')}

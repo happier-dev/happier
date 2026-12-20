@@ -83,12 +83,17 @@ function artifactByteRows(scope: Sql, splitHistory = false) {
         WHERE ${scope}`;
 }
 
-function communityVersionByteRows(scope: Sql) {
+function communityListingByteRows(scope: Sql) {
     const { sql, identifier: name } = storageSql();
     return sql.sql`
         SELECT a.${name("publisherAccountId")} AS ${name("accountId")}, v.${name("byteSize")} AS ${name("contentBytes")}
         FROM ${name("CommunityIndexVersion")} v INNER JOIN ${name("CommunityIndexListing")} a
             ON v.${name("listingId")} = a.${name("id")}
+        WHERE ${scope}
+        UNION ALL
+        SELECT a.${name("publisherAccountId")}, m.${name("byteSize")}
+        FROM ${name("CommunityIndexListingMedia")} m INNER JOIN ${name("CommunityIndexListing")} a
+            ON m.${name("listingId")} = a.${name("id")}
         WHERE ${scope}`;
 }
 
@@ -107,7 +112,7 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
             FROM (
                 SELECT ${identifier("accountId")}, ${identifier("contentBytes")} FROM (${artifactByteRows(scope)}) artifact
                 UNION ALL
-                ${communityVersionByteRows(chunk
+                ${communityListingByteRows(chunk
                     ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(chunk)})`
                     : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
             ) content GROUP BY ${identifier("accountId")}`);
@@ -119,7 +124,7 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
     const uniqueAccountIds = [...new Set(accountIds)];
     const fixedBindings = 3 * billed.values.length;
     const bytesByAccount = new Map<string, number>();
-    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 4, fixedBindings })) {
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 5, fixedBindings })) {
         for (const row of await queryScope(chunk)) {
             bytesByAccount.set(row.accountId, storageSize(row.usedBytes));
         }
@@ -184,7 +189,7 @@ async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, tea
             SELECT ${identifier("accountId")}, ${identifier("contentBytes")}
                 FROM (${artifactByteRows(sql.sql`${scope} AND ${ordinary} AND ${billed}`)}) artifact
             UNION ALL
-            ${communityVersionByteRows(publisherScope(sql.sql`a.${identifier("publisherAccountId")}`))}
+            ${communityListingByteRows(publisherScope(sql.sql`a.${identifier("publisherAccountId")}`))}
         ) content`);
     return { usedBytes: storageSize(rows[0]?.usedBytes ?? 0), limitBytes,
         documentLimitBytes: config.documentLimitBytes, revisionRetentionCount: config.revisionRetentionCount };

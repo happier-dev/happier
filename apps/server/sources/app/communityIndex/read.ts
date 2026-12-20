@@ -17,6 +17,7 @@ import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpE
 import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
 import { readPublicProfileForAccount } from '@/app/account/profile/publicProfileRead';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
 
 const versionFields = {
     id: true, version: true, changelog: true, createdAt: true, assetPackMetadata: true,
@@ -29,13 +30,14 @@ const listingFields = {
 } satisfies Prisma.CommunityIndexListingSelect;
 
 const notFound = { status: 'not_found' } as const;
+const liveListing = { status: 'live' } as const;
 type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
 type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
 type IfNoneMatch = string | string[] | undefined;
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
-    if (listing?.status === 'live' || allowRetained && listing?.status === 'erased') return null;
+    if (listing?.status === liveListing.status || allowRetained && listing?.status === 'erased') return null;
     return notFound;
 }
 
@@ -82,7 +84,7 @@ export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promi
 
 async function readLiveListingSummaries(tx: Tx, filter?: Prisma.CommunityIndexListingWhereInput): Promise<RegistryItemSummaryV1[]> {
     const listings = await tx.communityIndexListing.findMany({
-        where: { ...filter, status: 'live' },
+        where: { ...filter, ...liveListing },
         orderBy: { slug: 'asc' },
         select: { ...listingFields, versions: { select: versionFields, take: 1, orderBy: versionOrder } },
     });
@@ -133,7 +135,7 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: {
-                ...listingFields, markdownDescription: true, galleryKeys: true, cover: true,
+                ...listingFields, markdownDescription: true, ...listingGallerySelectionFields,
                 status: true, restrictionReason: true,
                 versions: { select: versionFields, orderBy: versionOrder },
             },
@@ -148,8 +150,7 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
             status: 'live' as const,
             summary: summaryForVersion(listing, latest),
             markdownDescription: listing.markdownDescription,
-            galleryKeys: listing.galleryKeys as string[],
-            cover: listing.cover,
+            ...readListingGallerySelection(listing),
             creatorAccountId: listing.publisherAccountId,
             ...(creatorProfile ? { creatorProfile } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
@@ -247,8 +248,24 @@ function rememberPublishedAssetPackMemberMeta(versionId: string, pack: RegistryA
 
 export type PublishedCommunityAssetMemberReadResult =
     | Readonly<{ status: 'unavailable' }>
-    | Readonly<{ status: 'not_modified'; etag: string; mediaType: RegistryAssetMemberBytesV1['mediaType'] }>
-    | Readonly<{ status: 'ready'; etag: string; mediaType: RegistryAssetMemberBytesV1['mediaType']; bytes: Uint8Array }>;
+    | Readonly<{ status: 'not_modified'; etag: string; mediaType: string }>
+    | Readonly<{ status: 'ready'; etag: string; mediaType: string; bytes: Uint8Array }>;
+
+/** A warm match still proves the exact media belongs to a currently live listing. */
+export async function readCommunityIndexListingMediaInTx(
+    tx: Tx, input: Readonly<{ slug: string; key: string; ifNoneMatch: IfNoneMatch }>,
+): Promise<PublishedCommunityAssetMemberReadResult> {
+    const etag = makeHttpEntityTag(input.key);
+    const notModified = matchesHttpIfNoneMatch(input.ifNoneMatch, etag);
+    const listing = await tx.communityIndexListing.findUnique({
+        where: { slug: input.slug, ...liveListing },
+        select: { media: { where: { key: input.key }, select: { mediaType: true, contentBytes: !notModified } } },
+    });
+    const member = listing?.media[0];
+    if (!member) return { status: 'unavailable' };
+    if (notModified) return { status: 'not_modified', etag, mediaType: member.mediaType };
+    return { status: 'ready', etag, mediaType: member.mediaType, bytes: member.contentBytes };
+}
 
 export async function readPublishedCommunityAssetMemberInTx(
     tx: Tx,

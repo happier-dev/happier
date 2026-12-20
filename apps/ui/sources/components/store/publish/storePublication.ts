@@ -9,6 +9,8 @@ import type { CommunityIndexPublisherFailure } from '@/sync/api/communityIndex/a
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
+import { storeGalleryMetadata, type StoreListingGallery } from './storeListingGallery';
+
 /**
  * The exact public payload from the kind owner, with its inventory of omitted content when available.
  */
@@ -30,8 +32,7 @@ export type StorePublishDraft = Readonly<{
   description: string;
   tags: string;
   category?: string;
-  cover?: string;
-  galleryKeys?: string;
+  gallery?: StoreListingGallery;
   licence: StorePublishLicence;
   customLicence: string;
   byline: string;
@@ -92,18 +93,6 @@ export function readStoreListingTags(value: string): string[] {
   ];
 }
 
-/** Comma- or newline-separated gallery asset keys, trimmed and once each. */
-export function readStoreListingGalleryKeys(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(/[,\n]/u)
-        .map((key) => key.trim())
-        .filter(Boolean),
-    ),
-  ];
-}
-
 /** The listing the person confirmed, or null while a required fact is still missing. */
 export function buildStorePublishInput(
   draft: StorePublishDraft,
@@ -120,9 +109,8 @@ export function buildStorePublishInput(
     title,
     summary: draft.summary.trim(),
     markdownDescription: draft.description,
-    galleryKeys: readStoreListingGalleryKeys(draft.galleryKeys ?? ''),
+    ...storeGalleryMetadata(draft.gallery),
     tags: readStoreListingTags(draft.tags),
-    cover: draft.cover?.trim() || null,
     category: draft.category?.trim() || null,
     license,
     publisherByline,

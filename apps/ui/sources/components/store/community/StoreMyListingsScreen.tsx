@@ -33,6 +33,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import {
   readMyCommunityListings,
+  storeListingGalleryImageUrl,
   updateCommunityListingMetadata,
   withdrawCommunityListing,
   type CommunityIndexPublisherFailure,
@@ -50,7 +51,6 @@ import { ROW_MARK_PX } from '../StoreKindPage';
 import { storeKindWord } from '../catalog/storeKindCopy';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
-  readStoreListingGalleryKeys,
   readStoreListingTags,
   readStorePublishLicence,
   STORE_PUBLISH_LICENCES,
@@ -59,6 +59,8 @@ import {
   type StorePublishDraft,
   type StorePublishLicence,
 } from '../publish/storePublication';
+import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
+import { EMPTY_STORE_LISTING_GALLERY, storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
 
@@ -460,8 +462,7 @@ function draftOf(listing: MyListing): DetailsDraft {
     description: listing.markdownDescription,
     tags: listing.tags.join(', '),
     category: listing.category ?? '',
-    cover: listing.cover ?? '',
-    galleryKeys: listing.galleryKeys.join(', '),
+    gallery: { cover: listing.cover, items: listing.galleryKeys.map(key => ({ key })) },
     ...readStorePublishLicence(listing.license),
     byline: listing.publisherByline,
   };
@@ -487,11 +488,14 @@ function patchOf(
   if (tags.join('\n') !== listing.tags.join('\n')) patch.tags = tags;
   const category = draft.category?.trim() || null;
   if (category !== listing.category) patch.category = category;
-  const cover = draft.cover?.trim() || null;
-  if (cover !== listing.cover) patch.cover = cover;
-  const galleryKeys = readStoreListingGalleryKeys(draft.galleryKeys ?? '');
-  if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n'))
+  const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(draft.gallery);
+  if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n')) {
     patch.galleryKeys = galleryKeys;
+    patch.cover = cover;
+  } else if (draft.gallery?.cover !== listing.cover && cover !== listing.cover) {
+    patch.cover = cover;
+  }
+  if (galleryMedia) patch.galleryMedia = galleryMedia;
   const license = storePublishLicenceName(draft);
   if (license !== listing.license) patch.license = license;
   const byline = draft.byline.trim();
@@ -553,6 +557,10 @@ function ListingDetail(
     },
     [],
   );
+  const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
+    setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
+    setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
+  }, []);
   const editable = listing.status === 'live' && save.kind !== 'saving';
   const patch = patchOf(listing, draft);
   const current = currentVersion(listing);
@@ -587,6 +595,10 @@ function ListingDetail(
       ...(patch.publisherByline === undefined
         ? {}
         : { publisherByline: patch.publisherByline }),
+    }));
+    if (patch.galleryMedia) setDraft(current => ({
+      ...current,
+      gallery: { cover: patch.cover ?? null, items: (patch.galleryKeys ?? listing.galleryKeys).map(key => ({ key })) },
     }));
     setSave({ kind: 'saved' });
   };
@@ -736,38 +748,15 @@ function ListingDetail(
               }
             />
             <Item
-              title={t('capabilities.store.community.publish.coverLabel')}
-              subtitle={t('capabilities.store.community.publish.coverHint')}
+              title={null}
               showChevron={false}
               accessoryLayout="stacked"
               rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.cover"
-                  value={draft.cover ?? ''}
-                  autoCapitalize="none"
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.coverLabel',
-                  )}
-                  onChangeText={(value) => update('cover', value)}
-                />
-              }
-            />
-            <Item
-              title={t('capabilities.store.community.publish.galleryLabel')}
-              subtitle={t('capabilities.store.community.publish.galleryHint')}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.gallery"
-                  value={draft.galleryKeys ?? ''}
-                  autoCapitalize="none"
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.galleryLabel',
-                  )}
-                  onChangeText={(value) => update('galleryKeys', value)}
+                <StoreListingGalleryField
+                  gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
+                  disabled={!editable}
+                  storedImageUrl={listing.status === 'live' ? key => storeListingGalleryImageUrl(destination, listing.slug, key) : undefined}
+                  onChange={updateGallery}
                 />
               }
             />
