@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
 export function visitLinuxProcessPathnames(processRoot, visit, { allowMissingCwd } = {}) {
@@ -26,7 +26,17 @@ export function visitLinuxProcessPathnames(processRoot, visit, { allowMissingCwd
   return false;
 }
 
-function exitingTaskReleasedFilesystem(processRoot) {
+function missingProcLink(path) {
+  try {
+    readlinkSync(path);
+    return false;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return true;
+  }
+}
+
+function exitingTaskReleasedFilesystem(processRoot, individualThread) {
   const stat = readFileSync(join(processRoot, 'stat'), 'utf8');
   // The comm field can contain spaces and parentheses. The remaining fields
   // start at field 3 (state), so flags and num_threads are at indices 6 and 17.
@@ -35,18 +45,13 @@ function exitingTaskReleasedFilesystem(processRoot) {
   const fields = stat.slice(closingParen + 1).trim().split(/\s+/);
   const flags = Number(fields[6]);
   const PF_EXITING = 0x00000004;
-  if (!Number.isInteger(flags) || !(flags & PF_EXITING) || fields[17] !== '1') return false;
+  if (!Number.isInteger(flags) || !(flags & PF_EXITING) || (!individualThread && fields[17] !== '1')) return false;
 
   // Linux drops the task's fs struct during exit_fs(), after dropping its mm
-  // and files. procfs then returns ENOENT for both cwd and root. A different
-  // mount namespace alone cannot exclude inherited pathname references.
-  try {
-    readlinkSync(join(processRoot, 'root'));
-    return false;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return true;
-  }
+  // and files. A surviving thread must also show it detached from its mount
+  // namespace. A different namespace can still contain shared or inherited references.
+  return missingProcLink(join(processRoot, 'root'))
+    && (!individualThread || missingProcLink(join(processRoot, 'ns', 'mnt')));
 }
 
 function processUnit(processRoot) {
@@ -58,25 +63,56 @@ function processUnit(processRoot) {
   }
 }
 
+function refuseIncompleteTask(processRoot, pid, error) {
+  if (error.code === 'ESRCH') return;
+  try {
+    statSync(processRoot);
+  } catch (statError) {
+    if (statError.code === 'ENOENT' || statError.code === 'ESRCH') return;
+  }
+  throw new Error('PID ' + pid + ' unit ' + processUnit(processRoot)
+    + ' pathname census unavailable (' + (error.code ?? error.message) + ')');
+}
+
+function checkoutTaskHoldsPath(processRoot, pid, matchesPath, individualThread) {
+  try {
+    return visitLinuxProcessPathnames(processRoot, matchesPath, {
+      allowMissingCwd: path => exitingTaskReleasedFilesystem(path, individualThread),
+    });
+  } catch (error) {
+    refuseIncompleteTask(processRoot, pid, error);
+    return false;
+  }
+}
+
 export function assertCheckoutPathnamesUnused(checkout, procRoot = '/proc') {
   const canonical = realpathSync(checkout);
+  const matchesPath = rawPath => {
+    const path = rawPath.replace(/ \(deleted\)$/, '');
+    return path === canonical || path.startsWith(canonical + sep);
+  };
   for (const pid of readdirSync(procRoot).filter(name => /^\d+$/.test(name))) {
     const processRoot = join(procRoot, pid);
-    let holdsCheckout;
+    let taskIds;
     try {
       const status = readFileSync(join(processRoot, 'status'), 'utf8');
-      const loneZombie = /^State:\s+Z/m.test(status) && /^Threads:\s+1$/m.test(status);
-      if (loneZombie || /^Kthread:\s+1/m.test(status)) continue;
-      holdsCheckout = visitLinuxProcessPathnames(processRoot, rawPath => {
-        const path = rawPath.replace(/ \(deleted\)$/, '');
-        return path === canonical || path.startsWith(canonical + sep);
-      }, { allowMissingCwd: exitingTaskReleasedFilesystem });
+      if (/^Kthread:\s+1/m.test(status)) continue;
+      if (/^State:\s+Z/m.test(status)) {
+        if (/^Threads:\s+1$/m.test(status)) continue;
+        // The dead leader's procfs resources say nothing about surviving threads.
+        taskIds = readdirSync(join(processRoot, 'task')).filter(name => /^\d+$/.test(name));
+        if (!taskIds.includes(pid) || taskIds.length < 2) throw new Error('incomplete thread list');
+      }
     } catch (error) {
-      if (error.code === 'ESRCH' || !existsSync(processRoot)) continue;
-      throw new Error('PID ' + pid + ' unit ' + processUnit(processRoot)
-        + ' pathname census unavailable (' + (error.code ?? error.message) + ')');
+      refuseIncompleteTask(processRoot, pid, error);
+      continue;
     }
-    if (!holdsCheckout) continue;
-    throw new Error('Checkout is in use by PID ' + pid + ' unit ' + processUnit(processRoot));
+    for (const taskId of taskIds ?? [pid]) {
+      if (taskIds && taskId === pid) continue;
+      const taskRoot = taskIds ? join(processRoot, 'task', taskId) : processRoot;
+      if (checkoutTaskHoldsPath(taskRoot, taskId, matchesPath, taskIds !== undefined)) {
+        throw new Error('Checkout is in use by PID ' + taskId + ' unit ' + processUnit(taskRoot));
+      }
+    }
   }
 }
