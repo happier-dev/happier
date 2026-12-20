@@ -13,7 +13,7 @@ describe('mounted Side Chat Actions', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const first = { serverId: scope.serverId, sessionId: 'one' };
         const second = { serverId: scope.serverId, sessionId: 'two' };
-        const presentation = createSideChatPresentation(scope.serverId, true);
+        const presentation = createSideChatPresentation(scope.serverId, true, { recents: [], rects: {}, placement: 'floating' });
         const page = await renderHook(focused => useSessionComposerSeat(second, {
             placement: 'route', presented: focused, focused,
         }), { initialProps: false });
@@ -40,7 +40,11 @@ describe('mounted Side Chat Actions', () => {
                 expect(await executor.execute(SIDE_CHAT_ACTION_IDS.open, { target }, context)).toEqual(applied);
                 presentation.place(target.sessionId, 'floating');
             }
-            presentation.collapse(first.sessionId);
+            expect(await executor.execute(SIDE_CHAT_ACTION_IDS.switch, { target: first, placement: 'docked' }, context)).toEqual(applied);
+            expect(presentation.read().find(chat => chat.address.sessionId === first.sessionId)?.placement).toBe('docked');
+            expect(presentation.readDevice().placement).toBe('floating');
+            expect(await executor.execute(SIDE_CHAT_ACTION_IDS.switch, { target: first, minimize: true }, context)).toEqual(applied);
+            expect(await executor.execute(SIDE_CHAT_ACTION_IDS.focus, { target: second }, context)).toEqual(applied);
             expect(await executor.execute(SIDE_CHAT_ACTION_IDS.focus, { target: first }, context)).toEqual(applied);
             expect(await executor.execute(SIDE_CHAT_ACTION_IDS.list, {}, context)).toEqual({ ok: true, result: {
                 status: 'ready', chats: [{ target: second, collapsed: false, bodyVisible: true, focused: false }, { target: first, collapsed: true, bodyVisible: false, focused: true }],

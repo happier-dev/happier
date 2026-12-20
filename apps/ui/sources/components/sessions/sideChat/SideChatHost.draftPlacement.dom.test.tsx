@@ -1,8 +1,10 @@
 /** @vitest-environment jsdom */
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 
 const scope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
 
@@ -11,6 +13,7 @@ vi.mock('react-native', async () => ({
   useWindowDimensions: () => ({ width: 1440, height: 940, scale: 1, fontScale: 1 }),
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-reanimated', async () => {
   const { View, ScrollView, Text } = await import('react-native');
   return (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
@@ -26,7 +29,10 @@ vi.mock('./SideChatDraft', () => ({
     <div data-testid="mock-side-chat-draft" data-params={JSON.stringify(params ?? {})} />,
 }));
 vi.mock('@/components/sessions/panes/SessionInPane', () => ({ SessionInPane: () => null }));
-vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', () => ({ useSideChatBodyTakenOver: () => false }));
+vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', async importOriginal => ({
+  ...await importOriginal<typeof import('@/components/sessions/presentation/sessionComposerPresentationTargets')>(),
+  useSideChatBodyTakenOver: () => false,
+}));
 vi.mock('@/sync/store/hooks', async importOriginal => {
   return {
     ...await importOriginal<typeof import('@/sync/store/hooks')>(),
@@ -43,18 +49,24 @@ import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublish
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { createPluginOpenSideChatHostApiHandler } from '@/components/plugins/surfaces/pluginOpenNewSessionHostApi';
+import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { SideChatHost } from './SideChatHost';
 import { SideChatContext } from './SideChatProvider';
+import { invokeSideChatAction } from './sideChatActionOwner';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 
 const machine: Machine = {
@@ -175,7 +187,7 @@ describe('a new Side Chat draft (owner ruling 2026-12-15)', () => {
   });
 });
 
-it('keeps a pinned record\'s own title once its editor leaves the screen, also after Dock', async () => {
+it.each(['person', 'Action'] as const)('keeps a pinned record title when the editor leaves and the %s docks the chat', async caller => {
   const recordRef = { kind: 'artifact', id: 'launch-announcement' };
   function Editor() {
     usePublishCurrentUiContext(React.useMemo(() => ({ recordRef, recordScope: scope,
@@ -203,18 +215,56 @@ it('keeps a pinned record\'s own title once its editor leaves the screen, also a
   ));
   const chip = () => container.querySelector('[data-testid="side-chat-window-context"]')?.textContent;
   const away = `${t('projects.groups.pinned')}Launch announcement · ${t('sideChat.notOnScreen')}`;
+  const actionContext = { surface: 'agent', authority: 'account_automation', serverId: scope.serverId,
+    runtimeAccountId: scope.accountId } as const;
+  const target = { serverId: scope.serverId, draft: true };
+  const draftSwitch = (change: { placement: 'floating' | 'docked' } | { minimize: true } | Record<string, never>) =>
+    act(async () => {
+      expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.switch, { target, ...change }, actionContext))
+        .toEqual({ status: 'applied' });
+    });
   try {
     await render(true);
-    await act(async () => { expect(context!.openDraft(scope, { params: { draftId: 'pinned-draft' }, recordRef })).toBe(true); });
+    const sideChat = context as React.ContextType<typeof SideChatContext>;
+    const savedPlacement = sideChat!.presentation!.readDevice().placement;
+    await act(async () => {
+      if (caller === 'person') {
+        expect(sideChat!.openDraft(scope, { params: { draftId: 'pinned-draft' }, recordRef })).toBe(true);
+      } else {
+        const request = { fresh: true, serverId: scope.serverId, record: recordRef };
+        expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.open, request, {
+          ...actionContext, runtimeAccountId: 'another-account',
+        })).toMatchObject({ status: 'unavailable' });
+        expect(chip()).toBeUndefined();
+        expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.open, request, actionContext))
+          .toEqual({ status: 'applied' });
+      }
+    });
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(chip()).toBe(`${t('projects.groups.pinned')}Launch announcement`);
     await render(false);
     expect(chip()).toBe(away);
-    const dock = container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.dock')}"]`);
-    expect(dock, 'the Dock control').not.toBeNull();
-    await act(async () => { dock!.click(); });
+    if (caller === 'person') {
+      const dock = container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.dock')}"]`);
+      expect(dock, 'the Dock control').not.toBeNull();
+      await act(async () => { dock!.click(); });
+    } else {
+      await draftSwitch({ placement: 'docked' });
+      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
+      await draftSwitch({ placement: 'floating' });
+      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).toBeNull();
+      await draftSwitch({ placement: 'docked' });
+      expect(sideChat!.presentation!.readDevice().placement).toBe(savedPlacement);
+    }
     expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
     expect(chip()).toBe(away);
+    if (caller === 'Action') {
+      await draftSwitch({ minimize: true });
+      expect(container.querySelector('[data-testid="side-chat-collapsed-bar"]')).not.toBeNull();
+      await draftSwitch({});
+      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
+      expect(chip()).toBe(away);
+    }
   } finally {
     try {
       await act(async () => root.unmount());
@@ -294,6 +344,74 @@ it('offers the agent\'s edit and its Undo on the minimized bar, and says why whe
       await act(async () => root.unmount());
     } finally {
       retirePresentationNotice();
+      account.dispose();
+      container.remove();
+    }
+  }
+});
+
+it('reuses the mounted draft when the same plugin asks to edit the same Work again', async () => {
+  const restoreBrowserLocks = installBrowserStorageLockBoundary();
+  const recordRef = { kind: 'design-work', id: 'release-design' };
+  const pluginId = 'happier.design';
+  const contributionLocalId = 'studio';
+  let context: React.ContextType<typeof SideChatContext> = null;
+  function Capture() {
+    context = React.useContext(SideChatContext);
+    return null;
+  }
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const account = await activateStorageAccountScope(scope);
+  try {
+    await prepareLocalSessionDraftScope(scope);
+    await act(async () => root.render(
+      <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+        <MainAppTabStateProvider><AppPaneProvider>
+          <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+          </PluginSurfaceFocusEligibilityProvider>
+        </AppPaneProvider></MainAppTabStateProvider>
+      </CurrentRouteLocationProvider>,
+    ));
+    const handler = createPluginOpenSideChatHostApiHandler({
+      sideChat: context!, accountLifetime: captureActiveServerAccountScopeLifetime()!,
+      pluginId, contributionLocalId, isCurrent: () => true, readRecordRef: () => recordRef,
+    });
+    const open = async (prompt: string, requestId: string) => {
+      await act(async () => {
+        expect(await handler({
+          version: 1, method: 'openSideChat', payload: { kind: 'seed', seed: { prompt } }, requestId,
+          surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'design-studio',
+            placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+        })).toBeNull();
+        await vi.dynamicImportSettled();
+      });
+    };
+    const draft = () => container.querySelector<HTMLElement>('[data-testid="mock-side-chat-draft"]');
+    const draftId = (): string => JSON.parse(draft()?.dataset.params ?? '{}').draftId;
+    await open('Help me edit this Design work.', 'first-click');
+    const firstDraft = draft();
+    const firstId = draftId();
+    expect(firstId).toEqual(expect.any(String));
+    const composer = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: firstId } });
+    const initialDocument = composer.read().document;
+    expect(initialDocument.text).toBe('Help me edit this Design work.');
+    await act(async () => {
+      composer.replaceDocument({ ...initialDocument, text: 'My unsent Design change.' });
+    });
+    await open('Help me edit this Design work.', 'second-click');
+    expect(draftId()).toBe(firstId);
+    expect(draft()).toBe(firstDraft);
+    expect(composer.read().document.text).toBe('My unsent Design change.');
+    await open('Review these selected layers.', 'different-seed');
+    expect(draftId()).not.toBe(firstId);
+  } finally {
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      restoreBrowserLocks();
       account.dispose();
       container.remove();
     }

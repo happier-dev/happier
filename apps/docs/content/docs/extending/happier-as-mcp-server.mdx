@@ -796,6 +796,19 @@ This is also the path to approval-queue actions such as:
 
 Those approval actions are available through the action catalog, but they are not advertised as separate named MCP tools. Use `action_execute` when you need them.
 
+### Open and arrange Side Chat (0.3 development)
+
+Use `ui.side_chat.open` on an eligible signed-in App. Send
+`{ fresh: true, serverId, record, prompt? }` to open an editable draft pinned
+to a record on that Home. The record carries a `kind` and an `id`.
+
+Use `ui.side_chat.switch` with `{ target, minimize: true }` to minimize a
+window or `{ target }` to restore it. On desktop, set `placement` to
+`"docked"` or `"floating"` to move the window. Action placement preserves
+the person’s saved Dock or Float preference. Identify a Session with
+`{ serverId, sessionId }` or the current desktop draft with
+`{ serverId, draft: true }`. These Actions use the usual approval flow.
+
 ## Approvals, enablement, and exposure
 
 Happier treats **actions** as a single catalog that can be enabled/disabled per “surface”, including:

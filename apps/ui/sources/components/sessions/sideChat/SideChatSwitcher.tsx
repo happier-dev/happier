@@ -29,6 +29,7 @@ import { presentSideChatOpenResult } from './openSideChatFromUi';
 import type { SideChatOpenResult } from './sideChatPresentation';
 import { SIDE_CHAT_SHEET_LARGE } from './sideChatSheetDetent';
 import { useSideChatRecordHistory } from './useSideChatRecordHistory';
+import { projectSwitcherMenuEntries } from './switcherMenuEntries';
 
 export type SideChatSwitcherProps = Readonly<{
     anchorRef: React.RefObject<unknown>;
@@ -131,47 +132,47 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     const titleAddresses = React.useMemo(() => [...forRecord, ...activeChats, ...recentChats], [forRecord, activeChats, recentChats]);
     const titles = useSessionDisplayNameProjections(titleAddresses, React.useCallback((session: Parameters<typeof getSessionName>[0] | null) =>
         session ? getSessionName(session, session.serverId, { snapshotOnly: true }) : t('session.untitled'), []));
+    const committedEntries = React.useRef<ReturnType<typeof projectSwitcherMenuEntries> | undefined>(undefined);
+    const recordCategory = t('sideChat.forThisRecord');
+    const activeCategory = t('sideChat.active');
+    const recentCategory = t('sideChat.recent');
+    const entries = React.useMemo(() => {
+        const endOfActive = forRecord.length + activeChats.length;
+        return projectSwitcherMenuEntries([
+            { name: 'record', category: recordCategory, addresses: forRecord, titles: titles.slice(0, forRecord.length), record: recordRef ?? undefined },
+            { name: 'active', category: activeCategory, addresses: activeChats, titles: titles.slice(forRecord.length, endOfActive) },
+            { name: 'recent', category: recentCategory, addresses: recentChats, titles: titles.slice(endOfActive) },
+        ], committedEntries.current);
+    }, [activeCategory, activeChats, forRecord, recentCategory, recentChats, recordCategory, recordRef, titles]);
+    React.useLayoutEffect(() => { committedEntries.current = entries; }, [entries]);
     const rows = React.useMemo(() => {
-        const targets = new Map<string, Readonly<{ address: SideChatTarget; record?: CurrentUiContextRecordRef }>>();
-        const titlesByAddress = new Map(titleAddresses.map((address, index) => [sessionAddressKey(address), titles[index]!]));
-        const items: DropdownMenuItem[] = [];
-        const add = (name: string, category: string, addresses: readonly SideChatTarget[], record?: CurrentUiContextRecordRef) => {
-            for (const address of addresses) {
-                const id = `${name}:${sessionAddressKey(address)}`;
-                targets.set(id, { address: { serverId: address.serverId, sessionId: address.sessionId }, record });
-                items.push({ id, title: titlesByAddress.get(sessionAddressKey(address))!, category, testID: `side-chat-switcher-${name}-${address.sessionId}` });
-            }
-        };
-        add('record', t('sideChat.forThisRecord'), forRecord, recordRef ?? undefined);
-        if (history?.failed || history?.nextCursor) items.push({
-            id: 'record-more', category: t('sideChat.forThisRecord'),
+        const items: DropdownMenuItem[] = [...entries.values()];
+        if (history?.failed || history?.nextCursor) items.splice(forRecord.length, 0, {
+            id: 'record-more', category: recordCategory, keepWhileSearching: true,
             title: t(history.failed ? 'common.retry' : 'common.more'),
             testID: 'side-chat-switcher-record-more', disabled: history.loading,
         });
-        add('active', t('sideChat.active'), activeChats);
-        add('recent', t('sideChat.recent'), recentChats);
         // Search narrows the rows already read; the next page stays one press away while searching, so every
         // Session and Bot remains in reach.
         if (sessionPages.status === 'failed' || sessionPages.nextCursor !== null) items.push({
-            id: 'recent-more', category: t('sideChat.recent'), keepWhileSearching: true,
+            id: 'recent-more', category: recentCategory, keepWhileSearching: true,
             title: t(sessionPages.status === 'failed' ? 'common.retry' : 'common.more'),
             testID: 'side-chat-switcher-recent-more', disabled: sessionPages.status === 'loading',
         });
-        return { items, targets };
-    }, [activeChats, forRecord, history?.failed, history?.loading, history?.nextCursor, recentChats, recordRef,
-        sessionPages.nextCursor, sessionPages.status, titleAddresses, titles]);
-    const items = React.useMemo(() => [...rows.items, ...actions], [actions, rows]);
+        return [...items, ...actions];
+    }, [actions, entries, forRecord.length, history?.failed, history?.loading, history?.nextCursor, recentCategory,
+        recordCategory, sessionPages.nextCursor, sessionPages.status]);
     const renderItem = React.useCallback((item: SelectableMenuItem, render: (item: SelectableMenuItem) => React.ReactNode) => {
-        const target = rows.targets.get(item.id);
+        const target = entries.get(item.id);
         return target ? <SwitcherRow address={target.address} action={item} render={render} /> : render(item);
-    }, [rows]);
+    }, [entries]);
     const handleSelect = React.useCallback((id: string) => {
-        const target = rows.targets.get(id);
+        const target = entries.get(id);
         if (target) { void choose(target.address, target.record); return; }
         if (id === 'record-more') { if (history?.failed) history.retry(); else history?.loadNext(); return; }
         if (id === 'recent-more') { sessionPages.readMore(); return; }
         if (id === 'new-for-record' && recordRef) onNew?.(recordRef);
-    }, [choose, history, onNew, recordRef, rows, sessionPages]);
+    }, [choose, entries, history, onNew, recordRef, sessionPages]);
     const openAllSessions = React.useCallback(() => {
         onClose();
         openSection('/sessions');
@@ -201,7 +202,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         matchTriggerWidth={false}
         maxWidthCap={BOTS_ROSTER_WIDTH_PX}
         placement="bottom"
-        items={items}
+        items={rows}
         renderItem={renderItem}
         closeOnSelect={false}
         showCategoryTitles

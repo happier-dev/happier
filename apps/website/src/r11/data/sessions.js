@@ -1558,7 +1558,7 @@ const SSC_PAGES = {
   },
 };
 const SSC_FACTS = [
-  ['Float, dock or open a sheet', 'Start a new coding session or pull an existing Session or Bot into a Side Chat without leaving the screen you are on. On desktop web, move and resize floating windows or dock a chat on the right. On a phone, a sheet leaves the page behind it visible.'],
+  ['Float, dock or open a sheet', 'Start a new coding session or pull an existing Session or Bot into a Side Chat without leaving the screen you are on. On desktop web, move and resize floating windows or dock a chat on the right. Agents can start a pinned draft, minimize or restore a chat, and move it on desktop through Actions. On a phone, a sheet leaves the page behind it visible.'],
   ['Stays open as you move', 'Move from Sessions to Design, Workflows, or an Artifact and the conversation stays open. Pin a Side Chat to one record so it stays scoped to that work, or leave it unpinned so it follows as you navigate.'],
   ['Knows the screen you are on', 'Each screen publishes structured context—the open route, the selected layer, step, or document, and the commands that screen supports. Side Chat and Voice read from the same screen context, and every edit runs through your normal Action approvals.'],
   ['Your machines or Happier Cloud', 'Works on your own machines and self-hosted Home, or connected to Happier Cloud so your open sessions and devices stay in sync without running a server.'],

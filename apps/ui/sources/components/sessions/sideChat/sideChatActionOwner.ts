@@ -20,15 +20,24 @@ import {
     subscribeComposerPresentationTarget,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
-import { isSideChatBodyVisible, isSideChatOpenPresented, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
+import { isSideChatBodyVisible, isSideChatOpenPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 
 type MountedSideChatOwner = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
     open: (target: SessionAddress, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
-    openDraft?: (options: Readonly<{ draftId: string; prompt?: string }>) => boolean;
+    openDraft?: (options: Readonly<{ draftId: string; prompt?: string; recordRef?: CurrentUiContextRecordRef }>) => boolean;
+    placeDraft?: (placement: SideChatPlacement) => boolean;
+    setDraftCollapsed?: (collapsed: boolean) => boolean;
     close: (sessionId: string) => void;
+}>;
+
+type SideChatSwitchInput = ReturnType<(typeof AppShellActionInputSchemas)[typeof SIDE_CHAT_ACTION_IDS.switch]['parse']>;
+type SideChatWindowInput = Readonly<{
+    target: SideChatSwitchInput['target'];
+    placement?: SideChatPlacement;
+    minimize?: true;
 }>;
 
 // Each renderer holds the mounted shell's port. The presentation remains the
@@ -125,11 +134,18 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
     if (actionId === SIDE_CHAT_ACTION_IDS.open) {
         const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.open].parse(input);
         if ('fresh' in parsed) {
+            if ('record' in parsed && !areServerProfileIdentifiersEquivalent(parsed.serverId, owner.lifetime.scope.serverId)) {
+                return { status: 'unavailable' as const, reason: 'side_chat_target_unavailable' };
+            }
             if (!owner.openDraft) return { status: 'unavailable' as const, reason: 'side_chat_draft_unavailable' };
             const draftId = randomUUID();
             const browserAttachment = 'browserContext' in parsed
                 ? buildBrowserCaptureComposerAttachment(parsed.browserContext, randomUUID(), t('browserSurface.title')) : undefined;
-            if (!owner.openDraft({ draftId, ...('prompt' in parsed && parsed.prompt ? { prompt: parsed.prompt } : {}) })) {
+            if (!owner.openDraft({
+                draftId,
+                ...('prompt' in parsed && parsed.prompt ? { prompt: parsed.prompt } : {}),
+                ...('record' in parsed ? { recordRef: parsed.record } : {}),
+            })) {
                 return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
             }
             if (browserAttachment) {
@@ -144,14 +160,26 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         return owner.open(parsed.target, parsed.record, () => !context.signal?.aborted);
     }
 
-    const { target } = AppShellActionInputSchemas[actionId].parse(input);
+    const { target, placement, minimize }: SideChatWindowInput = AppShellActionInputSchemas[actionId].parse(input);
     if (!areServerProfileIdentifiersEquivalent(target.serverId, owner.lifetime.scope.serverId)) {
         return { status: 'unavailable' as const };
     }
 
+    if ('draft' in target) {
+        const applied = placement ? owner.placeDraft?.(placement) : owner.setDraftCollapsed?.(minimize === true);
+        return { status: applied ? 'applied' as const : 'unavailable' as const };
+    }
     const chat = owner.presentation.read().find(row => row.address.sessionId === target.sessionId);
     if (!chat) return { status: 'unavailable' as const };
     if (actionId === SIDE_CHAT_ACTION_IDS.switch) {
+        if (minimize) {
+            owner.presentation.collapse(chat.address.sessionId);
+            return { status: 'applied' as const };
+        }
+        if (placement) {
+            return owner.presentation.place(chat.address.sessionId, placement, { remember: false })
+                ? { status: 'applied' as const } : { status: 'unavailable' as const };
+        }
         return owner.open(chat.address, undefined, () => !context.signal?.aborted);
     }
     if (actionId === SIDE_CHAT_ACTION_IDS.close) owner.close(chat.address.sessionId);

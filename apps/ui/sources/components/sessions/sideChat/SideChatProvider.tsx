@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { PluginUiOpenSideChatRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
@@ -8,6 +9,11 @@ import type { SideChatOpenResult, SideChatPresentation } from './sideChatPresent
 
 export type SideChatTarget = SessionAddress;
 
+export type SideChatPluginDraftSource = Readonly<{
+    contribution: string;
+    seed: Extract<PluginUiOpenSideChatRequestV1, { kind: 'seed' }>['seed'];
+}>;
+
 type SideChatControls = Readonly<{
     serverId: string;
     presentation?: SideChatPresentation;
@@ -16,7 +22,10 @@ type SideChatControls = Readonly<{
         params: NewSessionHostParams;
         recordRef?: CurrentUiContextRecordRef;
         onCreated?: (address: SideChatTarget) => void;
+        pluginSource?: SideChatPluginDraftSource;
     }>): boolean;
+    resumePluginDraft?(scope: ServerAccountScope, record: CurrentUiContextRecordRef, source: SideChatPluginDraftSource):
+        Readonly<{ draftId: string; dataId: string | null }> | null;
     toggleSwitcher(anchorRef?: React.RefObject<unknown>): void;
 }>;
 

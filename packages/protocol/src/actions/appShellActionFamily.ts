@@ -166,14 +166,34 @@ const SideChatTargetSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
 }));
 const SideChatTargetInputSchema = lazyZodSchema(() => z.strictObject({ target: SideChatTargetSchema }));
+const sideChatDraftPrompt = () => z.optional(z.string().check(z.refine(text => text.trim().length > 0)));
 const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ target: SideChatTargetSchema, record: z.optional(SessionRecordRefV1Schema) }),
   z.strictObject({
     fresh: z.literal(true),
-    prompt: z.optional(z.string().check(z.refine(text => text.trim().length > 0))),
+    prompt: sideChatDraftPrompt(),
+  }),
+  z.strictObject({
+    fresh: z.literal(true),
+    serverId: SideChatTargetSchema.shape.serverId,
+    record: SessionRecordRefV1Schema,
+    prompt: sideChatDraftPrompt(),
   }),
   z.strictObject({ fresh: z.literal(true), browserContext: BrowserCaptureComposerContextV1Schema }),
 ]));
+export const SideChatPlacementSchema = lazyZodSchema(() => z.enum(['docked', 'floating']));
+export type SideChatPlacement = z.infer<typeof SideChatPlacementSchema>;
+const SideChatSwitchInputSchema = lazyZodSchema(() => {
+  const target = z.union([SideChatTargetSchema, z.strictObject({
+    serverId: SideChatTargetSchema.shape.serverId,
+    draft: z.literal(true),
+  })]);
+  return z.union([
+    z.strictObject({ target }),
+    z.strictObject({ target, minimize: z.literal(true) }),
+    z.strictObject({ target, placement: SideChatPlacementSchema }),
+  ]);
+});
 const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
 const SideChatOpenResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied') }),
@@ -184,7 +204,7 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenInputSchema,
   [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatTargetInputSchema,
-  [SIDE_CHAT_ACTION_IDS.switch]: SideChatTargetInputSchema,
+  [SIDE_CHAT_ACTION_IDS.switch]: SideChatSwitchInputSchema,
   [SIDE_CHAT_ACTION_IDS.list]: z.strictObject({}),
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'inbox.get': z.union([z.strictObject({}), z.strictObject({
@@ -255,10 +275,10 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
 
 function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>(operation: Operation) {
   const copy = {
-    open: ['Open a Session in Side Chat', 'Open the selected Session in this app’s Side Chat.'],
+    open: ['Open a Side Chat', 'Open an existing Session or start a fresh Side Chat with an optional record pin.'],
     close: ['Close a Side Chat window', 'Close the selected Side Chat window and leave its Session available.'],
     focus: ['Bring an open Side Chat to the front', 'Bring the selected Side Chat window into focus.'],
-    switch: ['Switch to an open Side Chat', 'Restore or minimize the selected Side Chat window.'],
+    switch: ['Switch to an open Side Chat', 'Restore, minimize, dock or float the selected Side Chat window.'],
     list: ['List open Side Chats', 'See open Side Chat windows in order of recent focus without reading their conversations.'],
   } as const;
   const id = SIDE_CHAT_ACTION_IDS[operation];
@@ -267,8 +287,10 @@ function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>
     description: operation === 'list'
       ? 'Read open Side Chat windows in focus order from one signed-in app. This returns window state only.'
       : operation === 'open'
-        ? 'Open one exact Session and bind its private screen route when the caller owns the Session.'
-        : 'Change one Side Chat window for an exact Home and Session. This affects the app presentation only.',
+        ? 'Open an exact Session or a fresh draft in this signed-in app. A fresh draft may carry an exact Home and record pin.'
+        : operation === 'switch'
+          ? 'Restore, minimize, dock or float a Session or the current draft in the addressed Home.'
+          : 'Change one Side Chat window for an exact Home and Session. This affects the app presentation only.',
     safety: 'safe', sideEffectClass: operation === 'list' ? 'read' : 'external',
     requiredAuthority: 'account_automation', executionPlacement: 'client',
     approval: { result: 'required' },
@@ -278,8 +300,8 @@ function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas[id], outputSchema: AppShellActionOutputSchemas[id],
     inputHints: { description: copy[operation][1], fields: operation === 'list' ? [] : [
-      { path: 'target.serverId', title: 'Home', widget: 'text', required: true },
-      { path: 'target.sessionId', title: 'Session', widget: 'text', required: true },
+      { path: 'target.serverId', title: 'Home', widget: 'text', required: operation !== 'open' },
+      { path: 'target.sessionId', title: 'Session', widget: 'text', required: operation !== 'open' && operation !== 'switch' },
     ] },
   } as const satisfies PreNormalizedActionSpec;
 }
