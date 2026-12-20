@@ -4,6 +4,10 @@ import { digest } from '@/platform/digest';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
+import {
+    createScopedResolutionSingleFlight,
+    type ScopedResolutionSingleFlight,
+} from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     isUserGitHubRegistrySourceV1, resolveRegistryFetchPlanV1,
@@ -129,7 +133,10 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sour
 
 type RegistryActionInput = ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
 type RegistryActionOutput = ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
+type SourceCatalogProjection = Awaited<ReturnType<PromptLibraryStackActionPortV1['readCatalog']>>;
 type RegistrySessionMemo = { values: Map<string, { revision: string; value: RegistryActionOutput }>;
+    pendingSourceCatalog: ScopedResolutionSingleFlight<SourceCatalogProjection>;
+    pendingReads: ScopedResolutionSingleFlight<RegistryActionOutput>;
     refreshReads: Set<string>; rateLimitedUntil: Map<string, number>;
     appCatalogIndexes: ReturnType<typeof createAppCatalogIndexReadsV1>;
     credentials: LazyActionAccountContext['credentials']; endpointUrl: string };
@@ -139,7 +146,10 @@ function memoFor(account: Pick<LazyActionAccountContext, 'serverId' | 'accountId
     const key = JSON.stringify([account.serverId, account.accountId]);
     let memo = sessionMemos.get(key);
     if (!memo || !areCredentialsEqual(memo.credentials, account.credentials) || memo.endpointUrl !== account.endpointUrl) {
-        memo = { values: new Map(), refreshReads: new Set(), rateLimitedUntil: new Map(),
+        memo = { values: new Map(),
+            pendingSourceCatalog: createScopedResolutionSingleFlight<SourceCatalogProjection>(),
+            pendingReads: createScopedResolutionSingleFlight<RegistryActionOutput>(),
+            refreshReads: new Set(), rateLimitedUntil: new Map(),
             appCatalogIndexes: createAppCatalogIndexReadsV1(),
             credentials: account.credentials, endpointUrl: account.endpointUrl };
         sessionMemos.set(key, memo);
@@ -161,6 +171,8 @@ function invalidateUiRegistryReadMemoV1(scope: Readonly<{ serverId: string; acco
     for (const candidate of memo.values.keys()) {
         if (candidate === key || candidate.startsWith(`${key}:`)) memo.values.delete(candidate);
     }
+    memo.pendingReads.invalidate(memo, candidate => candidate === key || candidate.startsWith(`${key}:`) || candidate.startsWith(`${key}\u0000`));
+    if (actionId === 'registries.sources.list') memo.pendingSourceCatalog.invalidate(memo);
     if (explicitRefresh) memo.refreshReads.add(key);
 }
 export function invalidateUiRegistryItemMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, input: unknown, explicitRetry: boolean) {
@@ -178,181 +190,207 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[]; githubSkillAction?: true }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
-    const readSources = async (): Promise<readonly RegistrySourceDescriptorV1[]> => {
-        account.assertCurrent(); context.signal?.throwIfAborted();
-        const projection = await port.readCatalog(context.signal, 'registry-sources');
-        account.assertCurrent(); context.signal?.throwIfAborted();
+    const assertAccountStillCurrent = () => {
+        if (typeof account.assertAccountCurrent === 'function') account.assertAccountCurrent();
+        else account.assertCurrent();
+    };
+    const readSourcesWith = async (readSignal: AbortSignal | undefined, fresh = false): Promise<readonly RegistrySourceDescriptorV1[]> => {
+        assertAccountStillCurrent(); readSignal?.throwIfAborted();
+        const projection = await memo.pendingSourceCatalog.run(
+            'registry-sources',
+            flightSignal => port.readCatalog(flightSignal, 'registry-sources'),
+            { scope: memo, signal: readSignal, fresh },
+        );
+        assertAccountStillCurrent(); readSignal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
         return listRegistrySourcesV1({ record: read.record.value, pluginSources: projectPluginRegistrySources(
             readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })) });
     };
-    const executeOnMachine = async (machineId: string, actionId: ActionId, input: unknown, registryThemeContent?: true) => {
-        const [{ executeOriginalAccountMachineAction }, { randomUUID }] = await Promise.all([
-            import('@/sync/api/externalActionAccountTransport'), import('@/platform/randomUUID'),
-        ]);
-        account.assertCurrent(); context.signal?.throwIfAborted();
-        return executeOriginalAccountMachineAction({ account, machineId, actionId, input,
-            ...(registryThemeContent ? { registryThemeContent } : {}),
-            requestId: context.actionRequestId ?? randomUUID(), authority: context.authority,
-            actionCaller: context.actionCaller, signal: context.signal });
-    };
     const carriersForSource = (source?: RegistrySourceDescriptorV1 | null) => registryCarriersForSource(account, source,
         { retry: source !== undefined && source !== null && options?.retrySourceIds?.includes(source.id),
             target: context.externalActionTarget });
     const carrierForSource = (source?: RegistrySourceDescriptorV1 | null) => carriersForSource(source).next().value ?? null;
-    const executeActionForSource = async (sourceId: string, actionId: ActionId, input: unknown) => {
-        const source = (await readSources()).find(source => source.id === sourceId);
-        if (!source) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        const machineId = carrierForSource(source);
-        if (!machineId) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-        return executeOnMachine(machineId, actionId, input);
-    };
     const jsonScope = options?.explicitRefresh ? undefined : memo;
-    const http = createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil, jsonScope);
-    const host = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: context.signal,
-        sha256Bytes: bytes => digest('SHA-256', bytes),
-        withAppCatalog: memo.appCatalogIndexes,
-        http, readSources, githubSkillAction: options?.githubSkillAction,
-        admitSource: async source => ({
-            http: isUserGitHubRegistrySourceV1(source) && 'url' in source
-                ? createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil, jsonScope, source.url) : http,
-            signal: context.signal, withAppCatalog: memo.appCatalogIndexes,
-        }),
-        readThemeUpdateItems: async () => {
-            const { sync } = await import('@/sync/sync');
-            return sync.withThemeProfileLibrary(async library => (await library.list()).flatMap(entry =>
-                entry.source.kind === 'store' ? [{ key: entry.id, provenance: entry.source.provenance }] : []),
-            { expectedScope: account, signal: context.signal });
-        },
-        readBotTemplateOnDaemon: async (registryItem, contributionId) => {
-            const result = await executeActionForSource(registryItem.sourceId, 'template.preview', {
-                source: { kind: 'plugin', registryItem, contributionId },
-            });
-            account.assertCurrent(); context.signal?.throwIfAborted();
-            if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
-            const preview = BotTemplatePreviewResultV1Schema.parse(result.result);
-            return { release: preview.release, source: preview.source };
-        },
-        mutateSources: mutation => updatePromptLibraryRegistrySourcesV1(port, mutation, context.signal),
-        updates: async filter => {
-            account.assertCurrent(); context.signal?.throwIfAborted();
-            const carriers = carriersForSource();
-            const checkOnMachine = async (target: string, selection: typeof filter) => {
-                const result = await executeOnMachine(target, 'registries.updates.check', selection ?? {});
-                account.assertCurrent(); context.signal?.throwIfAborted();
-                if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
-                const checked = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(result.result);
-                return { ...checked, results: checked.results.map(item => item.kind === 'browserExtension' || item.kind === 'plugin'
-                    ? { ...item, machineId: target } : item) };
-            };
-            // Account-owned catalog kinds need one successful carrier. A refused
-            // first carrier must not leave only the native-only sibling replies.
-            let first: Awaited<ReturnType<typeof checkOnMachine>> | undefined;
-            let firstFailure: unknown;
-            let attempted = false;
-            for (let target = carriers.next(); !target.done; target = carriers.next()) {
-                attempted = true;
-                try {
-                    first = await checkOnMachine(target.value, filter);
-                    break;
-                } catch (error) {
-                    account.assertCurrent(); context.signal?.throwIfAborted();
-                    firstFailure ??= error;
-                }
+    const buildRegistryHost = (readSignal: AbortSignal | undefined, admittedSources?: readonly RegistrySourceDescriptorV1[]) => {
+        const readSources = admittedSources
+            ? async () => {
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                return admittedSources;
             }
-            if (!first) {
-                if (!attempted) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-                throw firstFailure;
-            }
-            // Native plugins and browser profiles are local to each Machine.
-            const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';
-            const includePlugins = filter?.kind === undefined || filter.kind === 'plugin';
-            const checks = await Promise.allSettled([...carriers].flatMap(target => [
-                ...(includeExtensions ? [checkOnMachine(target, { ...filter, kind: 'browserExtension' })] : []),
-                ...(includePlugins ? [checkOnMachine(target, { ...filter, kind: 'plugin' })] : []),
-            ]));
-            const successful = [first, ...checks.flatMap(check => check.status === 'fulfilled' ? [check.value] : [])];
-            return { checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), successful[0].checkedAt),
-                results: successful.flatMap(check => check.results) };
-        },
-        createSourceOnDaemon: async input => {
-            account.assertCurrent();context.signal?.throwIfAborted();
-            const machineId=carrierForSource();
-            if(!machineId)throw new RegistryFetchErrorV1({state:'needs_machine'});
-            const result=await executeOnMachine(machineId,'registries.sources.create',input);
-            if(!result.ok)throw createActionExecuteFailureError(result);
-            const created=REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(result.result);
-            // The daemon wrote the Account row; a write from this client revalidates its own copy, this one must too.
-            await invalidatePromptLibraryCatalogAfterAcknowledgedMutation({serverId:account.serverId,accountId:account.accountId},()=>account.assertCurrent());
-            return created;
-        },
-        daemonFetch: async request => {
-            account.assertCurrent(); context.signal?.throwIfAborted();
-            const [sources, { machineRpcWithServerScope }] = await Promise.all([
-                readSources(), import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc'),
+            : () => readSourcesWith(readSignal, options?.explicitRefresh === true);
+        const executeOnMachine = async (machineId: string, actionId: ActionId, input: unknown, registryThemeContent?: true) => {
+            const [{ executeOriginalAccountMachineAction }, { randomUUID }] = await Promise.all([
+                import('@/sync/api/externalActionAccountTransport'), import('@/platform/randomUUID'),
             ]);
-            const source = 'sourceId' in request ? sources.find(source => source.id === request.sourceId) : null;
+            assertAccountStillCurrent(); readSignal?.throwIfAborted();
+            return executeOriginalAccountMachineAction({ account, machineId, actionId, input,
+                ...(registryThemeContent ? { registryThemeContent } : {}),
+                requestId: context.actionRequestId ?? randomUUID(), authority: context.authority,
+                actionCaller: context.actionCaller, signal: readSignal });
+        };
+        const executeActionForSource = async (sourceId: string, actionId: ActionId, input: unknown) => {
+            const source = (await readSources()).find(source => source.id === sourceId);
+            if (!source) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
             const machineId = carrierForSource(source);
-            if (!machineId) return { op: 'error', status: { state: 'needs_machine' } };
-            if (source && ('packageContent' in source || source.token || isUserGitHubRegistrySourceV1(source)) && (request.op === 'list' || request.op === 'read')) {
-                // The Action carrier admits the requester's Account for private source reads.
-                const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';
-                const input = request.op === 'list' ? { kind: request.kind, sourceIds: [request.sourceId],
-                    ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }) }
-                    : { kind: request.kind, sourceId: request.sourceId, itemId: request.itemId,
-                        ...(request.version === undefined ? {} : { version: request.version }) };
-                const result = await executeOnMachine(machineId, actionId, input,
-                    request.op === 'read' ? request.themeContent : undefined);
-                account.assertCurrent(); context.signal?.throwIfAborted();
-                if (!result.ok) {
-                    if (result.errorCode === 'github_account_required') return { op: 'error', status: { state: result.errorCode } };
-                    throw Object.assign(new Error(result.error), result, { code: result.errorCode });
-                }
-                if (actionId === 'registries.items.list') {
-                    const page = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result).pages.find(page => page.sourceId === request.sourceId);
-                    if (!page) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-                    return { op: 'list', page: { ...page, machineId } };
-                }
-                return { op: 'read', item: REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result).item };
-            }
-            if (request.op === 'files') {
-                const { downloadRegistrySkillFiles } = await import('@/sync/domains/transfers/runtime/transferRuntime/families/registryTransfers');
-                const downloaded = await downloadRegistrySkillFiles(machineId, { kind: 'skill', sourceId: request.sourceId,
-                    itemId: request.itemId, version: request.version }, { serverId: account.serverId, signal: context.signal });
-                account.assertCurrent(); context.signal?.throwIfAborted();
-                if (!downloaded.ok) {
-                    if ('errorCode' in downloaded && downloaded.errorCode === 'github_account_required') {
-                        return { op: 'error', status: { state: downloaded.errorCode } };
+            if (!machineId) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+            return executeOnMachine(machineId, actionId, input);
+        };
+        const http = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope);
+        const innerHost = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: readSignal,
+            sha256Bytes: bytes => digest('SHA-256', bytes),
+            withAppCatalog: memo.appCatalogIndexes,
+            http, readSources, githubSkillAction: options?.githubSkillAction,
+            admitSource: async source => ({
+                http: isUserGitHubRegistrySourceV1(source) && 'url' in source
+                    ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url) : http,
+                signal: readSignal, withAppCatalog: memo.appCatalogIndexes,
+            }),
+            readThemeUpdateItems: async () => {
+                const { sync } = await import('@/sync/sync');
+                return sync.withThemeProfileLibrary(async library => (await library.list()).flatMap(entry =>
+                    entry.source.kind === 'store' ? [{ key: entry.id, provenance: entry.source.provenance }] : []),
+                { expectedScope: account, signal: readSignal });
+            },
+            readBotTemplateOnDaemon: async (registryItem, contributionId) => {
+                const result = await executeActionForSource(registryItem.sourceId, 'template.preview', {
+                    source: { kind: 'plugin', registryItem, contributionId },
+                });
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                const preview = BotTemplatePreviewResultV1Schema.parse(result.result);
+                return { release: preview.release, source: preview.source };
+            },
+            mutateSources: async mutation => {
+                const result = await updatePromptLibraryRegistrySourcesV1(port, mutation, readSignal);
+                memo.pendingSourceCatalog.invalidate(memo);
+                memo.pendingReads.invalidate(memo);
+                return result;
+            },
+            updates: async filter => {
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                const carriers = carriersForSource();
+                const checkOnMachine = async (target: string, selection: typeof filter) => {
+                    const result = await executeOnMachine(target, 'registries.updates.check', selection ?? {});
+                    assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                    if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                    const checked = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(result.result);
+                    return { ...checked, results: checked.results.map(item => item.kind === 'browserExtension' || item.kind === 'plugin'
+                        ? { ...item, machineId: target } : item) };
+                };
+                // Account-owned catalog kinds need one successful carrier. A refused
+                // first carrier must not leave only the native-only sibling replies.
+                let first: Awaited<ReturnType<typeof checkOnMachine>> | undefined;
+                let firstFailure: unknown;
+                let attempted = false;
+                for (let target = carriers.next(); !target.done; target = carriers.next()) {
+                    attempted = true;
+                    try {
+                        first = await checkOnMachine(target.value, filter);
+                        break;
+                    } catch (error) {
+                        assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                        firstFailure ??= error;
                     }
-                    throw new Error(downloaded.error);
                 }
-                return { op: 'files', files: downloaded.payload };
-            }
-            const method = RPC_METHODS.DAEMON_REGISTRIES_FETCH;
-            const readAdmission = request.op === 'list' && source && !options?.explicitRefresh && !context.rpcSessionAuthorization
-                ? createMachineRpcReadAdmission([method, account.serverId, account.accountId, machineId,
-                    registrySourceRevision([source]), request])
-                : undefined;
-            const response = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope<unknown, RegistryFetchRequestV1>({ machineId,
-                serverId: account.serverId, accountId: account.accountId, preferScoped: true, method, payload: request,
-                authorization: context.rpcSessionAuthorization, signal, operationTimeoutMs: null, readAdmission,
-                onDispatched: account.assertCurrent })).catch(error => {
-                const code = readRpcErrorCode(error);
-                if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.UPDATE_REQUIRED) {
-                    throw new RegistryFetchErrorV1({ state: 'machine_update_required', rpcCode: code });
+                if (!first) {
+                    if (!attempted) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                    throw firstFailure;
                 }
-                throw error;
-            });
-            account.assertCurrent(); context.signal?.throwIfAborted();
-            const parsed = RegistryFetchResponseV1Schema.parse(response);
-            return parsed.op === 'list' ? { ...parsed, page: { ...parsed.page, machineId } } : parsed;
-        },
-    });
+                // Native plugins and browser profiles are local to each Machine.
+                const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';
+                const includePlugins = filter?.kind === undefined || filter.kind === 'plugin';
+                const checks = await Promise.allSettled([...carriers].flatMap(target => [
+                    ...(includeExtensions ? [checkOnMachine(target, { ...filter, kind: 'browserExtension' })] : []),
+                    ...(includePlugins ? [checkOnMachine(target, { ...filter, kind: 'plugin' })] : []),
+                ]));
+                const successful = [first, ...checks.flatMap(check => check.status === 'fulfilled' ? [check.value] : [])];
+                return { checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), successful[0].checkedAt),
+                    results: successful.flatMap(check => check.results) };
+            },
+            createSourceOnDaemon: async input => {
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                const machineId = carrierForSource();
+                if (!machineId) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                const result = await executeOnMachine(machineId, 'registries.sources.create', input);
+                if (!result.ok) throw createActionExecuteFailureError(result);
+                const created = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(result.result);
+                // The daemon wrote the Account row; a write from this client revalidates its own copy, this one must too.
+                await invalidatePromptLibraryCatalogAfterAcknowledgedMutation({ serverId: account.serverId, accountId: account.accountId }, assertAccountStillCurrent);
+                memo.pendingSourceCatalog.invalidate(memo);
+                memo.pendingReads.invalidate(memo);
+                return created;
+            },
+            daemonFetch: async request => {
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                const [sources, { machineRpcWithServerScope }] = await Promise.all([
+                    readSources(), import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc'),
+                ]);
+                const source = 'sourceId' in request ? sources.find(source => source.id === request.sourceId) : null;
+                const machineId = carrierForSource(source);
+                if (!machineId) return { op: 'error', status: { state: 'needs_machine' } };
+                if (source && ('packageContent' in source || source.token || isUserGitHubRegistrySourceV1(source)) && (request.op === 'list' || request.op === 'read')) {
+                    // The Action carrier admits the requester's Account for private source reads.
+                    const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';
+                    const input = request.op === 'list' ? { kind: request.kind, sourceIds: [request.sourceId],
+                        ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }) }
+                        : { kind: request.kind, sourceId: request.sourceId, itemId: request.itemId,
+                            ...(request.version === undefined ? {} : { version: request.version }) };
+                    const result = await executeOnMachine(machineId, actionId, input,
+                        request.op === 'read' ? request.themeContent : undefined);
+                    assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                    if (!result.ok) {
+                        if (result.errorCode === 'github_account_required') return { op: 'error', status: { state: result.errorCode } };
+                        throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                    }
+                    if (actionId === 'registries.items.list') {
+                        const page = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result).pages.find(page => page.sourceId === request.sourceId);
+                        if (!page) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+                        return { op: 'list', page: { ...page, machineId } };
+                    }
+                    return { op: 'read', item: REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result).item };
+                }
+                if (request.op === 'files') {
+                    const { downloadRegistrySkillFiles } = await import('@/sync/domains/transfers/runtime/transferRuntime/families/registryTransfers');
+                    const downloaded = await downloadRegistrySkillFiles(machineId, { kind: 'skill', sourceId: request.sourceId,
+                        itemId: request.itemId, version: request.version }, { serverId: account.serverId, signal: readSignal });
+                    assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                    if (!downloaded.ok) {
+                        if ('errorCode' in downloaded && downloaded.errorCode === 'github_account_required') {
+                            return { op: 'error', status: { state: downloaded.errorCode } };
+                        }
+                        throw new Error(downloaded.error);
+                    }
+                    return { op: 'files', files: downloaded.payload };
+                }
+                const method = RPC_METHODS.DAEMON_REGISTRIES_FETCH;
+                const readAdmission = request.op === 'list' && source && !options?.explicitRefresh && !context.rpcSessionAuthorization
+                    ? createMachineRpcReadAdmission([method, account.serverId, account.accountId, machineId,
+                        registrySourceRevision([source]), request])
+                    : undefined;
+                const response = await withActionAccountRequestSignal(account, readSignal, signal => machineRpcWithServerScope<unknown, RegistryFetchRequestV1>({ machineId,
+                    serverId: account.serverId, accountId: account.accountId, preferScoped: true, method, payload: request,
+                    authorization: context.rpcSessionAuthorization, signal, operationTimeoutMs: null, readAdmission,
+                    onDispatched: assertAccountStillCurrent })).catch(error => {
+                    const code = readRpcErrorCode(error);
+                    if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.UPDATE_REQUIRED) {
+                        throw new RegistryFetchErrorV1({ state: 'machine_update_required', rpcCode: code });
+                    }
+                    throw error;
+                });
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                const parsed = RegistryFetchResponseV1Schema.parse(response);
+                return parsed.op === 'list' ? { ...parsed, page: { ...parsed.page, machineId } } : parsed;
+            },
+        });
+        return { host: innerHost, executeActionForSource, executeOnMachine };
+    };
+    const defaultBound = buildRegistryHost(context.signal);
     const executeAdmitted = async (actionId: RegistryActionIdV1, admitted: RegistryActionInput): Promise<RegistryActionOutput> => {
         if (actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1) {
             const args = admitted as ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[typeof actionId]['parse']>;
-            const sources = (await readSources()).filter(source => source.enabled && source.kinds.some(kind => kind === args.kind)
+            const allSources = await readSourcesWith(context.signal, args.refresh === true || options?.explicitRefresh === true);
+            const sources = allSources.filter(source => source.enabled && source.kinds.some(kind => kind === args.kind)
                 && (args.sourceIds === undefined || args.sourceIds.includes(source.id)));
             const results = await Promise.all(sources.map(async source => {
                 // Views and shelves consume the same source page. A failed sibling
@@ -376,17 +414,28 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const reusable = cached?.pages.every(page => page.status.state === 'ok' || page.status.state === 'unreachable' || page.status.state === 'rate_limited'
                     && (page.status.retryAt === undefined || page.status.retryAt > Date.now()));
                 if (cached && !args.refresh && reusable) return project(cached);
-                const next = await host.execute(actionId, input) as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[typeof actionId]['parse']>;
-                const previous = new Map(cached?.pages.map(page => [page.sourceId, page]));
-                const value = { pages: next.pages.map(page => {
-                    const prior = previous.get(page.sourceId);
-                    return prior && page.status.state !== 'ok' && page.status.state !== 'invalid_source'
-                        ? { ...page, items: prior.items, ...(prior.discovery ? { discovery: prior.discovery } : {}), nextCursor: null }
-                        : page;
-                }) };
-                // Remote queries keep their own key, so supplier recovery also
-                // reuses healthy search results without treating them as a full page.
-                if (!input.cursor) memo.values.set(key, { revision, value });
+                const runList = async (readSignal: AbortSignal | undefined): Promise<{ pages: RegistryListPageV1[] }> => {
+                    const listHost = buildRegistryHost(readSignal, allSources).host;
+                    const next = await listHost.execute(actionId, input) as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[typeof actionId]['parse']>;
+                    const previous = new Map(cached?.pages.map(page => [page.sourceId, page]));
+                    const value = { pages: next.pages.map(page => {
+                        const prior = previous.get(page.sourceId);
+                        return prior && page.status.state !== 'ok' && page.status.state !== 'invalid_source'
+                            ? { ...page, items: prior.items, ...(prior.discovery ? { discovery: prior.discovery } : {}), nextCursor: null }
+                            : page;
+                    }) };
+                    // Remote queries keep their own key, so supplier recovery also
+                    // reuses healthy search results without treating them as a full page.
+                    if (!input.cursor) memo.values.set(key, { revision, value });
+                    return value;
+                };
+                const value = !input.cursor && !args.refresh && !options?.explicitRefresh
+                    ? await memo.pendingReads.run(
+                        `${key}\u0000${revision}`,
+                        flightSignal => runList(flightSignal),
+                        { scope: memo, signal: context.signal },
+                    ) as { pages: RegistryListPageV1[] }
+                    : await runList(context.signal);
                 return project(value);
             }));
             account.assertCurrent(); context.signal?.throwIfAborted();
@@ -399,7 +448,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         // catalog. Reuse that admitted answer on navigation, just like item reads.
         const memoCandidate = appCheck || read || actionId === 'registries.sources.list';
         const sourceIds = 'sourceId' in admitted ? [admitted.sourceId] : 'sourceIds' in admitted ? admitted.sourceIds : undefined;
-        const sources = memoCandidate ? await readSources() : [];
+        const sources = memoCandidate ? await readSourcesWith(context.signal, args.refresh === true || options?.explicitRefresh === true) : [];
         // A Community exact read must revalidate before disclosing a potentially withdrawn item.
         const cacheable = memoCandidate && !(read && sources.some(source => source.id === args.sourceId
             && source.format === 'happier-catalog' && 'url' in source && isCommunityIndexCatalogUrlV1(source.url)));
@@ -412,58 +461,74 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             account.assertCurrent(); context.signal?.throwIfAborted();
             return cached.value;
         }
-        let parsed: RegistryActionOutput;
-        if (appCheck && !machineId) {
-            const appDemand = admitted as Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
-            const [{ requestHomeDomain }, { DeploymentEnvironmentGetResultV1Schema }, { readDeploymentEnvironmentArtifactV1 }] = await Promise.all([
-                import('@/sync/api/home/homeServerActionTransport'),
-                import('@happier-dev/protocol/deployments/deploymentActionsV1'),
-                import('@happier-dev/deployments'),
-            ]);
-            const uiHost = Platform.OS === 'web' ? 'web' : 'native';
-            const uiHttp = createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil);
-            parsed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
-                await checkRegistryAppUpdatesV1(
-                    { http: uiHttp, signal: context.signal, sha256Bytes: bytes => digest('SHA-256', bytes), withAppCatalog: memo.appCatalogIndexes },
-                    {
-                        environments: appDemand.environments,
-                        readSources,
-                        readEnvironment: async environmentId => {
-                            account.assertCurrent(); context.signal?.throwIfAborted();
-                            const detailResult = await requestHomeDomain({
-                                scope: account,
-                                path: `/v1/deployments/environments/${encodeURIComponent(environmentId)}`,
-                                method: 'GET',
-                                input: undefined,
-                                schema: DeploymentEnvironmentGetResultV1Schema,
-                                effect: 'read',
-                                signal: context.signal,
-                                requestAuthority: account,
-                            });
-                            if (!detailResult.ok || !detailResult.value.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-                            const detail = detailResult.value;
-                            const artifact = await account.readArtifactContent(detail.environment.contentArtifactId, { signal: context.signal });
-                            const opened = readDeploymentEnvironmentArtifactV1(detail.environment, artifact);
-                            if (!opened.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-                            return { environment: detail.environment, content: opened.content };
+        const runAction = async (readSignal: AbortSignal | undefined): Promise<RegistryActionOutput> => {
+            let result: RegistryActionOutput;
+            if (appCheck && !machineId) {
+                const appDemand = admitted as Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
+                const [{ requestHomeDomain }, { DeploymentEnvironmentGetResultV1Schema }, { readDeploymentEnvironmentArtifactV1 }] = await Promise.all([
+                    import('@/sync/api/home/homeServerActionTransport'),
+                    import('@happier-dev/protocol/deployments/deploymentActionsV1'),
+                    import('@happier-dev/deployments'),
+                ]);
+                const uiHost = Platform.OS === 'web' ? 'web' : 'native';
+                const uiHttp = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil);
+                result = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
+                    await checkRegistryAppUpdatesV1(
+                        { http: uiHttp, signal: readSignal, sha256Bytes: bytes => digest('SHA-256', bytes), withAppCatalog: memo.appCatalogIndexes },
+                        {
+                            environments: appDemand.environments,
+                            readSources: async () => {
+                                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                                return sources;
+                            },
+                            readEnvironment: async environmentId => {
+                                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                                const detailResult = await requestHomeDomain({
+                                    scope: account,
+                                    path: `/v1/deployments/environments/${encodeURIComponent(environmentId)}`,
+                                    method: 'GET',
+                                    input: undefined,
+                                    schema: DeploymentEnvironmentGetResultV1Schema,
+                                    effect: 'read',
+                                    signal: readSignal,
+                                    requestAuthority: account,
+                                });
+                                if (!detailResult.ok || !detailResult.value.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+                                const detail = detailResult.value;
+                                const artifact = await account.readArtifactContent(detail.environment.contentArtifactId, { signal: readSignal });
+                                const opened = readDeploymentEnvironmentArtifactV1(detail.environment, artifact);
+                                if (!opened.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+                                return { environment: detail.environment, content: opened.content };
+                            },
+                            readLatest: async (source, _items, readDirect) => {
+                                const adapter = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<typeof source.format, RegistryFormatAdapterV1>>)[source.format];
+                                if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
+                                const placements = resolveRegistryFetchPlanV1({ host: uiHost, adapter, source, op: 'read' });
+                                if (placements[0] !== 'direct') throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                                return readDirect();
+                            },
                         },
-                        readLatest: async (source, _items, readDirect) => {
-                            const adapter = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<typeof source.format, RegistryFormatAdapterV1>>)[source.format];
-                            if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
-                            const placements = resolveRegistryFetchPlanV1({ host: uiHost, adapter, source, op: 'read' });
-                            if (placements[0] !== 'direct') throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-                            return readDirect();
-                        },
-                    },
-                ),
-            );
-        } else {
-            parsed = await host.execute(actionId, admitted) as RegistryActionOutput;
-        }
-        if (cacheable
-            && (!appCheck || 'results' in parsed && parsed.results.every(item => item.upstream.state !== 'unchecked'))) {
-            memo.values.set(key, { revision, value: parsed });
-        }
+                    ),
+                );
+            } else {
+                const actionHost = readSignal === context.signal && !memoCandidate
+                    ? defaultBound.host
+                    : buildRegistryHost(readSignal, memoCandidate ? sources : undefined).host;
+                result = await actionHost.execute(actionId, admitted) as RegistryActionOutput;
+            }
+            if (cacheable
+                && (!appCheck || 'results' in result && result.results.every(item => item.upstream.state !== 'unchecked'))) {
+                memo.values.set(key, { revision, value: result });
+            }
+            return result;
+        };
+        const parsed = cacheable && args.refresh !== true && (!options?.explicitRefresh || appCheck)
+            ? await memo.pendingReads.run(
+                `${key}\u0000${revision}`,
+                flightSignal => runAction(flightSignal),
+                { scope: memo, signal: context.signal },
+            )
+            : await runAction(context.signal);
         // A received source-row mutation ACK survives caller cancellation. Only a
         // read disclosure requires the original caller still to be current here.
         if (read || appCheck || actionId === 'registries.sources.list' || actionId === 'registries.sources.detect') {
@@ -473,7 +538,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
     };
     const execute = (actionId: RegistryActionIdV1, input: unknown) => executeAdmitted(actionId,
         REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input));
-    return { host: { ...host, execute, executeActionForSource, executeOnMachine }, executeAdmitted };
+    return { host: { ...defaultBound.host, execute, executeActionForSource: defaultBound.executeActionForSource, executeOnMachine: defaultBound.executeOnMachine }, executeAdmitted };
 }
 
 export async function createUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,

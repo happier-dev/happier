@@ -25,7 +25,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRegistryItems } from '@/registries/useRegistryItems';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
 import { useRegistrySources } from '@/registries/useRegistrySources';
-import { useRegistrySourcesSlot } from '@/registries/useRegistrySourcesSlot';
+import { useRegistrySourcesSlotWithSources } from '@/registries/useRegistrySourcesSlot';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -337,7 +337,8 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
   const closeTask = React.useCallback(() => requestDeparture(props.onClose), [requestDeparture, props.onClose]);
   const openServer = React.useCallback((serverId: string, options?: Readonly<{ afterRegistryAdd: true }>) =>
     requestDeparture(() => props.onOpenSaved(serverId, options)), [requestDeparture, props.onOpenSaved]);
-  const { sources: allSources } = useRegistrySources('mcpServer');
+  const registrySources = useRegistrySources('mcpServer');
+  const allSources = registrySources.sources;
   const sourceTitle = React.useCallback(
     (sourceId: string) =>
       allSources.find((source) => source.id === sourceId)?.title ?? t('capabilities.store.unnamedCatalog'),
@@ -360,7 +361,7 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
   );
   const [seedRequested, setSeedRequested] = React.useState(params.initialSelection !== undefined);
   const discardSeed = React.useCallback(() => setSeedRequested(false), []);
-  const slot = useRegistrySourcesSlot('mcpServer', {
+  const slot = useRegistrySourcesSlotWithSources('mcpServer', registrySources, {
     itemsFromSource,
     ...((params.initialSelection?.sourceId ?? params.sourceId)
       ? { initialSelection: params.initialSelection?.sourceId ?? params.sourceId } : {}),

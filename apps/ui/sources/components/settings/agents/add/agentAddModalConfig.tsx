@@ -31,7 +31,7 @@ import { useRegistryItems } from '@/registries/useRegistryItems';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
 import { useRegistrySources } from '@/registries/useRegistrySources';
-import { useRegistrySourcesSlot } from '@/registries/useRegistrySourcesSlot';
+import { useRegistrySourcesSlotWithSources } from '@/registries/useRegistrySourcesSlot';
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
@@ -263,7 +263,8 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
     loadProjection: false,
   });
   const { backends: definitions } = useAcpCatalogBackends();
-  const { sources: allSources } = useRegistrySources('agent');
+  const registrySources = useRegistrySources('agent');
+  const allSources = registrySources.sources;
   const sourceTitle = React.useCallback(
     (sourceId: string) =>
       allSources.find((source) => source.id === sourceId)?.title ?? t('capabilities.store.unnamedCatalog'),
@@ -273,7 +274,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
   const [catalogDemanded, setCatalogDemanded] = React.useState(true);
   const [seedRequested, setSeedRequested] = React.useState(params.initialSelection !== undefined);
   const discardSeed = React.useCallback(() => setSeedRequested(false), []);
-  const slot = useRegistrySourcesSlot('agent', {
+  const slot = useRegistrySourcesSlotWithSources('agent', registrySources, {
     ...((params.initialSelection?.sourceId ?? params.sourceId)
       ? { initialSelection: params.initialSelection?.sourceId ?? params.sourceId } : {}),
     onSelectionChange: discardSeed,
