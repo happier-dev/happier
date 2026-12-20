@@ -657,6 +657,22 @@ repo_root=$1; invoked_cwd=$1; shift; resolve_native_command_policy "$@"; printf 
   assert.equal(native.stdout, 'source-reload,7864320,3');
 });
 
+test('hstack-exec runs a large inline shell script with its bytes and argv intact', {
+  skip: process.platform === 'win32',
+}, () => {
+  const root = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const launcher = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
+  const payload = (String.raw`patch/path\field='λ'` + '\n').repeat(2_000);
+  const script = `cat <<'PATCH'\n${payload}PATCH\nprintf '%s\n' "$1"`;
+  const run = spawnSync(launcher, ['--local', '--local-reason=tests inline script dispatch', '--',
+    'sh', '-c', script, 'inline-script', 'positional argument'], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, `${payload}positional argument\n`);
+});
+
 test('native projection classifies compiler, Vitest, Expo and Playwright payload wrappers', async () => {
   const root = fileURLToPath(new URL('../../../../../', import.meta.url));
   for (const [args, expected] of [

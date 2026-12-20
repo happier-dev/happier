@@ -945,6 +945,9 @@ native_resolve_command_policy_arguments() {
     # An unsupported payload retains the original wrapper's policy.
     native_command_basename "${1-}"; policy_command=$native_basename
   fi
+  # Shell command policy inspects the script separately. Keep its body and
+  # positional arguments out of native runner option and path classification.
+  case "$policy_command" in sh|bash) set -- "$1" "${2-}" ;; esac
   native_command_basename "${2-}"; policy_entry=$native_basename
   policy_script=; policy_hasScript=0; policy_managerNode=0; policy_stripTypes=0; policy_sourceCondition=0; policy_workspace=
   native_manager_cwd=; native_project=; policy_mode=write
