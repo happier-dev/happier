@@ -678,7 +678,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     });
   }
 
-  if (!input.openBroker || !input.openTunnel) throw new Error('team_credential_provider_broker_unavailable');
+  if (!input.openBroker || !input.openTunnel) throw new SessionTeamCredentialLaunchUnavailableError('broker_unavailable', 'binding');
   return await openBrokeredSessionTeamCredentialProviderBinding({
     consumer,
     machineId: input.machineId,

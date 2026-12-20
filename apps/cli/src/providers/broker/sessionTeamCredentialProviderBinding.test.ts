@@ -145,6 +145,26 @@ describe('Session Team credential Provider binding', () => {
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
   it.each([
+    { kind: 'session', sessionId: 'session-1' },
+    { kind: 'execution_run', executionRunId: 'run-1' },
+  ] as const)('reports an unavailable broker for a $kind without a local carrier', async consumer => {
+    await expect(openSessionTeamCredentialProviderBinding({
+      consumer, machineId: 'worker-1', agentId: 'codex',
+      agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId,
+        teamId: row.selection.teamId, expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode: 'brokered' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-missing-carrier', signal: new AbortController().signal,
+      readCatalog: async () => [row],
+    })).rejects.toMatchObject({
+      code: 'broker_unavailable',
+      failureCause: { code: 'broker_unavailable', actionCause: {
+        phase: 'providers.team_credential.binding', errorCode: 'broker_unavailable',
+      } },
+    });
+  });
+
+  it.each([
     { modelId: 'Vendor/Café', raw: 'Vendor/Café', encoded: undefined },
     { modelId: 'Vendor/模型', raw: undefined, encoded: encodeURIComponent('Vendor/模型') },
   ])('sends the selected model $modelId on real loopback Fetch with the compatible private header', async ({ modelId, raw, encoded }) => {
