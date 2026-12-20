@@ -18,6 +18,7 @@ import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutation
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { USAGE_EXPORT_ACTION_ID_V1, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -488,6 +489,16 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     if (!diagnosisSessionId) throw new Error('F16 diagnosis Session unavailable');
     expect((await account.readSessionMetadata(diagnosisSessionId)).machineId).toBe(machineId);
     await fixture.assertSessionAgentOutput(account, diagnosisSessionId);
+    const transcript = await account.execute('session.transcript.get', {
+      sessionId: diagnosisSessionId, roles: ['user'], includeStructuredPayload: true,
+    });
+    if (!transcript.ok) throw new Error(`F16 diagnosis transcript refused (${transcript.errorCode})`);
+    const diagnosisInput = SessionTranscriptGetResultSchema.parse(transcript.result);
+    if (!diagnosisInput.ok || 'projection' in diagnosisInput) throw new Error('F16 diagnosis transcript unavailable');
+    const prompt = diagnosisInput.items.map(item => item.text ?? '').join('\n');
+    expect(prompt).toContain('/checkout');
+    expect(prompt).toContain(baselineId);
+    expect(prompt).toContain(liveId);
     console.info('P7-F16 once trigger fired; comparison and diagnosis Session completed');
     // The comparison/condition/Session branch must add no further schedule.
     expect((await readTriggers()).filter(row => row.kind === 'schedule')).toHaveLength(2);

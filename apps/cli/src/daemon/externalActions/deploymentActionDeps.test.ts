@@ -74,6 +74,15 @@ it.each([
     true,
   ],
   [
+    'telemetry regression comparison',
+    telemetryReadAdmission('capture/regressions/compare', {
+      serverId: 'srv_home',
+      environmentId: 'environment',
+      measure: { kind: 'errorRate', route: '/shipments' },
+    }),
+    true,
+  ],
+  [
     'telemetry funnel read',
     telemetryReadAdmission('funnel/read', {
       serverId: 'srv_home',
@@ -85,7 +94,7 @@ it.each([
   ],
   ['an unadmitted plugin Action', undefined, false],
 ] as const)(
-  'gives an action.invoke root the daemon deployment owner only for %s that may bind its login',
+  'gives an action.invoke root the daemon deployment owner when needed by %s',
   (_name, admission, expected) => {
     expect(needsDaemonDeploymentActionDeps('action.invoke', admission)).toBe(
       expected,

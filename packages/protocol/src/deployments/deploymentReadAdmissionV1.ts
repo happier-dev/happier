@@ -17,7 +17,7 @@ import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
-import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
+import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
   isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
@@ -100,6 +100,11 @@ export type DeploymentReadAdmissionV1 = z.infer<typeof DeploymentReadAdmissionV1
 export type DeploymentTelemetryReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { telemetryCollector: unknown }>;
 export type DeploymentSavedHealthReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { savedHealthWatcher: unknown }>;
 export type DeploymentEnvironmentMachineReadAdmissionV1 = DeploymentTelemetryReadAdmissionV1 | DeploymentSavedHealthReadAdmissionV1;
+
+export function isDeploymentTelemetryCompareAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
+  return admission !== undefined && 'telemetryCollector' in admission
+    && formatQualifiedPluginActionId(admission.action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+}
 
 /** These Environment reads use the signed codec with no requester Account custody transfer. */
 export function isDeploymentEnvironmentMachineReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined):

@@ -9,12 +9,13 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { readDeploymentDatabaseReadAccessSetupV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentTelemetryCompareAdmissionV1, readDeploymentDatabaseReadAccessSetupV1,
+  type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 
 /**
  * Roots whose effects (or reviewed children) run on this daemon's deployment owner. A database read setup that
- * Home admitted to bind its login (Attach, or Create Apply) issues one reviewed `deployments.bindings.set` child,
- * so its `action.invoke` root needs the same owner; Home's setup admission stays the only decision.
+ * Home admitted to bind its login (Attach, or Create Apply) issues one reviewed `deployments.bindings.set` child.
+ * Signed Telemetry Compare opens exact receipt evidence through the same deployment owner.
  */
 export function needsDaemonDeploymentActionDeps(actionId: string, readAdmission: DeploymentReadAdmissionV1 | undefined): boolean {
   return isDeploymentActionIdV1(actionId)
@@ -23,6 +24,7 @@ export function needsDaemonDeploymentActionDeps(actionId: string, readAdmission:
     || actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 || actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
     || actionId === ACTION_INVOKE_ACTION_ID_V1 && (
       readDeploymentDatabaseReadAccessSetupV1(readAdmission)?.allowsBindingWrite === true
+      || isDeploymentTelemetryCompareAdmissionV1(readAdmission)
       || readAdmission !== undefined && 'telemetryCollector' in readAdmission
         && formatQualifiedPluginActionId(readAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1
     );

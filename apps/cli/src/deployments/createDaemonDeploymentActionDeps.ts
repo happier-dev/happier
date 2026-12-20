@@ -105,8 +105,7 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isDeploymentTelemetryCompareAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -2582,9 +2581,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         });
                     }
                     const binding = context.externalActionExecutionAuthorization?.binding;
-                    const admission = binding?.deploymentReadAdmission;
-                    const comparison = projection === 'investigation' && admission && 'telemetryCollector' in admission
-                        && formatQualifiedPluginActionId(admission.action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+                    const comparison = projection === 'investigation' && isDeploymentTelemetryCompareAdmissionV1(binding?.deploymentReadAdmission);
                     if (comparison && binding?.accountEncryptionMode && !context.externalActionExecutionAuthorization?.requesterAccountProjection) {
                         const mode = binding.accountEncryptionMode;
                         // The comparison has an exact signed Receipt read. Only the original Account's
