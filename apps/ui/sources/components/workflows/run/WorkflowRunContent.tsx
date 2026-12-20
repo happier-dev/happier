@@ -1452,12 +1452,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             size="md"
         />
     ) : null;
-    // A phone page's controls start at the row's leading edge, so Stop leads them there: Pause at boundary
-    // and Resume differ in width and would otherwise push Stop across the spot just tapped. The header's
-    // controls end at its trailing edge, where Stop is last.
+    // Keep Stop fixed on an active phone Run when Pause at boundary changes to Resume.
+    // A resumable interruption starts with its primary Continue action.
+    const stopLeads = phonePage && !(props.run.state === 'interrupted' && primaryAction === 'resume');
     const stateControls = (
         <>
-            {phonePage ? stopControl : null}
+            {stopLeads ? stopControl : null}
             {outcomeActions}
             {props.run.availability.pause && props.onPause !== undefined && !pauseFolded ? (
                 // Pause is the quiet one beside the bordered Stop (lab run-A): two outlines side by side would
@@ -1471,7 +1471,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     title={t('workflows.run.pauseAtBoundary')}
                 />
             ) : null}
-            {phonePage ? null : stopControl}
+            {stopLeads ? null : stopControl}
         </>
     );
     const overflowControl = menuActions.length === 0 ? null : (

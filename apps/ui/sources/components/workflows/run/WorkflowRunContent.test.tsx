@@ -5435,6 +5435,23 @@ describe('WorkflowRunContent', () => {
     expect([...new Set(controls)]).toEqual(['workflow-run-cancel', then]);
   });
 
+  it('leads phone recovery for a resumable interrupted Run with its primary Continue control', async () => {
+    viewport.window = { width: 390, height: 844 };
+    const onResume = vi.fn();
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({
+        state: 'interrupted', availability: { cancel: true, pause: false, resumeBoundary: true },
+      }),
+      onResume, onCancel: vi.fn(), selectedInvocationId: null,
+    });
+    const controls = screen.findByTestId('workflow-run-page-controls')
+      ?.findAll(node => node.props.testID === 'workflow-run-resume' || node.props.testID === 'workflow-run-cancel')
+      .map(node => node.props.testID as string) ?? [];
+    expect([...new Set(controls)]).toEqual(['workflow-run-resume', 'workflow-run-cancel']);
+    await screen.pressByTestIdAsync('workflow-run-resume');
+    expect(onResume).toHaveBeenCalledOnce();
+  });
+
   it('keeps a failed Run\'s own actions in the phone page and links its origin from the meta line', async () => {
     const failedRun = createWorkflowRunSummaryFixture({ id: 'run-1', state: 'failed',
       origin: { kind: 'direct', originSessionId: 'session-origin' } });
