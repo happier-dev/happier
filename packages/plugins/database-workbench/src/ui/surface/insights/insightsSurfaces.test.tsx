@@ -49,7 +49,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as transport from '@happier-dev/plugin-sdk/protocol';
-import { Button } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, DetailsPane } from '@happier-dev/plugin-ui';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { HostDatabaseLastLook } from '@happier-dev/plugin-ui/hostApi';
 import * as hostResourceHooks from '@happier-dev/plugin-ui/hostApi';
@@ -63,6 +63,7 @@ import { WORKBENCH_PAGE_VIEW_ID } from '../views.js';
 import { formatMoment } from './format.js';
 import { statementByKey } from './statements.js';
 import * as captureQueryComponents from './WorktreeCaptureQueries.js';
+import { FindingBrief } from './FindingBrief.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 
 (
@@ -281,6 +282,41 @@ describe('Database Insights surfaces', () => {
       expect(configure.mock.calls[0]?.[0].input).toEqual({ project: { serverId, machineId, projectId: target.projectKey }, enabled: true });
       expect(await page.getByText('No queries in this window')).toBeTruthy();
       expect(await page.queryByText('If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing.')).toBeDefined();
+    } finally { await page.dispose(); }
+  });
+
+  it('opens a retained Capture brief in the App details pane outside the Workbench provider', async () => {
+    const databaseTarget = descriptor.target;
+    if (databaseTarget.kind !== 'worktree' || databaseTarget.workspace.kind === 'managed') throw new Error('Expected a local Worktree database');
+    const { serverId, machineId, workspaceId } = databaseTarget.workspace;
+    const captureSelection = {
+      source: { kind: 'worktree' as const, serverId, machineId, workspaceId, projectId: databaseTarget.projectKey },
+      databaseTarget, traceId: 'selected-trace', findingId: 'selected-finding',
+      page: { limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows },
+    };
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { v: 1, handoff: { kind: 'cancelled' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const mounted = createPluginUiTestkit({
+      identity: { instanceId: 'capture-app-pane', mountNonce: 'capture-app-pane' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(() => <DetailsPane open onClose={() => undefined} title="Selected query">
+        <FindingBrief captureSelection={captureSelection} />
+      </DetailsPane>),
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      handlers: { ...resourceHandlers(), actionControl: actionControl.handler },
+    });
+    await expect(mounted).resolves.toBeDefined();
+    const page = await mounted;
+    try {
+      expect(await page.getByRole('group', { name: 'Details pane' })).toBeTruthy();
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      expect(handoff.mock.lastCall?.[0]).toMatchObject({
+        action: TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
+        input: { handoff: { evidence: [{ kind: 'databaseFinding', source: { captureSelection } }] } },
+      });
     } finally { await page.dispose(); }
   });
 

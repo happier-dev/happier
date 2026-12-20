@@ -21,7 +21,7 @@ import { projectDatabaseStatementMetrics } from '../../../insights/presentation.
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { databaseStatementBaseline } from '../../../insights/brief.js';
 import { useCopyText } from './CopyText.js';
-import { FindingBrief } from './FindingBrief.js';
+import { MountedNativeFindingBrief } from './FindingBrief.js';
 import { StatementIndexAdvice, useStatementIndexAdvice } from './StatementIndexAdvice.js';
 
 /**
@@ -152,7 +152,7 @@ function StatementDetailBody(props: StatementDetailProps) {
               )}
             />
           ) : null}
-          <FindingBrief
+          <MountedNativeFindingBrief
             target={target}
             recordKey={row.key}
             baseline={databaseStatementBaseline(props.view.observation, row)}

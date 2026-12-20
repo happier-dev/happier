@@ -27,7 +27,7 @@ import { createResource } from '../../resource.js';
 import { useResource } from '../../resourceHooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { useDetailIsPage } from './detailIsPage.js';
-import { FindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
+import { MountedNativeFindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment } from './format.js';
 import { useCopyText } from './CopyText.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
@@ -311,7 +311,7 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
           {total ? <Metric size="stat" showLabel label={t('plugins.database.insights.totalTime', 'Total time')} value={total} /> : null}
           {mean ? <Metric size="stat" showLabel label={t('plugins.database.insights.mean', 'Mean')} value={mean} /> : null}
         </Row> : null}
-        <FindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding}
+        <MountedNativeFindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding}
           more={more} />
       </Stack>
     </ContentInset>

@@ -28,6 +28,7 @@ import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEvent
 import { createDatabaseBriefHandoffControl } from '../../../insights/migration.js';
 import { databaseBriefComposeError } from '../../actionSettlement.js';
 import { useWorkbenchInstance } from '../../hooks.js';
+import type { WorkbenchClient } from '../../models.js';
 import { statementByKey } from './statements.js';
 
 const buildAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
@@ -69,30 +70,50 @@ function BriefFailure({ error }: Readonly<{ error: BriefError }>) {
 }
 
 type CaptureBriefInput = Extract<DatabaseInsightBriefBuildInputV1, { captureSelection: unknown }>;
-type FindingBriefProps = Readonly<{
+type TargetBrief = Readonly<{
   captureSelection?: never;
-  target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
-  sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
-  finding?: DatabaseFindingV1; baseline?: DatabaseFindingBriefBuildInputV1['baseline'];
-  selectedAdvice?: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
+  target: DatabaseTargetV1;
+  recordKey: string;
 }>;
+type NativeFindingBriefProps = TargetBrief & Readonly<{
+  sourceSelection?: never;
+  selectedAdvice?: never;
+  request?: DatabaseStatsReadV1;
+  finding?: DatabaseFindingV1;
+  baseline?: DatabaseFindingBriefBuildInputV1['baseline'];
+}>;
+type SourceBrief = TargetBrief & Readonly<{
+  sourceSelection: PluginTargetedContributionSelectionV1;
+  sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
+  selectedAdvice?: never;
+}>;
+type SelectedAdviceBrief = TargetBrief & Readonly<{
+  sourceSelection?: never;
+  selectedAdvice: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
+}>;
+type FindingBriefProps = CaptureBriefInput | SourceBrief | SelectedAdviceBrief
+  | (NativeFindingBriefProps & Readonly<{ client: Pick<WorkbenchClient, 'readDemandSubscriptionId'> }>);
 type FindingBriefControls = Readonly<{
   lead?: React.ReactNode;
   /** The subject's quieter actions, alongside the brief's own actions. */
   more?: readonly FindingBriefMenuEntry[];
 }>;
 
+export function MountedNativeFindingBrief(props: NativeFindingBriefProps & FindingBriefControls) {
+  const { client } = useWorkbenchInstance();
+  return <FindingBrief {...props} client={client} />;
+}
+
 /**
  * The Session Composer reviews the prepared brief. The finding keeps the
  * destination choices beside its Console and Workflow actions.
  */
-export function FindingBrief(props: (FindingBriefProps | CaptureBriefInput) & FindingBriefControls) {
+export function FindingBrief(props: FindingBriefProps & FindingBriefControls) {
   const { lead, more } = props;
   const target = props.captureSelection === undefined ? props.target : props.captureSelection.databaseTarget;
-  const finding = props.captureSelection === undefined ? props.finding : undefined;
+  const finding = 'client' in props ? props.finding : undefined;
   const t = usePluginTranslation();
   const host = usePluginHostApi();
-  const { client } = useWorkbenchInstance();
   const build = useExecutePluginAction(buildAction);
   const read = useExecutePluginAction(readAction);
   const [error, setError] = React.useState<BriefError>(null);
@@ -105,15 +126,16 @@ export function FindingBrief(props: (FindingBriefProps | CaptureBriefInput) & Fi
       : { title: missing, details };
   const prepareInput = async (baseline?: DatabaseFindingBriefBuildInputV1['baseline'], useMountedConnection = true) => {
     if (props.captureSelection !== undefined) return projectNativeJsonValueForTransport({ captureSelection: props.captureSelection });
-    const { recordKey, request, sourceSelection, sourceBaseline, selectedAdvice } = props;
-    if (selectedAdvice) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
-    if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
-      ...(sourceBaseline === undefined ? {} : { baseline: sourceBaseline }) });
+    const { recordKey, sourceSelection, selectedAdvice } = props;
+    if (selectedAdvice !== undefined) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
+    if (sourceSelection !== undefined) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
+      ...(props.sourceBaseline === undefined ? {} : { baseline: props.sourceBaseline }) });
+    const { client, request } = props;
     const subscriptionId = useMountedConnection ? await client.readDemandSubscriptionId?.(target) : undefined;
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
       ...(subscriptionId === undefined ? {} : { subscriptionId }), ...(baseline === undefined ? {} : { baseline }) });
   };
-  const shownBaseline = props.captureSelection === undefined ? props.baseline ?? (finding && databaseFindingBaseline(finding)) : undefined;
+  const shownBaseline = 'client' in props ? props.baseline ?? (finding && databaseFindingBaseline(finding)) : undefined;
   const prepare = async (signal: AbortSignal) => {
     setError(null);
     let result: Awaited<ReturnType<typeof build.execute>>;
@@ -198,7 +220,7 @@ export function FindingBrief(props: (FindingBriefProps | CaptureBriefInput) & Fi
   const { controller: composeController } = directCompose;
   const sendBrief = t('plugins.database.insights.sendBrief', 'Send brief');
   const moreLabel = t('plugins.database.savedQuery.more', 'More');
-  const automates = props.captureSelection === undefined && !props.sourceSelection && !props.selectedAdvice;
+  const automates = 'client' in props;
   const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
     setError(null);
     // The configured Action can outlive this pane and its Resource demand.
