@@ -2091,11 +2091,16 @@ export function createOpenCodeServerRuntime(params: {
     retireNativeChildAttention(remoteSessionId);
     const tasks = Array.from(backgroundTasksByRemoteSessionId.get(remoteSessionId)?.values() ?? []);
     backgroundTasksByRemoteSessionId.delete(remoteSessionId);
+    const tasksToSettle: typeof tasks = [];
     for (const task of tasks) {
-      completedBackgroundTaskCallKeys.add(buildOpenCodeToolCallKey(task.sessionID, task.callID));
+      const taskCallKey = buildOpenCodeToolCallKey(task.sessionID, task.callID);
+      completedBackgroundTaskCallKeys.add(taskCallKey);
+      if (toolResultSentByCallId.has(taskCallKey)) continue;
+      toolResultSentByCallId.add(taskCallKey);
+      tasksToSettle.push(task);
     }
     await flushStreamWritersForSidechainBoundary(sidechainId);
-    for (const task of tasks) {
+    for (const task of tasksToSettle) {
       const taskCallKey = buildOpenCodeToolCallKey(task.sessionID, task.callID);
       const pendingCallForwarding = toolCallForwardingByCallKey.get(taskCallKey);
       if (pendingCallForwarding) await pendingCallForwarding;
@@ -3066,6 +3071,10 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
+    const isBackgroundLaunch = (toolLower === 'task' || toolLower === 'subagent') && status === 'completed'
+      && (asRecord(part.state.metadata)?.background === true || asRecord(part.state.metadata)?.status === 'running')
+      && extractOpenCodeTaskChildSessionId({ output: normalizeString(part.state.output), metadata: part.state.metadata });
+
     // Task sidechains must be registered without awaiting, because SSE consumers do not await
     // event handlers and related child-session events (questions/deltas) can arrive immediately.
     if (toolLower === 'task' || toolLower === 'subagent') {
@@ -3076,8 +3085,17 @@ export function createOpenCodeServerRuntime(params: {
         if (!sidechainIdByRemoteSessionId.has(remoteSessionId)) {
           sidechainIdByRemoteSessionId.set(remoteSessionId, { sidechainId: callId });
         }
-        if (metadata.background === true || asRecord(part.state.input)?.background === true
-          || metadata.status === 'running') {
+        if (isTerminalStatus && !isBackgroundLaunch) {
+          const trackedTasks = backgroundTasksByRemoteSessionId.get(remoteSessionId);
+          if (trackedTasks) {
+            trackedTasks.delete(callKey);
+            if (trackedTasks.size === 0) backgroundTasksByRemoteSessionId.delete(remoteSessionId);
+          }
+        } else if (
+          !toolResultSentByCallId.has(callKey)
+          && (metadata.background === true || asRecord(part.state.input)?.background === true
+            || metadata.status === 'running')
+        ) {
           let tasks = backgroundTasksByRemoteSessionId.get(remoteSessionId);
           if (!tasks) {
             tasks = new Map();
@@ -3127,11 +3145,11 @@ export function createOpenCodeServerRuntime(params: {
     }
     if (callForwarding) await callForwarding;
 
-    const isBackgroundLaunch = (toolLower === 'task' || toolLower === 'subagent') && status === 'completed'
-      && (asRecord(part.state.metadata)?.background === true || asRecord(part.state.metadata)?.status === 'running')
-      && extractOpenCodeTaskChildSessionId({ output: normalizeString(part.state.output), metadata: part.state.metadata });
-    if (isTerminalStatus && !isBackgroundLaunch && !toolResultSentByCallId.has(callKey)) {
+    if (isTerminalStatus && !isBackgroundLaunch && !toolResultSentByCallId.has(callKey) && !completedBackgroundTaskCallKeys.has(callKey)) {
       toolResultSentByCallId.add(callKey);
+      if (toolLower === 'task' || toolLower === 'subagent') {
+        completedBackgroundTaskCallKeys.add(callKey);
+      }
       if (status === 'completed') {
         const output = {
           output: normalizeString(part.state.output),

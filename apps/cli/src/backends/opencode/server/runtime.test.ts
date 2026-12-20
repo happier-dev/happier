@@ -11137,6 +11137,40 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.reset();
   });
 
+  it.each(['tool_failed_first', 'child_settled_first'] as const)('does not emit duplicate tool-results when a V2 background subagent call fails (%s)', async (order) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const failingCall = { sessionID: 'ses_1', assistantMessageID: 'parent-fail-msg', id: `failing-subagent-${order}` };
+    await emitNative('session.tool.input.started', { ...failingCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...failingCall, input: { agent: 'general', description: 'Failing child', prompt: 'Work' }, executed: true });
+    await emitNative('session.tool.progress', { ...failingCall, metadata: { sessionID: 'ses_fail_child', status: 'running' } });
+
+    if (order === 'tool_failed_first') {
+      await emitNative('session.tool.failed', { ...failingCall, error: 'Subagent launch failed', metadata: { sessionID: 'ses_fail_child', status: 'running' }, executed: true });
+      await emitNative('session.execution.succeeded', { sessionID: 'ses_fail_child' });
+    } else {
+      await emitNative('session.execution.succeeded', { sessionID: 'ses_fail_child' });
+      await emitNative('session.tool.failed', { ...failingCall, error: 'Late launch failure', metadata: { sessionID: 'ses_fail_child', status: 'running' }, executed: true });
+    }
+
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === failingCall.id)).toHaveLength(1);
+    const [result] = sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === failingCall.id) as Array<{ isError?: boolean; output?: { status?: string } }>;
+    if (order === 'tool_failed_first') {
+      expect(result).toMatchObject({ isError: true, output: { status: 'failed' } });
+    } else {
+      expect(result).toMatchObject({ output: { status: 'completed' } });
+    }
+
+    await emitTerminalAssistantAndIdle(client, { messageId: `parent-fail-complete-${order}` });
+    await promptPromise;
+    await runtime.reset();
+  });
+
   it('retires only a terminal child’s pending attention through the real permission owner', async () => {
     let agentState: AgentState = { requests: {}, completedRequests: {} };
     const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
