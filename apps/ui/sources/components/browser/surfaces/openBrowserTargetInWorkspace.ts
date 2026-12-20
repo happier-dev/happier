@@ -386,14 +386,14 @@ export function createOpenBrowserTargetInWorkspace(
             // Launchpad policy/URL options are presentation hints, not authority. UI and Agent
             // resolve the same current workspace facts after approval, at this one selector.
             const openOptions = resolveOpenOptions(facts, target, undefined, resolved.browserSessionId);
+            const route = facts.localServiceAddressScope;
             const selection = selectBrowserTargetAdapter({
                 target,
                 engineOverride: request.engineOverride,
                 platform: openOptions.platform,
                 targetPolicyDecision: openOptions.targetPolicyDecision,
                 desktopWebViewAvailability: openOptions.desktopWebViewAvailability,
-                managedBrowserAvailable: presentation?.managedBrowserAvailable === true
-                    && Boolean(facts.localServiceAddressScope?.machineId && facts.localServiceAddressScope.sessionId),
+                managedBrowserAvailable: presentation?.managedBrowserAvailable === true && Boolean(route?.machineId),
             });
             if (!selection.ok) return { ok: false, errorCode: 'runtime_action_disabled',
                 error: 'runtime_action_disabled:browser:browser_adapter_unavailable' };
@@ -404,20 +404,20 @@ export function createOpenBrowserTargetInWorkspace(
                 if (!await openBrowserExternalTabSelection(selection)) return { ok: false,
                     errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_adapter_unavailable' };
             } else if (selection.outcome === 'managedBrowser') {
-                const route = facts.localServiceAddressScope;
-                if (!route?.machineId || !route.sessionId || !presentation?.executeControl) return unavailable();
+                if (!route?.machineId || !presentation?.executeControl) return unavailable();
+                const browserSessionId = route.sessionId ?? resolved.browserSessionId;
                 const opened = await presentation.executeControl({ actionId: 'browser.view.open', input: {
-                    kind: 'openView', commandId: request.commandId, browserSessionId: route.sessionId,
+                    kind: 'openView', commandId: request.commandId, browserSessionId,
                     viewId: resolved.viewId, target, platform: openOptions.platform, currentUrl: selection.url,
                     ...(request.engineOverride ? { engineOverride: request.engineOverride } : {}), focus: true,
-                }, context: { ...context, defaultSessionId: route.sessionId,
+                }, context: { ...context, ...(route.sessionId ? { defaultSessionId: route.sessionId } : {}),
                     externalActionTarget: { kind: 'machine', machineId: route.machineId } } });
                 const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(opened);
                 if (!dispatched.success || dispatched.data.status !== 'dispatched') return opened;
                 if (!current()) return unavailable();
                 const discovery = await listBrowserDaemonViewsViaMachineRpc({ machineId: route.machineId,
                     serverId: deps.accountLifetime!.scope.serverId, accountId: deps.accountLifetime!.scope.accountId,
-                    browserSessionId: route.sessionId, signal: context.signal });
+                    browserSessionId, signal: context.signal });
                 if (!current()) return unavailable();
                 if (!discovery.ok) return { ok: false, errorCode: 'runtime_action_disabled',
                     error: `runtime_action_disabled:browser:${discovery.reason}` };

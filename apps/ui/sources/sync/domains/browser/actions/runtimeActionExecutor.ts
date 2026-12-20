@@ -364,10 +364,10 @@ async function executeBrowserControlAction(
     // A Machine-targeted open creates the daemon-owned Browser before any viewer exists.
     // Mounted in-app engines supply their control explicitly and retain their local policy owner.
     const machineTarget = args.context.externalActionTarget;
-    const control = input.control ?? input.resolveControl?.(command.data) ?? undefined;
-    const defaultSessionId = args.context.defaultSessionId?.trim();
+    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const control = input.control ?? input.resolveControl?.(command.data, scope ?? undefined) ?? undefined;
     const machineBrowserSessionId = input.executeOnMachine && machineTarget?.kind === 'machine' && machineTarget.machineId.trim()
-        && defaultSessionId ? defaultSessionId : undefined;
+        ? args.context.defaultSessionId?.trim() || command.data.browserSessionId : undefined;
     if (command.data.kind === 'openView' && control && command.data.target.kind === 'externalUrl') {
         const resolved = await resolveBrowserAddressTarget({ target: command.data.target,
             facts: control.readAddressFacts?.(), accountLifetime: control.accountLifetime, context: args.context,
@@ -431,7 +431,6 @@ async function executeBrowserControlAction(
         return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_route_unavailable', control);
     }
 
-    // A managed open needs a Machine route and the Session whose Browser session will own the view.
     let result = dispatchBrowserControlCommand(state, command.data, {
         ...control.readDispatchOptions?.(command.data),
         ...(machineBrowserSessionId ? { managedBrowserSessionId: machineBrowserSessionId } : {}),

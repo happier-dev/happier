@@ -1117,7 +1117,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 openExternalAvailability={openExternalAvailability}
                 onOpenDevtools={onOpenDevtools}
                 daemonControlAvailable={sendDaemonCommand !== undefined}
-                managedBrowserAvailable={Boolean(browserMachineId && props.pluginBrowserActionContext?.sessionId)}
+                managedBrowserAvailable={Boolean(browserMachineId)}
                 machine={browserMachineScope}
                 onViewLifecycle={applyViewLifecycleSignal}
                 lifecycleState={lifecycleSlot ? lifecycleSnapshot.lifecycleState : undefined}

@@ -5,9 +5,49 @@ import { applyBrowserControlEvent, createBrowserControlState } from '../control'
 import { buildBrowserAdapterCapabilities } from '../adapters/capabilities';
 import { BrowserTargetPolicyDecisionV1Schema } from '@happier-dev/protocol/browser/policy/v1';
 import { createBrowserRuntimeActionExecutor } from './runtimeActionExecutor';
-import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 
 describe('portable Browser engine choice', () => {
+    it('switches a mounted standalone page to the admitted Machine and keeps its Browser identity', async () => {
+        const target = { kind: 'externalUrl', targetId: 'project-page', url: 'https://example.com/' } as const;
+        const browserSessionId = 'project-browser';
+        const viewId = 'project-page';
+        const state = applyBrowserControlEvent(createBrowserControlState(), {
+            kind: 'viewOpened', eventId: 'embedded-view', browserSessionId, viewId, target,
+            platform: 'web', currentUrl: target.url, adapterKind: 'externalUrl', engineKind: 'webIframe', occurredAt: 1,
+            adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'externalUrl',
+                supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['webIframe'] }),
+        });
+        const executeOnMachine = vi.fn<RuntimeActionExecute>(async ({ input }) => ({
+            v: 1, commandId: (input as { commandId: string }).commandId, status: 'dispatched',
+            adapterKind: 'chromiumSidecar', events: [],
+        }));
+        const execute = createActionExecutor(createActionExecutorBoundaryFixture({
+            runtimeActionExecute: createBrowserRuntimeActionExecutor({
+                control: {
+                    readState: () => state,
+                    applyDispatchResult: () => {},
+                    readDispatchOptions: () => ({ targetPolicyDecision: BrowserTargetPolicyDecisionV1Schema.parse({
+                        targetKind: 'externalUrl', state: 'allowed',
+                    }) }),
+                },
+                executeOnMachine,
+            }),
+        }));
+        const result = await execute.execute('browser.view.open', { kind: 'openView', commandId: 'standalone-switch',
+            browserSessionId, viewId, target, platform: 'web', engineOverride: 'managed' }, {
+            surface: 'ui', authority: 'present_user', bypassApprovals: true,
+            externalActionTarget: { kind: 'machine', machineId: 'project-machine' },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched', adapterKind: 'chromiumSidecar' } });
+        expect(executeOnMachine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            actionId: 'browser.view.open',
+            input: expect.objectContaining({ browserSessionId, viewId, engineOverride: 'managed' }),
+            context: expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'project-machine' } }),
+        }));
+        expect(executeOnMachine.mock.calls[0]?.[0].context.defaultSessionId).toBeFalsy();
+    });
+
     it.each(['agent', 'mcp', 'plugin', 'ui'] as const)('honors the %s typed engine choice through Action admission', async surface => {
         let state = createBrowserControlState();
         const machine = vi.fn(async (_args: RuntimeActionExecuteArgs) => ({ v: 1, commandId: 'switch-managed', status: 'dispatched',
