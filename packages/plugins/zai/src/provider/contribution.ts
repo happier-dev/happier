@@ -8,7 +8,7 @@ const alwaysThinking = {
 const toggleableThinking = {
   capabilities: { reasoningControls: 'supported' as const },
   thinkingControl: 'thinking-type' as const,
-  modelOptions: buildProviderReasoningModelOptions({ supportedLevels: ['off', 'on'], defaultEffort: 'on' }),
+  modelOptions: [...buildProviderReasoningModelOptions({ supportedLevels: ['off', 'on'], defaultEffort: 'on' })],
 };
 
 export const ZAI_PROVIDER_CONTRIBUTION = {

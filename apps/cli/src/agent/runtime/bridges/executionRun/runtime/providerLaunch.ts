@@ -29,6 +29,7 @@ import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/
 import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
 import { bindBackgroundTaskGeneration, type BackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
+import type { SessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 
 type Cleanup = (() => void | Promise<void>) | null;
 
@@ -107,7 +108,7 @@ export type ExecutionRunTeamCredentialProviderBindingPreparer = (input: Readonly
     selection?: TeamCredentialProviderModelSelectionV1;
     providerSettingsOperationContext?: SavedSecretOperationContextV1;
 }>) => Promise<Readonly<{
-    providerBinding: AgentSessionProviderBinding;
+    providerBinding: SessionTeamCredentialProviderBinding['providerBinding'];
     memberNativeConfig?: PreparedExecutionRunProviderLaunch['memberNativeConfig'];
     backgroundTaskRequest?: BackgroundTaskBrokerRequest;
     environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
