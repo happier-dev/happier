@@ -53,7 +53,7 @@ import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoad
 import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createInlineHostedHtmlSecurityPolicy } from '@/components/browser/adapters/HostedPluginTargetSecurity';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { usePersistedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
     createPluginSurfaceContext,
@@ -630,7 +630,8 @@ export function PluginHostedWebPane(props: Readonly<{
     const preferredAgent = usePluginSurfacePreferredAgent(props.accountLifetime);
     const mediaRevision = props.canonicalHostApi?.postedGifMediaRevision;
     const postedGifScope = mediaRevision && props.accountLifetime?.isCurrent() ? props.accountLifetime.scope : null;
-    const postedGifPrivacy = usePersistedAccountSettingsValues(postedGifScope, POSTED_GIF_PRIVACY_KEYS, { requireAccepted: true });
+    const { settings: postedGifPrivacy } = useScopedAccountSettingsValues(postedGifScope, POSTED_GIF_PRIVACY_KEYS,
+        { requireAccepted: true });
     const postedGifInputs = React.useMemo(() => ({ mediaRevision, scope: postedGifScope, privacy: postedGifPrivacy }),
         [mediaRevision, postedGifScope, postedGifPrivacy]);
     const [postedGifContext, setPostedGifContext] = React.useState(() => ({ inputs: postedGifInputs, revision: 0 }));

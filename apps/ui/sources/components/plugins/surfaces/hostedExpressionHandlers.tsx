@@ -87,7 +87,9 @@ export function createHostedExpressionHandlers(input: Readonly<{
         const media = readMediaContext();
         if (!areServerAccountScopesEqual(media.accountLifetime?.scope, scope)) return { kind: 'unavailable' };
         const state = getStorage().getState();
-        const settings = readAccountSettingsForScope({ scope, focusedScope: state.settingsScope, focusedSettings: state.settings });
+        const settings = readAccountSettingsForScope({
+            scope, focusedScope: state.settingsScope, focusedSettings: state.settings, requireAccepted: true,
+        });
         const result = await resolveLinkedGif(media, expression,
             { askBeforeLoadingExternalGifs: settings.askBeforeLoadingExternalGifs, consent }, options?.signal);
         if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };

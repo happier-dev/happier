@@ -1,7 +1,8 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { useSetting } from './settingsReadHooks';
+import { useAccountSettingsScope, useSetting } from './settingsReadHooks';
+export { useAccountSettingsScope } from './settingsReadHooks';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeMachineIdentityString } from '@/sync/domains/machines/identity/machineIdentityTypes';
 
@@ -44,13 +45,6 @@ function applyLocalSettingsFromStore(delta: Partial<LocalSettings>, source: Sett
 
 export function applyLocalSettingsFromDesktopMcpBridge(delta: Partial<LocalSettings>): void {
   applyLocalSettingsFromStore(delta, 'ui');
-}
-
-const selectSettingsScope = (state: { settingsScope: AccountSettingsScope | null }) => state.settingsScope;
-const selectNullSettingsScope = () => null;
-
-export function useAccountSettingsScope(enabled = true): AccountSettingsScope | null {
-  return useStorage(enabled ? selectSettingsScope : selectNullSettingsScope);
 }
 
 function useAccountSettingsMutationSnapshot(): Readonly<{

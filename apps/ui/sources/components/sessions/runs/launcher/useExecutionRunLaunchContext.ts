@@ -13,10 +13,9 @@ import { useSessionMachineTarget } from '@/components/sessions/model/useSessionM
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from '@/sync/domains/state/storage';
-import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -48,12 +47,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const executorOptions = React.useMemo(() => ({ resolveServerIdForSessionId: () => serverId }), [serverId]);
     const executor = useMountedActionExecution(serverId, { executorOptions });
     const accountBinding = executor.binding;
-    const activeSettingsScope = useAccountSettingsScope();
     const settingsScope = accountBinding?.isCurrent() ? accountBinding.scope : null;
-    const usesFocusedSettings = settingsScope !== null && activeSettingsScope !== null
-        && areAccountSettingsScopesEqual(activeSettingsScope, settingsScope);
-    const activeSettings = useSettingsValues(usesFocusedSettings ? LAUNCH_SETTINGS_KEYS : []);
-    const backgroundSettings = usePersistedAccountSettingsValues(usesFocusedSettings ? null : settingsScope,
+    const { settings: exactSettings } = useScopedAccountSettingsValues(settingsScope,
         LAUNCH_SETTINGS_KEYS, { requireAccepted: true });
     const profileCatalog = useProfileCatalog(accountBinding?.scope);
     const profileCatalogReady = isExecutionRunSessionProfileReady(session, profileCatalog?.catalog);
@@ -67,7 +62,6 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         const persisted = loadAccountSettings(accountBinding.scope);
         return persisted.version === null ? null : settingsParse(persisted.settings);
     }, [accountBinding]);
-    const exactSettings = usesFocusedSettings ? activeSettings : backgroundSettings;
     const settings = exactSettings ?? settingsDefaults;
     const enabledAgentIds = React.useMemo(() => getEnabledAgentIds({ backendEnabledByTargetKey: settings.backendEnabledByTargetKey }), [settings.backendEnabledByTargetKey]);
     const defaultBackend = React.useMemo(() => session ? resolveSessionActionDefaultBackend({ session, enabledAgentIds,

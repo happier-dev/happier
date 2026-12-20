@@ -333,14 +333,20 @@ export function loadAccountSettings(scope: AccountSettingsScope): { settings: un
     };
 }
 
+export function readPersistedAccountSettingsForScope(scope: AccountSettingsScope, requireAccepted = false): Settings | null {
+    const { settings, version } = loadAccountSettings(scope);
+    return requireAccepted && version === null ? null : settingsParse(settings);
+}
+
 export function readAccountSettingsForScope(params: Readonly<{
     scope: AccountSettingsScope;
     focusedScope: AccountSettingsScope | null | undefined;
     focusedSettings: Settings;
+    requireAccepted?: boolean;
 }>): Settings {
     return areAccountSettingsScopesEqual(params.focusedScope, params.scope)
         ? params.focusedSettings
-        : settingsParse(loadAccountSettings(params.scope).settings);
+        : readPersistedAccountSettingsForScope(params.scope, params.requireAccepted) ?? settingsDefaults;
 }
 
 export function saveAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {

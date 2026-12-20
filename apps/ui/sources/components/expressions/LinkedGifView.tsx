@@ -12,10 +12,14 @@ import {
 import { Icon } from '@/components/ui/icons/Icon';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
-import { useSetting } from '@/sync/store/settingsReadHooks';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 import { useExpressionMediaSourceContext } from './useExpressionMediaSources';
+
+const GIF_PREFERENCE_KEYS = ['askBeforeLoadingExternalGifs'] as const;
 
 export type LinkedGifViewProps = Readonly<{
   expression: LinkedGifExpressionRefV1;
@@ -35,10 +39,14 @@ export type LinkedGifContentProps = LinkedGifViewProps &
  * A posted linked GIF. Resolution belongs to `resolveLinkedGif`: with no admitted source it reads
  * "GIF unavailable" and fetches nothing; behind "Ask before loading external GIFs" it waits for a tap.
  */
-export function LinkedGifView(props: LinkedGifViewProps): React.ReactElement {
-  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext();
-  const askBeforeLoadingExternalGifs =
-    useSetting('askBeforeLoadingExternalGifs');
+export function LinkedGifView({ accountLifetime, ...props }: LinkedGifViewProps &
+  Readonly<{ accountLifetime: ServerAccountScopeLifetime | null }>): React.ReactElement {
+  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext(true, accountLifetime);
+  const { settings } = useScopedAccountSettingsValues(
+    accountLifetime?.isCurrent() ? accountLifetime.scope : null, GIF_PREFERENCE_KEYS, { requireAccepted: true },
+  );
+  const askBeforeLoadingExternalGifs = settings?.askBeforeLoadingExternalGifs
+    ?? settingsDefaults.askBeforeLoadingExternalGifs;
   return (
     <LinkedGifContent
       {...props}

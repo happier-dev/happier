@@ -10,8 +10,9 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { sync } from '@/sync/sync';
@@ -127,7 +128,11 @@ it('resolves a posted Studio GIF only with the mounted Home consent and provider
     const scope = { serverId: media.serverId, accountId: 'studio-viewer' };
     const exact: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const other: ServerAccountScopeLifetime = { ...exact, scope: { ...scope, accountId: 'different-viewer' } };
-    saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: true }, 1);
+    const preference = { ...settingsDefaults, askBeforeLoadingExternalGifs: true };
+    const cache = getPersistenceStorage();
+    const cacheKey = `account-settings:v2:${serverAccountScopeKeySuffix(scope)}`;
+    cache.set(cacheKey, JSON.stringify({ settings: preference, version: null }));
+    cleanups.push(() => cache.delete(cacheKey));
 
     let mediaLifetime = other;
     const hosted = createHostedExpressionHandlers({
@@ -148,6 +153,11 @@ it('resolves a posted Studio GIF only with the mounted Home consent and provider
 
     expect(await resolve(true)).toEqual({ kind: 'unavailable' });
     mediaLifetime = exact;
+    expect(await resolve(false)).toMatchObject({ kind: 'linked_gif', url: 'https://media.example/party-parrot.gif' });
+    expect(media.execute).toHaveBeenCalledTimes(1);
+    media.execute.mockClear();
+
+    saveAccountSettings(scope, preference, 1);
     expect(await resolve(false)).toEqual({ kind: 'consent_required' });
     expect(media.execute).not.toHaveBeenCalled();
     expect(await resolve(true)).toEqual({ kind: 'linked_gif', url: 'https://media.example/party-parrot.gif',

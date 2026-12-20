@@ -22,7 +22,7 @@ import {
     type AccountEncryptionModeReadinessUnavailable,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useLocalSetting, usePersistedAccountSettingsValues, useSetting, useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import { useLocalSetting, useScopedAccountSettingsValues, useSetting } from '@/sync/store/settingsReadHooks';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -38,8 +38,6 @@ import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getRes
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { readLastUsedBackendSelection, useLastUsedBackendSelectionForScope, type LastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
-import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { readProjectRepositoryIdentityV1, type ProjectScmContextSnapshotV1, type ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { storage, useActiveServerAccountScopeLifetime, useSessionProjectScmSummarySnapshot } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -410,13 +408,8 @@ function readBackendEnablement(scope: ActiveServerAccountScopeLifetime['scope'])
 /** Consume the same Account catalog and remembered selection as New Session. */
 export function usePluginSurfacePreferredAgent(lifetime: PreferredAgentLifetime): PreferredAgent | null {
     const scope = lifetime?.isCurrent() === true ? lifetime.scope : null;
-    const focusedScope = useAccountSettingsScope();
-    const backgroundScope = areAccountSettingsScopesEqual(scope, focusedScope) ? null : scope;
-    const focused = scope !== null && backgroundScope === null;
-    const focusedEnablement = useSettingsSelector(settings => focused ? settings.backendEnabledByTargetKey : undefined,
-        focused ? ['backendEnabledByTargetKey'] : []);
-    const backgroundSettings = usePersistedAccountSettingsValues(backgroundScope, ['backendEnabledByTargetKey']);
-    const enablement = backgroundSettings?.backendEnabledByTargetKey ?? focusedEnablement;
+    const { settings } = useScopedAccountSettingsValues(scope, ['backendEnabledByTargetKey']);
+    const enablement = settings?.backendEnabledByTargetKey;
     const { snapshot } = useAcpCatalog(scope);
     const selection = useLastUsedBackendSelectionForScope(scope, scope !== null);
     return React.useMemo(() => scope ? projectPreferredAgent(selection, enablement, snapshot?.catalog) : null,
