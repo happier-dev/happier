@@ -1537,6 +1537,27 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
 
+test('a hosted Artifact guest source edit renders and verifies its JSON from the candidate', async t => {
+  const producer = 'packages/protocol/scripts/generate-artifact-html-guest.mjs';
+  const input = 'packages/protocol/src/artifacts/artifactHtmlFrameAdmissionV1.ts';
+  const output = 'packages/protocol/src/artifacts/artifactHtmlGuest.generated.json';
+  const { repo, tree } = miniatureRevision(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    [producer]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(output)}, JSON.stringify(readFileSync(${JSON.stringify(input)}, 'utf8')));
+    `,
+    [input]: 'export const guestScript = "candidate";',
+    [output]: '"stale"',
+  });
+  const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const rendered = await renderRuntimeGeneratedOutputs({ repo, base: tree, tree, paths: [input], env: process.env });
+  assert.deepEqual(rendered.files, [[output, JSON.stringify('export const guestScript = "candidate";')]]);
+  assert.equal(rendered.verified(output), true);
+});
+
 test('a Website route metadata edit renders the English and localized outputs from the candidate', async t => {
   const producer = 'apps/website/scripts/i18n-dump-route-meta.mjs';
   const authored = 'apps/website/src/i18n/messages/overlays/.parts/routeMeta.ca.json';
