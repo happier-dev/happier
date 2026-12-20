@@ -192,7 +192,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
         sessionName: `reviews-${journey.toLowerCase()}-${stamp}-${++browserStep}`,
         url: uiUrl(), extraUrls: [home], env: browserEnv, onReady: seat => {
           body = (async () => {
-            const client = await chromium.connectOverCDP(seat.cdpHttpUrl);
+            const client = await chromium.connectOverCDP(seat.cdpUrl);
             try {
               const context = auth ? await client.newContext({ storageState: auth.storageState }) : client.contexts()[0];
               const page = await context.newPage();
