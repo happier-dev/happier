@@ -18,9 +18,10 @@ export function createSessionSystemRecordHttpFixture(params: Readonly<{
     encryptionMode?: 'plain' | 'e2ee';
     dataEncryptionKey?: string | null;
     effectiveAccess?: SessionEffectiveAccessV1;
+    accountRequest?: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]>;
 }>) {
     const recordReads: string[] = [];
-    const readSingle: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]> = async url => {
+    const readSingle: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]> = async (url, init) => {
         const parsed = new URL(String(url));
         const prefix = `/v2/sessions/${encodeURIComponent(params.sessionId)}`;
         if (parsed.pathname === prefix) {
@@ -55,7 +56,7 @@ export function createSessionSystemRecordHttpFixture(params: Readonly<{
                 ? { count: matching.length }
                 : { records: matching, nextCursor: null, hasNext: false });
         }
-        return new Response('{}', { status: 404 });
+        return params.accountRequest?.(url, init) ?? new Response('{}', { status: 404 });
     };
     // Session reads arrive on the batch wire; it composes the same single-Session facts.
     const request = createSessionReadBatchFetchBoundary(readSingle);

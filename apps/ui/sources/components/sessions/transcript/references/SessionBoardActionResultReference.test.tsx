@@ -7,6 +7,7 @@ import { createSessionSurfaceNoteDocumentV1, SessionSurfaceItemV1Schema } from '
 
 import { makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import {
     createSessionSystemRecordHttpFixture,
@@ -61,14 +62,17 @@ async function renderReference(options: Readonly<{
         content: { t: 'plain', v: item }, revision,
         createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z',
     });
-    const fixture = createSessionSystemRecordHttpFixture({ sessionId: 'session-1', records: [record],
-        effectiveAccess: createPlainSessionCurrentProjectionRecordFixture({ id: 'session-1' }).effectiveAccess });
     const accountBoundary = createHomeHubArtifactHttpBoundary('account-a');
+    const fixture = createSessionSystemRecordHttpFixture({ sessionId: 'session-1', records: [record],
+        effectiveAccess: createPlainSessionCurrentProjectionRecordFixture({ id: 'session-1' }).effectiveAccess,
+        accountRequest: (url, init) => Promise.resolve(createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init)
+            ?? accountBoundary.request(url, init)),
+    });
     const connection = await restoreServerAccountForTest({
         serverUrl: 'https://inline-reference-presentation.test', request: async (...args) => {
-            if (new URL(String(args[0])).pathname === '/v2/account/settings') return accountBoundary.request(...args);
+            const recordsBefore = fixture.recordReads.length;
             const response = await fixture.request(...args);
-            if (fixture.recordReads.length > 1) await options.beforeRepeatedRecordRead?.();
+            if (fixture.recordReads.length > 1 && fixture.recordReads.length > recordsBefore) await options.beforeRepeatedRecordRead?.();
             return response;
         },
     });
