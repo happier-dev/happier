@@ -2,23 +2,15 @@ import type { WorkspaceUrlTransport } from './workspaceNavigationAdapter';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { interceptUnsavedChangesBrowserPopState } from '@/utils/navigation/runGuardedNavigation';
 import { readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability } from '@/utils/navigation/browserHistoryNavigation';
-import { readAdmittedWorkspaceEntryHref, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
+import { attachWorkspaceBrowserEntryKey, readAdmittedWorkspaceEntryHref, readWorkspaceBrowserEntryKey, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 
 export { bindWorkspaceBrowserHistory, installWorkspaceBrowserHistory } from './workspaceBrowserHistory';
 
 type BrowserHistoryBoundary = Pick<History, 'state' | 'pushState' | 'replaceState' | 'go'>;
 
-function browserEntryId(state: unknown): string | null {
-    if (!state || typeof state !== 'object') return null;
-    const id = (state as Record<string, unknown>).id;
-    return typeof id === 'string' ? id : null;
-}
-
 /**
- * Expo/React Navigation is a URL mirror, while the workspace owns navigation.
- * React Navigation's installed createMemoryHistory preserves the browser entry
- * `id` but rewrites state to `{ id }`. Keep the workspace entry in session memory
- * against that same id; history and recently-visited destinations are not persisted.
+ * Expo mirrors the URL and can use one Expo ID for several native entries.
+ * Each workspace key identifies the in-memory view for one native entry.
  */
 export function createWorkspaceBrowserTransport(input: Readonly<{
     history: BrowserHistoryBoundary;
@@ -39,19 +31,17 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
     // A reload rebuilds the former, but must never reset the latter's coordinate system.
     const entries = new Map<string, Readonly<{ entry: WorkspaceNavigationEntry; position: number; browserPosition: number }>>();
     let currentPosition: number | null = null;
-    let currentId: string | null = null;
-    let authorizedId: string | null = null;
-    let pending: { sourceId: string; targetId: string; delta: number; deciding: boolean } | null = null;
+    let authorizedPosition: number | null = null;
+    let pending: { sourcePosition: number; delta: number; deciding: boolean } | null = null;
     const writeHref = (href: string, replace: boolean) => {
         pending = null;
-        authorizedId = null;
-        const id = replace ? browserEntryId(input.history.state) ?? input.createId() : input.createId();
-        currentId = id;
-        const state = input.history.state;
-        const next = { ...(state && typeof state === 'object' ? state : {}), id };
+        authorizedPosition = null;
+        const state = replace ? input.history.state : null;
+        const key = readWorkspaceBrowserEntryKey(state) ?? input.createId();
+        const next = attachWorkspaceBrowserEntryKey(state, key);
         if (replace) input.history.replaceState(next, '', href);
         else input.history.pushState(next, '', href);
-        return id;
+        return key;
     };
     return {
         readAdmittedHref() {
@@ -66,11 +56,11 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
         },
         enterHref(href, replace, admitted = false) {
             setAdmittedWorkspaceEntryHref(null);
-            const id = writeHref(href, replace);
+            const key = writeHref(href, replace);
             // Retain the exact address as serialized by the browser on its first write.
             if (admitted) setAdmittedWorkspaceEntryHref(input.getHref());
             // A replaced unbound URL must not retain the old tab's identity.
-            entries.delete(id);
+            entries.delete(key);
             currentPosition = readBrowserHistoryIndex(input.history) ?? null;
             input.mirror(href);
         },
@@ -80,22 +70,20 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
         },
         adoptCurrent(entry, position) {
             pending = null;
-            authorizedId = null;
+            authorizedPosition = null;
             currentPosition = readBrowserHistoryIndex(input.history) ?? position;
-            const id = browserEntryId(input.history.state) ?? input.createId();
-            currentId = id;
-            entries.set(id, { entry, position, browserPosition: currentPosition });
-            if (browserEntryId(input.history.state) === null) {
-                const state = input.history.state;
-                input.history.replaceState({ ...(state && typeof state === 'object' ? state : {}), id }, '', input.getHref());
-            }
+            const state = input.history.state;
+            const existingKey = readWorkspaceBrowserEntryKey(state);
+            const key = existingKey ?? input.createId();
+            entries.set(key, { entry, position, browserPosition: currentPosition });
+            if (existingKey === null) input.history.replaceState(attachWorkspaceBrowserEntryKey(state, key), '', input.getHref());
             this.retainCurrentHref();
         },
         commit(href, entry, replace, position) {
             setAdmittedWorkspaceEntryHref(null);
-            const id = writeHref(href, replace);
+            const key = writeHref(href, replace);
             currentPosition = readBrowserHistoryIndex(input.history) ?? position;
-            entries.set(id, { entry, position, browserPosition: currentPosition });
+            entries.set(key, { entry, position, browserPosition: currentPosition });
             // The workspace admitted this URL. Expo may still serialize its parent
             // while its hidden scene mounts, just as on initial entry.
             this.retainCurrentHref();
@@ -103,8 +91,8 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
         },
         traverse(direction) { input.history.go(direction); },
         acceptPopState(state, event) {
-            const id = browserEntryId(state);
-            const found = id ? entries.get(id) : undefined;
+            const key = readWorkspaceBrowserEntryKey(state);
+            const found = key ? entries.get(key) : undefined;
             const browserPosition = readBrowserHistoryIndex({ state }) ?? found?.browserPosition;
             if (browserPosition === undefined) {
                 // Only a genuinely unannotated entry has unknown direction.
@@ -124,7 +112,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
             }
             if (pending) {
                 const decision = pending;
-                if (id !== decision.sourceId) {
+                if (browserPosition !== decision.sourcePosition) {
                     // Repeated traversal while the decision is open restores the
                     // same source, without replacing its original continuation.
                     if (currentPosition !== null) input.history.go(currentPosition - browserPosition);
@@ -136,7 +124,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 const proceed = () => {
                     if (pending !== decision) return;
                     pending = null;
-                    authorizedId = decision.targetId;
+                    authorizedPosition = decision.sourcePosition + decision.delta;
                     input.history.go(decision.delta);
                 };
                 const result = input.guard ? input.guard(direction, proceed) : proceed();
@@ -150,21 +138,18 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 return true;
             }
             const direction = currentPosition !== null && browserPosition < currentPosition ? -1 : 1;
-            if (currentPosition !== null && browserPosition !== currentPosition && authorizedId !== id
+            if (currentPosition !== null && browserPosition !== currentPosition && authorizedPosition !== browserPosition
                 && input.guard && (input.needsGuard?.(direction) ?? true)) {
-                if (currentId && id) {
-                    const delta = browserPosition - currentPosition;
-                    pending = { sourceId: currentId, targetId: id, delta, deciding: false };
-                    // Native pop already changed the URL. Restore the source without adding
-                    // an entry before asking its editor to leave.
-                    input.history.go(-delta);
-                    return true;
-                }
+                const delta = browserPosition - currentPosition;
+                pending = { sourcePosition: currentPosition, delta, deciding: false };
+                // Native pop already changed the URL. Restore the source without adding
+                // an entry before asking its editor to leave.
+                input.history.go(-delta);
+                return true;
             }
             pending = null;
-            authorizedId = null;
+            authorizedPosition = null;
             currentPosition = browserPosition;
-            currentId = id;
             if (found) input.accept(input.getHref(), found.entry, found.position);
             else if (input.accept(input.getHref()) !== true) return false;
             input.mirror(input.getHref());

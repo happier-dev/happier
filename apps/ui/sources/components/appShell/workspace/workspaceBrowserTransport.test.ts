@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
+import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { expandAgentRoutingIdAliases } from '@happier-dev/agents/runtime/identity/routing';
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
@@ -24,6 +24,65 @@ vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
 });
 
 describe('workspace browser URL transport', () => {
+    it('restores Home when the Expo root mirror reuses its preceding Settings entry ID', async () => {
+        const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
+        const expoEntryId = 'expo:settings';
+        window.history.pushState({ id: expoEntryId }, '', '/settings/appearance');
+        let layout = createWorkspaceState({ id: 'tab', target: { kind: 'newTab', params: {} }, pinned: false, preview: true });
+        let id = 0;
+        const href = () => window.location.pathname + window.location.search + window.location.hash;
+        const transport = createWorkspaceBrowserTransport({
+            history: window.history, getHref: href, createId: () => `workspace:${++id}`,
+            mirror: url => {
+                // Expo retains its focused entry's ID on replace, even after the
+                // workspace pushed a different native browser entry for Home.
+                if (url === '/') window.history.replaceState({ id: expoEntryId }, '', url);
+            },
+            accept: (url, entry, position) => adapter.acceptUrl(url, entry, position),
+        });
+        const adapter = createWorkspaceNavigationAdapter({
+            getCatalog: () => catalog, getState: () => layout,
+            dispatch: action => { layout = reduceWorkspaceState(layout, action); },
+            transport, createId: () => `tab:${++id}`, onChange: () => {},
+        });
+        const selected = () => layout.tabs[layout.groups[layout.focusedGroupId].activeTabId];
+        let traversed = createDeferred<void>();
+        const unbind = bindWorkspaceBrowserHistory({ acceptPopState: (state, event) => {
+            const accepted = transport.acceptPopState(state, event);
+            traversed.resolve();
+            return accepted;
+        } });
+        const traverse = async (direction: -1 | 1) => {
+            traversed = createDeferred<void>();
+            adapter.step(direction);
+            await traversed.promise;
+        };
+        try {
+            adapter.initialize(href());
+            const settings = selected();
+            expect(adapter.openHref('/', { section: true })).toBe(true);
+            const home = selected();
+            expect(home.target.kind).toBe('sessions');
+            expect(adapter.openHref('/session/A1')).toBe(true);
+            const session = selected();
+            expect(session.target.kind).toBe('session');
+
+            await traverse(-1);
+            expect(href()).toBe('/');
+            expect(selected()).toEqual(home);
+            await traverse(1);
+            expect(href()).toBe('/session/A1');
+            expect(selected()).toEqual(session);
+            await traverse(-1);
+            await traverse(-1);
+            expect(href()).toBe('/settings/appearance');
+            expect(selected()).toEqual(settings);
+        } finally {
+            unbind();
+            transport.enterHref('/', true);
+        }
+    });
+
     it('retains admitted Settings URLs through Expo parent mirrors and permits real navigation away', () => {
         window.history.replaceState({ id: 'initial' }, '', '/settings/agents');
         installWorkspaceBrowserHistory();
@@ -97,7 +156,7 @@ describe('workspace browser URL transport', () => {
         const stopTracking = trackBrowserHistoryNavigation(browser, () => {});
         const transport = createWorkspaceBrowserTransport({
             history: browser, getHref: () => entries[position].href, createId: () => `browser:${++id}`,
-            mirror: href => browser.replaceState({ id: (browser.state as { id: string }).id }, '', href),
+            mirror: () => {},
             accept: (href, entry, index) => adapter.acceptUrl(href, entry, index),
         });
         const adapter = createWorkspaceNavigationAdapter({
@@ -148,10 +207,7 @@ describe('workspace browser URL transport', () => {
             let layout = createWorkspaceState({ id: 'A', target: { kind: 'session', params: { id: 'A1' } }, pinned: false, preview: false });
             transport = createWorkspaceBrowserTransport({
                 history: browser, getHref: () => entries[position].href, createId: () => `browser:${++id}`,
-                mirror: href => {
-                    const state = browser.state as { id: string };
-                    browser.replaceState({ id: state.id }, '', href);
-                },
+                mirror: () => {},
                 accept: (href, entry, index) => adapter.acceptUrl(href, entry, index),
                 needsGuard: () => guard.isDirtyRef.current,
                 guard: (_direction, proceed) => {
@@ -282,13 +338,7 @@ describe('workspace browser URL transport', () => {
         const transport = createWorkspaceBrowserTransport({
             history: browser, getHref: () => entries[position].href,
             createId: () => `browser:${++id}`,
-            mirror: (href) => {
-                mirrors.push(href);
-                // React Navigation replaces history.state with { id }; the workspace
-                // must still recognize this entry without owning a parallel browser stack.
-                const state = browser.state as { id: string };
-                browser.replaceState({ id: state.id }, '', href);
-            },
+            mirror: href => { mirrors.push(href); },
             accept: (href, entry, index) => adapter.acceptUrl(href, entry, index),
         });
         const adapter = createWorkspaceNavigationAdapter({

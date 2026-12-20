@@ -4,6 +4,7 @@ import { BROWSER_HISTORY_NAVIGATION_CHANGED, readBrowserHistoryIndex, trackBrows
 let browserWindow: Window | null = null;
 let releaseBrowserHistoryNavigation: (() => void) | null = null;
 let admittedEntryHref: string | null = null;
+const WORKSPACE_ENTRY_KEY = '__happierWorkspaceBrowserEntry';
 let currentBrowserPosition: number | undefined;
 let restoringOverlayPosition: number | undefined;
 
@@ -14,6 +15,16 @@ export type WorkspaceBrowserHistoryBinding = Readonly<{
 }>;
 
 let workspaceHistoryBinding: WorkspaceBrowserHistoryBinding | null = null;
+
+export function readWorkspaceBrowserEntryKey(state: unknown): string | null {
+    if (!state || typeof state !== 'object') return null;
+    const key = (state as Record<string, unknown>)[WORKSPACE_ENTRY_KEY];
+    return typeof key === 'string' ? key : null;
+}
+
+export function attachWorkspaceBrowserEntryKey(state: unknown, key: string): Record<string, unknown> {
+    return { ...(state && typeof state === 'object' ? state : {}), [WORKSPACE_ENTRY_KEY]: key };
+}
 
 export function readAdmittedWorkspaceEntryHref(): string | null {
     return admittedEntryHref;
@@ -88,7 +99,17 @@ export function installWorkspaceBrowserHistory(): void {
             if (admittedEntryHref !== null && pathname + search + hash !== admittedEntryHref) admittedEntryHref = null;
             target.dispatchEvent(new Event(BROWSER_HISTORY_NAVIGATION_CHANGED));
         },
-        url => projectAdmittedEntryUrl(target, url));
+        (state, url) => {
+            const projected = url === undefined ? undefined : projectAdmittedEntryUrl(target, url);
+            if (readWorkspaceBrowserEntryKey(state) !== null) return { state, url: projected };
+            // Expo writes its own ID when mirroring a workspace entry. Keep the
+            // workspace key only while the browser is still at that address.
+            const key = readWorkspaceBrowserEntryKey(target.history.state);
+            if (key !== null && (projected === undefined || new URL(projected, target.location.href).href === target.location.href)) {
+                return { state: attachWorkspaceBrowserEntryKey(state, key), url: projected };
+            }
+            return { state, url: projected };
+        });
     currentBrowserPosition = readBrowserHistoryIndex(target.history);
     window.addEventListener('popstate', onWorkspacePopState, true);
 }
