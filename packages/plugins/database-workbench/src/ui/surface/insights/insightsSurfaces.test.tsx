@@ -234,7 +234,7 @@ function pageContext() {
 }
 
 describe('Database Insights surfaces', () => {
-  it('says capture is off and turns it on from Queries', async () => {
+  it('recovers Queries when refreshing the empty Capture setup fails', async () => {
     const { target } = descriptor;
     if (target.kind !== 'worktree' || target.workspace.kind === 'managed') throw new Error('Expected a local Worktree database');
     const { serverId, machineId, workspaceId } = target.workspace;
@@ -243,6 +243,7 @@ describe('Database Insights surfaces', () => {
     let statusUnavailable = true;
     const configure = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
       enabled = true;
+      statusUnavailable = true;
       return { ok: true, result: { ok: true, enabled } };
     });
     const control = createPluginUiActionControlTestHost(configure);
@@ -280,6 +281,12 @@ describe('Database Insights surfaces', () => {
       await act(async () => { await control.press('Turn on capture'); });
       await settle();
       expect(configure.mock.calls[0]?.[0].input).toEqual({ project: { serverId, machineId, projectId: target.projectKey }, enabled: true });
+      expect(await page.queryByText('Capture is off')).toBeUndefined();
+      expect(await page.queryByRole('button', { name: 'Turn on capture' })).toBeUndefined();
+      expect(await page.queryByText('No queries in this window')).toBeUndefined();
+      statusUnavailable = false;
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
+      await settle();
       expect(await page.getByText('No queries in this window')).toBeTruthy();
       expect(await page.queryByText('If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing.')).toBeDefined();
     } finally { await page.dispose(); }
@@ -320,7 +327,7 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('groups the selected Worktree queries and opens their executions and N+1 evidence on demand', async () => {
+  it('groups the selected Worktree queries, opens their evidence, and retains rows when a refresh fails', async () => {
     const target = descriptor.target;
     if (target.kind !== 'worktree' || target.workspace.kind === 'managed') {
       throw new Error('Expected a local Worktree database');
@@ -647,11 +654,18 @@ describe('Database Insights surfaces', () => {
       groups = [group(pushed)];
       await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
-      expect(await page.queryByText('No queries in this window')).toBeTruthy();
+      expect(await page.queryByText('No queries in this window')).toBeUndefined();
       resourceUnavailable = false;
       await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(true);
+
+      resourceUnavailable = true;
+      groups = [group(older)];
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(true);
+      expect(await page.queryByRole('button', { name: 'Try again' })).toBeTruthy();
     } finally {
       renderQueryList.mockRestore();
       renderQueries.mockRestore();

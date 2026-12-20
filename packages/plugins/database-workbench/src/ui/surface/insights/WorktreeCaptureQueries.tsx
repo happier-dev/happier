@@ -283,7 +283,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
     () => head.error ?? (result && !result.ok ? new WorkbenchOperationError(result) : null),
     [head.error, result],
   );
-  if (!baseline && failure) {
+  if (groups.length === 0 && failure) {
     return <CaptureReadStatus state={{ kind: 'failed', error: failure }} retry={refresh} />;
   }
   const next = held ? page?.nextGroupOffset : baseline?.nextGroupOffset;
