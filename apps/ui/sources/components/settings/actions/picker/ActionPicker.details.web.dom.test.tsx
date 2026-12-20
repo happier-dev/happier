@@ -7,6 +7,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { listWebFocusableElements } from '@/keyboard/webFocusableElements';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -74,4 +75,55 @@ it('scrolls the Manage header, single search input and Action rows in that order
     expect(resultsScroller).not.toBeNull();
     expect(resultsScroller!.contains(header)).toBe(true);
     expect(resultsScroller!.contains(inputs[0]!)).toBe(true);
+});
+
+
+it('applies one draft change across the filtered categories and restores it with Undo', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const catalog = buildActionPickerCatalog([
+        getActionSpec('session.list'), getActionSpec('artifact.list'), getActionSpec('artifact.create'),
+    ]);
+    const onChange = vi.fn();
+    function Picker() {
+        const [value, setValue] = React.useState<Parameters<typeof ActionPicker>[0]['value']>({ families: [], ids: [] });
+        return <ActionPicker catalog={catalog} value={value} onChange={(next) => {
+            onChange(next);
+            setValue(next);
+        }} />;
+    }
+    await act(async () => root.render(<Picker />));
+    const control = (id: string) => {
+        const node = host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        if (!node) throw new Error(`Missing control ${id}`);
+        return node;
+    };
+    await act(async () => control('action-picker.filter:reads').click());
+    expect(control('action-picker.action:session.list')).toBeDefined();
+    expect(control('action-picker.action:artifact.list')).toBeDefined();
+    await act(async () => control('action-picker.summary.select-results').click());
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(new Set(onChange.mock.calls[0]![0].ids)).toEqual(new Set(['session.list', 'artifact.list']));
+    await act(async () => control('action-picker.summary.undo').click());
+    expect(onChange).toHaveBeenLastCalledWith({ families: [], ids: [] });
+});
+
+it('shows selected and eligible counts on the Category choices', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const catalog = buildActionPickerCatalog([
+        getActionSpec('session.list'), getActionSpec('artifact.list'), getActionSpec('artifact.create'),
+    ]);
+    await act(async () => root.render(
+        <ActionPicker catalog={catalog} value={{ families: [], ids: ['artifact.list'] }} onChange={() => {}} />,
+    ));
+
+    const category = catalog.byId.get('artifact.list')!.category;
+    await act(async () => host.querySelector<HTMLElement>('[data-testid="action-picker.filter:category"]')?.click());
+    const option = document.querySelector<HTMLElement>(`[data-testid="action-picker.filter:category:${category}"]`);
+    expect(option?.textContent).toContain(t('actionPicker.countOf', { count: 1, total: 2 }));
 });

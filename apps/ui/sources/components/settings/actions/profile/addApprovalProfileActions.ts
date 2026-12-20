@@ -1,7 +1,5 @@
 import { addApprovalProfileActionsV1, resetApprovalProfileActionV1, setApprovalProfileActionPolicyV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
-import { isActionAllowedByProfileDefaultV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
-import { getBuiltInApprovalProfileV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveApprovalProfileActionDefaultV1,
-    type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isBuiltInReadOnlyProfileActionAllowedV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionSettingsActionId, ActionsSettingsV1, ActionSurfaceKey } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveCredentialActionChoiceV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -37,8 +35,7 @@ export function buildApprovalProfilePickerCatalog(profile: ApprovalProfileV1, co
 
 /** Today's contents of the built-in Read only profile, for a profile that starts from it. */
 export const readOnlyProfileActionIds = memoizeActionSpecValue((): readonly ActionSettingsActionId[] => {
-    const policy = resolveApprovalProfileActionDefaultV1(getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID)!);
-    return listActionSpecs().filter((spec) => isApprovalProfileChoosable(spec) && isActionAllowedByProfileDefaultV1(policy, spec.id))
+    return listActionSpecs().filter((spec) => isApprovalProfileChoosable(spec) && isBuiltInReadOnlyProfileActionAllowedV1(spec.id))
         .map((spec) => spec.id);
 });
 

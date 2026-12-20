@@ -183,8 +183,8 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
     const { layout, categoryByVisibleId } = React.useMemo(() => {
         const categoryByVisibleId = new Map<string, ActionPickerCategoryId>();
         const layout = groups.map((group) => {
-            if (!manage) for (const option of group.options) categoryByVisibleId.set(option.id, group.category);
             const selectable = group.options.filter((option) => !catalog.byId.get(option.id)!.personOnly);
+            if (!manage) for (const option of selectable) categoryByVisibleId.set(option.id, group.category);
             // A search ranks its matches across the whole category; browsing, smaller headings part a long one.
             const parts = searching ? [{ subgroup: null, options: [...group.options] }] : splitBySubgroup(group.options, catalog);
             // A section the Settings owner split out ends with its links to Actions of other categories (Account page only).
@@ -203,16 +203,34 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
         return { layout, categoryByVisibleId };
     }, [catalog, groups, manage, narrowed, searching, testID]);
 
-    const sections = React.useMemo(() => {
+    const { selectedByCategory, selectedByVisibleCategory, visibleSelectedCount } = React.useMemo(() => {
         const selectedByCategory = new Map<ActionPickerCategoryId, number>();
+        const selectedByVisibleCategory = new Map<ActionPickerCategoryId, number>();
+        let visibleSelectedCount = 0;
         if (!manage) {
             for (const id of selectedIds) {
-                const category = categoryByVisibleId.get(id);
-                if (category !== undefined) selectedByCategory.set(category, (selectedByCategory.get(category) ?? 0) + 1);
+                const item = catalog.byId.get(id);
+                if (!item || item.personOnly) continue;
+                selectedByCategory.set(item.category, (selectedByCategory.get(item.category) ?? 0) + 1);
+                const visibleCategory = categoryByVisibleId.get(id);
+                if (visibleCategory !== undefined) {
+                    visibleSelectedCount += 1;
+                    selectedByVisibleCategory.set(visibleCategory, (selectedByVisibleCategory.get(visibleCategory) ?? 0) + 1);
+                }
             }
         }
+        return { selectedByCategory, selectedByVisibleCategory, visibleSelectedCount };
+    }, [catalog, categoryByVisibleId, manage, selectedIds]);
+    const selectableResults = React.useMemo(
+        () => manage || disabled || layout.length < 2 ? [] : layout.flatMap(({ selectable }) => selectable),
+        [disabled, layout, manage],
+    );
+    const allResultsSelected = visibleSelectedCount === selectableResults.length;
+    const selectResults = useEventCallback(() => selectItems(itemsOf(selectableResults), !allResultsSelected));
+
+    const sections = React.useMemo(() => {
         const result: SelectionListSectionDescriptor[] = layout.flatMap(({ group, selectable, parts, source }) => {
-            const count = selectedByCategory.get(group.category) ?? 0;
+            const count = selectedByVisibleCategory.get(group.category) ?? 0;
             const all = selectable.length > 0 && count === selectable.length;
             const partMeta = (subgroup: string | null) => subgroup === null ? undefined : source?.parts?.[subgroup];
             return parts.map((part, index): SelectionListSectionDescriptor => index > 0 ? {
@@ -268,7 +286,7 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
         }
         return result;
     // `itemsOf` reads only the stable catalog.
-    }, [catalog, props.renderCategoryMark, category, categoryByVisibleId, disabled, effect, layout, manage, narrowed, query, selectItems, showOnly, selectedIds, testID, value.families, value.ids]);
+    }, [catalog, props.renderCategoryMark, category, disabled, effect, layout, manage, narrowed, query, selectItems, showOnly, selectedByVisibleCategory, testID, value.families, value.ids]);
 
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'actions',
@@ -299,6 +317,9 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
     });
 
     const hasPlugins = React.useMemo(() => catalog.categories.some((group) => group.category.startsWith('plugin:')), [catalog]);
+    const eligibleByCategory = React.useMemo(() => new Map(manage ? [] : catalog.categories.map(
+        (group) => [group.category, group.items.filter((item) => !item.personOnly).length] as const,
+    )), [catalog, manage]);
     const filters = React.useMemo<readonly SelectionListFilter[]>(() => {
         const toggle = (id: string, label: string, selected: boolean, onToggle: () => void, count?: number): SelectionListFilter => ({
             id, label, valueLabel: label, testID: `${testID}.filter:${id}`, selected, active: selected, onToggle,
@@ -313,7 +334,14 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 selectedId: category ?? ALL_CATEGORIES,
                 options: [
                     { id: ALL_CATEGORIES, label: t('actionPicker.allCategories') },
-                    ...catalog.categories.map((group) => ({ id: group.category, label: categoryTitle(group) })),
+                    ...catalog.categories.map((group) => ({
+                        id: group.category,
+                        label: categoryTitle(group),
+                        ...(manage ? {} : { subtitle: t('actionPicker.countOf', {
+                            count: selectedByCategory.get(group.category) ?? 0,
+                            total: eligibleByCategory.get(group.category) ?? 0,
+                        }) }),
+                    })),
                 ],
                 onChange: (id) => setCategory(id === ALL_CATEGORIES ? null : id as ActionPickerCategoryId),
             },
@@ -336,7 +364,7 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
             },
             ...(manage ? [] : [toggle('selected', t('actionPicker.selected'), onlySelected, () => setOnlySelected((current) => !current), selectedIds.size)]),
         ];
-    }, [catalog, category, effect, hasPersonOnly, hasPlugins, manage, onlySelected, resultOf, selectedIds.size, showOnly, testID]);
+    }, [catalog, category, effect, eligibleByCategory, hasPersonOnly, hasPlugins, manage, onlySelected, resultOf, selectedByCategory, selectedIds.size, showOnly, testID]);
 
     return (
         <View testID={testID} style={styles.fill}>
@@ -370,6 +398,11 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 later={props.later ?? 'stayOff'}
                 onUndo={undo === null ? null : () => change(undo)}
                 onShowRisky={showOnly === 'risky' ? null : showRisky}
+                selectResults={selectableResults.length > 0 ? {
+                    label: allResultsSelected ? t('actionPicker.clear')
+                        : narrowed ? t('actionPicker.selectShown', { count: selectableResults.length }) : t('actionPicker.selectAll'),
+                    onPress: selectResults,
+                } : null}
             />}
             </ModalPaneBoundaryView>
             {detailed ? (
@@ -543,6 +576,7 @@ const ActionPickerSummary = React.memo(function ActionPickerSummary(props: Reado
     onUndo: (() => void) | null;
     /** Narrows the list to the risky ones; null once it shows them. */
     onShowRisky: (() => void) | null;
+    selectResults: { label: string; onPress: () => void } | null;
 }>) {
     const { risky, categories } = React.useMemo(() => {
         let count = 0;
@@ -565,6 +599,10 @@ const ActionPickerSummary = React.memo(function ActionPickerSummary(props: Reado
                     props.onUndo ? t(props.later === 'stayOff' ? 'actionPicker.laterStayOff' : 'actionPicker.laterFollowAccount') : null,
                 ].filter(Boolean).join(' · ')}
             </Text>
+            {props.selectResults ? (
+                <TextLinkButton testID={`${props.testID}.select-results`} presentation="inline"
+                    label={props.selectResults.label} onPress={props.selectResults.onPress} />
+            ) : null}
             {risky > 0 && props.onShowRisky ? (
                 <TextLinkButton testID={`${props.testID}.show-risky`} presentation="inline" label={t('actionPicker.showRisky')} onPress={props.onShowRisky} />
             ) : null}
