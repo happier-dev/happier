@@ -147,9 +147,19 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     if (event.home) {
         accountEncryptionModeReads.invalidate(event.home.profileId);
         accountEncryptionIdentityReads.invalidate(event.home.profileId);
+        for (const [key, entry] of preSocketBootWitnesses) {
+            if (entry.scope === event.home.profileId || (event.home.portableIdentity && entry.scope === event.home.portableIdentity)) {
+                preSocketBootWitnesses.delete(key);
+            }
+        }
+        if (event.home.portableIdentity) {
+            accountEncryptionModeReads.invalidate(event.home.portableIdentity);
+            accountEncryptionIdentityReads.invalidate(event.home.portableIdentity);
+        }
     } else {
         accountEncryptionModeReads.reset();
         accountEncryptionIdentityReads.reset();
+        preSocketBootWitnesses.clear();
     }
     for (const projection of accountEncryptionModeHomeRevisions.values()) {
         if (accountEncryptionInvalidationAffectsHome(projection.home, event.home)) {
@@ -171,6 +181,34 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     }
 }
 
+type SocketBootWitnessController = Readonly<{
+    isBootPhase: () => boolean;
+    peekBootWitness: () => AccountEncryptionCurrentnessResponse | null;
+    recordBootWitness: (witness: AccountEncryptionCurrentnessResponse) => void;
+}>;
+const socketBootWitnessControllers = new WeakMap<AccountEncryptionObservationBinding, SocketBootWitnessController>();
+const canonicalRequestServerIds = new WeakMap<object, string>();
+const preSocketBootWitnesses = new Map<string, Readonly<{ scope: string; witness: AccountEncryptionCurrentnessResponse }>>();
+
+function resolveSocketBootWitnessController(
+    binding: AccountEncryptionObservationBinding,
+    credentials: AuthCredentials,
+): SocketBootWitnessController | null {
+    const direct = socketBootWitnessControllers.get(binding);
+    if (direct) return direct;
+    const published = sync?.getAccountEncryptionObservationBinding(credentials, binding.serverId) ?? null;
+    if (
+        !published
+        || published.credentialScopeKey !== binding.credentialScopeKey
+        || published.endpointUrl !== binding.endpointUrl
+        || published.runtimeOrigin !== binding.runtimeOrigin
+        || published.homeCarrierEndpointId !== binding.homeCarrierEndpointId
+    ) {
+        return null;
+    }
+    return socketBootWitnessControllers.get(published) ?? null;
+}
+
 /** Thin transport adapter; the shared observation is the sole settled identity owner. */
 export function createSocketAccountEncryptionObservation(options: Readonly<{
     credentials: AuthCredentials;
@@ -183,6 +221,14 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
     staged?: true;
 }>) {
     let published = options.staged !== true;
+    let bootEligible = true;
+    let bootWitness: AccountEncryptionCurrentnessResponse | null = null;
+    let initialConnectBootWitness: AccountEncryptionCurrentnessResponse | null = null;
+    const clearBootWitness = () => {
+        bootEligible = false;
+        bootWitness = null;
+        initialConnectBootWitness = null;
+    };
     const unavailable = (step: 'socket_observation' | 'socket_binding_before_read' | 'socket_binding_after_read' = 'socket_observation') => {
         recordAccountEncryptionCurrentnessObservation({ event: 'observation_refused', ...observation.getDiagnosticState() });
         recordAccountEncryptionCurrentnessRefusal(step);
@@ -190,16 +236,53 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             kind: 'config', code: 'account-encryption-currentness-unavailable',
         });
     };
+    const canonicalServerId = options.homeCarrierEndpointId === null
+        && canonicalizeServerUrl(options.runtimeOrigin) === canonicalizeServerUrl(options.endpointUrl)
+        ? (options.serverId ?? undefined)
+        : undefined;
+    if (canonicalServerId) canonicalRequestServerIds.set(options.request, canonicalServerId);
+    if (canonicalServerId) {
+        const obsHome = readAccountEncryptionHomeBinding(canonicalServerId);
+        const obsProfile = getServerProfileById(canonicalServerId);
+        const obsEndpoint = obsProfile ? canonicalizeServerUrl(obsProfile.canonicalServerUrl ?? obsProfile.serverUrl) : '';
+        const obsScopeId = obsHome?.portableIdentity ?? obsHome?.profileId ?? canonicalServerId;
+        const obsRevision = getAccountEncryptionModeCacheRevision(canonicalServerId);
+        const preKey = obsEndpoint
+            ? JSON.stringify(['home-identity-v1', obsScopeId, obsEndpoint, resolveAuthCredentialsScopeKey(options.credentials), obsRevision])
+            : null;
+        const preEntry = preKey ? preSocketBootWitnesses.get(preKey) : undefined;
+        if (preKey && preEntry) {
+            preSocketBootWitnesses.delete(preKey);
+            try {
+                admitReportedAccountMode({ reported: preEntry.witness.mode, custody: readAccountE2eeCustody(options.credentials) });
+                bootWitness = preEntry.witness;
+            } catch {
+                // Downgrade refusal stays on the live read path.
+            }
+        }
+    }
     const observation = createAccountEncryptionCurrentnessObservation({
         accountId: parseToken(options.credentials.token),
         accountE2eeCustody: () => readAccountE2eeCustody(options.credentials),
-        readFresh: signal => readPendingAccountEncryptionCurrentness(options.credentials, { request: options.request, signal }),
+        readFresh: async signal => {
+            if (initialConnectBootWitness && options.isCurrent()) {
+                const seeded = initialConnectBootWitness;
+                initialConnectBootWitness = null;
+                return seeded;
+            }
+            return await readPendingAccountEncryptionCurrentness(options.credentials, {
+                request: options.request,
+                signal,
+                canonicalServerId,
+            });
+        },
         unavailable,
     });
     const home = readAccountEncryptionHomeBinding(options.serverId);
     const invalidate = (event: AccountEncryptionInvalidationEvent) => {
         if (event.source === observation || event.reason === 'scope-reset') return;
         if (!accountEncryptionInvalidationAffectsHome(home, event.home)) return;
+        clearBootWitness();
         observation.invalidate();
     };
     accountEncryptionModeCacheInvalidationListeners.add(invalidate);
@@ -228,6 +311,15 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         },
         peek: () => options.isCurrent() ? observation.peek() : null,
     };
+    socketBootWitnessControllers.set(binding, {
+        isBootPhase: () => bootEligible && options.isCurrent(),
+        peekBootWitness: () => (bootEligible && options.isCurrent() ? bootWitness : null),
+        recordBootWitness: witness => {
+            if (!bootEligible || !options.isCurrent() || observation.peek() !== null) return;
+            admitReportedAccountMode({ reported: witness.mode, custody: readAccountE2eeCustody(options.credentials) });
+            bootWitness = witness;
+        },
+    });
     return {
         binding,
         publish: () => {
@@ -235,11 +327,21 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             published = true;
             notify('transport-withdrawal');
         },
-        connected: () => { if (options.isCurrent()) { observation.connected({ refresh: false }); notify('transport-withdrawal'); } },
-        disconnected: () => { observation.disconnected(); notify('transport-withdrawal'); },
+        connected: () => {
+            if (options.isCurrent()) {
+                const seeded = bootEligible ? bootWitness : null;
+                bootEligible = false;
+                bootWitness = null;
+                initialConnectBootWitness = seeded;
+                observation.connected({ refresh: false });
+                notify('transport-withdrawal');
+            }
+        },
+        disconnected: () => { clearBootWitness(); observation.disconnected(); notify('transport-withdrawal'); },
         update: (raw: unknown) => {
             const hadWitness = observation.peek() !== null;
             if (options.isCurrent() && observation.update(raw)) {
+                clearBootWitness();
                 recordAccountEncryptionCurrentnessObservation({ event: 'observation_changed', ...observation.getDiagnosticState() });
                 // A transport's first snapshot revalidates finite work through
                 // its existing withdrawal boundary. Later changes retire it.
@@ -248,6 +350,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         },
         /** `retainAdmitted`: an intentional visibility pause keeps the admitted mode for the next transport to revalidate. */
         dispose: (reason?: AccountEncryptionInvalidation['reason'], options?: Readonly<{ retainAdmitted?: boolean }>) => {
+            clearBootWitness();
             accountEncryptionModeCacheInvalidationListeners.delete(invalidate);
             observation.dispose();
             if (!options?.retainAdmitted) notify(reason);
@@ -272,6 +375,7 @@ export function invalidateAccountEncryptionModeCacheForChanges(
             || key === 'linkedProviders' && value === true
             || key === 'name' && value === true
             || key === 'username' && (typeof value === 'string' || value === null)
+            || key === 'pqEnrollmentAvailable' && value === true
             || key === 'settingsVersion' && typeof value === 'number'
                 && Number.isSafeInteger(value) && value >= 0
         ));
@@ -355,11 +459,13 @@ export async function fetchAccountEncryptionCurrentness(
 type AccountEncryptionIdentityReadOptions = AccountEncryptionCurrentnessReadOptions & Readonly<{
     /** Captured physical reader with its own carrier and signal, independent of the borrower. */
     readTransport?: CapturedServerReadTransport;
+    /** Internal canonical Home scope for socket observation reads sharing the same endpoint. */
+    canonicalServerId?: string;
 }>;
 
 async function readPendingAccountEncryptionCurrentness(
     credentials: AuthCredentials,
-    { request, readTransport, signal }: AccountEncryptionIdentityReadOptions,
+    { request, readTransport, canonicalServerId, signal }: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionCurrentnessResponse> {
     const credScopeKey = resolveAuthCredentialsScopeKey(credentials);
     if (!readTransport && !request) {
@@ -376,37 +482,50 @@ async function readPendingAccountEncryptionCurrentness(
         );
     }
     // The physical binding distinguishes Homes, endpoints and any invocation-local
-    // preparation. When a captured read transport targets the exact canonical
-    // endpoint of a known Home with no separate opaque request, share one
-    // in-flight identity currentness read across ambient, prepared and profile callers.
+    // preparation. When a captured read transport (or canonical socket observation)
+    // targets the exact canonical endpoint of a known Home, share one in-flight
+    // identity currentness read across ambient, prepared, profile and socket callers.
     const transportKey = readTransport?.key;
-    const revision = getAccountEncryptionModeCacheRevision(readTransport?.serverId);
-    const transportHome = readTransport?.serverId ? readAccountEncryptionHomeBinding(readTransport.serverId) : null;
-    const transportProfile = readTransport?.serverId ? getServerProfileById(readTransport.serverId) : null;
+    const resolvedCanonicalServerId = canonicalServerId ?? (request ? canonicalRequestServerIds.get(request) : undefined);
+    const effectiveServerId = readTransport?.serverId ?? resolvedCanonicalServerId;
+    const revision = getAccountEncryptionModeCacheRevision(effectiveServerId);
+    const transportHome = effectiveServerId ? readAccountEncryptionHomeBinding(effectiveServerId) : null;
+    const transportProfile = effectiveServerId ? getServerProfileById(effectiveServerId) : null;
     const canonicalEndpoint = transportProfile
         ? canonicalizeServerUrl(transportProfile.canonicalServerUrl ?? transportProfile.serverUrl)
         : '';
     const sharesCanonicalHomeRead = Boolean(
-        !request
-        && readTransport
-        && transportHome
+        transportHome
         && canonicalEndpoint
-        && transportKey?.includes(canonicalEndpoint),
+        && (
+            (readTransport && transportKey?.includes(canonicalEndpoint))
+            || (!readTransport && resolvedCanonicalServerId)
+        ),
     );
-    const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? readTransport?.serverId ?? '';
+    const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? effectiveServerId ?? '';
     const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
         ? lendHttpConditionalTransportScope(
             (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, bufferResponse),
             readTransport,
         )
         : request;
-    return await accountEncryptionIdentityReads.run(
-        sharesCanonicalHomeRead
-            ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey, revision])
-            : JSON.stringify([transportKey, credScopeKey, revision]),
+    const canonicalIdentityKey = sharesCanonicalHomeRead
+        ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey, revision])
+        : null;
+    const result = await accountEncryptionIdentityReads.run(
+        canonicalIdentityKey ?? JSON.stringify([transportKey, credScopeKey, revision]),
         physicalSignal => readAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }, 'identity'),
         { scope: sharesCanonicalHomeRead ? homeScopeId : (readTransport?.scope ?? transportKey ?? request), signal },
     );
+    if (
+        canonicalIdentityKey
+        && effectiveServerId
+        && getAccountEncryptionModeCacheRevision(effectiveServerId) === revision
+        && !sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId)
+    ) {
+        preSocketBootWitnesses.set(canonicalIdentityKey, { scope: homeScopeId, witness: result });
+    }
+    return result;
 }
 
 export async function fetchAccountEncryptionIdentity(
@@ -443,10 +562,28 @@ export async function fetchOperationAccountEncryptionIdentity(
     throwIfAborted(options.signal);
     const binding = options.request ? readAccountEncryptionObservationBinding(options.request, credentials)
         : sync?.getAccountEncryptionObservationBinding(credentials) ?? null;
-    const settled = binding && (binding.peek() ?? await binding.read(options.signal).catch(() => {
+    if (binding) {
+        const peeked = binding.peek();
+        if (peeked) {
+            admitReportedAccountMode({ reported: peeked.mode, custody: readAccountE2eeCustody(credentials) });
+            return peeked;
+        }
+        const bootCtrl = resolveSocketBootWitnessController(binding, credentials);
+        if (bootCtrl?.isBootPhase()) {
+            const bootWitness = bootCtrl.peekBootWitness();
+            if (bootWitness) {
+                admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
+                return projectAccountEncryptionIdentity(bootWitness);
+            }
+            const witness = await readPendingAccountEncryptionCurrentness(credentials, options);
+            bootCtrl.recordBootWitness(witness);
+            return projectAccountEncryptionIdentity(witness);
+        }
+    }
+    const settled = binding && await binding.read(options.signal).catch(() => {
         throwIfAborted(options.signal);
         return null;
-    }));
+    });
     if (!settled) return projectAccountEncryptionIdentity(await readPendingAccountEncryptionCurrentness(credentials, options));
     admitReportedAccountMode({ reported: settled.mode, custody: readAccountE2eeCustody(credentials) });
     return settled;
@@ -465,6 +602,19 @@ export async function fetchBorrowedAccountEncryptionCurrentness(
     throwIfAborted(options.signal);
     const binding = options.request ? readAccountEncryptionObservationBinding(options.request, credentials)
         : sync?.getAccountEncryptionObservationBinding(credentials) ?? null;
+    if (binding) {
+        const bootCtrl = resolveSocketBootWitnessController(binding, credentials);
+        if (bootCtrl?.isBootPhase()) {
+            const bootWitness = bootCtrl.peekBootWitness();
+            if (bootWitness) {
+                admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
+                return bootWitness;
+            }
+            const witness = await readPendingAccountEncryptionCurrentness(credentials, options);
+            bootCtrl.recordBootWitness(witness);
+            return witness;
+        }
+    }
     const held = binding && await binding.readWitness(options.signal).catch(() => {
         throwIfAborted(options.signal);
         return null;
