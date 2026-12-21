@@ -130,7 +130,11 @@ it('honors the clipboard Action policy and does not open an empty draft when acc
     } finally { await hook.unmount(); }
 });
 
-it('starts the browser clipboard promise in the gesture and supplies only the prepared prompt', async () => {
+it.each([
+    { disabled: false, browserRefuses: false },
+    { disabled: true, browserRefuses: false },
+    { disabled: false, browserRefuses: true },
+])('reserves the gesture and reports the clipboard outcome ($disabled, $browserRefuses)', async ({ disabled, browserRefuses }) => {
     Platform.OS = 'web';
     await homes.reset();
     serverId = await homes.addHome({ name: 'Prepared Review Web', serverUrl: 'https://review-prepared-web.test', accountId: 'alice', currentAccount: true });
@@ -138,12 +142,15 @@ it('starts the browser clipboard promise in the gesture and supplies only the pr
     storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
     homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture(review, 'alice'));
     homes.answer(serverId, 'GET /v1/reviews/comments', { body: { items: [storePlainReviewCommentFixture(root)], cursor: null } });
+    if (disabled) await homes.setActionPolicy(serverId, 'clipboard.write', 'ui', 'off');
     class ClipboardItemBoundary {
         constructor(readonly content: Readonly<Record<string, Promise<Blob>>>) {}
     }
     const copied: string[] = [];
     const write = vi.fn(async (items: readonly ClipboardItemBoundary[]) => {
-        copied.push(await (await items[0]!.content['text/plain']!).text());
+        const text = await (await items[0]!.content['text/plain']!).text();
+        if (browserRefuses) throw new DOMException('Clipboard denied', 'NotAllowedError');
+        copied.push(text);
     });
     vi.stubGlobal('ClipboardItem', ClipboardItemBoundary);
     vi.stubGlobal('navigator', { clipboard: { write } });
@@ -153,9 +160,17 @@ it('starts the browser clipboard promise in the gesture and supplies only the pr
             const result = hook.getCurrent().implement.copyPrompt();
             expect(write).toHaveBeenCalledOnce();
             expect(copied).toEqual([]);
-            expect(await result).toBe(true);
+            expect(await result).toBe(!disabled && !browserRefuses);
         });
-        expect(copied[0]).toContain('Current accepted explanation.');
+        if (disabled) {
+            expect(copied).toEqual([]);
+            expect(hook.getCurrent().failure).toMatchObject({ errorCode: 'action_disabled' });
+        } else if (browserRefuses) {
+            expect(copied).toEqual([]);
+            expect(hook.getCurrent().failure).toMatchObject({ errorCode: 'clipboard_unavailable' });
+        } else {
+            expect(copied).toEqual([expect.stringContaining('Current accepted explanation.')]);
+        }
         expect(effects.copy).not.toHaveBeenCalled();
     } finally { await hook.unmount(); }
 });

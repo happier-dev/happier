@@ -414,8 +414,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const capturedLifetime = accountLifetime;
         if ((destination === 'newSession' && !canActRef.current) || !reviewId || !scope || !capturedLifetime?.isCurrent()
             || hasPendingDecisions || acceptedCount === 0) return false;
-        // Like remote-viewer copy, WebKit takes the pending Blob in this gesture;
-        // the admitted Review Action supplies its content after its read settles.
+        // WebKit takes the pending Blob in this gesture. The admitted Clipboard
+        // Action delivers the text after the Review Action has prepared it.
         const webWrite = destination === 'clipboard' && Platform.OS === 'web' ? beginClipboardWriteFromUi('text/plain') : null;
         setError(null);
         setIsApplying(true);
@@ -428,12 +428,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                     { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
                 return opened.kind === 'opened';
             }
-            if (webWrite) {
-                const copied = await webWrite.write(new Blob([result.prompt], { type: 'text/plain' }));
-                if (!copied) setError(t('errors.operationFailed'));
-                return copied;
-            }
-            await followUpExecution.executeValue('clipboard.write', { text: result.prompt });
+            await followUpExecution.executeValue('clipboard.write', { text: result.prompt }, webWrite ? {
+                executorOptions: { writeReservedClipboardText: text => webWrite.write(new Blob([text], { type: 'text/plain' })) },
+            } : undefined);
             return true;
         } catch (error) {
             if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));

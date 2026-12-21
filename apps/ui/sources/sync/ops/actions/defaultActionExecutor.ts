@@ -807,6 +807,8 @@ function deferActionPort<T>(create: () => T): () => T {
   admittedVoiceBinding?: VoiceActionExecutorBinding;
   /** Mounted draft destination; Action policy and draft settlement remain canonical. */
   sessionAuthoringPresentation?: import('@/components/sessions/new/newSessionSeedNavigation').SessionAuthoringPresentation;
+  /** One mounted browser gesture. Only the admitted Clipboard Action supplies its text. */
+  writeReservedClipboardText?: (text: string) => Promise<boolean>;
   /** A mounted draft invokes its children through the ordinary captured Account executor. */
   useCapturedWorkflowDraftChildren?: true;
   /** One captured Voice editor intent; never serialized into Action input or approval. */
@@ -2467,7 +2469,9 @@ function deferActionPort<T>(create: () => T): () => T {
     clipboardWrite: async ({ signal, ...content }) => {
       throwIfAborted(signal);
       accountContext?.assertCurrent();
-      const copied = await setClipboardStringSafe(content);
+      const copied = opts?.writeReservedClipboardText && content.html === undefined
+        ? await opts.writeReservedClipboardText(content.text)
+        : await setClipboardStringSafe(content);
       throwIfAborted(signal);
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
