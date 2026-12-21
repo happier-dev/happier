@@ -494,6 +494,50 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
+    it("returns the Home sign-in without Team membership when a bound invitation needs a paid seat", async () => {
+        harness.resetEnv({
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+            HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: "x-happier-client-cert-email",
+            HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER: "x-happier-client-cert-sha256",
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: "cloud",
+            POLAR_ACCESS_TOKEN: "test-token",
+        });
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Paid mTLS Team", admissionMode: "invite_only", paidSeats: 1 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const token = mintTeamInvitationToken();
+        const invitation = await db.teamInvitation.create({ data: {
+            teamId: team.id, tokenHash: Buffer.from(digestTeamInvitationToken(token)), role: "member",
+            historyAccess: "from_membership", createdByAccountId: owner.id, expiresAt: new Date(Date.now() + 60_000),
+        } });
+        const app = createTestApp();
+        registerMtlsAuthRoutes(app);
+        try {
+            const response = await app.inject({
+                method: "POST", url: "/v1/auth/mtls",
+                headers: { "x-happier-client-cert-email": "wait@example.com", "x-happier-client-cert-sha256": "sha256:mtls-seat" },
+                payload: { teamId: team.id, admission: { kind: "team_invitation", token } },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ token: expect.any(String), teamId: null });
+            const identity = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId: "wait@example.com" } });
+            expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: identity.accountId } })).toBe(0);
+            expect(await db.teamSeatRequest.findFirst({ where: { teamId: team.id, accountId: identity.accountId } }))
+                .toMatchObject({ status: "pending_approval", invitationId: invitation.id });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("rejects direct mTLS login when persisted Home policy disables mTLS", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",

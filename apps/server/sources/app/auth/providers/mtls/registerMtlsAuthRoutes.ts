@@ -426,7 +426,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         z.object({
                             success: z.literal(true),
                             token: z.string(),
-                            teamId: z.optional(z.string()),
+                            teamId: z.optional(z.nullable(z.string())),
                             teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                         }),
                         z.object({
@@ -498,7 +498,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     return reply.send({
                         success: true,
                         token: prepared.token,
-                        ...(prepared.teamId ? { teamId: prepared.teamId } : {}),
+                        ...(prepared.teamId !== undefined ? { teamId: prepared.teamId } : {}),
                         ...(prepared.teamInvitationContinuation ? { teamInvitationContinuation: prepared.teamInvitationContinuation } : {}),
                     });
                 } catch (error) {
@@ -614,7 +614,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 return reply.send({
                     success: true,
                     token: finalized.token,
-                    ...(finalized.teamId ? { teamId: finalized.teamId } : {}),
+                    ...(finalized.teamId !== undefined ? { teamId: finalized.teamId } : {}),
                 });
             } catch (error) {
                 if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
@@ -649,7 +649,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         z.strictObject({
                             success: z.literal(true),
                             token: z.string(),
-                            teamId: z.optional(z.string()),
+                            teamId: z.optional(z.nullable(z.string())),
                             teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                         }),
                         z.strictObject({ success: z.literal(true), pending: z.string() }),
@@ -710,8 +710,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 return reply.send({
                     success: true,
                     token: finalized.token,
-                    ...(finalized.teamId ? { teamId: finalized.teamId } : {}),
-                    ...(finalized.teamInvitationContinuation
+                    ...(finalized.teamId !== undefined ? { teamId: finalized.teamId } : {}),
+                    ...("teamInvitationContinuation" in finalized && finalized.teamInvitationContinuation
                         ? { teamInvitationContinuation: finalized.teamInvitationContinuation }
                         : {}),
                 });

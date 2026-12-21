@@ -563,6 +563,12 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         if (options.automatic && needsBrowserHandoff) {
             return { kind: 'certificate_failed', reason: 'consent_required' };
         }
+        const readAdmittedTeam = (payload: { teamId?: unknown }) => {
+            if (!options.teamAdmission) return undefined;
+            if (payload.teamId === null) return undefined;
+            if (payload.teamId !== options.teamAdmission.teamId) throw new Error('Certificate response Team does not match the selected Team');
+            return options.teamAdmission.teamId;
+        };
         const keyedEnrollment = request.action.id === 'provision' && request.action.mode === 'keyed';
         if (keyedEnrollment && !needsBrowserHandoff) {
             const expectedAudience = resolveHomeKeyChallengeExpectedAudience(request.authority.target);
@@ -615,9 +621,10 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             if (!started.ok) throw createAuthenticationFailure(started.status, pending);
             if (pending?.success === true && typeof pending.token === 'string') {
                 const credentials = { token: pending.token };
+                const teamId = readAdmittedTeam(pending);
                 await presentFirstKeyCredentialLifecycle({
                     run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-                    onCompleted: () => authenticated(credentials, typeof pending.teamId === 'string' ? pending.teamId : options.teamAdmission?.teamId),
+                    onCompleted: () => authenticated(credentials, teamId),
                 });
                 return;
             }
@@ -640,6 +647,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                 if (!finalized.ok) throw createAuthenticationFailure(finalized.status, result);
                 if (result?.success !== true || typeof result.token !== 'string') throw new Error('Invalid certificate enrollment completion');
                 const credentials = { token: result.token, secret: encodeBase64(secret, 'base64url') };
+                const teamId = readAdmittedTeam(result);
                 await completeHomeCredentialAuthentication({
                     outcome: { credentials, recoverySecret: secret },
                     signInMethodId: request.method.id,
@@ -649,7 +657,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     onCompleted: async () => {
                         if (options.signal?.aborted || !isCurrentCertificateHome()) return;
                         await options.onProvisioned?.();
-                        await authenticated(credentials, typeof result.teamId === 'string' ? result.teamId : undefined);
+                        await authenticated(credentials, teamId);
                     },
                 });
             } finally {
@@ -806,9 +814,10 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         if (!payload || typeof payload.token !== 'string') throw new Error('Invalid mTLS response');
         if (options.signal?.aborted) return;
         const credentials = { token: String(payload.token) };
+        const teamId = readAdmittedTeam(payload);
         await presentFirstKeyCredentialLifecycle({
             run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-            onCompleted: () => authenticated(credentials, options.teamAdmission?.teamId),
+            onCompleted: () => authenticated(credentials, teamId),
         });
     } catch (error) {
         if (options.signal?.aborted) return;

@@ -254,7 +254,7 @@ export default function MtlsCallbackScreen() {
                     ({ json, bodyFailure } = await readClaimBody(res));
                 }
                 if (!res.ok || !json || typeof json.token !== 'string'
-                    || (pending.teamContinuation && json.teamId !== pending.teamContinuation.teamId)) {
+                    || (pending.teamContinuation && json.teamId !== null && json.teamId !== pending.teamContinuation.teamId)) {
                     let problem: CertificateProblem;
                     if (bodyFailure) problem = { kind: 'unavailable', code: bodyFailure, serverId };
                     else if (!res.ok) problem = readCertificateClaimFailure(res, json, serverId, serverUrl);
@@ -275,6 +275,7 @@ export default function MtlsCallbackScreen() {
                         json.teamInvitationContinuation,
                     );
                     if (!pending.teamContinuation
+                        || json.teamId === null
                         || !parsed.success
                         || parsed.data.teamId !== pending.teamContinuation.teamId) {
                         await clearExact();

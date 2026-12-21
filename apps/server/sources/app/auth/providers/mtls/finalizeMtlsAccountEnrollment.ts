@@ -1,7 +1,6 @@
 import * as privacyKit from 'privacy-kit';
 import { createMtlsAccountEnrollmentContinuationV1, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { randomUUID } from 'node:crypto';
 
 import { auth } from '@/app/auth/auth';
@@ -93,7 +92,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         contentPublicKeySig: string;
         termsAcceptance?: HostedTermsAcceptance;
     }>,
-): Promise<Readonly<{ token: string; teamId?: string; teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1 }>> {
+): Promise<Readonly<{ token: string; teamId?: string | null }>> {
     const { env, homeGovernancePolicy, identity } = context;
     const invitation = context.team?.invitation;
     const admission = await resolveMtlsAccountEnrollmentInTx(tx, context);
@@ -178,7 +177,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         signIn: 'new', signInMethod: 'mtls', kind: 'account', authority: 'present_user',
         authenticationEvidence,
     });
-    return { token, ...(team && (!joined || joined.outcome !== 'seat_pending') ? { teamId: team.id } : {}) };
+    return { token, ...(team ? { teamId: joined && joined.outcome === 'seat_pending' ? null : team.id } : {}) };
 }
 
 export async function signInExistingPlainMtlsAccountInTx(

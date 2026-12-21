@@ -379,6 +379,18 @@ describe('MtlsCallbackScreen', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
+    it('keeps the Home sign-in when the matched invitation is waiting for a seat', async () => {
+        await seedPending(true);
+        claimResponse = { token, teamId: null };
+        await mountRoute();
+        await vi.waitFor(() => {
+            const problem = screen?.findByTestId('mtls-callback-problem') ?? null;
+            expect(problem !== null || boundary.replace.mock.calls.length > 0).toBe(true);
+        });
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
+        expect(boundary.replace).toHaveBeenCalledWith(teamReturn());
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
     it('retains an existing-Account invitation continuation for the canonical explicit Join', async () => {
         const pending = await seedPending(true);
         const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };

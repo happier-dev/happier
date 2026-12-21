@@ -82,7 +82,7 @@ export async function finalizeMtlsAuthenticationInTx(
 ): Promise<Readonly<{
     token: string;
     accountId: string;
-    teamId?: string;
+    teamId?: string | null;
     teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1;
 }>> {
     const { env, homeGovernancePolicy } = params;
@@ -236,7 +236,7 @@ export async function finalizeMtlsAuthenticationInTx(
     return {
         token,
         accountId,
-        ...(team && !pendingSeat ? { teamId: team.id } : {}),
+        ...(team ? { teamId: pendingSeat ? null : team.id } : {}),
         ...(teamInvitationContinuation ? { teamInvitationContinuation } : {}),
     };
 }
