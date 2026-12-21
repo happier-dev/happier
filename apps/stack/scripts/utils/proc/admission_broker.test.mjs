@@ -6392,17 +6392,22 @@ test('an idle disk below build demand can run fitting validation and gives the r
     const minimumFreeBytes = 20_000_000_000;
     const validationBytes = workerDiskAdditionalBytes('validation');
     const buildBytes = 8_000_000_000;
-    let availableBytes = minimumFreeBytes + validationBytes;
+    let availableBytes = minimumFreeBytes + 2 * validationBytes;
     const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
       observeFilesystem: () => ({ device: 'shared-device', totalBytes: 40_000_000_000, availableBytes }),
     });
     const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk,
       readRotationalDisk: () => true, readCpuPressure: () => 0 });
+    const scratch = join(root, 'retained-checkout');
+    await mkdir(scratch, { mode: 0o700 });
     const arrivedAt = Date.now() - headReservationDelayMs - 1000;
     const build = await acquire(root, 10, t, { className: 'runtime-build', minimumFreeBytes,
       requiredAdditionalBytes: buildBytes, arrivedAt });
     const sample = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
     assert.equal((await sample()).headWait.check, 'disk');
+    const holder = await (await acquire(root, 10, t, { resourceClass: 'focused-validation', diskScratch: scratch, noWait: true })).admit();
+    const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
+    assert.equal((await phase.next()).kind, 'admitted');
     const tooLarge = await acquire(root, 10, t, { minimumFreeBytes, requiredAdditionalBytes: validationBytes + 1,
       noWait: true });
     assert.equal((await tooLarge.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
@@ -6412,6 +6417,10 @@ test('an idle disk below build demand can run fitting validation and gives the r
     const later = await acquire(root, 10, t, { minimumFreeBytes });
     availableBytes = minimumFreeBytes + buildBytes;
     await validation.release();
+    // The build now fits alone. Only the retained checkout prevents its
+    // admission, so it gets the first turn when the checkout is released.
+    assert.equal((await sample()).waitingCount, 2);
+    await holder.release();
     const first = await build.admit();
     assert.equal((await sample()).waitingCount, 1);
     await first.release();

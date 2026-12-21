@@ -1794,8 +1794,10 @@ export function createAdmissionBroker({ root,
       }
       if (credited) disk = await checkDisk({ ...item, reservations });
     }
+    // On a rotational disk, diskIoWait already excluded active writers.
+    // Retained checkout space still counts against every smaller offer.
     if (!recoveringDisk && disk.filesystems?.some(fs => fs.fitsWithoutReservations === false
-      && !reservations.get(fs.device))) {
+      && (rotationalDisk || !reservations.get(fs.device)))) {
       return { ...disk, idleShortfall: true };
     }
     if (recoveringDisk && disk.admitted && disk.requiredAdditionalBytes > 0) {
@@ -2101,7 +2103,7 @@ export function createAdmissionBroker({ root,
     const protectDiskTurn = item => {
       // If the request cannot fit even by itself on an idle device, keeping
       // smaller writers idle cannot make it fit. Keep its original place and
-      // try it first on each pass. Live reservations and I/O still take turns.
+      // try it first on each pass. Protect its turn once it fits alone.
       if (item.waitReason?.idleShortfall) return;
       if (earlierThan(item, firstDiskWaiter)) firstDiskWaiter = item;
       if (!item.writeDevices?.length) {
