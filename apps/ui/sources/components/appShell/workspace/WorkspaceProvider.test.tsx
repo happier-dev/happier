@@ -324,17 +324,21 @@ async function installDelayedDraftRecordBoundary() {
     const getString = storage.getString.bind(storage);
     const remove = storage.delete.bind(storage);
     const allKeys = storage.getAllKeys.bind(storage);
-    vi.spyOn(storage, 'getAllKeys').mockImplementation(() => [
+    const allKeysSpy = vi.spyOn(storage, 'getAllKeys').mockImplementation(() => [
         ...allKeys().filter((key) => !key.startsWith('session-drafts-repository-v1:')), ...drafts.getAllKeys()]);
-    vi.spyOn(storage, 'set').mockImplementation((key, value) => key.startsWith('session-drafts-repository-v1:')
+    const setSpy = vi.spyOn(storage, 'set').mockImplementation((key, value) => key.startsWith('session-drafts-repository-v1:')
         ? drafts.set(key, String(value)) : set(key, value));
-    vi.spyOn(storage, 'getString').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
+    const getStringSpy = vi.spyOn(storage, 'getString').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
         ? drafts.getString(key) : getString(key));
-    vi.spyOn(storage, 'delete').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
+    const deleteSpy = vi.spyOn(storage, 'delete').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
         ? drafts.delete(key) : remove(key));
     const previousFlush = Object.getOwnPropertyDescriptor(storage, 'flush');
     Object.defineProperty(storage, 'flush', { configurable: true, value: drafts.flush });
     onTestFinished(() => {
+        allKeysSpy.mockRestore();
+        setSpy.mockRestore();
+        getStringSpy.mockRestore();
+        deleteSpy.mockRestore();
         if (previousFlush) Object.defineProperty(storage, 'flush', previousFlush);
         else Reflect.deleteProperty(storage, 'flush');
     });
