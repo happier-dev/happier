@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { createWorkspaceBundleLockPriorityScope } from './workspaceBundleLock.mjs';
 import { SERVER_SCHEMA_SYNC } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { mountInstalledNodeModules } from './buildInputConvergence.mjs';
@@ -171,6 +172,32 @@ test('sparse lanes carry the tracked install inputs alongside selected source', 
   await assert.rejects(readFile(join(lane.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
   assert.deepEqual(await run('list'), [lane]);
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('disjoint sparse lanes share the full dependency identity without checking out sibling sources', async t => {
+  const repo = await fixture(t);
+  const inputs = {
+    'package.json': '{"packageManager":"pnpm@12.0.0"}',
+    'pnpm-workspace.yaml': 'packages:\n  - packages/first\n  - packages/plugins/[a-z]*\n',
+    'pnpm-lock.yaml': 'lockfileVersion: 9\n',
+    'packages/first/package.json': '{"name":"first"}',
+    'packages/plugins/second/package.json': '{"name":"second"}',
+    'packages/plugins/second/src/index.ts': 'export {};',
+  };
+  for (const [file, contents] of Object.entries(inputs)) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), contents);
+  }
+  repo.git('add', '--', ...Object.keys(inputs));
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'workspace inputs');
+  const identity = async installDir => (await inspectDependencyInputs({ installDir })).installIdentity;
+  const expected = await identity(repo.repo);
+  await writeFile(join(repo.repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/first\n');
+  const lane = await runLaneWorktreeCommand({ ...repo, args: ['create', 'LANE-ONE', '--sparse=packages/first'], write() {} });
+  assert.equal(await identity(lane.path), expected);
+  await assert.rejects(readFile(join(lane.path, 'packages/plugins/second/src/index.ts')), { code: 'ENOENT' });
+  await writeFile(join(lane.path, 'packages/first/package.json'), '{"name":"first","dependencies":{"second":"workspace:*"}}');
+  assert.notEqual(await identity(lane.path), expected);
 });
 
 test('a sparse server replica carries the source for its unscoped frozen workspace link', async t => {

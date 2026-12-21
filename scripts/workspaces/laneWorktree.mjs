@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
 import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { inspectBorrowedNodeModulesLink } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { parsePnpmWorkspacePackages, workspaceManifestCandidates } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
@@ -605,6 +606,18 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       });
       const testingTools = includesExactTesting ? exactTestingDirectories : [];
       const directories = new Set([...sparse, ...sparseInstallDirectories, ...testingTools]);
+      // The install owner keys on all workspace manifests. Select them as
+      // cone leaves from the lane base so disjoint source selections can
+      // borrow the same installation, including when primary has dirty inputs.
+      if (sparse.length && await git(['ls-tree', '--name-only', record.base, '--', 'pnpm-workspace.yaml'])) {
+        const workspace = await git(['show', record.base + ':pnpm-workspace.yaml']);
+        const manifests = await workspaceManifestCandidates('', parsePnpmWorkspacePackages(workspace), async dir => {
+          const names = await git(['--literal-pathspecs', 'ls-tree', '-d', '--name-only', '-z', record.base, '--',
+            ...(dir ? [dir.replaceAll('\\', '/') + '/'] : [])]);
+          return names.split('\0').filter(Boolean).map(name => name.split('/').at(-1));
+        });
+        for (const manifest of manifests) directories.add(manifest);
+      }
       // Exposing the Server manifest makes provider generation part of install
       // readiness. Use the schema files as cone leaves before checkout so Git
       // includes their siblings without expanding the migration directories.
