@@ -672,9 +672,15 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
         return declarations.get(normalizedId) ?? Object.freeze({ id: normalizedId, custody: 'account' });
     }
 
-    function readInvocationCustody(declaration: DeclaredPluginSecret): PluginSecretCustody | null {
+    async function readAccountCustody(signal?: AbortSignal): Promise<PluginSecretCustody | null> {
+        if (accountCustody) await params.requesterAccount?.prepareSettings?.(signal ?? params.signal);
+        assertCurrent(signal);
+        return accountCustody;
+    }
+
+    async function readInvocationCustody(declaration: DeclaredPluginSecret, signal?: AbortSignal): Promise<PluginSecretCustody | null> {
         if (declaration.custody === 'account') {
-            return accountCustody;
+            return await readAccountCustody(signal);
         }
         return params.resolveCustody({
             pluginId: params.pluginId,
@@ -683,8 +689,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
         }) ?? null;
     }
 
-    function requireInvocationCustody(declaration: DeclaredPluginSecret): PluginSecretCustody {
-        const custody = readInvocationCustody(declaration);
+    async function requireInvocationCustody(declaration: DeclaredPluginSecret, signal?: AbortSignal): Promise<PluginSecretCustody> {
+        const custody = await readInvocationCustody(declaration, signal);
         if (!custody) {
             throw stableSecretError(
                 'plugin_secret_custody_unavailable',
@@ -733,10 +739,11 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             : {}),
         async readSavedSecret(ref: string, options?: { resourceRevision?: number; signal?: AbortSignal }) {
             assertCurrent(options?.signal);
-            if (!accountCustody?.readSavedSecret) {
+            const custody = await readAccountCustody(options?.signal);
+            if (!custody?.readSavedSecret) {
                 throw stableSecretError('plugin_secret_custody_unavailable', 'Account Saved Secret custody is unavailable');
             }
-            const value = await accountCustody.readSavedSecret({ ref,
+            const value = await custody.readSavedSecret({ ref,
                 ...(options?.resourceRevision === undefined ? {} : { resourceRevision: options.resourceRevision }),
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
             });
@@ -752,12 +759,13 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
                 throw stableSecretError('plugin_secret_save_not_admitted', 'Shared save is not admitted for this id');
             }
             admission.assertCurrent();
-            if (!accountCustody?.saveShared) throw stableSecretError('plugin_secret_custody_unavailable', 'Shared save custody is unavailable');
+            const custody = await readAccountCustody(options?.signal);
+            if (!custody?.saveShared) throw stableSecretError('plugin_secret_custody_unavailable', 'Shared save custody is unavailable');
             const bytes = new Uint8Array(input.bytes);
             try {
                 const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
                 params.registerRawForRedaction(value);
-                return await accountCustody.saveShared({ secretId, input: { ...input, bytes }, admission,
+                return await custody.saveShared({ secretId, input: { ...input, bytes }, admission,
                     signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
                     assertCurrent() { assertCurrent(options?.signal); admission.assertCurrent(); },
                 });
@@ -775,7 +783,7 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             if (requiresManagedServiceOrigin(declaration)) {
                 return unavailableOriginBoundStatus();
             }
-            const custody = readInvocationCustody(declaration);
+            const custody = await readInvocationCustody(declaration);
             if (!custody) {
                 return Object.freeze({
                     state: 'unavailable' as const,
@@ -790,7 +798,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             assertCurrent(options?.signal);
             const declaration = resolveDeclaration(id);
             rejectSdkUnscopedAccess(declaration);
-            const resolved = await requireInvocationCustody(declaration).get(declaration.id, {
+            const custody = await requireInvocationCustody(declaration, options?.signal);
+            const resolved = await custody.get(declaration.id, {
                 ...(options?.sourceKind ? { sourceKind: options.sourceKind } : {}),
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
             });
@@ -805,7 +814,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             assertCurrent(options?.signal);
             const declaration = resolveDeclaration(id);
             rejectSdkUnscopedAccess(declaration);
-            const result = await requireInvocationCustody(declaration).set({
+            const custody = await requireInvocationCustody(declaration, options?.signal);
+            const result = await custody.set({
                 secretId: declaration.id,
                 ...(options?.expectedRevision ? { expectedRevision: options.expectedRevision } : {}),
                 value,
@@ -818,7 +828,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             assertCurrent(options?.signal);
             const declaration = resolveDeclaration(id);
             rejectSdkUnscopedAccess(declaration);
-            const result = await requireInvocationCustody(declaration).delete({
+            const custody = await requireInvocationCustody(declaration, options?.signal);
+            const result = await custody.delete({
                 secretId: declaration.id,
                 ...(options?.expectedRevision ? { expectedRevision: options.expectedRevision } : {}),
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,

@@ -42,6 +42,8 @@ export type SavedSecretOperationContextV1 = Readonly<{
   selectedProviderConnection?: SelectedProviderConnectionV1;
   serverHttpBaseUrl: string;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
+  /** A service effect can demand Settings using the already-admitted Account. */
+  prepareSettings?(signal?: AbortSignal): Promise<void>;
   subscribeAccountSettings(listener: () => void, keys: ActiveAccountSettingsKeys): () => void;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   replaceAccountSettings(snapshot: ActiveAccountSettingsSnapshot, signal?: AbortSignal): Promise<boolean>;
@@ -96,6 +98,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot | null;
   settingsWithheld?: boolean;
+  loadSettingsSnapshot?: () => Promise<ActiveAccountSettingsSnapshot>;
   selectedProviderConnection?: SelectedProviderConnectionV1;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
@@ -103,7 +106,8 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   serverHttpBaseUrl: string;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
 }>): SavedSecretOperationContextV1 {
-  const scopeKey = input.snapshot?.scopeKey;
+  const scopeKey = input.snapshot?.scopeKey ?? (input.loadSettingsSnapshot
+    ? resolveAccountSettingsScopeKeyForToken(input.credentials.token) : undefined);
   if (input.snapshot && (!scopeKey || scopeKey !== resolveAccountSettingsScopeKeyForToken(input.credentials.token))) {
     throw new Error('saved_secret_account_snapshot_unavailable');
   }
@@ -179,20 +183,44 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     }
     return snapshot;
   };
+  let settingsLoad: Promise<void> | undefined;
+  let settingsLoadRetired = false;
+  const loadSettingsSnapshot = input.loadSettingsSnapshot;
+  const prepareSettings = loadSettingsSnapshot && (async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    if (settingsLoadRetired) throw createRequesterSettingsUnavailableError('requester_account_settings');
+    if (!settingsLoad) {
+      settingsLoad = loadSettingsSnapshot().then(next => {
+        if (settingsLoadRetired || !scopeKey || next.scopeKey !== scopeKey) {
+          throw createRequesterSettingsUnavailableError('requester_account_settings');
+        }
+        replaceSnapshot(captureInvocationSecretMaterial(next));
+      });
+    }
+    await settingsLoad;
+    signal?.throwIfAborted();
+  });
   const isCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (!input.snapshot) return await input.isCurrent(signal);
+    if (settingsLoadRetired) return false;
+    if (!input.snapshot && !snapshot) return await input.isCurrent(signal);
     if (!readSnapshot()) return false;
     // A failed observation grants no access, but also proves no revocation.
     // Preserve its typed cause and allow the same captured custody to recover.
     const current = await runConnectedAccountBindingStage('account_currentness', () => input.isCurrent(signal));
     // Canceling this reader is not evidence that the shared custody retired.
     signal?.throwIfAborted();
-    if (!current && snapshot) retire();
+    if (!current && snapshot) {
+      if (loadSettingsSnapshot) settingsLoadRetired = true;
+      retire();
+    }
     return current && readSnapshot() !== null;
   };
   const withdrawCatalog = () => {
-    if (snapshot) replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot));
+    if (loadSettingsSnapshot) {
+      settingsLoadRetired = true;
+      retire();
+    } else if (snapshot) replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot));
   };
   // A requester Session runner holds the daemon's admission in its private credential custody.
   const requester = input.credentials.requesterSessionCredentialScope?.requesterSession;
@@ -208,7 +236,9 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     credentials: input.credentials,
     ...(input.selectedProviderConnection ? { selectedProviderConnection: input.selectedProviderConnection } : {}),
     serverHttpBaseUrl: input.serverHttpBaseUrl,
-    readSnapshot: input.snapshot ? readSnapshot : () => {
+    ...(prepareSettings ? { prepareSettings } : {}),
+    readSnapshot: () => {
+      if (input.snapshot || snapshot) return readSnapshot();
       throw input.credentials.encryptionUnavailable ? createActionExecuteFailureError(input.credentials.encryptionUnavailable)
         : createRequesterSettingsUnavailableError('requester_account_settings',
           input.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);

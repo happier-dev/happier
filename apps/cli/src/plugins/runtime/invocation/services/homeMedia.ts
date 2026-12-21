@@ -25,7 +25,8 @@ export function bindHomeMedia(seed: PluginInvocationServicesSeed): PluginService
     return createHomeMediaService({
         isBundled: seed.sourceCustody?.kind === 'bundled_first_party',
         surface: seed.surface,
-        readAskBeforeLoadingExternalGifs() {
+        async readAskBeforeLoadingExternalGifs() {
+            await seed.requesterAccount?.prepareSettings?.(seed.signal);
             const snapshot = seed.requesterAccount?.readSnapshot();
             if (!snapshot) throw createRequesterSettingsUnavailableError('requester_account_settings');
             return snapshot.settings.askBeforeLoadingExternalGifs;

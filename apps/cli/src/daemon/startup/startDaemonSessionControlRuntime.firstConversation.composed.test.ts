@@ -213,3 +213,42 @@ it('composes the admitted agent Session with requester data and refuses a differ
   });
   expect(unattributed.additionalInstructions).toEqual([]);
 }, 120_000);
+
+it.each([false, true])('keeps ordinary composition independent of Account Settings (static hook %s)', async (staticHook) => {
+  retainBoundaryCleanup();
+  const home = 'srv_ordinary_composition_home';
+  const excludedReads: string[] = [];
+  let observe = false;
+  const manifest = createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: {
+    agents: [{ id: 'agent', title: 'Project launch Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+    ...(staticHook ? { hooks: [{ id: 'context', on: 'agent.composition.resolve', category: 'augmentation',
+      scope: 'agent', executionKind: 'augment' }] } : {}),
+  } });
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, { manifest, files: {
+    'agent.mjs': 'export function factory() { return { sessions: { open() { throw new Error("No Agent open at composition"); } } }; }',
+    'daemon.mjs': `import { factory } from './agent.mjs';
+      export function activate(api) {
+        api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+        ${staticHook ? "api.hooks.register('context', () => ({ additionalInstructions: 'Static Project context' }));" : ''}
+      }`,
+  } }, undefined, {
+    externalActionAccountId: 'requester', homeServerIdentityId: home, ordinaryAccountSession: true,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    async readAdditionalHttpResponse(url) {
+      const path = new URL(url).pathname;
+      if (observe && /^\/v[12]\/account\/(?:settings|encryption\/currentness)$/u.test(path)) {
+        excludedReads.push(path);
+        return { status: 503, data: { error: 'settings_unavailable' } };
+      }
+      return undefined;
+    },
+  });
+  observe = true;
+  const result = await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'static-composition',
+    request: { kind: 'composition', runtimeFamily: 'hostSession' } });
+  expect(excludedReads).toEqual([]);
+  expect(result).toMatchObject({ ok: true, result: { kind: 'turn_contributions', status: 'resolved',
+    contributions: { kind: 'composition', additionalInstructions: staticHook
+      ? [{ pluginId: 'acme.project-launch', text: 'Static Project context' }] : [] } } });
+}, 120_000);

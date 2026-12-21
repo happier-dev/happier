@@ -15275,7 +15275,10 @@ export async function startDaemonSessionControlRuntime(
                   }) } };
               }
               const attribution = trackedSession?.requesterWorkAttributionV1 ?? trackedSession?.spawnOptions?.requesterWorkAttributionV1;
-              const withRunnerSessionRequester = async <T>(operate: (requester: TargetHookSessionRequester | null) => Promise<T>) =>
+              const withRunnerSessionRequester = async <T>(
+                operate: (requester: TargetHookSessionRequester | null) => Promise<T>,
+                settings: 'eager' | 'onDemand' = 'eager',
+              ) =>
                 await withSessionAccountContext(sessionId, async requester => {
                   if (requester) return await operate({
                     sessionId, account: requester.bootstrap.savedSecretOperationContext,
@@ -15291,7 +15294,7 @@ export async function startDaemonSessionControlRuntime(
                     attribution, isCurrent: () => context.isCurrent(), signal: context.signal,
                   });
                   if (!custody) return await operate(null);
-                  const account = await captureOrdinaryAccountOperationContext(custody, context.signal);
+                  const account = await captureOrdinaryAccountOperationContext(custody, context.signal, settings);
                   try {
                     return await operate({ sessionId, account, attribution: custody.attribution, homeServerIdentityId });
                   } finally {
@@ -15344,7 +15347,7 @@ export async function startDaemonSessionControlRuntime(
                       ...(context.signal ? { signal: context.signal } : {}),
                     },
                   );
-                });
+                }, 'onDemand');
                 return {
                   ok: true as const,
                   result: {

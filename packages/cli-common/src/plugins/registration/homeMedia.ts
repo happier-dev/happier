@@ -28,7 +28,7 @@ export function createHomeMediaService(input: Readonly<{
     /** Host-stamped execution surface, never diagnostic caller provenance. */
     surface: string;
     /** Existing admitted requester preference; UI keeps its mount-local consent. */
-    readAskBeforeLoadingExternalGifs?(): boolean | undefined;
+    readAskBeforeLoadingExternalGifs?(): boolean | undefined | Promise<boolean | undefined>;
     readFeatures(): HomeMediaFeatures | null | undefined | Promise<HomeMediaFeatures | null | undefined>;
     request(request: HomeMediaRequest): Promise<unknown>;
     fail(code: string): never;
@@ -38,7 +38,7 @@ export function createHomeMediaService(input: Readonly<{
         schema: { safeParse(raw: unknown): { success: true; data: T } | { success: false } },
     ): Promise<T | { kind: 'refused'; code: string }> {
         if (input.surface !== 'ui') {
-            const askBeforeLoadingExternalGifs = input.readAskBeforeLoadingExternalGifs?.();
+            const askBeforeLoadingExternalGifs = await input.readAskBeforeLoadingExternalGifs?.();
             if (askBeforeLoadingExternalGifs === undefined) input.fail('requester_account_material_unavailable');
             if (askBeforeLoadingExternalGifs) return { kind: 'refused', code: 'consent_required' };
         }

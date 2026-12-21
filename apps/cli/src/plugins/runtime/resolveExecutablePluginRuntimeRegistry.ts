@@ -3793,6 +3793,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? sessionCredentials : null;
         const accountCredentials = requester?.credentials ?? localAccountCredentials;
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
+        if (definition && requester?.prepareSettings) await requester.prepareSettings(request.signal);
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
         const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
             && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
@@ -5508,8 +5509,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 homeMediaReadFeatures: accountExecution?.readHomeFeatures,
                 localInference: localInference ? {
                     status: localInference.status,
-                    run: (input, options) => {
+                    run: async (input, options) => {
                         const signal = options?.signal ? AbortSignal.any([seed.signal, options.signal]) : seed.signal;
+                        if (seed.requesterAccount?.prepareSettings) await seed.requesterAccount.prepareSettings(signal);
                         return localInference.run(input, { ...options, signal }, {
                             approvalContext: { ...seed.approvalContext, signal,
                                 externalActionExecutionAuthorization: seed.approvalContext?.externalActionExecutionAuthorization

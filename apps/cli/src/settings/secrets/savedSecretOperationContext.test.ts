@@ -58,3 +58,23 @@ it.each(['initial', 'source-rebase', 'settings-replacement'] as const)(
     expect(secondReader.resolveContent(ref).status).toBe('temporarily_unavailable');
   },
 );
+
+it('loads the admitted Account Settings on the first dependent effect and retires them with the turn', async () => {
+  const snapshot = sourceSnapshot(1);
+  let reads = 0;
+  const context = createInvocationSavedSecretOperationContextV1({
+    snapshot: null, credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.test',
+    isCurrent: async () => true,
+    async loadSettingsSnapshot() { reads++; return snapshot; },
+  });
+  expect(await context.isCurrent()).toBe(true);
+  expect(reads).toBe(0);
+  await Promise.all([context.prepareSettings?.(), context.prepareSettings?.()]);
+  expect(context.readSnapshot()?.scopeKey).toBe(snapshot.scopeKey);
+  expect(reads).toBe(1);
+
+  context.withdrawCatalog();
+  expect(await context.isCurrent()).toBe(false);
+  await expect(context.prepareSettings?.()).rejects.toMatchObject({ name: expect.any(String) });
+  expect(reads).toBe(1);
+});
