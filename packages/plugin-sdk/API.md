@@ -2968,6 +2968,7 @@
 | `./notifications` | `NotificationSender` | type | daemon |
 | `./notifications` | `NotificationsService` | type | daemon |
 | `./notifications` | `PluginNotificationRegistrationApi` | type | daemon |
+| `./protocol` | `ACCOUNT_NOTICE_ARTIFACT_KIND_V1` | value | any |
 | `./protocol` | `AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1` | value | any |
 | `./protocol` | `AcceptedDeploymentObservationFailureDispositionV1` | type | any |
 | `./protocol` | `AcceptedDeploymentObservationFailureInputV1` | type | any |
@@ -3278,6 +3279,7 @@
 | `./protocol` | `readDeploymentTargetLinkArtifactV1` | value | any |
 | `./protocol` | `readDiscussionMessageExpressionV1` | value | any |
 | `./protocol` | `readDiscussionMessagePartsV1` | value | any |
+| `./protocol` | `readOwnedAccountNoticeHeaderV1` | value | any |
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
