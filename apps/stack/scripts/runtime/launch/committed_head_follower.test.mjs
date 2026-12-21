@@ -325,7 +325,7 @@ test('repo-dev refuses to load a worktree edit outside the incoming commit diff'
   const loaded = [];
   const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
     runtimeStatePath: statePath, logger: quiet,
-    async reload() { loaded.push(await readFile(join(worktreeDir, 'service.mjs'), 'utf8')); },
+    requestRuntimeReconcile() { loaded.push(true); },
   });
   t.after(() => follower.close());
 
@@ -374,7 +374,7 @@ test('repo-dev refreshes runtime inputs after each clean advance with file watch
   assert.deepEqual(refreshed, [['source-runtime', incumbent, '1\n']], 'startup can refresh the incumbent');
 
   const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
-    reloadWatcher, runtimeStatePath, logger: quiet });
+    requestRuntimeReconcile: reloadWatcher.requestReconcile, runtimeStatePath, logger: quiet });
   t.after(() => follower.close());
   const observed = async () => JSON.parse(await readFile(runtimeStatePath, 'utf8')).committedHead;
   const waitForHead = (revision, phase) => waitFor(async () => {
@@ -385,6 +385,7 @@ test('repo-dev refreshes runtime inputs after each clean advance with file watch
   const ordinary = await commit();
   await git('update-ref', ref, ordinary, incumbent);
   await waitForHead(ordinary, 'following');
+  await waitFor(() => refreshed.some(([target, rev]) => target === 'daemon' && rev === ordinary), 'ordinary runtime refresh');
   const afterOrdinary = refreshed.slice();
 
   const dirtyFile = join(worktreeDir, 'untracked.txt');
@@ -400,6 +401,7 @@ test('repo-dev refreshes runtime inputs after each clean advance with file watch
   const recovered = await commit();
   await git('update-ref', ref, recovered, refused);
   await waitForHead(recovered, 'following');
+  await waitFor(() => refreshed.some(([target, rev]) => target === 'daemon' && rev === recovered), 'recovered runtime refresh');
 
   const expectedOrdinary = [
     ['source-runtime', incumbent, '1\n'],
@@ -413,43 +415,56 @@ test('repo-dev refreshes runtime inputs after each clean advance with file watch
   ], 'the next clean advance refreshes each target once');
 });
 
-test('repo-dev restores the serving checkout when a published replacement cannot start', async t => {
+test('repo-dev follows published commits during a pending runtime build and coalesces the trailing generation', async t => {
   const { repoDir, git, commit } = await createRepo(t);
-  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-refusal-' });
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-pending-' });
   const worktreeDir = sandbox.path('committed');
-  const statePath = sandbox.path('runtime.json');
-  const board = sandbox.path('board.md');
-  const tracked = 'refs/remotes/origin/v0.3';
+  const ref = 'refs/remotes/origin/v0.3';
   const incumbent = await commit();
-  await git('update-ref', '--create-reflog', tracked, incumbent);
+  const first = await commit();
+  const middle = await commit();
+  const latest = await commit();
+  await git('update-ref', '--create-reflog', ref, incumbent);
   await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
-  t.after(() => git('worktree', 'remove', '--force', worktreeDir).catch(() => {}));
-  await writeFile(board, '# Board\n\n');
-  const failed = await commit();
-  const recovered = await commit();
   const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
-  const starts = [];
-  const observed = async () => JSON.parse(await readFile(statePath, 'utf8')).committedHead;
-  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
-    runtimeStatePath: statePath, env: { HAPPIER_STACK_BOARD: board }, logger: quiet,
-    async reload({ revision }) {
-      starts.push(await readCommittedHead(worktreeDir));
-      if (revision === failed) throw new Error('replacement server failed its readiness check');
-    },
+  const held = deferred();
+  const builds = [];
+  let active = incumbent;
+  let prepared;
+  const failures = [];
+  const reloadWatcher = startDevReloadCoordinator({
+    observeChanges: false,
+    descriptors: [{ id: 'source-producer:revision', target: 'server', paths: [await resolveHeadReflogPath(worktreeDir)] }],
+    executors: [{ target: 'server',
+      async build() {
+        prepared = await readCommittedHead(worktreeDir);
+        builds.push(prepared);
+        if (prepared === first) {
+          await held.promise;
+          throw Object.assign(new Error('producer disk refused the build'), { code: 'HSTACK_DISK_UNAVAILABLE' });
+        }
+      },
+      async restart() { active = prepared; },
+    }],
+    logger: { ...quiet, error(message) { failures.push(message); } },
   });
-  t.after(() => follower.close());
-  await git('update-ref', tracked, failed, incumbent);
-  await waitFor(async () => (await observed()).head === failed && (await observed()).phase !== 'advancing', 'terminal replacement verdict');
-  assert.equal((await observed()).phase, 'refused');
-  assert.equal((await observed()).loaded, incumbent);
-  assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), '1\n');
-  await waitFor(async () => (await readFile(board, 'utf8')).includes('— URGENT —'), 'the failure report');
-  const refusal = await readFile(board, 'utf8');
-  assert.equal(refusal.match(/— URGENT —/gu)?.length, 1);
-  assert.match(refusal, new RegExp(failed.slice(0, 11), 'u'));
-  await follower.requestReload('source-runtime');
-  assert.deepEqual(starts, [failed, incumbent], 'another event for the same refused HEAD must not restart it');
-  await git('update-ref', tracked, recovered, failed);
-  await waitFor(async () => (await observed()).loaded === recovered, 'recovering commit');
-  assert.deepEqual(starts, [failed, incumbent, recovered]);
+  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
+    requestRuntimeReconcile: reloadWatcher.requestReconcile, logger: quiet });
+  try {
+    await git('update-ref', ref, first, incumbent);
+    await waitFor(() => builds.includes(first), 'first runtime build');
+    await git('update-ref', ref, middle, first);
+    await git('update-ref', ref, latest, middle);
+    await waitFor(async () => await readCommittedHead(worktreeDir) === latest, 'checkout to reach latest HEAD while the first build waits');
+    assert.equal(active, incumbent);
+    assert.deepEqual(builds, [first], 'one runtime build can be in flight');
+    held.resolve();
+    await waitFor(() => active === latest, 'trailing activation after a typed build refusal');
+    assert.deepEqual(builds, [first, latest]);
+    assert.ok(failures.some(message => message.includes('code="HSTACK_DISK_UNAVAILABLE"')));
+  } finally {
+    held.resolve();
+    await follower.close();
+    await reloadWatcher.close();
+  }
 });

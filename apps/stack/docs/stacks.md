@@ -344,26 +344,30 @@ policy from the selected commit before launching services. Repo-dev follows the
 primary checkout's `origin/v0.3` reflog. Other committed stacks follow the primary
 checkout's HEAD reflog. The follower checks out the selected commit in the detached
 worktree, and Git rewrites only the changed files. When the policy inputs change, the follower also
-refreshes the generated module. After a successful checkout, Stack reconciles
-runtime inputs and refreshes the affected services, including in background dev
-sessions. With `--no-watch`, the checkout still advances and server and daemon
-refreshes require an explicit restart. Metro observes the changed files directly.
-A daemon reload replaces the running daemon when it prepares a different source
-generation. An unchanged generation or a failed build keeps it. Daemon recovery
-starts a daemon only when none is present and keeps a live daemon whose control
-endpoint does not answer. The
-reload coordinator coalesces: one advance at a time, and commits landing meanwhile
-end in one advance to the newest commit. `stack dev <stack> --restart` first moves
-the clean worktree to the followed ref's newest commit, then prepares dependencies,
-Expo, bundles and migrations on it while the incumbent still serves; a preparation
-failure, including a worktree that preparation dirtied, leaves the incumbent serving.
-Keep the worktree clean. Local edits and
-untracked files outside Git's ignore rules refuse startup or advance. A refused
-advance keeps the loaded revision, records `runtime.committedHead.phase = refused`
-in `stack info`, and, with
-`HAPPIER_STACK_BOARD=<board path relative to the primary checkout>`, posts one
-URGENT to Systemic and the committing lanes. Stack info shows `runtime.sourceMode`
-(`live`/`committed`) and `runtime.committedHead`. A checkout that is not a linked
+refreshes the generated module. Metro observes the changed files directly. The
+checkout follows new commits while runtime work is in flight, including in
+background dev sessions. The reload coordinator finishes the active work and
+coalesces intervening changes into a pass over the newest inputs. Local services
+activate when their own preparation and readiness checks pass. Optional worker
+publication proceeds independently, with failures reported in the Stack log.
+
+With `--no-watch`, the checkout still advances and server and daemon refreshes
+require an explicit restart. An unchanged daemon generation or a failed build
+keeps the incumbent. Daemon recovery starts a daemon only when none is present
+and keeps a live daemon whose control endpoint does not answer. A refused runtime
+build or replacement is reported by the runtime reload coordinator, and subsequent
+commits can still refresh the services.
+
+`stack dev <stack> --restart` first moves the clean worktree to the followed
+ref's newest commit, then prepares dependencies, Expo, bundles and migrations on
+it while the incumbent serves. A preparation failure leaves the incumbent serving.
+Keep the worktree clean. Local edits and untracked files outside Git's ignore
+rules refuse startup or advance. A refused checkout advance keeps the previous
+checkout revision and records `runtime.committedHead.phase = refused` in
+`stack info`. With `HAPPIER_STACK_BOARD=<board path relative to the primary checkout>`,
+it also posts one URGENT to Systemic and the committing lanes. Stack info shows
+`runtime.sourceMode` (`live`/`committed`) and `runtime.committedHead` for the
+checkout. Read the component runtime state to see what's serving. A checkout that is not a linked
 worktree is refused, so committed mode never runs the shared checkout. Web exports
 stay on demand, built from the same stable path.
 

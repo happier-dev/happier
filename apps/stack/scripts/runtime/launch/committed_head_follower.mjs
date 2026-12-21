@@ -51,8 +51,7 @@ export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', loaded
       try {
         await advance(head, loaded);
       } catch (error) {
-        const disposition = error.rollbackFailed ? 'incumbent restoration failed' : `${short(loaded)} stays loaded`;
-        logger.error(`${label} advance to ${short(head)} refused; ${disposition}; the next commit retries`);
+        logger.error(`${label} advance to ${short(head)} refused; checkout stays at ${short(loaded)}; the next commit retries`);
         await onState({ phase: 'refused', loaded, head, error });
         const firstRefusal = refusedHead === null;
         refusedHead = head;
@@ -95,9 +94,8 @@ export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, l
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
   const code = error?.code ? ` (${error.code})` : '';
   const message = redactFailureDiagnostic(String(error?.message ?? error).split('\n')[0], env);
-  const disposition = error?.rollbackFailed ? `restoring ${short(loaded)} failed` : `${short(loaded)} stays loaded`;
   const entry = [
-    `### ${stamp} UTC — ${stackName} committed mode → ${['Systemic', ...lanes].join(', ')} — URGENT — ${stackName} could not advance to HEAD ${short(head)}; ${disposition}`,
+    `### ${stamp} UTC — ${stackName} committed mode → ${['Systemic', ...lanes].join(', ')} — URGENT — ${stackName} could not advance to HEAD ${short(head)}; checkout stays at ${short(loaded)}`,
     `- act: advancing the committed checkout was refused${code}: ${message}`,
     `- ${stackName} retries on the next commit.`,
     ...(error?.logPath ? [`- Log: ${error.logPath}`] : []),
@@ -201,7 +199,7 @@ export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '
  * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout). */
 export async function startCommittedStackFollower({ worktree: { worktreeDir, sourceRepoDir, loadedRevision },
   stackName, runtimeStatePath, env = process.env,
-  reloadWatcher, reload = () => reloadWatcher?.reconcile(), isShuttingDown, logger = console }) {
+  requestRuntimeReconcile, isShuttingDown, logger = console }) {
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
   const ref = followedRef(stackName);
@@ -219,28 +217,11 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
       const changedPaths = (await git(worktreeDir, ['diff', '--no-renames', '--name-only', '-z', loaded, revision, '--'], 'buffer'))
         .toString('utf8').split('\0').filter(Boolean);
       const policyChanged = REVISION_FEATURE_POLICY_INPUTS.some(path => changedPaths.includes(path));
-      const select = async rev => {
-        const checkout = () => fastForwardWorktree(worktreeDir, rev);
-        if (policyChanged) await applyCommittedPolicy({ worktreeDir, revision: rev, env, logger, checkout });
-        else await checkout();
-      };
-      await select(revision);
-      const selected = performance.now();
-      try {
-        await reload?.({ revision, changedPaths });
-      } catch (error) {
-        try {
-          await select(loaded);
-          await reload?.({ revision: loaded, changedPaths, rollback: true });
-        } catch (rollbackError) {
-          throw Object.assign(new AggregateError([error, rollbackError],
-            `Restoring ${short(loaded)} failed: ${rollbackError.message}`), { code: 'committed_rollback_failed', rollbackFailed: true });
-        }
-        throw error;
-      } finally {
-        const now = performance.now();
-        logger.log(`[committed:${stackName}] revision=${short(revision)} checkoutMs=${Math.round(selected - started)} reloadMs=${Math.round(now - selected)} elapsedMs=${Math.round(now - started)}`);
-      }
+      const checkout = () => fastForwardWorktree(worktreeDir, revision);
+      if (policyChanged) await applyCommittedPolicy({ worktreeDir, revision, env, logger, checkout });
+      else await checkout();
+      requestRuntimeReconcile?.();
+      logger.log(`[committed:${stackName}] revision=${short(revision)} checkoutMs=${Math.round(performance.now() - started)}`);
     },
   });
 }

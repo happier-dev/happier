@@ -106,11 +106,82 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
   const placedLocalComponents = localComponents.filter(({ component }) => localServicePlan[component]);
   const targets = servicePlans.filter(plan => plan.commands || plan.services.server || plan.services.daemon)
     .map(plan => plan.target).sort((left, right) => Number(right.name === 'nl3') - Number(left.name === 'nl3'));
-  // QA runs committed revisions (owner 2026-11-14): the producer follows HEAD and
-  // installed dependencies. Migration changes also refresh the controller's
-  // checkout-capture selection; they do not select uncommitted executable code.
-  // The existing
-  // reload coordinator coalesces bursts, so it builds only the newest HEAD.
+  // Keep the latest offered revision per optional host. The host can finish
+  // its admitted publication while other hosts and the serving Stack advance.
+  const optionalPublishers = (targets.length ? targets : [{ name: 'local' }]).map(target => {
+    let running = false;
+    let pending;
+    async function publishPending() {
+      running = true;
+      while (pending) {
+        const { revision, publish, settle } = pending;
+        pending = null;
+        try {
+          if (!signal?.aborted) await publish(target);
+        } catch (error) {
+          if (!signal?.aborted) {
+            const refusal = error.code != null ? error : unavailableTarget({
+              target, producerStackName: authority.producerStackName, reason: 'publication_failed', cause: error,
+            });
+            logger.error(`[source-producer:${target.name}] revision=${revision}${formatSourceReloadRefusal(refusal, env)} ${redactFailureDiagnostic(refusal.message, env)}`);
+          }
+        } finally {
+          settle();
+        }
+      }
+      running = false;
+    }
+    return (revision, publish) => {
+      pending?.settle();
+      const completion = Promise.withResolvers();
+      pending = { revision, publish, settle: completion.resolve };
+      if (!running) void publishPending();
+      return completion.promise;
+    };
+  });
+
+  function offerOptionalPublication(revision) {
+    // All participating hosts share one immutable descriptor for the revision.
+    // Allocate it only if a host starts the request, and keep it through its
+    // last consumer's completion or supersession.
+    let descriptorDir;
+    let descriptor;
+    const describe = async () => {
+      descriptorDir = await mkdtemp(join(tmpdir(), 'hstack-source-revision-'));
+      return await writeSourceRevisionDescriptor({ repoDir, identity: revision, outputDir: descriptorDir,
+        components: ['server', 'daemon', 'expo'] });
+    };
+    const publish = async target => {
+      let web;
+      if (target.name === (targets[0]?.name ?? 'local')) {
+        const { publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
+        const uiInputDigest = await readSourceWebRevisionInputDigest({ repoDir, revision: revision.revision }).catch(error => {
+          if (signal?.aborted) throw error;
+          logger.error(`[source-producer] shared web export skipped for ${revision.revision}: ${redactFailureDiagnostic(error.message, env)}`);
+          return null;
+        });
+        if (uiInputDigest != null) web = { revision: revision.revision, uiInputDigest };
+        if (!targets.length) {
+          if (web) await publishProducerSourceWebUi({ repoDir, stackBaseDir, revision: web, uiInputDigest,
+            sourceRevision: { rev: revision.revision }, env, signal, logger });
+          return;
+        }
+      }
+      await prepareSourceRuntimeProducerOnTarget({
+        target, repoDir, syncSourceDir, producerStackBaseDir: authority.producerStackBaseDir, producerStackName: authority.producerStackName,
+        components: remoteComponents, sourceRevisionDescriptorPath: await (descriptor ??= describe()), web,
+        env, signal, logger,
+      }, executorDependencies, transport);
+    };
+    void Promise.all(optionalPublishers.map(offer => offer(revision.revision, publish))).then(async () => {
+      if (descriptorDir) await rm(descriptorDir, { recursive: true, force: true });
+    }).catch(error => {
+      logger.error(`[source-producer] revision ${revision.revision} descriptor cleanup failed: ${redactFailureDiagnostic(error.message, env)}`);
+    });
+  }
+
+  // The reload coordinator follows HEAD/dependencies and coalesces bursts.
+  // Migration inputs refresh committed selection without choosing draft code.
   const headLog = await resolveHeadReflogPath(repoDir);
   const descriptors = [{ id: 'source-producer:revision', target: 'source-runtime',
     paths: [headLog, resolveDependencyRefreshMarkerPath(repoDir), ...MIGRATION_CATALOG_PATHS.map(path => join(repoDir, path))] }];
@@ -122,45 +193,12 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
         await publishCommittedMigrationSelection({ repoDir, env });
         const revision = await resolveSourceRevisionIdentity({ repoDir });
         logger.error(`[source-producer] revision ${revision.revision}`);
-        // One shared web export per revision (owner 2026-11-13/11-14), on the primary
-        // producer host where QA Stacks serve it; digest-keyed, so a revision with
-        // unchanged UI inputs exports nothing. Git lives here, so the digest does too.
-        const { publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
-        // The runtime bundles do not depend on the web publication: a digest failure
-        // is reported and skips only the web export for this revision.
-        const web = await readSourceWebRevisionInputDigest({ repoDir, revision: revision.revision })
-          .then(uiInputDigest => ({ revision: revision.revision, uiInputDigest }), error => {
-            if (signal?.aborted) throw error;
-            logger.error(`[source-producer] shared web export skipped for ${revision.revision}: ${redactFailureDiagnostic(error.message, env)}`);
-            return null;
-          });
-        const webTarget = web ? targets[0]?.name ?? 'local' : null;
-        const descriptorDir = targets.length ? await mkdtemp(join(tmpdir(), 'hstack-source-revision-')) : null;
-        try {
-          const sourceRevisionDescriptorPath = descriptorDir
-            ? await writeSourceRevisionDescriptor({ repoDir, identity: revision, outputDir: descriptorDir,
-              components: ['server', 'daemon', 'expo'] }) : undefined;
-          const requests = targets.map(target => ({ target: target.name, prepare: () => prepareSourceRuntimeProducerOnTarget({
-            target, repoDir, syncSourceDir, producerStackBaseDir: authority.producerStackBaseDir, producerStackName: authority.producerStackName,
-            components: remoteComponents, sourceRevisionDescriptorPath, web: target.name === webTarget ? web : undefined,
-            env, signal, logger }, executorDependencies, transport) }));
-          if (placedLocalComponents.length || webTarget === 'local') requests.push({ target: 'local', prepare: async () => {
-            const { prepareSourceRuntimeProducer } = await import('../../build/build_source_runtime.mjs');
-            if (placedLocalComponents.length) await prepareSourceRuntimeProducer({ repoDir, stackBaseDir, components: placedLocalComponents, env, signal,
-              sourceRevision: { rev: revision.revision }, logger });
-            if (webTarget === 'local') await publishProducerSourceWebUi({ repoDir, stackBaseDir, revision: web,
-              uiInputDigest: web.uiInputDigest, sourceRevision: { rev: revision.revision }, env, signal, logger });
-          } });
-          // Hosts are independent; an unavailable optional target cannot hold the
-          // local runtime or prevent another host's publication.
-          await Promise.all(requests.map(async request => {
-            try { await request.prepare(); }
-            catch (error) {
-              if (signal?.aborted) throw error;
-              logger.error(`[source-producer:${request.target}]${formatSourceReloadRefusal(error, env)} ${redactFailureDiagnostic(error.message, env)}`);
-            }
-          }));
-        } finally { if (descriptorDir) await rm(descriptorDir, { recursive: true, force: true }); }
+        offerOptionalPublication(revision);
+        if (placedLocalComponents.length) {
+          const { prepareSourceRuntimeProducer } = await import('../../build/build_source_runtime.mjs');
+          await prepareSourceRuntimeProducer({ repoDir, stackBaseDir, components: placedLocalComponents, env, signal,
+            sourceRevision: { rev: revision.revision }, logger });
+        }
       },
     },
   };

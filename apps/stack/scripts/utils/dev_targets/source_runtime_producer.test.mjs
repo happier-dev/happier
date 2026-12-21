@@ -256,7 +256,9 @@ test('revision archive waits settle on their controller answer or control pipe c
   } finally { control.close(); input.destroy(); output.destroy(); }
 });
 
-test('rolling production reaches commands-only hosts while an unavailable peer cannot suppress another host', async t => {
+test('rolling production keeps local activation and other hosts moving through a worker refusal', {
+  timeout: 10_000,
+}, async t => {
   const fixture = await createTempFixture(t, { prefix: 'source-producer-targets-' });
   await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: [] }));
   const gitIn = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
@@ -273,6 +275,12 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   const targets = ['windows', 'nl3', 'mac-disabled'].map(name => ({ name, platform: 'posix', ssh: name,
     repoDir: `/srv/${name}`, cliHomeDir: `/state/${name}` }));
   const requests = [], failures = [], uploads = [], localAttempts = [];
+  const firstWorker = Promise.withResolvers();
+  let activeRevision;
+  const workerEntered = Promise.withResolvers();
+  const peerFailed = Promise.withResolvers();
+  const workerRefused = Promise.withResolvers();
+  let firstWorkerRequest;
   const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, syncSourceDir, stackBaseDir: fixture.path('repo-source-fixture'),
     stackName: 'repo-source-fixture', servicePlans: targets.map(target => ({ target, services,
       commands: target.name !== 'mac-disabled' })),
@@ -283,7 +291,11 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
       HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture', ...finitePriorityEnv,
       HAPPIER_COMMIT_GATE_ARRIVED_AT: finiteArrivedAt },
     logger: { log() {}, error(message) {
-      if (message.includes('unavailable')) failures.push(message);
+      if (message.includes('unavailable')) {
+        failures.push(message);
+        peerFailed.resolve();
+      }
+      if (message.includes('reason=') && message.includes('code="HSTACK_DISK_UNAVAILABLE"')) workerRefused.resolve();
       if (message.startsWith('[source-producer:local]')) localAttempts.push(message);
     } },
   }, {
@@ -293,6 +305,11 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
     spawnProcess: input => {
       if (input.args.at(-1).includes('--remove-source-revision-upload')) return { completion: Promise.resolve({ code: 0 }) };
       requests.push(input);
+      if (input.args.includes('nl3') && requests.filter(request => request.args.includes('nl3')).length === 1) {
+        firstWorkerRequest = input;
+        workerEntered.resolve();
+        return { completion: firstWorker.promise };
+      }
       return { completion: Promise.resolve({ code: input.args.includes('windows') ? 255 : 0, signal: null }) };
     },
   }, { transferFile: async upload => { uploads.push(upload); } });
@@ -300,13 +317,18 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
     'the producer follows HEAD, not other lanes\' checkout edits');
   let watch;
   const coordinator = startDevReloadCoordinator({
-    descriptors: producer.descriptors, executors: [producer.executor],
+    descriptors: [...producer.descriptors, { id: 'local-runtime', target: 'server', paths: [fixture.path('.git/logs/HEAD')] }],
+    executors: [producer.executor, { target: 'server', async restart() {
+      activeRevision = gitIn('rev-parse', 'HEAD').toString().trim();
+    } }],
     logger: { log() {}, warn() {}, error(message) { assert.fail(message); } },
   }, {
     watchDebouncedImpl(options) { watch = options; return { close() {} }; },
   });
-  t.after(() => coordinator.close());
-  await coordinator.requestReload('source-runtime');
+  t.after(async () => { firstWorker.resolve({ code: 1 }); await coordinator.close(); });
+  const initial = coordinator.requestReload('source-runtime');
+  await workerEntered.promise;
+  await peerFailed.promise;
   assert.deepEqual(localAttempts, [], 'the controller has no placed runtime role to build');
   assert.equal(uploads.length, 2, 'each eligible host receives the controller\'s revision description');
   assert.ok(requests.every(request => request.args.some(arg => arg.includes('"descriptorPath"'))));
@@ -321,13 +343,32 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   assert.equal(failures.length, 1);
   assert.match(failures[0], /source_runtime_producer_unavailable/);
 
-  gitIn('commit', '--quiet', '--allow-empty', '-m', 'next revision');
-  const nextRevision = gitIn('rev-parse', 'HEAD').toString().trim();
   const headLog = producer.descriptors[0].paths[0];
-  await watch.onChange({ eventType: 'change', watchPath: headLog, filename: 'HEAD' });
-  assert.equal(requests.length, 4, 'the same watcher places both eligible hosts for the next HEAD');
-  const nextWeb = requests.slice(2).find(request => request.args.at(-1).includes(`"revision":"${nextRevision}"`));
-  assert.ok(nextWeb?.args.includes('nl3'), 'the later worker request publishes the new revision');
+  const advance = async label => {
+    gitIn('commit', '--quiet', '--allow-empty', '-m', label);
+    const revision = gitIn('rev-parse', 'HEAD').toString().trim();
+    const refreshing = watch.onChange({ eventType: 'change', watchPath: headLog, filename: 'HEAD' });
+    const activated = await Promise.race([
+      Promise.resolve(initial).then(() => refreshing).then(() => activeRevision),
+      delay(2_000, undefined, { ref: false }).then(() => activeRevision),
+    ]);
+    assert.equal(activated, revision, 'a pending worker must not block local runtime activation');
+    return revision;
+  };
+  await advance('next revision');
+  const latest = await advance('latest revision');
+  assert.equal(requests.filter(request => request.args.includes('nl3')).length, 1, 'a queued host keeps one active publication');
+
+  firstWorkerRequest.onLine({ stream: 'stderr',
+    line: 'HSTACK_SOURCE_RELOAD_REFUSAL={"phase":"source-producer","code":"HSTACK_DISK_UNAVAILABLE","retryable":true}' });
+  firstWorker.resolve({ code: 1, signal: null });
+  await workerRefused.promise;
+  for (let attempt = 0; requests.length < 5 && attempt < 200; attempt++) await delay(25);
+  assert.equal(requests.filter(request => request.args.includes('nl3')).length, 2);
+  const nextWeb = requests.slice(2).find(request => request.args.at(-1).includes(`"revision":"${latest}"`));
+  assert.ok(nextWeb?.args.includes('nl3'), 'the formerly queued worker skips the intermediate revision');
+  assert.equal(requests.filter(request => request.args.includes('windows')).length, 3,
+    'an independently settled peer receives later requests while nl3 waits');
   for (const request of [webRequests[0], nextWeb]) {
     const remoteCommand = request.args.at(-1);
     for (const key of Object.keys(finitePriorityEnv)) {

@@ -381,6 +381,7 @@ export function startDevReloadCoordinator(
   let inFlight = false;
   let inFlightPromise = null;
   let pending = false;
+  let reconcilePending = false;
   const pendingNamedChangeTargets = new Set();
   let cycle = 0;
   let retryTimer = null;
@@ -510,7 +511,9 @@ export function startDevReloadCoordinator(
       initialSignaturesPromise = null;
       if (closed || isShuttingDown?.()) return;
     }
-    const nextSignatures = forcedTargets.size ? await sampleCurrentSignatures() : await sampleSignatures();
+    const reconcile = reconcilePending;
+    reconcilePending = false;
+    const nextSignatures = reconcile || forcedTargets.size ? await sampleCurrentSignatures() : await sampleSignatures();
     if (closed || isShuttingDown?.()) return;
     const forcedTargetsForCycle = new Set(forcedTargets);
     forcedTargets.clear();
@@ -832,10 +835,6 @@ export function startDevReloadCoordinator(
     if (executorsByTarget.has(event?.forcedTarget)) forcedTargets.add(event.forcedTarget);
     recordSignatureInitializationEvent(event);
     if (inFlight) {
-      if (event?.eventType === 'reconcile') {
-        pending = true;
-        return inFlightPromise;
-      }
       if (event?.observationHandled !== true) {
         if (recordNamedChangeObservation(event)) pending = true;
       }
@@ -921,11 +920,13 @@ export function startDevReloadCoordinator(
   }
   return {
     ...watcher,
-    async reconcile() {
+    requestReconcile() {
       if (closed || isShuttingDown?.()) return;
-      // A committed checkout can change inputs while native watching is off.
-      await sourceObserver.reconcile();
-      await onChange({ eventType: 'reconcile', filename: null });
+      // Committed checkout writes may have no native observations. Reconcile
+      // once when the next cycle can sample them, even for a burst of writes.
+      reconcilePending = true;
+      if (inFlight) pending = true;
+      else void onChange({ eventType: 'reconcile', filename: null });
     },
     requestReload(target) {
       if (closed || !executorsByTarget.has(target)) return Promise.resolve();

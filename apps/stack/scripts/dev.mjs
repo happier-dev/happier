@@ -1183,7 +1183,8 @@ async function main() {
   if (committedWorktree) {
     if (!followCommittedRuntime) console.warn('[local] committed mode with --no-watch: server and daemon refresh on explicit restart');
     watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
-      reloadWatcher: followCommittedRuntime ? reloadWatcher : undefined, isShuttingDown: () => shuttingDown }));
+      requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
+      isShuttingDown: () => shuttingDown }));
   }
   if (!watchEnabled && !followCommittedRuntime && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());
