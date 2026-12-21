@@ -198,6 +198,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "home_economics_rates_read",
   "home_hub_layout_get",
   "home_hub_layout_update",
+  "home_mtls_test",
   "home_plans_editor_preview",
   "home_plans_editor_read",
   "home_reach_nudge_dismiss",

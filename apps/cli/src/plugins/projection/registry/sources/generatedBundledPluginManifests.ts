@@ -2552,6 +2552,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "policy",
       "settings",
       "mail-delivery",
+      "mtls",
       "audit",
       "reachability",
       "retention",

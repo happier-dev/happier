@@ -8,6 +8,8 @@ import {
     HomeGovernancePolicyProjectionV1Schema,
     HomeMailDeliveryReadinessV1Schema,
     HomeMailDeliveryTestResultV1Schema,
+    HomeMtlsTestResultV1Schema,
+    type HomeMtlsTestResultV1,
     HomeReachabilityV1Schema,
     HomeRetentionDryRunResultV1Schema,
     HomeSettingsInvalidErrorV1Schema,
@@ -515,6 +517,19 @@ export async function setHomeSettings(params: Readonly<{
         });
     }
     return outcome;
+}
+
+export function testHomeMtls(params: Readonly<{
+    scope: ServerAccountScope;
+    signal?: AbortSignal;
+}>): Promise<HomeGovernanceQueryOutcome<HomeMtlsTestResultV1>> {
+    return query({
+        scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
+        actionId: 'home.mtls.test',
+        input: {},
+        parse: (value) => HomeMtlsTestResultV1Schema.safeParse(value),
+    });
 }
 
 /** The key and reason of a `home_settings_invalid` refusal, or `null` for any other failure. */

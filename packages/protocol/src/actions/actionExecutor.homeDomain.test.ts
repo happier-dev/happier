@@ -71,6 +71,44 @@ function homeAccountRow() {
 }
 
 describe('createActionExecutor (Home governance and Teams)', () => {
+  it('asks before an agent tests a personal certificate and carries no caller-supplied evidence', async () => {
+    const id = ActionIdSchema.parse('home.mtls.test');
+    const context = {
+      surface: 'agent', authority: 'account_automation', serverId: 'home-1', runtimeAccountId: 'account-1',
+      actionCaller: { kind: 'host' }, actionRequestId: 'home-certificate-test',
+    } as const;
+    const calls: unknown[] = [];
+    let approval: ApprovalRequest | null = null;
+    let settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const executor = createActionExecutor({
+      readActionsSettings: () => settings,
+      homeDomainAction: async request => {
+        calls.push(request.input);
+        return { status: 'unavailable', reason: 'connection_required' };
+      },
+      approvalsCreate: async ({ request }) => {
+        approval = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'home-certificate-approval' };
+      },
+    });
+    const asked = await executor.execute(id, {}, context);
+    expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(approval).toMatchObject({ actionId: id, actionArgs: {} });
+    expect(calls).toEqual([]);
+
+    settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [id]: { disabledSurfaces: ['agent'] } } });
+    expect(await executor.execute(id, {}, context)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(calls).toEqual([]);
+
+    settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [id]: ['agent'] } });
+    expect(await executor.execute(id, { certificate: 'client-supplied' }, context)).toMatchObject({ ok: false });
+    expect(calls).toEqual([]);
+    expect(await executor.execute(id, {}, context)).toEqual({
+      ok: true, result: { status: 'unavailable', reason: 'connection_required' },
+    });
+    expect(calls).toEqual([{}]);
+  });
+
   it('reveals for the person in the app; an Agent/MCP request asks first and only the person\'s Allow displays it once, value-free', async () => {
     const displays: Array<Readonly<{ input: unknown; surface: unknown; authority: unknown }>> = [];
     let portResult: unknown = { status: 'displayed', historyEntryId: 'history-1' };

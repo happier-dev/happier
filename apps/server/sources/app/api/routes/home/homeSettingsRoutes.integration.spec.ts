@@ -1,5 +1,7 @@
 import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
-import Fastify from "fastify";
+import Fastify, { type InjectOptions } from "fastify";
+import { createApiServer } from "../../apiServer";
+import type { Fastify as HomeApi } from "../../types";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -42,10 +44,11 @@ const sent: Array<Readonly<{ kind: AuthEmailMessage["kind"]; to: string; passwor
  * The composed per-send delivery over the Home overlay, with only the SMTP socket replaced: the
  * transport records the configuration it was built from for the message it sends.
  */
-function createTestApp() {
-    const app = Fastify({ logger: false });
-    enableSchemaValidation(app);
-    const typed = app.withTypeProvider<ZodTypeProvider>() as any;
+function createTestApp(ingress: "ordinary" | "certificate_gateway" = "ordinary") {
+    const app = ingress === "certificate_gateway" ? createApiServer() : Fastify({ logger: false });
+    // Both apps satisfy the route's base logger contract. Fastify's concrete logger generic is invariant.
+    const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as HomeApi;
+    enableSchemaValidation(typed);
     enableAuthentication(typed);
     homeGovernanceRoutes(typed);
     registerHomeSettingsRoutes(typed, {
@@ -79,7 +82,7 @@ async function createAccount(homeRole: "owner" | "admin" | "member"): Promise<Re
     return { accountId: account.id, token };
 }
 
-async function post(app: ReturnType<typeof createTestApp>, url: string, token: string, payload: unknown) {
+async function post(app: ReturnType<typeof createTestApp>, url: string, token: string, payload: InjectOptions["payload"]) {
     return await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
 }
 
@@ -102,6 +105,53 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it("diagnoses the saved certificate setup while sign-in is off without creating a session", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        try {
+            const owner = await createAccount("owner");
+            const subject = "operator@example.test";
+            const saved = await setHomeSettings({
+                actorAccountId: owner.accountId,
+                write: { expectedRevision: 0, values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } },
+            });
+            expect(saved).toMatchObject({ status: "applied" });
+            const identity = await db.accountIdentity.create({ data: {
+                accountId: owner.accountId,
+                provider: "mtls",
+                providerUserId: subject,
+                providerLogin: subject,
+            } });
+
+            const readEffects = async () => await Promise.all([
+                db.account.findUniqueOrThrow({ where: { id: owner.accountId } }),
+                db.accountIdentity.findUniqueOrThrow({ where: { id: identity.id } }),
+                db.account.count(),
+                db.accountSignIn.count(),
+                db.repeatKey.count(),
+                db.homeAdministrationEvent.count(),
+            ]);
+            const before = await readEffects();
+            const app = createTestApp("certificate_gateway");
+            const result = await app.inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: {
+                    authorization: `Bearer ${owner.token}`,
+                    "x-happier-client-cert-email": subject,
+                },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ status: "recognized", eligibility: "existing" });
+            expect(await readEffects()).toEqual(before);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('pairs the Plans editor values with their captured revision even when another Apply commits mid-request', async () => {
         vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
         try {

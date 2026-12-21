@@ -62,6 +62,8 @@ export type FetchServerFeaturesSnapshotParams = Readonly<{
   /** Caller wait budget for shared public reads; request deadline for fresh authenticated observations. */
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Exact endpoint observations, including certificate proof, refuse redirects. */
+  redirect?: 'error';
   /** Injectable system boundary for probes/tests. Custom transports are always observed fresh. */
   fetchImpl?: typeof fetch;
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -146,7 +148,7 @@ async function requestServerFeaturesSnapshot(
         : baseHeaders;
       let response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${requestPath}`, {
         method: 'GET',
-        redirect: 'manual',
+        redirect: params.redirect ?? 'manual',
         ...(requestHeaders ? { headers: requestHeaders } : {}),
         signal,
       }, fetchImpl);
@@ -155,7 +157,7 @@ async function requestServerFeaturesSnapshot(
         provenance = 'public';
         response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${publicPath}`, {
           method: 'GET',
-          redirect: 'manual',
+          redirect: params.redirect ?? 'manual',
           signal,
         }, fetchImpl);
       }
@@ -262,6 +264,7 @@ export async function fetchServerFeaturesSnapshot(
     params.token?.trim()
     || params.resolveAuthorizationHeaders
     || params.fetchImpl
+    || params.redirect
     || params.projection === 'authenticated'
   ) {
     return await requestServerFeaturesSnapshot(params);
@@ -284,6 +287,7 @@ export async function refreshServerFeaturesSnapshot(
     params.token?.trim()
     || params.resolveAuthorizationHeaders
     || params.fetchImpl
+    || params.redirect
     || params.projection === 'authenticated'
   ) {
     return await requestServerFeaturesSnapshot(params);

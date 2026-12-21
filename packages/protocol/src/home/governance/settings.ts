@@ -195,3 +195,18 @@ export const HomeMailDeliveryTestResultV1Schema = lazyZodSchema(() => z.discrimi
 ]));
 
 export type HomeMailDeliveryTestResultV1 = z.infer<typeof HomeMailDeliveryTestResultV1Schema>;
+
+/** Test the saved setup on the request carrying the operator's certificate. */
+export const HomeMtlsTestInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+export const HomeMtlsTestResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('recognized'),
+    identity: z.strictObject({ displayName: z.nullable(z.string()) }),
+    eligibility: z.enum(['existing', 'would_provision', 'invitation_required']),
+  }),
+  z.strictObject({
+    status: z.literal('unavailable'),
+    reason: z.enum(['setup_required', 'restart_required', 'connection_required', 'certificate_required', 'not_eligible']),
+  }),
+]));
+export type HomeMtlsTestResultV1 = z.infer<typeof HomeMtlsTestResultV1Schema>;

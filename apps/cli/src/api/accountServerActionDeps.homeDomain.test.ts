@@ -134,6 +134,19 @@ describe('Home family CLI adapter', () => {
     else await expect(result).rejects.toMatchObject({ code: rejected, response: { status: 403 } });
   });
 
+  it('keeps a delegated certificate Test off the ordinary Home connection', async () => {
+    const attempts: string[] = [];
+    app.post('/v1/home/mtls/test', async request => {
+      attempts.push(request.url);
+      return { status: 'recognized', identity: { displayName: 'Machine certificate' }, eligibility: 'existing' };
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({
+      actionId: 'home.mtls.test', input: {}, context: { surface: 'mcp', authority: 'account_automation', serverId: 'home' },
+    })).resolves.toEqual({ status: 'unavailable', reason: 'connection_required' });
+    expect(attempts).toEqual([]);
+  });
+
   it('keeps an unavailable Folder transport status instead of calling it unsupported', async () => {
     app.get('/v2/session-organization', async (_request, reply) =>
       reply.code(503).type('text/plain').send('temporary outage'));

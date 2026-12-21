@@ -73,6 +73,7 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.settings.set',
   'home.mailDelivery.get',
   'home.mailDelivery.test',
+  'home.mtls.test',
   'home.audit.list',
   'home.reachability.get',
   'home.reachability.iroh.set',

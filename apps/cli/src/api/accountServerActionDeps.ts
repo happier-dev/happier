@@ -377,6 +377,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass'];
     replayAmbiguousOnce?: boolean;
     accept?: string;
+    exactEndpointUrl?: string;
   }>): Promise<Readonly<{ ok: true; response: AxiosResponse<unknown> }> | ActionExecuteFailure> => {
     const mutation = params.sideEffectClass !== 'none' && params.sideEffectClass !== 'read';
     // An already-aborted signal proves this adapter has not handed request
@@ -390,7 +391,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     const issueRequest = async (): Promise<Readonly<{ ok: true; response: AxiosResponse<unknown> }> | ActionExecuteFailure> => {
       const response = await axios.request<unknown>({
         method: params.method,
-        url: `${serverHttpBaseUrl}${params.path}`,
+        url: `${params.exactEndpointUrl ?? serverHttpBaseUrl}${params.path}`,
+        ...(params.exactEndpointUrl ? { maxRedirects: 0 } : {}),
         ...(params.body === undefined ? {} : { data: params.body }),
         headers: { ...params.headers, 'Content-Type': 'application/json', ...(params.accept ? { Accept: params.accept } : {}) },
         // The Action signal owns cancellation; Home's transaction owner may
@@ -1793,6 +1795,21 @@ export function createAccountServerActionDeps(input: Readonly<{
     homeDomainAction: async ({ actionId, input: actionInput, preparedRequest, context: actionContext, signal, archiveSession }) => {
       const mismatch = await accountServerTargetMismatch(actionContext);
       if (mismatch) return mismatch;
+      let certificateGateway: string | null = null;
+      if (actionId === 'home.mtls.test') {
+        const unavailable = { status: 'unavailable', reason: 'connection_required' };
+        if (actionContext?.surface !== 'cli' || actionContext.authority !== 'present_user'
+          || actionContext.externalActionCredential || actionContext.externalActionExecutionAuthorization) return unavailable;
+        const snapshot = serverIdentityId ? undefined : await input.resolveServerFeaturesSnapshot?.();
+        const observedIdentity = serverIdentityId ?? (snapshot?.status === 'ready' && snapshot.provenance === 'authenticated'
+          ? normalizeServerIdentityIdCapability(snapshot.features.capabilities.serverIdentity?.serverIdentityId) : undefined);
+        if (!observedIdentity) return unavailable;
+        const { resolveCliHomeCertificateTarget } = await import('@/auth/resolveCliHomeCertificateTarget');
+        certificateGateway = await resolveCliHomeCertificateTarget({
+          serverId, serverIdentityId: observedIdentity, ...(signal ? { signal } : {}),
+        });
+        if (!certificateGateway) return unavailable;
+      }
       // Both ordinary Home Actions and sealed Review transport use this HTTP settlement owner.
       const requestHome = async (request: Readonly<{ method: string; path: string; body?: unknown }>,
         outputSchema: z.ZodMiniType, sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass']): Promise<unknown> => {
@@ -1816,6 +1833,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           path: request.path,
           ...(request.body === undefined ? {} : { body: request.body }),
           ...(signal ? { signal } : {}),
+          ...(certificateGateway ? { exactEndpointUrl: certificateGateway } : {}),
           sideEffectClass,
         });
         if (!dispatch.ok) return dispatch;

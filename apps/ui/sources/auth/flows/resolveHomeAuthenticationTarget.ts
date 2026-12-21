@@ -8,6 +8,7 @@ import {
     type KeyChallengeV2Audience,
 } from '@happier-dev/protocol/auth/keyChallenge';
 import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 
 import {
     buildHomeConnectionDescriptorForProfile,
@@ -73,15 +74,26 @@ export function resolveHomeAuthenticationTarget(target: HomeTargetInput): Resolv
     return null;
 }
 
-/** Verify the exact approved HTTPS endpoint before lending credentials to a certificate operation. */
-export async function resolveVerifiedHomeCertificateTarget(input: Readonly<{
+type VerifyHomeCertificateTargetInput = Readonly<{
     serverId: string;
     expectedServerUrl?: string;
     signal?: AbortSignal;
-}>): Promise<
-    | Readonly<{ status: 'ready'; applicationUrl: string; serverIdentityId: string }>
-    | Readonly<{ status: 'unavailable'; reason: 'setup' | 'connection' }>
-> {
+}>;
+type VerifiedHomeCertificateTarget = Readonly<{ status: 'ready'; applicationUrl: string; serverIdentityId: string }>;
+type UnavailableHomeCertificateTarget = Readonly<{ status: 'unavailable'; reason: 'setup' | 'connection' }>;
+
+/** Verify the exact approved HTTPS endpoint before lending it Home credentials. */
+export async function resolveVerifiedHomeCertificateTarget(
+    input: VerifyHomeCertificateTargetInput,
+): Promise<VerifiedHomeCertificateTarget | UnavailableHomeCertificateTarget> {
+    return await withVerifiedHomeCertificateTarget(input, async target => target);
+}
+
+/** Keep the same native certificate transport through the probe and the scoped operation. */
+export async function withVerifiedHomeCertificateTarget<Result>(
+    input: VerifyHomeCertificateTargetInput,
+    use: (target: VerifiedHomeCertificateTarget, certificateEndpoint: PreparedHomeCertificateEndpoint | null) => Promise<Result>,
+): Promise<Result | UnavailableHomeCertificateTarget> {
     const target = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: input.serverId });
     const application = target?.certificateTarget;
     if (!target || application?.status !== 'ready'
@@ -89,24 +101,32 @@ export async function resolveVerifiedHomeCertificateTarget(input: Readonly<{
             .includes(input.expectedServerUrl))) {
         return { status: 'unavailable', reason: 'setup' };
     }
-    const { probeServerFeaturesAtUrl } = await import('@/sync/api/capabilities/serverFeaturesClient');
-    const endpointUrl = application.applicationUrl;
-    const observation = await probeServerFeaturesAtUrl({
-        endpointUrl,
-        serverId: target.serverIdentityId,
-        redirect: 'error',
-        ...(input.signal ? { signal: input.signal } : {}),
-    });
-    if (observation.status !== 'ready') return { status: 'unavailable', reason: 'connection' };
+    const applicationUrl = application.applicationUrl;
+    const { prepareHomeClientCertificateEndpoint } = await import('@/sync/runtime/homeClientCertificates/runtime');
+    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(applicationUrl, null, input.signal);
     try {
-        const serverIdentityId = assertResolvedHomeTargetIdentity(
-            { homeServerIdentityId: target.serverIdentityId },
-            observation.features.capabilities.serverIdentity.serverIdentityId,
-        );
-        return { status: 'ready', applicationUrl: endpointUrl, serverIdentityId };
-    } catch (error) {
-        if (error instanceof HomeTargetResolutionError) return { status: 'unavailable', reason: 'setup' };
-        throw error;
+        const { probeServerFeaturesAtUrl } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const observation = await probeServerFeaturesAtUrl({
+            endpointUrl: applicationUrl,
+            serverId: target.serverIdentityId,
+            redirect: 'error',
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
+            ...(input.signal ? { signal: input.signal } : {}),
+        });
+        if (observation.status !== 'ready') return { status: 'unavailable', reason: 'connection' };
+        let serverIdentityId: string;
+        try {
+            serverIdentityId = assertResolvedHomeTargetIdentity(
+                { homeServerIdentityId: target.serverIdentityId },
+                observation.features.capabilities.serverIdentity.serverIdentityId,
+            );
+        } catch (error) {
+            if (error instanceof HomeTargetResolutionError) return { status: 'unavailable', reason: 'setup' };
+            throw error;
+        }
+        return await use({ status: 'ready', applicationUrl, serverIdentityId }, certificateEndpoint);
+    } finally {
+        await certificateEndpoint?.endpoint.release();
     }
 }
 

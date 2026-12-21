@@ -267,6 +267,7 @@ export function createHomeDomainActionExecutorForScope(
             schema: homeDomainActionOutputSchemaV1(actionId, preparedRequest),
             ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
+            ...(actionId === 'home.mtls.test' ? { certificateEvidence: true as const } : {}),
             ...(teamRef?.success ? { batchableTeamId: teamRef.data.teamId } : {}),
             // The host-stamped caller authority travels to the Home, as on every other Account transport.
             ...(context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),

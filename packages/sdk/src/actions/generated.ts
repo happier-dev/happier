@@ -2340,6 +2340,9 @@ export type GeneratedActions = Readonly<{
       readonly get: (input: PublicActionInputById["home.mailDelivery.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.mailDelivery.get">>;
       readonly test: (input: PublicActionInputById["home.mailDelivery.test"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.mailDelivery.test">>;
     }> ;
+    readonly mtls: Readonly<{
+      readonly test: (input: PublicActionInputById["home.mtls.test"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.mtls.test">>;
+    }> ;
     readonly plans: Readonly<{
       readonly editor: Readonly<{
         readonly apply: (input: PublicActionInputById["home.plans.editor.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.plans.editor.apply">>;
@@ -5987,6 +5990,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         mailDelivery: {
           get: (input: PublicActionInputById["home.mailDelivery.get"], options?: ActionExecutionOptions) => execute("home.mailDelivery.get", input, options),
           test: (input: PublicActionInputById["home.mailDelivery.test"], options?: ActionExecutionOptions) => execute("home.mailDelivery.test", input, options),
+        },
+        mtls: {
+          test: (input: PublicActionInputById["home.mtls.test"], options?: ActionExecutionOptions) => execute("home.mtls.test", input, options),
         },
         plans: {
           editor: {

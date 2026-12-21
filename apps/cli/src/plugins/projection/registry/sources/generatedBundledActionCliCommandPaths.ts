@@ -372,6 +372,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"home.settings.set","path":["home","settings","set"],"visibility":"canonical","pattern":["home","settings","set"]},
   {"actionId":"home.mailDelivery.get","path":["home","mail-delivery","get"],"visibility":"canonical","pattern":["home","mail-delivery","get"]},
   {"actionId":"home.mailDelivery.test","path":["home","mail-delivery","test"],"visibility":"canonical","pattern":["home","mail-delivery","test"]},
+  {"actionId":"home.mtls.test","path":["home","mtls","test"],"visibility":"canonical","pattern":["home","mtls","test"]},
   {"actionId":"home.audit.list","path":["home","audit","list"],"visibility":"canonical","pattern":["home","audit","list"]},
   {"actionId":"home.reachability.get","path":["home","reachability","get"],"visibility":"canonical","pattern":["home","reachability","get"]},
   {"actionId":"home.reachability.iroh.set","path":["home","reachability","iroh","set"],"visibility":"canonical","pattern":["home","reachability","iroh","set"]},
