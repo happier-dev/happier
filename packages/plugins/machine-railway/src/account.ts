@@ -69,7 +69,10 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
     for (const key of request.keys) {
       if (key === RAILWAY_PROJECT_KEY) {
         if (typeof projectId === 'string' && projectId) env[key] = projectId;
-      } else if (key === RAILWAY_ENVIRONMENT_KEY && oauth && typeof environmentId === 'string' && environmentId) {
+      } else if (key === RAILWAY_ENVIRONMENT_KEY) {
+        // Token connections choose their environment in the machine form.
+        if (!oauth) continue;
+        if (typeof environmentId !== 'string' || !environmentId) throw new PluginError({ code: 'credential_unavailable' });
         env[key] = environmentId;
       } else throw new PluginError({ code: 'credential_unavailable' });
     }
