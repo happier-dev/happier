@@ -82,6 +82,7 @@ import {
     addWorkflowTriggerWhen,
     createWorkflowTriggerStartWhen,
     readWorkflowTriggerStartId,
+    readWorkflowTriggerStartDetailGlyph,
     removeWorkflowTriggerRow,
     type WorkflowTriggerIncomplete,
     type WorkflowTriggerRowRef,
@@ -699,7 +700,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
             {inspector === null || inspected === undefined ? null : <WorkflowTriggerInspector key={inspected.key}
                 {...inspected} testID={`${props.testIDPrefix}-trigger:${inspected.key}-inspector`} title={inspected.startTitle}
-                glyph={startOptions.find(option => option.id === inspected.startId)?.glyph ?? 'lightning'} compact={compact}
+                glyph={readWorkflowTriggerStartDetailGlyph(startOptions.find(option => option.id === inspected.startId)) ?? 'lightning'} compact={compact}
                 anchorRef={inspector.anchorRef} onClose={() => setInspector(null)} /> }
             {controllerField ?? (rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
@@ -729,7 +730,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             title: option.title,
                             subtitle: option.description,
                             category: option.group,
-                            icon: <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />,
+                            icon: option.glyph ? <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : undefined,
                         }))}
                         showCategoryTitles
                         showEdgeIndicators={false}

@@ -92,6 +92,7 @@ import {
   readWorkflowTriggerStartId,
   type WorkflowTriggerStartOption,
   type WorkflowTriggerStartContext,
+  readWorkflowTriggerStartDetailGlyph,
 } from './workflowTriggerStarts';
 
 const styles = StyleSheet.create((theme) => ({
@@ -233,9 +234,9 @@ export function WorkflowTriggerBlock(
     : props.title;
   const startId = when === null ? null : readWorkflowTriggerStartId(when);
   const selected =
-    props.startOptions.find((option) => option.id === startId) ?? null;
+    props.startOptions.find((option) => option.id === startId);
   const glyph =
-    selected?.glyph ??
+    readWorkflowTriggerStartDetailGlyph(selected) ??
     (when?.kind === 'prComment' ? 'git-pull-request' : 'lightning');
   const actions: WorkflowBlockAction[] = [
     ...(onOpenInspector && !hostedStep ? [{ id: 'open' as const, label: t('common.open'), onSelect: () => onOpenInspector(blockRef) }] : []),
@@ -263,13 +264,13 @@ export function WorkflowTriggerBlock(
         title: option.title,
         subtitle: option.description,
         category: option.group,
-        icon: (
+        icon: option.glyph ? (
           <Icon
             name={option.glyph}
             size={ICON_SIZE.xs}
             color={theme.colors.text.secondary}
           />
-        ),
+        ) : undefined,
       })),
     [props.startOptions, theme.colors.text.secondary],
   );

@@ -33,7 +33,7 @@ import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginE
 import { TRIGGER_POPOVER_WIDTH, TriggerAnchoredPopoverShell } from './TriggerPopover';
 import type { TriggerEditorHref } from './triggerEditorDestination';
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
-import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
+import { readWorkflowTriggerStartDetailGlyph, type WorkflowTriggerStartOption } from './workflowTriggerStarts';
 
 /** One trigger of the workflow, as `WorkflowTriggerSection` already models and writes it. */
 export type WorkflowTriggerSentenceLine = Readonly<{
@@ -107,13 +107,13 @@ export function WorkflowTriggerSentenceLines(
         subtitle: option.description,
         category: option.group,
         checked: option.id === currentId,
-        icon: (
+        icon: option.glyph ? (
           <Icon
             name={option.glyph}
             size={ICON_SIZE.xs}
             color={theme.colors.text.secondary}
           />
-        ),
+        ) : undefined,
       })),
     [props.startOptions, props.testIDPrefix, theme.colors.text.secondary],
   );
@@ -217,7 +217,7 @@ export function WorkflowTriggerSentenceLines(
                 struck={!line.enabled}
                 title={line.startTitle}
                 sentence={line.sentence}
-                glyph={props.startOptions.find((option) => option.id === line.startId)?.glyph ?? 'lightning'}
+                glyph={readWorkflowTriggerStartDetailGlyph(props.startOptions.find((option) => option.id === line.startId)) ?? 'lightning'}
                 renderRows={line.renderRows}
                 open={openLineKey === line.key}
                 onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}

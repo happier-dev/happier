@@ -153,8 +153,14 @@ export type WorkflowTriggerStartOption = Readonly<{
     /** A declared Event's title as it reads after "When"; every other start is Happier's own sentence. */
     sentenceTitle?: string;
     description?: string;
-    glyph: IconName;
+    /** A recognizable mark in the menu. Named plugin groups already identify ordinary plugin Events. */
+    glyph?: IconName;
 }>;
+
+/** A standalone card still uses an Event glyph when the named menu group is absent. */
+export function readWorkflowTriggerStartDetailGlyph(option: WorkflowTriggerStartOption | undefined): IconName | undefined {
+    return option && (option.glyph ?? 'puzzle-piece');
+}
 
 /** A resource host ("Automate this…" on an environment): its own starts lead the menu under its name (Q5). */
 export type WorkflowTriggerStartContext = Readonly<{
@@ -248,7 +254,7 @@ export function buildWorkflowTriggerStartOptions(
                 ...resolveTriggerEventGroup({ kind }), id: `session:${kind}` }] : [])),
     ];
     let offeredDeploy = false;
-    const append = (event: WorkflowTriggerEventOption, group: string, section: WorkflowTriggerStartOption['section'], glyph: IconName) => {
+    const append = (event: WorkflowTriggerEventOption, group: string, section: WorkflowTriggerStartOption['section'], glyph?: IconName) => {
         if (eventId(event.eventRef) === eventId(DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1)) return;
         if (isDeployTerminalEvent(event)) {
             if (!offeredDeploy) {
@@ -263,7 +269,7 @@ export function buildWorkflowTriggerStartOptions(
     const grouped = events.map(event => ({ event, group: readNativeEventGroup(event) }));
     for (const group of NATIVE_EVENT_GROUPS) {
         for (const row of grouped) if (row.group === group) append(row.event, t(`workflows.triggers.card.${group}`), 'builtin',
-            resolvePluginTriggerGlyph(row.event.eventRef, NATIVE_EVENT_GLYPHS[group]));
+            resolvePluginTriggerGlyph(row.event.eventRef) ?? NATIVE_EVENT_GLYPHS[group]);
     }
     const pluginEvents = grouped.flatMap(row => row.group === undefined ? [row.event] : []);
     // Remaining plugins keep their declaration order within each named plugin group.
@@ -273,7 +279,11 @@ export function buildWorkflowTriggerStartOptions(
             return right === null ? -1 : left.localeCompare(right);
         });
     for (const [pluginId, pluginName] of plugins) {
-        for (const event of pluginEvents) if (event.eventRef.pluginId === pluginId) append(event, pluginName ?? '', 'plugins', resolvePluginTriggerGlyph(event.eventRef));
+        for (const event of pluginEvents) {
+            if (event.eventRef.pluginId !== pluginId) continue;
+            const glyph = resolvePluginTriggerGlyph(event.eventRef) ?? (pluginName ? undefined : 'puzzle-piece');
+            append(event, pluginName ?? '', 'plugins', glyph);
+        }
     }
     const currentId = current ? readWorkflowTriggerStartId(current.when) : null;
     if (current && !isSessionLifecycleWhen(current.when) && currentId !== null
@@ -282,7 +292,7 @@ export function buildWorkflowTriggerStartOptions(
         options.push({ id: currentId, group: '', section: 'plugins',
             title: currentId === DEPLOY_FINISHED_START_ID ? t('workflows.triggers.card.deployFinished') : current.title,
             glyph: currentId === DEPLOY_FINISHED_START_ID ? NATIVE_EVENT_GLYPHS.groupDeployments
-                : eventRef ? resolvePluginTriggerGlyph(eventRef) : 'lightning' });
+                : eventRef ? resolvePluginTriggerGlyph(eventRef) ?? 'puzzle-piece' : 'lightning' });
     }
     const resource = context?.resource;
     if (resource === undefined) return options;

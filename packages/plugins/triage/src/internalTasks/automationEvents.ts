@@ -39,14 +39,17 @@ const taskPayload = defineProtocolObject({ task: TaskSubjectIdentityV1Schema }, 
 const facts = {
   [taskCreated]: {
     title: 'Task created',
+    description: 'A new Task is added on this Home under your ownership.',
     schema: taskPayload,
   },
   [taskLabeled]: {
     title: 'Task labels changed',
+    description: 'Labels are added to or removed from a Task you own.',
     schema: defineProtocolObject({ task: TaskSubjectIdentityV1Schema, labels: defineProtocolArray(defineProtocolString()) }, closed),
   },
   [taskReady]: {
     title: 'Task becomes Ready',
+    description: 'A Task you own is ready to start, for example after a blocker completes.',
     schema: taskPayload,
   },
 } as const;
@@ -60,6 +63,7 @@ const taskEvent = (event: TaskEvent) => ({
   declaration: {
     kind: 'event' as const,
     title: facts[event].title,
+    description: facts[event].description,
     payloadSchema: facts[event].schema.jsonSchema,
     automation: {
       v: 1 as const,
