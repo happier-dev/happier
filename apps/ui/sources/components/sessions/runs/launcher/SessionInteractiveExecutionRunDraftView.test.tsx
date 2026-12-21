@@ -3501,6 +3501,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(text).not.toContain('runPage.launcher.titles.review');
         expect(text).toContain('runPage.launcher.descriptions.review');
     });
+    it('says this folder, not its private id, when the Session works in Happier\'s own folder', async () => {
+        const current = getStorage().getState().sessions.session_1!;
+        getStorage().setState({ sessions: { session_1: { ...current, metadata: { ...current.metadata!,
+            path: '/Users/tester/.happier/sessions/ae25695df0afc126', sessionDirectoryV1: { v: 1, kind: 'managed' } } } } });
+        await mount({ intent: 'review' });
+        const text = screen.getTextContent();
+        expect(text).toContain('runPage.launcher.descriptions.review(folder=agentStart.thisFolder)');
+        expect(text).not.toContain('ae25695df0afc126');
+    });
     it('authors independent review steps in the live launcher and retains them when folded', async () => {
         await mount({ intent: 'review' });
         await reviewers(['claude']);

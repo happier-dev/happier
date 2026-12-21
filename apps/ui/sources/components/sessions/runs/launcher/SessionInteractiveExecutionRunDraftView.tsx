@@ -1,3 +1,4 @@
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
@@ -1140,8 +1141,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const leadAgentIds = intent === 'review'
         ? options.backendChoices.filter((choice) => options.selectedBackendTargetKeys.includes(choice.targetKey)).map((choice) => choice.agentId)
         : selectedChoice ? [selectedChoice.agentId] : [];
-    // A review is about the changes in this folder (the scope chip says which), not about the machine.
-    const reviewFolder = leafFolderName(workspace?.cwd ?? (session ? readSessionOwnerMetadataView(session)?.path : null))
+    // A review is about the changes in this folder (the scope chip says which), not about the machine. Happier's
+    // own folder for a no-folder Session is named by an id, so the sentence says "this folder" for it.
+    const sessionMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const reviewDirectory = workspace?.cwd ?? sessionMetadata?.path ?? null;
+    const reviewFolder = (reviewDirectory !== null && reviewDirectory === sessionMetadata?.path
+        && readSessionDirectoryKind(sessionMetadata) === 'managed' ? null : leafFolderName(reviewDirectory))
         ?? t('agentStart.thisFolder');
     const startCount = intent === 'review' ? Math.max(1, options.selectedBackendTargetKeys.length) : 1;
     const startsWhenYouSend = t('agentStart.startsWhenYouSend', { count: startCount });
