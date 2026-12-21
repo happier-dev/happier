@@ -174,7 +174,9 @@ describe('managed machine preset content envelope', () => {
     const readXWingPublicKey = async () => author.recipient.publicKey;
     const sealed = await sealManagedMachinePresetContentV1({
       ...input, actor: { accountId: 'author', readXWingPublicKey },
+      recipientCensus: [...input.recipientCensus, unavailableRecipientCensus('joined')],
     });
+    expect(sealed.skippedRecipientAccountIds).toEqual(['joined']);
     expect(sealed.recipients.map(entry => entry.accountId)).toEqual(['author', 'member']);
     expect(sealed.recipients.map(({ envelope }) => readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope.encryptedDataKey))))
       .toEqual([ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
@@ -186,17 +188,18 @@ describe('managed machine preset content envelope', () => {
       openDataKey: open(member.recipient) })).resolves.toEqual(content);
     await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: memberProjection,
       openDataKey: open(retired) })).resolves.toBeNull();
+    const currentCensus = [author.census, member.census].map(row => ({ ...row, envelopeStatus: 'prepared' as const }));
     const repaired = await rewrapManagedMachinePresetRecipientsV1({ homeId, accountId: 'author', randomBytes,
       recipients: sealed.recipients, openDataKey: open(author.recipient), readXWingPublicKey,
-      recipientCensus: [{ ...author.census, envelopeStatus: 'prepared' }, joined.census] });
+      recipientCensus: [...currentCensus, joined.census, unavailableRecipientCensus('waiting')] });
     await expect(rewrapManagedMachinePresetRecipientsV1({
       homeId, accountId: 'author', randomBytes, recipients: sealed.recipients,
       openDataKey: open(author.recipient), readXWingPublicKey: async () => retired.publicKey,
       recipientCensus: [{ ...author.census, envelopeStatus: 'stale' }, joined.census],
     })).resolves.toBeNull();
-    expect(repaired?.map(row => row.accountId)).toEqual(['author', 'joined']);
-    expect(repaired?.[0]).toEqual(sealed.recipients[0]);
-    expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(repaired![1]!.envelope.encryptedDataKey))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    expect(repaired?.map(row => row.accountId)).toEqual(['author', 'member', 'joined']);
+    expect(repaired?.slice(0, 2)).toEqual(sealed.recipients);
+    expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(repaired![2]!.envelope.encryptedDataKey))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, openDataKey: open(joined.recipient),
       projection: projectManagedMachinePresetForRecipientV1({ content: sealed.content, recipients: repaired!, recipientAccountId: 'joined' }),
     })).resolves.toEqual(content);
