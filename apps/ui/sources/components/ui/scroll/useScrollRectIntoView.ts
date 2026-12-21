@@ -165,7 +165,7 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
     const settledActiveKeyRef = React.useRef<string | null>(null);
     // A `once` reveal settles when its scroll arrives, not when it starts: rows that mount on the way can move the
     // target (a virtual list's estimated rows measure taller), and the reveal follows them until it gets there.
-    const revealInFlightRef = React.useRef<Readonly<{ key: string; from: number; to: number }> | null>(null);
+    const revealInFlightRef = React.useRef<Readonly<{ key: string; from: number; to: number; contentHeight: number }> | null>(null);
     const [viewportListenersRef] = React.useState(() => ({ current: new Set<() => void>() }));
     const viewport = React.useMemo((): ScrollViewportSource => ({
         get: () => metricsRef.current,
@@ -199,9 +199,10 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
             if (!rect || itemAnchors.get(activeKey)?.current !== row) return;
             if (activeKeyRef.current !== activeKey || scrollRef.current !== scrollView) return;
             if (params.once === true && settledActiveKeyRef.current === activeKey) return;
+            const metrics = metricsRef.current;
             const nextOffset = resolveScrollOffsetForVisibleRect({
                 rect,
-                metrics: metricsRef.current,
+                metrics,
                 padding: params.padding,
                 alignment: params.alignment,
                 rowStarts: rowRects.flatMap((rowRect) => rowRect ? [rowRect.y] : []),
@@ -210,8 +211,13 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 if (params.once === true) {
                     const inFlight = revealInFlightRef.current;
                     // Layout passes report again while the scroll is on its way; only a moved target scrolls again.
-                    if (inFlight?.key === activeKey && Math.abs(inFlight.to - nextOffset) <= 1) return;
-                    revealInFlightRef.current = { key: activeKey, from: metricsRef.current.offsetY, to: nextOffset };
+                    if (inFlight?.key === activeKey && Math.abs(inFlight.to - nextOffset) <= 1) {
+                        if (inFlight.contentHeight !== metrics.contentHeight) {
+                            revealInFlightRef.current = { ...inFlight, contentHeight: metrics.contentHeight };
+                        }
+                        return;
+                    }
+                    revealInFlightRef.current = { key: activeKey, from: metrics.offsetY, to: nextOffset, contentHeight: metrics.contentHeight };
                 }
                 scrollView.scrollTo({ y: nextOffset, animated: params.animated ?? true });
             } else if (params.once === true) {
@@ -271,8 +277,8 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 ? y >= reveal.to - 1 || (extent > 0 && y >= extent - height - 1)
                 : y <= reveal.to + 1;
             const reversed = down ? y < reveal.from - 1 : y > reveal.from + 1;
-            // Once the scroll arrives, or the person turns it around, the revealed row does not pull them back.
-            if (arrived || reversed) {
+            // A scroll can reach the old target while the grown content is still being measured.
+            if (reversed || (arrived && extent === reveal.contentHeight)) {
                 settledActiveKeyRef.current = reveal.key;
                 revealInFlightRef.current = null;
             } else if (extent !== previousContentHeight) {
