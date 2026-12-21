@@ -525,9 +525,13 @@ async function readPendingAccountEncryptionCurrentness(
         preSocketKey
         && effectiveServerId
         && getAccountEncryptionModeCacheRevision(effectiveServerId) === revision
-        && !sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId)
     ) {
-        preSocketBootWitnesses.set(preSocketKey, { scope: homeScopeId, witness: result });
+        const existingBinding = sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId) ?? null;
+        if (existingBinding) {
+            resolveSocketBootWitnessController(existingBinding, credentials)?.recordBootWitness(result);
+        } else {
+            preSocketBootWitnesses.set(preSocketKey, { scope: homeScopeId, witness: result });
+        }
     }
     return result;
 }
@@ -876,10 +880,19 @@ export async function fetchAccountEncryptionMode(
     const capturedIdentity = opts.usage === 'identity' && opts.request !== undefined && opts.readTransport !== undefined;
     const freshIdentity = opts.usage === 'fresh-authority' && opts.includeIdentity === true;
     if (binding || capturedIdentity || freshIdentity) {
-        const read = async () => project(binding
-            ? await binding.read(opts.signal)
-            : freshIdentity ? await fetchAccountEncryptionCurrentness(credentials, opts)
+        const read = async () => {
+            if (binding) {
+                const bootWitness = resolveSocketBootWitnessController(binding, credentials)?.peekBootWitness();
+                if (bootWitness) {
+                    admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
+                    return project(bootWitness);
+                }
+                return project(await binding.read(opts.signal));
+            }
+            return project(freshIdentity
+                ? await fetchAccountEncryptionCurrentness(credentials, opts)
                 : await readPendingAccountEncryptionCurrentness(credentials, opts));
+        };
         try {
             return !freshIdentity && !opts.request && !opts.signal && opts.retry !== 'none'
                 ? await readSharedAccountEncryptionMode(credentials, read, project, opts.onUnavailable, opts.includeIdentity)
