@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createReviewRecordPortV1, projectReviewRoundQualityV1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
+import { createReviewRecordPortV1, openReviewArtifactV1, projectReviewRoundQualityV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
 import { presentReviewRoundQualityV1 } from './reviewQualityPresentationV1.js';
 import { ReviewReviewerOutcomeV1Schema } from './reviewPublicationEvidence.js';
 import { ArtifactJsonCreateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
@@ -26,6 +26,26 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it('reopens a persisted reviewer summary written before extensions were added', () => {
+    const artifactId = 'legacy-review';
+    const legacySummary = {
+      reviewerId: 'original-reviewer',
+      runRef: { runId: 'original-run', callId: 'original-call', backendId: 'roborev' },
+      overviewMarkdown: 'Checked the captured change.',
+      questions: [{ id: 'q1', text: 'Which callers use this change?', status: 'answered' }],
+      assumptions: [{ id: 'a1', text: 'The captured base is authoritative.' }],
+    };
+    const artifact = openReviewArtifactV1({
+      artifactId,
+      header: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Legacy Review' },
+      body: JSON.stringify({ v: 1, rounds: [{
+        ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+        reviewerIds: [legacySummary.reviewerId], runs: [], reviewerQuestionSummaries: [legacySummary],
+      }] }),
+    });
+    expect(artifact.rounds[0]?.reviewerQuestionSummaries).toStrictEqual([legacySummary]);
+  });
+
   it.each([{ kind: 'branch', base: 'main', head: 'feature' }, { kind: 'commit', commit: 'abc123' }] as const)(
     'persists a cold $kind subject from the creation capture across later rounds', async source => {
       const f = fixture();
