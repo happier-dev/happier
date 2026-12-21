@@ -5,7 +5,8 @@ import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { admissionArrival } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
-import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
+import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { selectsDefaultCompilerTest, sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
   resolvePackageCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
@@ -24,7 +25,7 @@ function staleFrame(id) {
 }
 
 // Install keys are recomputed by the current launcher from the same trees.
-function staleInput({ revisionInstalls, ...input }) {
+function staleInput({ revisionInstalls, focusedTestTrees, ...input }) {
   return input;
 }
 
@@ -121,6 +122,13 @@ export function exactTestFilesAreRegular(git, { tree, component, tests }) {
   if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
   // Git also stores symlinks as blobs. Their names need not identify the test Vitest loads.
   return rows.every(row => !row || row.startsWith('100')) && paths.every(path => TEST_FILE_RE.test(path));
+}
+
+function focusedTestTree(git, tree, component, tests) {
+  const paths = ['package.json', ...tests].map(file => posix.join(component, file));
+  const rows = exactTestFileRows(git, tree, paths);
+  const regularFiles = exactTestFilePaths(rows.filter(row => row.startsWith('100')));
+  return paths.every(path => regularFiles.has(path));
 }
 
 function cliHostPreparationInputs(git, tests) {
@@ -302,6 +310,16 @@ export function prepareExactTreeInput(cwd, argv) {
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
+  // Only an explicit unit selection in a single package earns the small-run
+  // offer order. The worker's resource reservation still covers the full prep.
+  const focusedTestTrees = tests.length >= 1 && tests.length <= 2 && component !== '.' && component !== 'packages/tests'
+    && !values['server-source'] && (!requiredTools || (component === 'apps/cli' && requiredTools === 'go'))
+    && FOCUSED_TEST_ADMISSION_CLASSES.includes(placement.resourceClass)
+    && tests.every(file => TEST_FILE_RE.test(file) && !CLI_INTEGRATION_RE.test(file)
+      && !/(^|[/.])(?:browser|composed|e2e|integration)[/.]/u.test(file))
+    && !selectsDefaultCompilerTest(component, tests, `/${component}`)
+    ? [...judgedTrees].filter(tree => focusedTestTree(git, tree, component, tests)
+      && (component !== 'apps/cli' || cliTestPreparations[tree]?.scope === 'host-native')) : [];
   const testCommand = command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests];
   let baseline;
   if (!expectedRedErrors.length && red && red !== base && green !== base && (tests.length
@@ -317,6 +335,7 @@ export function prepareExactTreeInput(cwd, argv) {
     }
   }
   return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests,
+    ...(focusedTestTrees.length ? { focusedTestTrees } : {}),
     ...(uiPairLayoutChanged !== undefined ? { uiPairLayoutChanged } : {}),
     ...(cliTestPreparations ? { cliTestPreparations } : {}),
     ...(placement.validationKind ? { validationKind: placement.validationKind } : {}),

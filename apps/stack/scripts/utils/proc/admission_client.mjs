@@ -1153,6 +1153,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   const judgment = await admissionJudgment({ repoDir, component, commandArgs: command,
     selectedFiles: tests.map(file => join(component, file)), treeIds: [tree], projects });
   return { ...identity, className, projects, judgment, requiredTools,
+    ...(request.focusedTestTrees?.includes(tree) ? { focusedPair: true } : {}),
     ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
     exactPreparationScope: request.cliTestPreparations?.[tree]?.scope,
     cpuCost: resolveAdmissionCpuCost(className, command),

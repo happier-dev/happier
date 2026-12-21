@@ -83,6 +83,11 @@ function selectsAnyFile(files, filters, packageRoot) {
   });
 }
 
+export function selectsDefaultCompilerTest(component, filters, packageRoot) {
+  return COMPILER_TEST_SUITES.some(suite => suite.component === component && suite.configs.includes('vitest.config.ts')
+    && (suite.compilerSetup || selectsAnyFile(suite.compilerFiles, filters, packageRoot)));
+}
+
 export function sourceTestNativeScope(component, filters, packageRoot) {
   const targets = SESSION_TARGET_TEST_FILES[component];
   if (targets && filters.length && !selectsAnyFile(targets, filters, packageRoot)) return 'host-native';

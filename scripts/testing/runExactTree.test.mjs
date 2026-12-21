@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +18,7 @@ import { projectExactAdmission, requestAdmissionSample, runAdmittedTask } from '
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runExactTreeValidation, runGitTypecheckWorker, stageExactTreePhase } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeInput, prepareExactTreeRequest } from './lib/exactTreeInput.mjs';
+import { exactTestFailureKey } from './lib/exactTreeVerdict.mjs';
 import { runTest } from './runExactTree.mjs';
 
 function fixture(t, { component = 'component', setupSource, changeLayout = true } = {}) {
@@ -142,6 +144,7 @@ test('named CLI exact phases separate proven host preparation from legacy Vitest
   const classifier = 'apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
   const sourceIntegrationConfig = 'vitest.source.integration.config.ts';
   const { repo, git, baseTree } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, 'package.json'), '{"name":"fixture-cli"}');
     mkdirSync(join(root, classifier, '..'), { recursive: true });
     writeFileSync(join(root, classifier), readFileSync(new URL(`../../${classifier}`, import.meta.url)));
     for (const file of [candidate, integration, placed]) {
@@ -184,6 +187,10 @@ test('named CLI exact phases separate proven host preparation from legacy Vitest
   assert.equal(changed.exactPreparationScope, undefined, 'a changed preparation policy keeps the mixed history');
   assert.equal(green.entry, opaque.entry, 'a retained broker must keep the original Vitest history key');
   assert.equal(green.requiredTools, 'go', 'the source phase still prepares host-native helpers');
+  assert.equal(green.focusedPair, true, 'the regular named CLI unit phase qualifies for focused offer order');
+  for (const offer of [red, target, opaque, changed, sourceConfigOffer, packagedSetupOffer]) {
+    assert.equal(offer.focusedPair, undefined, 'heavier or unproven phases keep ordinary offer order');
+  }
 
   const root = mkdtempSync(join(tmpdir(), 'hstk-cli-'));
   const gib = 1024 * 1024;
@@ -417,7 +424,7 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
   await assert.rejects(check({ fails: 'unrelated' }), { code: 'exact-tree-test-unrelated-failure' });
   for (const [fails, title] of [['unrelated', 'assertion RED'], ['test-finished', 'assertion RED'], ['timeout', 'body timeout']]) {
     const failures = await check({ fails, args: ['-t', `^${title}$`], deferRedFailures: true });
-    assert.deepEqual(failures.map(failure => [JSON.parse(failure.key).at(-1), failure.assertion]), [[title, false]]);
+    assert.deepEqual(failures, [{ key: exactTestFailureKey(file, '', title), assertion: false }]);
   }
   await assert.rejects(check({ filter: 'missing.test.mjs', bodyCount: 0 }), { code: 'exact-tree-test-not-run' });
   await assert.rejects(check({ args: ['-t', 'zero executed cases'], bodyCount: 0 }), { code: 'exact-tree-test-not-run' });

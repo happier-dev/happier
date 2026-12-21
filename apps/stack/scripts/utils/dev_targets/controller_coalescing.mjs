@@ -8,16 +8,17 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
+import { isAdmissionOverdue } from './command_resources.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 // Native EOF now owns cancellation, including fallback. Previously loaded
 // producers drain their jobs; new requests reach only this lifetime owner.
-// Ordinary callers keep the v3 groups. New exact callers get a fresh scope
-// owner while existing exact callers finish on the resident they joined.
+// Leave ordinary groups on v3. Existing exact callers drain on v4 while
+// new offers use the resident with focused ordering and terminal watch settlement.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v4' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v5' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -305,21 +306,16 @@ function createExactPendingQueue(onIdle) {
       }
       if (call.closed) return;
       call.attempt = undefined;
-      if (!attempt.granted && result.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN') {
-        // No grant reached the controller, so it could not have sent a payload.
-        // Keep this arrival attached and wait for a fresh watch before trying
-        // the failed carrier again. Other eligible workers can offer it now.
-        if (call.capacityHead?.worker === worker) dropCapacityHead(call);
-        if (watchId === worker.watchId) call.declines.set(worker, { result, wait: { watchId } });
-        publish({ state: 'retired' });
-        for (const candidate of call.workers.keys()) wake(candidate);
-        return;
-      }
+      const unknownOffer = result.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN';
       const detachedBeforeOffer = !offered || result.code === 'worker-admission-broker-disconnected';
-      if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer)) {
+      if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer || unknownOffer)) {
+        // An unknown offer never transferred a payload. A live carrier needs
+        // a fresh watch before trying it again, but a terminal carrier may
+        // already have reported that no such watch is coming.
+        if (unknownOffer && call.capacityHead?.worker === worker) dropCapacityHead(call);
         const armed = result.preGrant && result.capacityWatchArmed;
         const staleWatch = result.preGrant && result.code === 'HSTACK_CAPACITY_WATCH_STALE';
-        const wait = armed || staleWatch || detachedBeforeOffer ? {
+        const wait = armed || staleWatch || detachedBeforeOffer || unknownOffer ? {
           watchId, sequence: result.capacityWatchSequence,
           capacityReason: result.capacityReason, blockingOfferSlotId: result.blockingOfferSlotId,
           offerId: armed ? attempt.id : undefined,
@@ -327,11 +323,13 @@ function createExactPendingQueue(onIdle) {
         const passedWhileRetiring = armed && [...attempt.capacityEvents.values()].some(edge => matchesCapacityEdge(wait, edge));
         if (wait && (watchId !== worker.watchId || passedWhileRetiring)) call.declines.delete(worker);
         else call.declines.set(worker, { result, wait });
-        if (!allUnavailable(call)) {
+        const exhausted = allUnavailable(call);
+        if (!exhausted) {
           publish({ state: 'retired' });
           for (const candidate of call.workers.keys()) wake(candidate);
           return;
         }
+        result = exhausted;
       }
       finish(call, { state: 'settled', attemptId: attempt.id, result });
     } catch (error) {
@@ -355,13 +353,18 @@ function createExactPendingQueue(onIdle) {
   }
 
   function nextCall(worker) {
+    const now = Date.now();
     let next;
+    let nextPriority = -1;
     for (const call of worker.calls) {
       if (call.attempt || call.declines.has(worker)) continue;
-      // Focused classes have equal broker rank. Leave all other classes on
-      // their existing admission path, which also handles class priority.
-      if (!next || call.queueFirst > next.queueFirst ||
-        (call.queueFirst === next.queueFirst && call.arrivedAt < next.arrivedAt)) next = call;
+      // Use the broker's age protection before preferring the measured
+      // focused workload. The worker still decides whether the offer fits.
+      const priority = call.queueFirst ? 3 : isAdmissionOverdue(call, now) ? 2 : call.focusedPair ? 1 : 0;
+      if (priority > nextPriority || (priority === nextPriority && call.arrivedAt < next.arrivedAt)) {
+        next = call;
+        nextPriority = priority;
+      }
     }
     return next;
   }
@@ -427,7 +430,9 @@ function createExactPendingQueue(onIdle) {
         socket.end(JSON.stringify({ state: 'unavailable', result: { code: 'exact-request-already-attached' } }) + '\n');
         return;
       }
-      const call = { ...request, queueFirst: request.queueFirst === true, socket, workers: new Map(), declines: new Map() };
+      const { focusedPair, ...admission } = request.admission ?? {};
+      const call = { ...request, admission, focusedPair: focusedPair === true, queueFirst: request.queueFirst === true,
+        socket, workers: new Map(), declines: new Map() };
       calls.set(call.id, call);
       send(socket, { state: 'pending' });
       for (const { name, connection } of request.workers) {

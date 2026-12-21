@@ -2585,6 +2585,11 @@ committed runner at grant time. This lets queued checks pick up launcher fixes.
 The submitted source stays fixed. Paired checks and their baseline use the
 same runner revision selected at submission.
 
+The controller offers a phase with one or two explicit `--test` unit files in
+one package ahead of ordinary suite requests. Explicit queue-first and aged
+requests keep precedence. The worker still admits each phase against its
+resource requirements, including checkout preparation and any cold install.
+
 On the Linux controller, Codex tool calls and Claude Code sessions submit exact
 tests as transient user services. The service keeps the lane working directory
 and original admission time if the agent exits. Exit 0 from the submitting

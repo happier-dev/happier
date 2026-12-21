@@ -1,4 +1,11 @@
 // Admission resource metadata shared by command policy and pre-bootstrap disk checks.
+// Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations
+// (2026-11-13 provenance census; includes preparation/admission). Give backfills
+// this measured opportunity window, then accumulate releases for the old head.
+export const HEAD_RESERVATION_DELAY_MS = 1_344_000;
+
+export const isAdmissionOverdue = ({ arrivedAt }, now) => now - arrivedAt >= HEAD_RESERVATION_DELAY_MS;
+
 export const PREPARATION_ADMISSION_CLASSES = new Set(['native-custody', 'package-dist', 'source-asset', 'dependency-install']);
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';

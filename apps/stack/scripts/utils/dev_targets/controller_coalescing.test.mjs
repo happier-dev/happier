@@ -369,7 +369,93 @@ process.send({ code: result.code, releases }, () => process.disconnect());
   await controller.close();
 });
 
-test('a later exact arrival reopens a retired worker while an older phase waits on a peer', {
+test('a focused exact pair is offered before a package suite while protected arrivals keep their turn', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
+  const { prepareExactTreeInput } = await import('../../../../../scripts/testing/lib/exactTreeInput.mjs');
+  const { projectExactAdmission } = await import('../proc/admission_client.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'exact-focused-order-' });
+  const component = 'packages/fixture';
+  await mkdir(fixture.path(component), { recursive: true });
+  await writeFile(fixture.path(component, 'package.json'), '{"name":"fixture"}');
+  const selected = ['one.test.ts', 'two.test.ts'];
+  for (const file of [...selected, 'server.integration.test.ts']) await writeFile(fixture.path(component, file), '');
+  const git = (...args) => execFileSync('git', args, { cwd: fixture.root, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', '--', component);
+  git('-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture');
+
+  const address = fixture.path('carrier');
+  const carrier = createServer();
+  carrier.listen(address);
+  await once(carrier, 'listening', { signal: t.signal });
+  const connected = once(carrier, 'connection', { signal: t.signal });
+  t.after(() => carrier.close());
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
+const { createConnection } = require('node:net');
+const socket = createConnection(${JSON.stringify(address)});
+process.stdin.pipe(socket);
+socket.pipe(process.stdout);
+socket.on('error', () => { process.exitCode = 1; });
+socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); });
+` });
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${binDir}:${originalPath}`;
+  t.after(() => { process.env.PATH = originalPath; });
+  const worker = { name: 'worker', connection: { alias: 'worker', cliHomeDir: fixture.root,
+    executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'] } };
+  const arrivals = Date.now();
+  const selectedArgs = selected.flatMap(file => ['--test', file]);
+  const results = [];
+  async function submit(id, arrivedAt, args, queueFirst = false) {
+    const request = prepareExactTreeInput(fixture.root, ['--base', 'HEAD', '--component', component, '--red', ...args]);
+    const admission = await projectExactAdmission({ repoDir: fixture.root, request, phase: 'RED' });
+    const pending = Promise.withResolvers();
+    const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal, onPending: pending.resolve,
+      request: { id, phase: 'RED', arrivedAt, queueFirst, workers: [worker], admission },
+      preparePayload: () => assert.fail('an offer alone cannot stage a payload'),
+    });
+    void result.catch(() => {});
+    results.push(result);
+    await Promise.race([pending.promise, result.then(() => assert.fail('settled before the worker became available'))]);
+  }
+  const suite = arrivals - 3;
+  const integration = arrivals - 2;
+  const pair = arrivals - 1;
+  const first = arrivals;
+  const aged = arrivals - 3_600_000;
+  await submit('full-suite', suite, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+  const [scope] = await connected;
+  t.after(() => scope.destroy());
+  const messages = createInterface({ input: scope, signal: t.signal })[Symbol.asyncIterator]();
+  const send = frame => scope.write(JSON.stringify(frame) + '\n');
+  await submit('integration', integration, ['--test', 'server.integration.test.ts']);
+  await submit('focused-pair', pair, selectedArgs);
+  await submit('first', first, ['--', 'pnpm', 'exec', 'vitest', 'run'], true);
+  await submit('aged', aged, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+  send({ kind: 'baseline', offerVersion: 2, capacityWatchId: 'live', capacityWatchSequence: 0 });
+
+  const offers = [];
+  while (offers.length < results.length) {
+    const { value, done } = await messages.next();
+    assert.equal(done, false, 'carrier closed before offering each queued phase');
+    const { kind, attemptId, arrivedAt } = JSON.parse(value);
+    if (kind === 'drop-capacity-head') continue;
+    assert.equal(kind, 'offer');
+    offers.push(arrivedAt);
+    // End the attempt at its worker boundary. No grant or transfer is needed
+    // to see which request the controller selected for the available turn.
+    send({ kind: 'settled', attemptId, status: 1, code: 'fixture-ended-at-offer' });
+  }
+  await Promise.all(results);
+  assert.deepEqual(offers, [first, aged, pair, suite, integration]);
+});
+
+for (const terminalWatch of [false, true]) test(terminalWatch
+  ? 'a terminal watch settles its interrupted offer while a granted sibling keeps the carrier open'
+  : 'a later exact arrival reopens a retired worker while an older phase waits on a peer', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {
   const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
@@ -471,18 +557,32 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   await transfer(first, admittedAttempt);
   const granted = status('admitted-before-loss');
   const queued = status('older');
+
+  if (terminalWatch) {
+    const interrupted = submit('interrupted-offer', 1700000000003, [primary]);
+    const interruptedAttempt = await offer(first, 1700000000003, 'expired-watch');
+    const code = 'worker-admission-capacity-watch-unsupported';
+    // A terminal watch can leave the carrier open while a granted sibling is running.
+    first.send({ kind: 'unknown', code, terminal: true });
+    assert.deepEqual(await pinned, { worker: 'primary', code });
+    first.send({ kind: 'settled', attemptId: interruptedAttempt, status: 75, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
+    t.diagnostic('Reported the terminal watch and settled the ungranted offer while its granted sibling owns the carrier');
+    assert.deepEqual(await interrupted, { worker: 'primary', code });
+    assert.deepEqual(status('admitted-before-loss'), granted);
+  }
+
   first.socket.end();
   assert.deepEqual(await admitted, { worker: 'primary', status: 255, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
-  assert.equal((await pinned).code, 'worker-exact-scope-ended');
+  if (!terminalWatch) assert.equal((await pinned).code, 'worker-exact-scope-ended');
   const detached = status('admitted-before-loss');
 
-  const fresh = submit('fresh', 1700000000003, [primary]);
+  const fresh = submit('fresh', 1700000000004, [primary]);
   const reopened = await Promise.race([nextCarrier(), fresh]);
   assert.equal(reopened.name, 'primary', `the new arrival must open a scope: ${reopened.code ?? reopened.name}`);
   baseline(reopened, 'recovered-watch');
   const olderAttempt = await offer(reopened, 1700000000000, 'recovered-watch');
   grant(reopened, olderAttempt);
-  const freshAttempt = await offer(reopened, 1700000000003, 'recovered-watch');
+  const freshAttempt = await offer(reopened, 1700000000004, 'recovered-watch');
   await transfer(reopened, olderAttempt);
   reopened.send({ kind: 'settled', attemptId: olderAttempt, status: 0 });
   grant(reopened, freshAttempt);
@@ -2434,7 +2534,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v4-/u);
+  assert.match(exactStatus.socketPath, /\/v5-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);
@@ -2460,7 +2560,7 @@ test('edited contract', async () => {
     directory.close();
     await changes.return();
   }
-  assert.equal(readStatus().pid, before.pid, 'ordinary callers keep the v3 resident while v4 exits');
+  assert.equal(readStatus().pid, before.pid, 'ordinary callers keep the v3 resident while exact work exits');
   connections[0].write('finish');
   const leaderResult = await leader.result;
   await joiner.started;

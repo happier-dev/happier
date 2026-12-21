@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname, loadavg } from 'node:os';
 import { promisify } from 'node:util';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, resolveAdmissionDiskClass, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, resolveAdmissionDiskClass, HEAD_RESERVATION_DELAY_MS, isAdmissionOverdue as overdue, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, diagnosticRequester, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -21,10 +21,6 @@ export { brokerAddress } from './admission_socket.mjs';
 // An already-loaded placement caller may still resolve the projection here.
 export { diagnosticRequester };
 
-// Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations
-// (2026-11-13 provenance census; includes preparation/admission). Give backfills
-// this measured opportunity window, then accumulate releases for the old head.
-const HEAD_RESERVATION_DELAY_MS = 1_344_000;
 // Keep recursive scratch accounting off the one-second queue recovery path.
 const DISK_SCRATCH_SCAN_INTERVAL_MS = 60_000;
 // nl1, 2026-12-20: 52.11% full avg10 with 12 Git processes in D state on
@@ -692,7 +688,6 @@ export function createAdmissionBroker({ root,
 
   // The hard wait bound precedes reload and rank. Serve overdue
   // requests in arrival order so newer short jobs cannot keep taking their release.
-  const overdue = (item, now) => now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
   const protectedTurn = (item, now) => item.queueFirst || overdue(item, now);
   const waitingOnlyForDisk = item => item?.waitingForDisk && !item.waitingForMemory && !item.waitingForCpu;
   // Vitest timeouts include time spent runnable behind the host's backlog.
