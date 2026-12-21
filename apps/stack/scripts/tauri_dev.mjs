@@ -307,6 +307,7 @@ async function main() {
         baseConfig,
         overlayConfig,
         devUrl,
+        asMergePatch: false,
         env: envWithStackDefaults,
       });
       stackDevConfig.build = {

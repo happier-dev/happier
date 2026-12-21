@@ -1,4 +1,10 @@
+import { readFileSync } from 'node:fs';
+
 import { applyStackTauriOverrides } from './stack_overrides.mjs';
+
+const irohReleaseEvidenceDeletions = JSON.parse(
+  readFileSync(new URL('./iroh_release_evidence_deletions.json', import.meta.url), 'utf8'),
+);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -36,15 +42,6 @@ function applyHtml5FileDragDropWindowPolicy(config) {
   return config;
 }
 
-function omitNativeReleaseEvidenceResources(resources) {
-  if (!isPlainObject(resources)) return resources;
-  return Object.fromEntries(
-    Object.entries(resources).filter(([sourcePath]) => (
-      !sourcePath.replaceAll('\\', '/').includes('/iroh-native/release-evidence/')
-    )),
-  );
-}
-
 export function resolveStackTauriDevUrl({ runtimeState, defaultPort = 8081, verifiedUiEndpoint = null } = {}) {
   if (verifiedUiEndpoint && typeof verifiedUiEndpoint === 'object') {
     const verifiedPort = Number(verifiedUiEndpoint.port);
@@ -74,7 +71,13 @@ export function resolveStackTauriDevUrl({ runtimeState, defaultPort = 8081, veri
   return `http://localhost:${defaultPort}`;
 }
 
-export function buildStackTauriDevConfig({ baseConfig, overlayConfig, devUrl, env = process.env } = {}) {
+export function buildStackTauriDevConfig({
+  baseConfig,
+  overlayConfig,
+  devUrl,
+  asMergePatch = true,
+  env = process.env,
+} = {}) {
   const merged = mergeTauriConfig(baseConfig ?? {}, overlayConfig ?? {});
   merged.build = {
     ...(merged.build ?? {}),
@@ -82,17 +85,15 @@ export function buildStackTauriDevConfig({ baseConfig, overlayConfig, devUrl, en
     beforeDevCommand: '',
     beforeBuildCommand: '',
   };
-  if (isPlainObject(merged.bundle)) {
-    // Native notices and the SBOM are release-representation inputs generated
-    // by the release/build preparation owner. Tauri validates configured
-    // resource paths even for `tauri dev`, so retaining them here makes an
-    // ordinary source-driven development build depend on absent release
-    // evidence. Omit only those release inputs for development; release configs
-    // keep the base map and `tauri:prepare:build` still generates them.
-    merged.bundle = {
-      ...merged.bundle,
-      resources: omitNativeReleaseEvidenceResources(merged.bundle.resources),
-    };
+  if (isPlainObject(merged.bundle?.resources)) {
+    const resources = { ...merged.bundle.resources };
+    for (const [sourcePath, deletion] of Object.entries(irohReleaseEvidenceDeletions)) {
+      // A CLI merge patch needs explicit nulls. A standalone config has no
+      // base to merge with, so the entries can be removed directly.
+      if (asMergePatch) resources[sourcePath] = deletion;
+      else delete resources[sourcePath];
+    }
+    merged.bundle = { ...merged.bundle, resources };
   }
   if (hasStackTauriOverride(env)) {
     applyStackTauriOverrides({ tauriConfig: merged, env, baseProductName: 'Happier' });

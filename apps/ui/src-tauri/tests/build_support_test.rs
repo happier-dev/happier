@@ -76,10 +76,11 @@ fn source_test_config_excludes_only_iroh_release_evidence_resources() {
         value["bundle"]["resources"]["other/source.txt"],
         "other/target.txt"
     );
-    assert!(value["bundle"]["resources"]
-        ["../../../packages/iroh-native/release-evidence/THIRD-PARTY-NOTICES.txt"]
-        .is_null());
-    assert!(value["bundle"]["resources"]
-        ["../../../packages/iroh-native/release-evidence/sbom.cdx.json"]
-        .is_null());
+    let resources = &value["bundle"]["resources"];
+    for path in [
+        "../../../packages/iroh-native/release-evidence/THIRD-PARTY-NOTICES.txt",
+        "../../../packages/iroh-native/release-evidence/sbom.cdx.json",
+    ] {
+        assert_eq!(resources.get(path), Some(&serde_json::Value::Null), "{path}");
+    }
 }

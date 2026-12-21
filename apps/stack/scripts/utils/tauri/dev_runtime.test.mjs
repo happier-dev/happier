@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { buildStackTauriDevConfig, resolveStackTauriDevUrl } from './dev_runtime.mjs';
+
+// Tauri applies each -c argument as an RFC 7396 JSON Merge Patch.
+function applyMergePatch(target, patch) {
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(patch)) return patch;
+
+  const merged = isObject(target) ? { ...target } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete merged[key];
+    else merged[key] = applyMergePatch(merged[key], value);
+  }
+  return merged;
+}
 
 test('resolveStackTauriDevUrl prefers the stack expo web port', () => {
   assert.equal(
@@ -68,39 +82,26 @@ test('resolveStackTauriDevUrl falls back to the default Metro port when no runti
   );
 });
 
-test('buildStackTauriDevConfig disables beforeDevCommand and points Tauri at the existing dev server', () => {
-  const config = buildStackTauriDevConfig({
-    baseConfig: {
-      productName: 'Happier',
-      identifier: 'dev.happier.app',
-      build: {
-        devUrl: 'http://localhost:8081',
-        beforeDevCommand: 'pnpm --silent run tauri:prepare:dev',
-      },
-      bundle: {
-        externalBin: ['binaries/hsetup'],
-        resources: {
-          '../../../packages/iroh-native/release-evidence/THIRD-PARTY-NOTICES.txt':
-            'licenses/iroh-native/THIRD-PARTY-NOTICES.txt',
-          '../../../packages/iroh-native/release-evidence/sbom.cdx.json':
-            'licenses/iroh-native/sbom.cdx.json',
-          '../runtime-assets/default.json': 'runtime/default.json',
-        },
-      },
-      app: {
-        windows: [{ title: 'Happier', dragDropEnabled: false }],
-      },
-    },
-    overlayConfig: {
-      productName: 'Happier (dev)',
-      identifier: 'dev.happier.app.publicdev',
-      app: {
-        windows: [{ title: 'Happier (dev)' }],
-      },
-    },
+function readTauriDevConfigs() {
+  const tauriDir = new URL('../../../../ui/src-tauri/', import.meta.url);
+  const baseConfig = JSON.parse(readFileSync(new URL('tauri.conf.json', tauriDir), 'utf8'));
+  baseConfig.bundle.resources['../runtime-assets/default.json'] = 'runtime/default.json';
+  const overlayConfig = JSON.parse(readFileSync(new URL('tauri.publicdev.conf.json', tauriDir), 'utf8'));
+  return { baseConfig, overlayConfig };
+}
+
+test('the merged Tauri dev config removes release resources and uses the existing dev server', () => {
+  const { baseConfig, overlayConfig } = readTauriDevConfigs();
+  const baseResources = { ...baseConfig.bundle.resources };
+  const patch = buildStackTauriDevConfig({
+    baseConfig,
+    overlayConfig,
     devUrl: 'http://localhost:19364',
     env: {},
   });
+
+  assert.deepEqual(baseConfig.bundle.resources, baseResources);
+  const config = applyMergePatch(applyMergePatch(baseConfig, overlayConfig), patch);
 
   assert.equal(config.productName, 'Happier (dev)');
   assert.equal(config.identifier, 'dev.happier.app.publicdev');
@@ -113,6 +114,18 @@ test('buildStackTauriDevConfig disables beforeDevCommand and points Tauri at the
   });
   assert.equal(config.app.windows[0]?.title, 'Happier (dev)');
   assert.equal(config.app.windows[0]?.dragDropEnabled, false);
+});
+
+test('the standalone Tauri dev config contains only usable resources', () => {
+  const config = buildStackTauriDevConfig({
+    ...readTauriDevConfigs(),
+    asMergePatch: false,
+    env: {},
+  });
+
+  assert.deepEqual(config.bundle.resources, {
+    '../runtime-assets/default.json': 'runtime/default.json',
+  });
 });
 
 test('buildStackTauriDevConfig applies explicit stack overrides after merging configs', () => {
