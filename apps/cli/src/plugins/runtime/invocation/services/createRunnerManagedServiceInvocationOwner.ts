@@ -171,6 +171,14 @@ function requireBeforeEffect<T>(
             message: 'Requester execution protection is unavailable',
             ...(response.error.cause ? { details: { cause: response.error.cause } } : {}) });
     }
+    // The daemon service client already settled this refusal: a typed daemon code, or its own
+    // classification of an untyped reply with the route status. Carry it, never a new reason.
+    if (!response.ok) {
+        throw new PluginError({ code: response.error.code, message: response.error.message,
+            ...(response.error.retryable !== undefined ? { retryable: response.error.retryable } : {}),
+            ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
+            ...(response.error.cause ? { details: { cause: response.error.cause } } : {}) });
+    }
     return fail(
         'plugin_managed_server_authorization_unavailable',
         'Managed server daemon authorization is unavailable before effect',
