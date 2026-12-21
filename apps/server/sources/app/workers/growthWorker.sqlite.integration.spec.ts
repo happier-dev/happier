@@ -21,6 +21,7 @@ import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/p
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { openWorkflowFinalResultStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -41,12 +42,12 @@ import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/p
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
-import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -63,7 +64,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
@@ -1644,7 +1645,10 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
     });
 
-    it.each(['e2ee', 'plain'] as const)('publishes admitted %s Artifact media through one Cloud occurrence and revokes its delivery URL', async encryptionMode => {
+    it.each([
+        { encryptionMode: 'e2ee', teamScoped: false }, { encryptionMode: 'plain', teamScoped: false },
+        { encryptionMode: 'e2ee', teamScoped: true },
+    ] as const)('publishes admitted $encryptionMode Artifact media through one Cloud occurrence (Team scope $teamScoped)', async ({ encryptionMode, teamScoped }) => {
         await worker.stop();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
@@ -1667,7 +1671,16 @@ describe('Growth worker SQLite execution', () => {
         const currentRecipient = rotated && (await inReadSnapshot(tx =>
             readCurrentAccountResourceRecipientsInTx(tx, [owner.id]))).get(owner.id);
         if (rotated && !currentRecipient) throw new Error('Expected the enrolled Artifact owner recipient');
-        const { store, siteId } = await cloudSite(owner.id);
+        const team = teamScoped ? await db.team.create({ data: { name: 'Artifact publishing', paidSeats: 2 } }) : null;
+        const requester = team ? await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding() } }) : owner;
+        if (team) await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
+            { teamId: team.id, accountId: requester.id, role: 'member', status: 'active' },
+        ] });
+        const authorContent = team ? await createRotatedE2eeAccount({ existingAccountId: requester.id }) : rotated;
+        const { siteId } = await cloudSite(requester.id);
+        const automationId = randomUUID();
         const scheduledPostId = randomUUID();
         const artifactId = randomUUID();
         const blobId = randomUUID();
@@ -1690,19 +1703,18 @@ describe('Growth worker SQLite execution', () => {
             blob: { blobId, content: encryptionMode === 'plain'
                 ? { t: 'plain', v: encodeBase64(image) } : { t: 'encrypted', c: encodeBase64(encrypted) } },
         })).toMatchObject({ ok: true });
-        const due = new Date(Date.now() - 1_000);
+        if (team) await db.artifactGrant.create({ data: {
+            principalKind: 'team', teamId: team.id, artifactId, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const due = new Date(Date.now() + 60_000);
         const revision = { headerVersion: 1, bodyVersion: 1 };
         const handoff = await prepareScheduledMediaKeyHandoff({
-            handoff: { request: { requesterAccountId: owner.id, teamId: null, scheduledPostId,
+            handoff: { request: { requesterAccountId: requester.id, teamId: team?.id ?? null, scheduledPostId,
                 scheduledAt: due.getTime(), artifactId, revision, provider: 'instagram' }, prepared: () => {} },
-            accountId: owner.id, recipient, randomBytes: tweetnacl.randomBytes,
+            accountId: requester.id, recipient, randomBytes: tweetnacl.randomBytes,
             artifact: { artifactId, revision, encryptionMode, dataKey: encryptionMode === 'plain' ? null : key,
                 body: { blobId, mime: 'image/jpeg', sizeBytes: image.length, sha256 } },
         });
-        const admitted = await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
-            { maxStoredBytes: 4096, maxPlaintextBytes: 4096 }));
-        expect(admitted).toEqual({ ok: true, ownerAccountId: owner.id, storedSizeBytes: expect.any(Number) });
-        if (!admitted.ok) throw new Error('Artifact admission failed');
         const grant = JSON.stringify({ token: 'test-token', identity: { id: 'ig-1', handle: 'pub',
             displayName: 'Pub', profileUrl: 'https://instagram.com/pub' }, scopes: [] });
         const storedContent = encodeSensitiveContentForAtRestStorage({
@@ -1713,25 +1725,25 @@ describe('Growth worker SQLite execution', () => {
         });
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
             displayName: 'Instagram', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
-        const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Artifact Social', templateCiphertext: 'opaque-social-definition',
-            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
-            cloudMediaHandoffs: [{ handoff, ownerAccountId: admitted.ownerAccountId,
-                storedSizeBytes: admitted.storedSizeBytes }],
-            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
-                scheduledAt: due, nextRunAt: due } },
+        if (team) await db.savedSecretTeamGrant.create({ data: {
+            resourceId, teamId: team.id, createdByAccountId: owner.id, allowTeamAutomations: true,
         } });
-        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+        const value = { id: scheduledPostId, siteId, ...(team ? { teamId: team.id } : {}),
             account: { service: { pluginId: 'happier.social', localId: 'instagram' }, accountId: 'ig-1' },
             parts: [{ text: 'Image from Home', media: [{ path: 'image.jpg', sha256, size: image.length,
                 mimeType: 'image/jpeg', artifactId, artifactRevision: { headerVersion: 1, bodyVersion: 1 } }] }],
-            scheduledAt: due.getTime(), automationId: automation.id, outcome: null,
+            scheduledAt: due.getTime(), automationId: null, outcome: null,
             cloudCredential: { resourceId, revision: 1 },
-        })).toMatchObject({ ok: true });
-        const api = fastify({ logger: false });
+        };
+        const api = createAuthenticatedTestApp({ authentication: 'real' });
         registerGrowthMediaDeliveryRoute(api, startHostedGrowthMediaDelivery(env).delivery);
+        registerCloudScheduledSocialPostRoutes(api);
+        automationRoutes(api);
+        const signedAccount = async (accountId: string) => ({ authorization: `Bearer ${await createAccountTokenForTests(
+            accountId, { kind: 'account', authority: 'present_user', signIn: 'new' })}` });
         let mediaUrl: URL | undefined;
         let preDeliveryArtifactQueries: string[] = [];
+        let providerPublications = 0;
         observedSql = [];
         const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
@@ -1748,20 +1760,66 @@ describe('Growth worker SQLite execution', () => {
                 expect(fetched.rawPayload).toEqual(image);
                 return new Response(JSON.stringify({ id: 'ig-container-1' }), { status: 200 });
             }
-            if (url.pathname.endsWith('/media_publish')) return new Response(JSON.stringify({ id: 'ig-post-1' }), { status: 200 });
+            if (url.pathname.endsWith('/media_publish')) {
+                providerPublications += 1;
+                return new Response(JSON.stringify({ id: 'ig-post-1' }), { status: 200 });
+            }
             if (url.pathname.endsWith('/ig-container-1')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
             return new Response(JSON.stringify({ permalink: 'https://instagram.com/p/ig-post-1' }), { status: 200 });
         });
         try {
+            const author = await signedAccount(requester.id);
+            const created = await api.inject({ method: 'POST', url: SOCIAL_SCHEDULED_POST_BODY_PATH_V1,
+                headers: author, payload: { value, serverReadableApproved: true } });
+            expect(created.statusCode, created.body).toBe(201);
+            expect(created.json()).toMatchObject({ value: { id: scheduledPostId, outcome: null }, revision: 1 });
+            const workflowDefinitionId = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: {
+                pluginId: value.account.service.pluginId, localId: 'publish-scheduled',
+            } });
+            const workflow = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                inputs: { scheduledPostId, account: value.account } };
+            const workflowContent = authorContent ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
+                kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: authorContent.rotatedRoot },
+                payload: workflow, randomBytes,
+            }) } : { t: 'plain' as const, v: workflow };
+            const armed = await api.inject({ method: 'POST', url: '/v3/automations', headers: author, payload: {
+                automationId, name: 'Artifact Social', enabled: true, assignments: [], workflowDefinitionId,
+                cloudGrowth: { jobKind: 'social_publish', siteId, teamId: team?.id ?? null,
+                    scheduledPostId, mediaHandoffs: [handoff] },
+                triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
+            } });
+            expect(armed.statusCode, armed.body).toBeLessThan(300);
+            const receiptPath = `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${scheduledPostId}`;
+            const linked = await api.inject({ method: 'PUT', url: receiptPath, headers: author,
+                payload: { value: { ...value, automationId }, expectedRevision: 1 } });
+            expect(linked.statusCode, linked.body).toBe(200);
+            expect(linked.json()).toMatchObject({ value: { automationId, outcome: null }, revision: 2 });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(due.getTime() + 1);
             worker = execution.startGrowthWorker({ env: { ...env, ...workerEnv } });
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, select: { id: true } });
             await vi.waitFor(async () => {
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
                     select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
             }, { timeout: 3_000 });
-            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
-            expect(provider).toHaveBeenCalled();
+            const reader = await signedAccount(requester.id);
+            expect(reader.authorization !== author.authorization).toBe(true);
+            const reopened = await api.inject({ method: 'GET', url: receiptPath, headers: reader });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const receipt = reopened.json();
+            expect(receipt).toMatchObject({ value: { id: scheduledPostId, ...(team ? { teamId: team.id } : {}),
+                outcome: { status: 'published', posts: [{ id: 'ig-post-1' }] } } });
+            expect(receipt.revision).toBeGreaterThan(linked.json().revision);
+            if (team) {
+                const differentAccount = await api.inject({ method: 'GET', url: receiptPath, headers: await signedAccount(owner.id) });
+                expect(differentAccount.statusCode).toBe(404);
+                expect(differentAccount.json()).toEqual({ error: 'scheduled_post_not_found' });
+            }
+            expect(providerPublications).toBe(1);
             expect(mediaUrl).toBeDefined();
             expect(preDeliveryArtifactQueries).toEqual([]);
             expect((await api.inject({ method: 'GET', url: mediaUrl!.pathname + mediaUrl!.search })).statusCode).toBe(404);
