@@ -127,7 +127,7 @@ export function HubSectionMenu(props: Readonly<{
                     definition: buildWidgetDefinitionActions({ onAbout: props.onAbout, onAddTo: props.onAddTo }),
                     surface: [
                         ...(props.onOpen ? [{ id: 'open', title: t('common.open'), icon: 'arrow-square-out' as const, onPress: props.onOpen }] : []),
-                        { id: 'customize', title: t('settingsOverview.homeCustomize'), icon: 'sliders-horizontal' as const, onPress: props.onCustomize },
+                        { id: 'customize', title: t('homeIndex.customizeTitle'), icon: 'sliders-horizontal' as const, onPress: props.onCustomize },
                     ],
                     remove: section.hideable ? [{
                         id: 'hide',

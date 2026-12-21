@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { buildHomeHubArtifactIdV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
+import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, projectHomeHubDefaultUsageBasisV1, readHomeHubArtifactLayoutV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { flattenWidgetLayoutWidgetsV1 } from '@happier-dev/protocol/widgets';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -16,6 +16,7 @@ import { loadHomeHubLayoutWarmCache, peekHomeHubLayoutWarmCache, saveHomeHubLayo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { readConfirmedUsagePlanCount, subscribeUsagePlanCount } from '@/sync/api/account/usageQueryInvalidation';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createHomeHubAccountStore } from './homeHubAccountStore';
@@ -55,7 +56,7 @@ function getDemoHomeHubStore(lifetime: ActiveServerAccountScopeLifetime): Store 
         },
         execute: async intent => {
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-            return executeHomeHubLayoutIntent({ intent, scope, transport, execute: createDefaultActionExecutor().execute,
+            return executeHomeHubLayoutIntent({ intent, scope, execute: createDefaultActionExecutor().execute,
                 signal: controller.signal, onApprovalPending: () => {} });
         },
     });
@@ -149,18 +150,23 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
                             run: () => { if (isCurrent()) router.push(buildApprovalHref(id, scope.serverId)); } } });
                 }
             });
+            const readDefaultUsageBasis = () => projectHomeHubDefaultUsageBasisV1(readConfirmedUsagePlanCount(scope));
             const domain = createHomeHubAccountStore({
                 accountId: scope.accountId, transport, isCurrent,
+                defaultUsage: {
+                    read: readDefaultUsageBasis,
+                    subscribe: subscribeUsagePlanCount,
+                },
                 ...(allowsWarmPreview ? {
                     initialProjection: peekHomeHubLayoutWarmCache(scope.serverId, scope.accountId),
                     readWarmProjection: () => loadHomeHubLayoutWarmCache(scope.serverId, scope.accountId, isCurrent),
                 } : {}),
                 persistProjection: projection => { void saveHomeHubLayoutWarmCache(scope.serverId, scope.accountId, projection, isCurrent); },
-                execute: async intent => {
+                execute: async (intent, onRevision) => {
                     if (!isCurrent()) throw new Error('Home Account scope retired');
                     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                    return executeHomeHubLayoutIntent({ intent, scope, transport, execute: createDefaultActionExecutor().execute,
-                        signal: controller.signal, onApprovalPending: approval.requestApproval });
+                    return executeHomeHubLayoutIntent({ intent, scope, execute: createDefaultActionExecutor().execute,
+                        signal: controller.signal, onRevision, onApprovalPending: approval.requestApproval });
                 },
             });
             let references = 0;
@@ -168,33 +174,38 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
             const artifactId = buildHomeHubArtifactIdV1(scope.accountId);
             mounted = { ...domain, isCurrent, retain() {
                 if (++references === 1) {
-                    let forceRefresh = false;
                     const invalidation = new InvalidateSync(async () => {
-                        const force = forceRefresh;
-                        forceRefresh = false;
                         if (!isCurrent()) return;
-                        if (!force) {
-                            const current = storage.getState().artifacts[artifactId];
-                            if (current && domain.holdsRevision({ headerVersion: current.headerVersion, bodyVersion: current.bodyVersion })) return;
-                        }
+                        const current = storage.getState().artifacts[artifactId];
+                        // The read ahead of this invalidation may already have settled the layout.
+                        if (domain.getSnapshot().status === 'ready' && domain.holdsArtifact(current)) return;
                         await domain.refresh();
                     });
-                    const invalidate = (force = false) => {
-                        if (!isCurrent()) return;
-                        if (force) forceRefresh = true;
-                        invalidation.invalidate();
+                    const invalidate = () => {
+                        if (isCurrent()) invalidation.invalidate();
                     };
                     const unsubscribe = storage.subscribe((state, previous) => {
                         if (!isCurrent() || state.artifacts === previous.artifacts) return;
                         const next = state.artifacts[artifactId], old = previous.artifacts[artifactId];
                         if (next === old) return;
-                        invalidate(!next);
+                        if (next?.isDecrypted && next.ownerAccountId === scope.accountId
+                            && next.rawHeader?.kind === HOME_HUB_ARTIFACT_KIND_V1 && next.rawHeader.v === 1
+                            && typeof next.body === 'string' && next.bodyVersion !== undefined) {
+                            const revision = { headerVersion: next.headerVersion, bodyVersion: next.bodyVersion };
+                            if (domain.holdsArtifact(revision)) return;
+                            const layout = readHomeHubArtifactLayoutV1({ header: next.rawHeader, body: next.body });
+                            if (layout) {
+                                domain.acceptArtifactLayout(layout, revision);
+                                return;
+                            }
+                        }
+                        invalidate();
                     }, { artifacts: [artifactId] });
                     // The layout Artifact's changes while away arrive through the changes catch-up into
                     // `storage` above; a reconnect re-reads only a layout whose last read did not succeed.
-                    const reconnect = apiSocket.onReconnected(() => { if (domain.getSnapshot().status !== 'ready') invalidate(true); });
+                    const reconnect = apiSocket.onReconnected(() => { if (domain.getSnapshot().status !== 'ready') invalidate(); });
                     detach = () => { invalidation.stop(); unsubscribe(); reconnect(); };
-                    invalidate(domain.getSnapshot().status !== 'ready');
+                    invalidate();
                 }
                 return () => { if (references > 0 && --references === 0) { detach?.(); detach = null; } };
             } };

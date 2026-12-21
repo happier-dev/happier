@@ -1413,6 +1413,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       ]) } });
     // Describing Home reads the definitions it places by id; the Account's whole artifact inventory is not paged for it.
     expect(inventoryReads).toBe(0);
+    http.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [], nextCursor: null } };
+      throw new Error(`unexpected_post:${url}`);
+    });
     const catalog = await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
       { surface: 'cli', bypassApprovals: true });
     expect(catalog.ok).toBe(true);
@@ -1420,7 +1424,49 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const entries = WidgetInstanceActionOutputSchemasV1['widgets.catalog.list'].parse(catalog.result).entries;
     expect(entries.find(entry => entry.definition.kind === 'artifact' && entry.definition.artifactId === artifactId))
       .toMatchObject({ definition: { kind: 'artifact', artifactId }, availability: 'available', instanceCount: 1 });
-    expect(http.post.mock.calls.filter(([url]) => !String(url).endsWith('/v2/sessions/lookup-by-tags'))).toEqual([]);
+    expect(http.post.mock.calls.filter(([url]) => !['/v2/sessions/lookup-by-tags', '/v3/automations/query']
+      .some(path => String(url).endsWith(path)))).toEqual([]);
+    expect(entries.some(entry => entry.definition.kind === 'builtin' && entry.definition.id === 'deployment_status')).toBe(false);
+    if (bodyKind === 'builtin') {
+      const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+      const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } =
+        await import('@happier-dev/protocol/automations/automationApiV3');
+      const neverRun = AutomationDefinitionDetailSchema.parse({
+        id: 'release-monitor', name: 'Release monitor', description: null, enabled: true, targetType: null,
+        existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        assignments: [], managedTarget: null, observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+        triggers: [{
+          id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+          kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+          sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+          triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1,
+            definition: { kind: 'http', target: { endpoint: 'https://release.example/health', expectStatus: 200 },
+              intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
+        }],
+      });
+      http.post.mockImplementation(async (url: string) => {
+        if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [neverRun], nextCursor: null } };
+        throw new Error(`unexpected_post:${url}`);
+      });
+      expect(await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
+        { surface: 'cli', bypassApprovals: true })).toMatchObject({ ok: true, result: { entries: expect.arrayContaining([
+        expect.objectContaining({ definition: { kind: 'builtin', id: 'deployment_status' }, availability: 'available' }),
+      ]) } });
+      for (const definitions of [
+        { status: 503, data: { error: 'database_connection_unavailable' } },
+        { status: 200, data: { automations: [], nextCursor: null } },
+      ]) {
+        http.post.mockImplementation(async (url: string) => {
+          if (url.endsWith('/v3/automations/query')) return definitions;
+          throw new Error(`unexpected_post:${url}`);
+        });
+        const afterFirstSave = await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
+          { surface: 'cli', bypassApprovals: true });
+        if (!afterFirstSave.ok) throw new Error(afterFirstSave.errorCode);
+        const entries = WidgetInstanceActionOutputSchemasV1['widgets.catalog.list'].parse(afterFirstSave.result).entries;
+        expect(entries.some(entry => entry.definition.kind === 'builtin' && entry.definition.id === 'deployment_status')).toBe(false);
+      }
+    }
   });
   it.each(['widget-area-layout.v1', 'home-hub-layout.v1'])('refuses approved agent public publication of %s before transport', async kind => {
     http.get.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption')

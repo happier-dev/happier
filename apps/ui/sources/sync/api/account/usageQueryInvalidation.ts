@@ -3,7 +3,7 @@ import type { Profile } from '@/sync/domains/profiles/profile';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readRegisteredStorageState, subscribeRegisteredStorageState, subscribeRegisteredStorageMachineUpdates } from '@/sync/domains/state/storageStateReaderBridge';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { readConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
@@ -15,8 +15,8 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
 import { resolveMachineReachability, readMachineRequestReachabilityRevision, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { readConnectedServiceDeclaredCapabilities, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { projectUsageQuotaAccountSources } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { getConnectedServiceRegistrySnapshot, readConnectedServiceDeclaredCapabilities, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { countConfirmedUsagePlans, projectUsageQuotaAccountSources } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageQueryPeriod, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -252,6 +252,20 @@ type QuotaAccount = Profile['connectedAccountsV4'][number];
 
 export function readUsageQuotaAccountProjection(accounts: readonly QuotaAccount[]) {
     return projectUsageQuotaAccountSources(accounts, readConnectedServiceDeclaredCapabilities);
+}
+
+/** Scoped configured plan membership. It requires no Usage ledger, quota or pool read. */
+export function readConfirmedUsagePlanCount(scope: ServerAccountScope) {
+    const state = readRegisteredStorageState();
+    if (!state || !areServerAccountScopesEqual(state.profileScope, scope)) return 0;
+    const registry = getConnectedServiceRegistrySnapshot(scope);
+    return countConfirmedUsagePlans(state.profile.connectedAccountsV4, service => readConnectedServiceDeclaredCapabilities(service, registry));
+}
+
+export function subscribeUsagePlanCount(listener: () => void): () => void {
+    const detachProfile = subscribeRegisteredStorageState(listener, { profileScope: true, profile: ['connectedAccountsV4'] });
+    const detachServices = subscribeConnectedServiceRegistry(listener);
+    return () => { detachProfile(); detachServices(); };
 }
 
 function quotaAccountInput({ lastUsedAt: _lastUsedAt, ...account }: QuotaAccount) {

@@ -19,17 +19,44 @@ export { HomeHubLayoutIntentSchema };
 export type { HomeHubLayoutIntent } from '../../home/homeHubLayoutV1.js';
 
 export const HomeHubLayoutGetInputSchema = lazyZodSchema(() => z.strictObject({}));
-export const HomeHubLayoutUpdateInputSchema = lazyZodSchema(() => z.strictObject({ intent: HomeHubLayoutIntentSchema }));
+export const HomeHubLayoutUpdateInputSchema: z.ZodMiniObject<{ intent: typeof HomeHubLayoutIntentSchema }, z.core.$strict> = lazyZodSchema(() => z.strictObject({ intent: HomeHubLayoutIntentSchema }));
 export const HomeReachNudgeDismissInputSchema = lazyZodSchema(() => z.strictObject({ homeServerId: z.string().check(z.trim(), z.minLength(1)) }));
 export const HomeReachNudgeDismissResultSchema = lazyZodSchema(() => z.strictObject({ homeIdentityId: z.string().check(z.minLength(1)), dismissed: z.literal(true) }));
 const builtinSectionSchema = lazyZodSchema(() => z.strictObject({ id: sectionId, kind: z.literal('builtin'), hidden: z.boolean(), hideable: z.boolean(), frameStyle: z.optional(z.enum(['card', 'plain'])) }));
-const widgetSectionSchema = lazyZodSchema(() => z.strictObject({ id: sectionId, kind: z.literal('widget'), hidden: z.boolean(), hideable: z.literal(true), frameStyle: z.optional(z.enum(['card', 'plain'])), instance: WidgetInstanceV1Schema, size: WidgetSizeV1Schema }));
-const groupSectionSchema = lazyZodSchema(() => z.strictObject({ id: sectionId, kind: z.literal('group'), hidden: z.boolean(), hideable: z.literal(true), frameStyle: z.enum(['card', 'plain']), group: WidgetLayoutGroupV1Schema, children: z.array(widgetSectionSchema) }));
-export const HomeHubLayoutResultSchema = lazyZodSchema(() => z.strictObject({
+const widgetSectionSchema: z.ZodMiniObject<{
+  id: typeof sectionId;
+  kind: z.ZodMiniLiteral<'widget'>;
+  hidden: z.ZodMiniBoolean<boolean>;
+  hideable: z.ZodMiniLiteral<true>;
+  frameStyle: z.ZodMiniOptional<z.ZodMiniEnum<{ card: 'card'; plain: 'plain' }>>;
+  instance: typeof WidgetInstanceV1Schema;
+  size: typeof WidgetSizeV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({ id: sectionId, kind: z.literal('widget'), hidden: z.boolean(), hideable: z.literal(true), frameStyle: z.optional(z.enum(['card', 'plain'])), instance: WidgetInstanceV1Schema, size: WidgetSizeV1Schema }));
+const groupSectionSchema: z.ZodMiniObject<{
+  id: typeof sectionId;
+  kind: z.ZodMiniLiteral<'group'>;
+  hidden: z.ZodMiniBoolean<boolean>;
+  hideable: z.ZodMiniLiteral<true>;
+  frameStyle: z.ZodMiniEnum<{ card: 'card'; plain: 'plain' }>;
+  group: typeof WidgetLayoutGroupV1Schema;
+  children: z.ZodMiniArray<typeof widgetSectionSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({ id: sectionId, kind: z.literal('group'), hidden: z.boolean(), hideable: z.literal(true), frameStyle: z.enum(['card', 'plain']), group: WidgetLayoutGroupV1Schema, children: z.array(widgetSectionSchema) }));
+const artifactRevisionSchema = lazyZodSchema(() => z.strictObject({
+  headerVersion: z.number().check(z.int(), z.nonnegative()),
+  bodyVersion: z.number().check(z.int(), z.nonnegative()),
+}));
+export const HomeHubLayoutResultSchema: z.ZodMiniObject<{
+  layout: typeof HomeHubLayoutV1Schema;
+  sections: z.ZodMiniArray<z.ZodMiniDiscriminatedUnion<[typeof builtinSectionSchema, typeof widgetSectionSchema, typeof groupSectionSchema], 'kind'>>;
+  availableWidgetIds: z.ZodMiniArray<typeof sectionId>;
+  hiddenSetupStepIds: z.ZodMiniArray<typeof sectionId>;
+  artifactRevision: z.ZodMiniOptional<typeof artifactRevisionSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   layout: HomeHubLayoutV1Schema,
   sections: z.array(z.discriminatedUnion('kind', [builtinSectionSchema, widgetSectionSchema, groupSectionSchema])),
   availableWidgetIds: z.array(sectionId),
   hiddenSetupStepIds: z.array(sectionId),
+  artifactRevision: z.optional(artifactRevisionSchema),
 }));
 
 type SimpleHomeLayoutApprovalEffect = 'move' | 'moveIntoGroup' | 'moveOutOfGroup' | 'reorder'

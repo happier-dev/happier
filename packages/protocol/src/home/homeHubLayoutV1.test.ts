@@ -40,6 +40,14 @@ const AVAILABLE: HomeHubWidgetInput = { key: 'acme.ci/runs', homeDefault: 'avail
 const SHOWN_ID = homeHubDefaultWidgetInstanceId(SHOWN.key);
 const AVAILABLE_ID = homeHubDefaultWidgetInstanceId(AVAILABLE.key);
 
+it('gives the default Home Daily widget a 30-day calendar', () => {
+    const daily = getHomeHubDefaultLayoutV1().items.find(item => item.kind === 'widget'
+        && item.instance.definition.kind === 'builtin' && item.instance.definition.id === 'usage_daily');
+    expect(daily).toMatchObject({ size: 'wide', instance: { bindings: {
+        period: { kind: 'value', value: { relative: '30days' } },
+    } } });
+});
+
 describe('configured Home placements', () => {
     it.each(['widget', 'group'] as const)('hides and restores the same configured %s without losing placement or bindings', kind => {
         const instance = { v: 1 as const, id: 'configured', definition: { kind: 'builtin' as const, id: 'machine_vitals' as const },
@@ -414,13 +422,13 @@ describe('home hub layout', () => {
 
 describe('the default Home order', () => {
     // A new Account's first fold is the composer and its widgets (owner 12-19, `final-1212/home`): Get set up keeps its
-    // cards but follows the widgets, after the row of three smalls that ends with Latest runs.
+    // cards after the preset widgets.
     it('puts the composer and widgets first and Get set up after them', () => {
         const ids = resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections.map(section => section.id);
         const widgets = ids.filter(id => id.startsWith('default:'));
         expect(widgets.length).toBeGreaterThan(0);
-        expect(ids.slice(0, 3)).toEqual(['start', 'attention', 'reviews']);
-        expect(ids.slice(-2)).toEqual(['automations', 'setup']);
+        expect(ids.slice(0, 3)).toEqual(['start', 'attention', homeHubDefaultWidgetInstanceId('builtin:usage_parallel')]);
+        expect(ids.slice(-2)).toEqual(['reviews', 'setup']);
         expect(ids.indexOf('setup')).toBeGreaterThan(Math.max(...widgets.map(id => ids.indexOf(id))));
     });
 

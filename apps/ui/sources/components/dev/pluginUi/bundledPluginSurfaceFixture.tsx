@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type {
   PluginUiHostApi,
   RenderContext,
@@ -261,6 +262,8 @@ export function BundledPluginSurfaceMount(
     displayName: string;
     context: SurfaceContext;
     hostApi: PluginUiHostApi;
+    ephemeralSharedScope?: PluginUiEphemeralSharedScope;
+    widgetPresentation?: RenderContext['widgetPresentation'];
     launchInput?: RenderContext['launchInput'];
     /** The page location a page surface opens at, as the host's page route would deliver it. */
     subPath?: string;
@@ -291,6 +294,7 @@ export function BundledPluginSurfaceMount(
       hostApi: props.hostApi,
       activity: Object.freeze({ active: true }),
       signal: new AbortController().signal,
+      ...(props.widgetPresentation === undefined ? {} : { widgetPresentation: props.widgetPresentation }),
       ...(props.launchInput === undefined
         ? {}
         : { launchInput: props.launchInput }),
@@ -300,16 +304,21 @@ export function BundledPluginSurfaceMount(
     return entry
       ? React.cloneElement(
           entry as React.ReactElement<Record<string, unknown>>,
-          { presentationHost },
+          {
+            presentationHost,
+            ...(props.ephemeralSharedScope ? { ephemeralSharedScope: props.ephemeralSharedScope } : {}),
+          },
         )
       : null;
   }, [
     presentationHost,
     props.context,
+    props.ephemeralSharedScope,
     props.hostApi,
     props.launchInput,
     props.module,
     props.pluginId,
     props.subPath,
+    props.widgetPresentation,
   ]);
 }

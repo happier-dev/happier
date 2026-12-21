@@ -3,9 +3,9 @@ import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
 import { sha1 } from '@noble/hashes/legacy.js';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { HomeHubLayoutIntentSchema, normalizeHomeHubLayoutV1, getHomeHubDefaultLayoutV1, HOME_HUB_BUILTIN_DEFINITIONS,
+import { HomeHubLayoutIntentSchema, readStoredHomeHubLayoutV1, getHomeHubDefaultLayoutV1, HOME_HUB_BUILTIN_DEFINITIONS,
     applyHomeHubLayoutIntent, buildHomeHubLayoutResult, captureHomeHubWidgetPresentationV1, HomeHubMutationErrorV1,
-    type HomeHubLayoutIntent, type HomeHubLayoutValue, type HomeHubWidgetInput, type HomeHubBuiltinDefinition, type HomeHubWidgetPresentationV1 } from './homeHubLayoutV1.js';
+    type HomeHubDefaultUsageBasisV1, type HomeHubLayoutIntent, type HomeHubLayoutValue, type HomeHubWidgetInput, type HomeHubBuiltinDefinition, type HomeHubWidgetPresentationV1 } from './homeHubLayoutV1.js';
 
 export const HOME_HUB_ARTIFACT_KIND_V1 = 'home-hub-layout.v1';
 // Artifact ids are globally unique UUIDs in a Home database. UUID v5 gives this Account one
@@ -30,7 +30,9 @@ export type HomeHubArtifactTransportV1 = Pick<WorkBoardArtifactTransportV1, 'upd
     create(input: Parameters<WorkBoardArtifactTransportV1['create']>[0]): Promise<HomeHubArtifactV1>;
     read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<HomeHubArtifactV1 | null>;
 }>;
-export type HomeHubLayoutResultV1 = ReturnType<typeof buildHomeHubLayoutResult>;
+export type HomeHubLayoutResultV1 = ReturnType<typeof buildHomeHubLayoutResult> & Readonly<{
+    artifactRevision?: WorkBoardArtifactRevisionV1;
+}>;
 export type HomeHubArtifactPortV1 = Readonly<{
     read(signal?: AbortSignal): Promise<HomeHubLayoutValue>;
     apply(intent: HomeHubLayoutIntent, signal?: AbortSignal): Promise<HomeHubLayoutResultV1>;
@@ -38,10 +40,10 @@ export type HomeHubArtifactPortV1 = Readonly<{
     captureWidgetPresentation(layout: HomeHubLayoutValue, instanceId: string, signal?: AbortSignal): Promise<HomeHubWidgetPresentationV1>;
 }>;
 
-function open(artifact: WorkBoardArtifactV1): HomeHubLayoutValue {
+export function readHomeHubArtifactLayoutV1(artifact: Pick<WorkBoardArtifactV1, 'header' | 'body'>): HomeHubLayoutValue | null {
     if (artifact.header.kind !== HOME_HUB_ARTIFACT_KIND_V1 || artifact.header.v !== 1 || typeof artifact.body !== 'string') throw new HomeHubMutationErrorV1('invalid_home_hub_record');
-    try { return normalizeHomeHubLayoutV1(JSON.parse(artifact.body)); }
-    catch { return getHomeHubDefaultLayoutV1(); }
+    try { return readStoredHomeHubLayoutV1(JSON.parse(artifact.body)); }
+    catch { return null; }
 }
 const header = { kind: HOME_HUB_ARTIFACT_KIND_V1, v: 1, title: 'Home layout' };
 
@@ -50,6 +52,7 @@ export function createHomeHubArtifactPortV1(transport: HomeHubArtifactTransportV
     accountId: string;
     shouldContinue?: () => boolean;
     builtins?: readonly HomeHubBuiltinDefinition[];
+    readDefaultUsageBasis?: (signal?: AbortSignal) => HomeHubDefaultUsageBasisV1 | undefined | Promise<HomeHubDefaultUsageBasisV1 | undefined>;
     readWidgets?: (signal?: AbortSignal, layout?: HomeHubLayoutValue) => readonly HomeHubWidgetInput[] | Promise<readonly HomeHubWidgetInput[]>;
     onLayout?: (layout: HomeHubLayoutValue, revision?: WorkBoardArtifactRevisionV1) => void;
 }>): HomeHubArtifactPortV1 {
@@ -76,10 +79,16 @@ export function createHomeHubArtifactPortV1(transport: HomeHubArtifactTransportV
         return layout;
     };
     const builtins = options.builtins ?? HOME_HUB_BUILTIN_DEFINITIONS;
+    const readDefaultUsageBasis = async (signal?: AbortSignal) => {
+        const basis = await options.readDefaultUsageBasis?.(signal);
+        check(signal);
+        return basis;
+    };
     return {
         async read(signal) {
             const artifact = await fetch(signal);
-            return accept(artifact ? open(artifact) : getHomeHubDefaultLayoutV1(), artifact?.revision);
+            const stored = artifact && readHomeHubArtifactLayoutV1(artifact);
+            return accept(stored ?? getHomeHubDefaultLayoutV1(await readDefaultUsageBasis(signal)), artifact?.revision, signal);
         },
         async describe(layout, signal) { return buildHomeHubLayoutResult(layout, builtins, await widgets(layout, signal)); },
         async captureWidgetPresentation(layout, instanceId, signal) {
@@ -89,11 +98,15 @@ export function createHomeHubArtifactPortV1(transport: HomeHubArtifactTransportV
             const intent = HomeHubLayoutIntentSchema.parse(rawIntent);
             for (;;) {
                 const artifact = await fetch(signal);
-                const current = artifact ? open(artifact) : getHomeHubDefaultLayoutV1();
+                const stored = artifact && readHomeHubArtifactLayoutV1(artifact);
+                const basis = !stored || intent.kind === 'reset' ? await readDefaultUsageBasis(signal) : undefined;
+                const current = stored ?? getHomeHubDefaultLayoutV1(basis);
                 const evidence = await widgets(current, signal);
-                const next = applyHomeHubLayoutIntent(current, builtins, evidence, intent);
-                const complete = (layout: HomeHubLayoutValue, revision?: WorkBoardArtifactRevisionV1) =>
-                    buildHomeHubLayoutResult(accept(layout, revision, signal), builtins, evidence);
+                const next = applyHomeHubLayoutIntent(current, builtins, evidence, intent, basis);
+                const complete = (layout: HomeHubLayoutValue, revision?: WorkBoardArtifactRevisionV1) => ({
+                    ...buildHomeHubLayoutResult(accept(layout, revision, signal), builtins, evidence),
+                    ...(revision ? { artifactRevision: revision } : {}),
+                });
                 if (next === current) return complete(current, artifact?.revision);
                 check(signal);
                 if (!artifact) {
@@ -106,8 +119,8 @@ export function createHomeHubArtifactPortV1(transport: HomeHubArtifactTransportV
                         continue;
                     }
                     validate(acknowledged);
-                    const winner = open(acknowledged);
-                    if (sameStrictJsonValue(winner, next)) return complete(winner, acknowledged.revision);
+                    const winner = readHomeHubArtifactLayoutV1(acknowledged);
+                    if (winner && sameStrictJsonValue(winner, next)) return complete(winner, acknowledged.revision);
                     // Another client created the singleton first: replay against its authoritative content.
                     continue;
                 }

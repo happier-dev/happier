@@ -152,6 +152,7 @@ import { DeploymentEnvironmentCreateIntentInputV1Schema, resolveDeploymentPrevie
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
+import { HomeHubMutationErrorV1, projectHomeHubDefaultUsageBasisV1 } from '@happier-dev/protocol/home/homeHubLayoutV1';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
 import { createCliSessionCapabilitiesActionDeps } from './cliActionDeps/createCliSessionCapabilitiesActionDeps';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -494,8 +495,17 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...(!context.defaultSessionId && params.sessionId ? { defaultSessionId: params.sessionId } : {}) });
   const todoHomeServerId = params.serverId ?? configuration.activeServerId;
   const todoHomeBaseUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  const homeHubArtifactPort = roleArtifactStore && homeAccountId ? createHomeHubArtifactPortV1(createAcknowledgedAccountArtifactTransport(roleArtifactStore), {
+  const homeHubArtifactPort = roleArtifactStore && homeCredentials && homeAccountId ? createHomeHubArtifactPortV1(createAcknowledgedAccountArtifactTransport(roleArtifactStore), {
     accountId: homeAccountId, readWidgets: (signal, layout) => readHomeWidgets(signal, layout),
+    readDefaultUsageBasis: async signal => {
+      const { fetchAccountProfile } = await import('@/api/accountProfile');
+      const { readCliUsageServiceCapabilities } = await import('@/usage/readCliUsageQuota');
+      const { countConfirmedUsagePlans } = await import('@happier-dev/protocol/usage/resolveUsagePageAggregation');
+      const profile = await fetchAccountProfile({ token: homeCredentials.token, projection: 'connected-accounts', signal });
+      if (profile.id !== homeAccountId) throw new HomeHubMutationErrorV1('home_hub_account_mismatch');
+      const accounts = profile.connectedAccountsV4;
+      return projectHomeHubDefaultUsageBasisV1(countConfirmedUsagePlans(accounts, await readCliUsageServiceCapabilities(accounts)));
+    },
   }) : null;
   const createRoleSettingsCustody = (operation: CliActionDepsParams['savedSecretOperationContext']) => {
     const credentials = operation?.credentials ?? params.credentials;

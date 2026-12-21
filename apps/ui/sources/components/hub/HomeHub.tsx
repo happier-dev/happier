@@ -9,6 +9,7 @@ import { useReturningGreeting } from '@/components/onboarding/preAuth/useReturni
 import { useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { SessionGettingStartedGuidance } from '@/components/sessions/guidance/SessionGettingStartedGuidance';
+import { isUsageQueryWidget, readStandaloneUsageWidgetClauses, UsageWidgetBatchProvider } from '@/components/settings/usage/widgets/usageWidgetBatch';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import { isSessionGettingStartedGuidanceHome } from '@/components/sessions/guidance/gettingStartedModel';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -339,24 +340,39 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
         account ? { serverId: account.serverId, accountId: account.accountId, owner: { kind: 'home' } } : null
     ), [account]);
     // Edit inputs… and the card's repair line: this copy only, through the Home layout owner.
-    const saveInputs = React.useCallback((bindings: WidgetInputBindingsV1) => (
-        runWidgetSetupCommand(() => setInputs(instance.id, bindings), t('widgetAdd.saveFailed'))
+    const saveInputs = React.useCallback((bindings: WidgetInputBindingsV1, paths?: string[]) => (
+        runWidgetSetupCommand(() => setInputs(instance.id, bindings, paths), t('widgetAdd.saveFailed'))
     ), [instance.id, setInputs]);
     // Inside a group with inputs, following the group is one of this copy's choices.
     const groupContext = props.parent?.group.group.context;
     const groupLabels = props.parent?.labels;
     const context = React.useMemo(() => widgetGroupSurfaceContext(HOME_CONTEXT, groupContext, groupLabels), [groupContext, groupLabels]);
-    const edit = useWidgetInputsEditor({ instance, candidate: widget, scope, context, audience: 'personal', setInputs: saveInputs, testID });
+    const edit = useWidgetInputsEditor({ instance, candidate: widget, scope, context, audience: 'personal', setInputs: saveInputs, patchInputs: true, testID });
     const followed = useWidgetGroupCardSource(instance, widget, HOME_CONTEXT, scope?.owner, groupContext, groupLabels, props.parent?.header);
-    const childTitle = props.childTitle;
+    const { items } = props.layout;
+    const { topLevelIds, groupOperations, widgetDrag, homeSurface, movementSourceItem, childTitle, groupNames } = props;
+    const { id, size } = props.section;
     // Group destinations walk the whole layout and fit each group: the menu asks for them only when it opens.
-    const groupActions = () => buildWidgetGroupMembershipActions({ instanceId: instance.id, size: props.section.size, items: props.layout.items,
-        topLevelIds: props.topLevelIds, childTitle, operations: props.groupOperations });
+    const groupActions = React.useCallback(() => buildWidgetGroupMembershipActions({ instanceId: id, size, items,
+        topLevelIds, childTitle, operations: groupOperations }), [id, size, items, topLevelIds, childTitle, groupOperations]);
     const parent = props.parent;
-    const sizeLimit = parent ? resolveWidgetGroupChildSizeLimit({ group: parent.group.group, groupName: homeHubSectionTitle(parent.group),
-        surface: 'home', sizes: resolveWidgetSizeChoicesV1('home', widget?.sizeDeclaration).sizes }) : undefined;
-    const inGroup = parent ? { index: parent.index, count: parent.group.children.length,
-        onMove: (delta: -1 | 1) => props.groupOperations.move(instance.id, parent.index + delta, parent.group.id) } : undefined;
+    const group = parent?.group;
+    const groupIndex = parent?.index;
+    const sizeLimit = React.useMemo(() => group ? resolveWidgetGroupChildSizeLimit({ group: group.group, groupName: homeHubSectionTitle(group),
+        surface: 'home', sizes: resolveWidgetSizeChoicesV1('home', widget?.sizeDeclaration).sizes }) : undefined, [group, widget?.sizeDeclaration]);
+    const inGroup = React.useMemo(() => group && groupIndex !== undefined ? { index: groupIndex, count: group.children.length,
+        onMove: (delta: -1 | 1) => groupOperations.move(id, groupIndex + delta, group.id) } : undefined, [group, groupIndex, groupOperations, id]);
+    const followSource = React.useMemo(() => followed
+        ? { value: followed.value, wide: parent?.wide ?? true, groupNamesValue: followed.namedInHeader } : undefined, [followed, parent?.wide]);
+    const title = resolveWidgetInstanceTitle(instance, widget);
+    const groupId = group?.id;
+    const entityDrag = React.useMemo<SessionSurfaceEntityBinding | undefined>(() => widgetDrag && homeSurface ? {
+        ...widgetDrag,
+        ...homeCardTarget({ surface: homeSurface, items, itemId: id, topLevelIds, title, groupId, sourceItem: movementSourceItem, childTitle, groupNames }),
+        title,
+        getItem: () => items.some(item => item.kind === 'widget' ? item.instance.id === id
+            : item.children.some(child => child.instance.id === id)) ? { kind: 'home-section', scope: widgetDrag.scope, sectionId: id } : null,
+    } : undefined, [widgetDrag, homeSurface, items, id, topLevelIds, title, groupId, movementSourceItem, childTitle, groupNames]);
     // An HTML copy's guest frame reaches only what its network choice allows (the Board's panel).
     const network = useWidgetInstanceNetworkEditor({ instance, candidate: widget, scope, anchorRef: edit.anchorRef, testID,
         setNetwork: value => runWidgetSetupCommand(() => setNetwork(instance.id, value), t('sessionBoard.item.network.failed')) });
@@ -364,7 +380,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
     const definition = useWidgetDefinitionFlows({ instance, size: props.section.size, scope, providedContext: widgetProvidedContext(context), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     // Rename stays optional (lab dbind N1): an empty name, or the widget's own, goes back to it.
     const renaming = useWidgetFrameRename({
-        title: resolveWidgetInstanceTitle(instance, widget),
+        title,
         testID,
         serverId: scope?.serverId,
         onRename: (next) => {
@@ -373,7 +389,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
         },
     });
     // "Open <plugin>" is the card's footer; the menu keeps Edit inputs, Rename, width, hide, move and Customize.
-    const menu = (
+    const menu = React.useMemo(() => (
         <HubSectionMenu
             section={props.section}
             index={props.index}
@@ -389,7 +405,8 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
             groupActions={groupActions}
             {...(sizeLimit ? { sizeLimit } : {})}
         />
-    );
+    ), [props.section, props.index, props.layout, props.onCustomize, edit.anchorRef, edit.editInputs, renaming.begin,
+        network.onNetwork, definition.about, definition.addTo, inGroup, groupActions, sizeLimit]);
     return (
         <>
             <HubWidgetSection
@@ -401,6 +418,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
                 inRowOfThree={props.inRowOfThree === true}
                 leads={props.leads === true}
                 menu={menu}
+                accessory={edit.headerChoice}
                 frameStyle={frameStyle}
                 tracker={props.tracker}
                 titleEditor={renaming.field}
@@ -408,19 +426,9 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
                 showGrip={props.showGrips}
                 preview={props.layout.preview}
                 groupBindings={groupContext}
-                {...(followed ? { followSource: { value: followed.value, wide: parent?.wide ?? true, groupNamesValue: followed.namedInHeader } } : {})}
+                {...(followSource ? { followSource } : {})}
                 {...(edit.onRepairInputs ? { onRepairInputs: edit.onRepairInputs } : {})}
-                {...(props.widgetDrag && props.homeSurface ? { entityDrag: { ...props.widgetDrag,
-                    // The line between cards reorders here; inside a group, within that group (lab wgdnd B).
-                    ...homeCardTarget({ surface: props.homeSurface, items: props.layout.items, itemId: props.section.id,
-                        topLevelIds: props.topLevelIds,
-                        title: resolveWidgetInstanceTitle(props.section.instance, props.section.widget),
-                        groupId: props.parent?.group.id, sourceItem: props.movementSourceItem, childTitle, groupNames: props.groupNames }),
-                    title: resolveWidgetInstanceTitle(props.section.instance, props.section.widget),
-                    getItem: () => props.layout.items.some(item => item.kind === 'widget' ? item.instance.id === props.section.id
-                        : item.children.some(child => child.instance.id === props.section.id))
-                        ? { kind: 'home-section', scope: props.widgetDrag!.scope, sectionId: props.section.id } : null,
-                } } : {})}
+                {...(entityDrag ? { entityDrag } : {})}
             />
             {edit.popover}
             {definition.panel}
@@ -510,6 +518,11 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
     const prepainting = localChrome !== null;
     const layout = useHomeHubLayout(prepainting);
+    const [usageClauses] = React.useState(readStandaloneUsageWidgetClauses);
+    const usageWidgetIds = React.useMemo(() => layout.sections
+        .flatMap(section => section.hidden || section.kind === 'builtin' ? [] : section.kind === 'group' ? section.children : [section])
+        .filter(section => !section.hidden && section.widget && section.instance.definition.kind === 'builtin' && isUsageQueryWidget(section.instance.definition.id))
+        .map(section => section.instance.id), [layout.sections]);
     const topLevelIds = layout.order;
     const [customizeOpen, setCustomizeOpen] = React.useState(false);
     // Brief me (lab voice-moments B0/B1): the greeting turns into the brief, in place, while open.
@@ -803,7 +816,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         <View style={styles.headerActions}>
             {!heroActive ? <LookChip target={HOME_LOOK_TARGET} /> : null}
             {heroActive ? null : briefEntry}
-            <HubCustomizeButton open={customizeOpen} onOpenChange={next => next ? openCustomize() : closeCustomize()} />
+            {customizeOpen ? null : <HubCustomizeButton onPress={openCustomize} />}
         </View>
     );
     const sections = (
@@ -824,25 +837,27 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             </React.Suspense>
             <SessionSurfaceEntityFeedback kind="home-section" scope={accountScope} address={null} testID="home-hub.widget-move" />
             <SessionSurfaceEntityTargetFeedback drag={homeDrop} testID="home-hub.widget-move" />
-            <HomeHubSectionList
-                // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
-                // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
-                sections={listSections}
-                // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
-                leadCardId={firstRunLeadId}
-                renderSection={(section, index, placement) => {
-                    if (section.kind === 'builtin') {
-                        if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
-                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
-                    }
-                    return (
-                        // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
-                        <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
-                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
-                        </WidgetGroupMembershipArrivalView>
-                    );
-                }}
-            />
+            <UsageWidgetBatchProvider enabled={!prepainting && !layout.preview} clauses={usageClauses} queryWidgetIds={usageWidgetIds}>
+                <HomeHubSectionList
+                    // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
+                    // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
+                    sections={listSections}
+                    // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
+                    leadCardId={firstRunLeadId}
+                    renderSection={(section, index, placement) => {
+                        if (section.kind === 'builtin') {
+                            if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
+                            return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
+                        }
+                        return (
+                            // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
+                            <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
+                                <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
+                            </WidgetGroupMembershipArrivalView>
+                        );
+                    }}
+                />
+            </UsageWidgetBatchProvider>
             {customizeOpen && widgetDrag && surface ? (
                 <HomeNewRowTarget widgetDrag={widgetDrag} surface={surface} layout={layout} topLevelIds={topLevelIds} sourceItem={movement.sourceItem} />
             ) : null}

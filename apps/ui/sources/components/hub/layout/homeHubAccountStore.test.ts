@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createHomeHubAccountStore } from './homeHubAccountStore';
-import { getHomeHubDefaultLayoutV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
+import { projectHomeHubDefaultUsageBasisV1, getHomeHubDefaultLayoutV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
+import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
+import { storage } from '@/sync/domains/state/storage';
+import { readConfirmedUsagePlanCount, subscribeUsagePlanCount } from '@/sync/api/account/usageQueryInvalidation';
 
 function fixture() {
     // The persisted Artifact transport is the system boundary; real semantic admission runs below it.
@@ -11,6 +14,78 @@ function fixture() {
 }
 
 describe('mounted Home Account Artifact projection', () => {
+    it('keeps the read owner’s typed refusal for the initial Home alert', async () => {
+        const { transport, owner } = fixture();
+        const refusal = projectActionExecuteFailure({ ok: false, error: 'Access refused', errorCode: 'artifact_access_forbidden' });
+        const store = createHomeHubAccountStore({
+            accountId: 'one', isCurrent: () => true,
+            transport: { ...transport, read: async () => { throw refusal; } },
+            execute: async intent => (await owner.apply(intent)).layout,
+        });
+
+        await store.refresh();
+
+        expect(store.getSnapshot()).toMatchObject({ status: 'error', hasSnapshot: false,
+            errorCode: 'artifact_access_forbidden' });
+    });
+
+    it('reprojects held absence from distinct configured Usage plans and releases demand on first edit', async () => {
+        const { transport: boundary } = fixture();
+        const previous = storage.getState();
+        const scope = { serverId: 'home', accountId: 'one' };
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const first: typeof previous.profile.connectedAccountsV4[number] = {
+            ref: { service, accountId: 'first' }, status: 'connected', authenticationModeId: 'manual',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+            configurationReady: false, configurationRevision: null, scopes: [],
+        };
+        const second = { ...first, ref: { service, accountId: 'second' }, status: 'needs_reauth' } as const;
+        const publishAccounts = (...connectedAccountsV4: typeof previous.profile.connectedAccountsV4) =>
+            storage.setState({ profileScope: scope, profile: { ...previous.profile, connectedAccountsV4 } });
+        let reads = 0;
+        let writes = 0;
+        const transport: HomeHubArtifactTransportV1 = {
+            read: (...args) => { reads++; return boundary.read(...args); },
+            create: (...args) => { writes++; return boundary.create(...args); },
+            update: (...args) => { writes++; return boundary.update(...args); },
+        };
+        const read = () => projectHomeHubDefaultUsageBasisV1(readConfirmedUsagePlanCount(scope));
+        const owner = createHomeHubArtifactPortV1(transport, { accountId: scope.accountId, readDefaultUsageBasis: read });
+        const store = createHomeHubAccountStore({
+            accountId: scope.accountId, transport, isCurrent: () => true,
+            defaultUsage: { read, subscribe: subscribeUsagePlanCount },
+            execute: async (intent, onRevision) => {
+                const result = await owner.apply(intent);
+                if (result.artifactRevision) onRevision(result.artifactRevision);
+                return result.layout;
+            },
+        });
+        publishAccounts(first, first, { ...second, ref: { ...second.ref, service: { pluginId: 'unknown.plan', localId: 'plan' } } });
+        const detach = store.subscribe(() => {});
+        try {
+            await store.refresh();
+            expect(store.getSnapshot().layout).toBe(getHomeHubDefaultLayoutV1());
+            publishAccounts(first, second);
+            expect(store.getSnapshot().layout).toBe(getHomeHubDefaultLayoutV1({ showResets: true }));
+            expect({ reads, writes }).toEqual({ reads: 1, writes: 0 });
+
+            await store.dispatch({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true }, { rethrow: true });
+            const saved = store.getSnapshot().layout;
+            expect({ reads, writes }).toEqual({ reads: 2, writes: 1 });
+            publishAccounts(first);
+            expect(store.getSnapshot().layout).toBe(saved);
+            expect(await owner.read()).toEqual(saved);
+            expect({ reads, writes }).toEqual({ reads: 3, writes: 1 });
+
+            await store.dispatch({ kind: 'reset' }, { rethrow: true });
+            expect(store.getSnapshot().layout).toEqual(getHomeHubDefaultLayoutV1());
+            expect({ reads, writes }).toEqual({ reads: 4, writes: 2 });
+        } finally {
+            detach();
+            storage.setState({ profileScope: previous.profileScope, profile: previous.profile });
+        }
+    });
+
     it('shows the last verified layout before a held Artifact read and retains its identity when confirmed', async () => {
         const { transport, owner } = fixture();
         await owner.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true });
@@ -217,7 +292,7 @@ describe('mounted Home Account Artifact projection', () => {
         expect(store.getSnapshot()).toBe(acknowledged);
     });
 
-    it('does not advance heldRevision when a read races a local write and is discarded (SECURITY-51 L2)', async () => {
+    it('does not advance the held Artifact revision when a read races a local write and is discarded (SECURITY-51 L2)', async () => {
         const { transport, owner } = fixture();
         await owner.apply({ kind: 'visibility', sectionId: 'setup', hidden: true });
         let finishRead!: () => void;
@@ -243,7 +318,7 @@ describe('mounted Home Account Artifact projection', () => {
             execute: async intent => (await owner.apply(intent)).layout,
         });
         await store.refresh();
-        expect(store.holdsRevision({ headerVersion: 1, bodyVersion: 1 })).toBe(true);
+        expect(store.holdsArtifact({ headerVersion: 1, bodyVersion: 1 })).toBe(true);
 
         // Start a refresh that will see R2 (headerVersion: 2, bodyVersion: 2), then race it with a local write.
         intercept = true;
@@ -253,8 +328,8 @@ describe('mounted Home Account Artifact projection', () => {
         finishRead();
         await racingRefresh;
 
-        // Because the read was discarded (before !== writes), heldRevision must NOT have advanced to R2.
-        expect(store.holdsRevision({ headerVersion: 2, bodyVersion: 2 })).toBe(false);
-        expect(store.holdsRevision({ headerVersion: 2 })).toBe(false);
+        // Because the read was discarded (before !== writes), the held Artifact revision must not have advanced to R2.
+        expect(store.holdsArtifact({ headerVersion: 2, bodyVersion: 2 })).toBe(false);
+        expect(store.holdsArtifact({ headerVersion: 2 })).toBe(false);
     });
 });

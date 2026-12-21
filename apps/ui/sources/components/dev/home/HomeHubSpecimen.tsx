@@ -2,7 +2,6 @@ import { HOME_SETUP_STEP_TITLES } from '@/components/hub/setup/homeSetupStepTitl
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { WIDGET_SIZE_POLICY_V1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
-import type { HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 
 import { HubAttentionList, type AttentionItem } from '@/components/hub/HubAttentionSection';
 import { HomeHubReadingColumn, HomeHubSectionList, resolveHomeHubCardPresentation, resolveHomeHubFirstRunLeadId, type HomeHubSectionPlacement } from '@/components/hub/HomeHubSectionList';
@@ -23,16 +22,16 @@ import { View } from 'react-native';
 import { HubUsageCardGrid } from '@/components/hub/usage/HubUsageCardGrid';
 import { HubCustomizeButton } from '@/components/hub/header/HubCustomizeButton';
 import { HubStatusLineView } from '@/components/hub/header/HubStatusLine';
-import { HOME_HUB_BUILTIN_SECTIONS } from '@/components/hub/homeHubSections';
-import { getHomeHubDefaultLayoutV1, readHomeHubCardSizeV1, resolveHomeHubLayout, setHomeHubSectionHidden } from '@/components/hub/layout/homeHubLayout';
+import { HOME_SPECIMEN_FLEET_ID, resolveHomeHubSpecimenSections } from '@/components/dev/home/homeHubSpecimenLayout';
+import { readHomeHubCardSizeV1 } from '@/components/hub/layout/homeHubLayout';
 import type { UsageSummaryEntry } from '@/components/hub/usage/useUsageSummary';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
-import { StatusDot } from '@/components/ui/status/StatusDot';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { HubComposerSection } from '@/components/hub/composer/HubComposerSection';
 import { MachineAddWays } from '@/components/machines/add/MachineAddWays';
+import { MachineFleetWidgetView } from '@/components/machines/widgets/MachineFleetWidget';
+import { createHomeFleetWidgetFixture } from '@/dev/testkit/fixtures/homeFleetWidgetFixture';
+import { HomeTriageWidgetSpecimen } from './HomeTriageWidgetSpecimen';
 import { LatestRunsBody, latestRunsEmptyBody } from '@/components/automations/home/AutomationsLatestRunsSection';
 import { LocalServicesGlanceView } from '@/components/sessions/companion/glances/LocalServicesGlance';
 import { projectLatestAutomationRuns } from '@/components/automations/home/latestAutomationRuns';
@@ -49,7 +48,6 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
-import { Item } from '@/components/ui/lists/Item';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
@@ -64,8 +62,7 @@ import { useIsTablet } from '@/utils/platform/responsive';
  * the layout owner) and the real section views at static lab data. Nothing here reads or writes the
  * Account's Home layout; Customize is drawn closed and never opens. The composer is the real one
  * (it reads this device's drafts and machines, and writes nothing until someone types).
- * `?machines=1` turns Machines on (I3); Machines has no static view, so its slot shows the grid owner
- * only on the live Home.
+ * `?machines=1` places the Machines fixture (I3).
  *
  * `?showcase=1&firstRun=1` is the zero-Machine, zero-Session Account (58d AF1, lab `af-first`): nothing
  * running, nothing needing you, the composer with no machine yet (the real composer input at those props:
@@ -77,7 +74,7 @@ const NEVER_OPENS = () => {};
 const renderHomeLine = (detail: 'full' | 'name') => <HomeWhereLine detail={detail} separated />;
 const NOW = Date.UTC(2026, 8, 29, 14, 42);
 
-const LAB_WIDGET: WidgetCandidate = {
+const TRIAGE_WIDGET: WidgetCandidate = {
     sizeDeclaration: { sizes: [...WIDGET_SIZE_POLICY_V1.home.sizes], defaultSize: WIDGET_SIZE_POLICY_V1.home.defaultSize },
     surface: { pluginId: 'happier.triage', localId: 'latest' },
     key: 'happier.triage/latest',
@@ -147,35 +144,8 @@ function labSetup(phone: boolean): SetupBlockItem[] {
 /** The Get set up steps the first-run Machines widget's empty state carries. */
 const FIRST_RUN_WIDGET_STEPS: ReadonlySet<string> = new Set(['addMachine', 'connectComputer', 'installComputer']);
 
-function LabRows(props: Readonly<{ rows: ReadonlyArray<readonly [IconName, string, string]>; unread?: boolean }>) {
-    const { theme } = useUnistyles();
-    return (
-        <>
-            {props.rows.map(([icon, title, subtitle], index) => (
-                <Item
-                    key={`${index}:${title}`}
-                    title={title}
-                    subtitle={subtitle}
-                    icon={<Icon name={icon} color={theme.colors.text.secondary} />}
-                    showChevron={false}
-                    rightElement={props.unread ? <StatusDot color={theme.colors.text.link} size={6} /> : undefined}
-                />
-            ))}
-        </>
-    );
-}
-
-/**
- * `?showcase=1`: the first-run Home showcase (owner 10-31, berthd reference): the default widgets in their
- * designed empty states, each a Daybreak scene, one line on what will appear and at most one action, with
- * Machines showing its real first row. Copy is the content owners' posted proposals (Usage, Triage, FIN,
- * Lane 12); their widgets own the final words.
- */
-type ShowcaseEmpty = Readonly<{ mark: IconName; title: string; source?: string; scene: HappierSceneId; empty: string; reason: string; action?: string }>;
-const SHOWCASE: Readonly<Record<string, ShowcaseEmpty>> = {
-    'default:happier.triage/latest': { mark: 'git-pull-request', title: 'New in PRs & Issues', source: 'PRs & Issues', scene: 'reviewApproved',
-        empty: 'No sources yet', reason: 'Pull requests and issues that need you show here.', action: 'Connect a source' },
-};
+const populatedFleet = createHomeFleetWidgetFixture(NOW);
+const fleetInput = {};
 
 const SHOWCASE_SERVICES = { kind: 'ready', scope: 'app', rows: [], runningCount: 0,
     degraded: [{ kind: 'offline', machineId: 'leeroy-mbp', machineName: 'leeroy-mbp' }], listedMachineCount: 0 } as const;
@@ -341,15 +311,14 @@ function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | nu
 }
 
 function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: WidgetSizeV1; placement: HomeHubSectionPlacement; noMachine?: boolean }>) {
-    const { theme } = useUnistyles();
-    // Home's one placement rule, for widgets and built-in cards alike.
     const widgetPresentation = props.size ? resolveHomeHubCardPresentation(props.size, props.placement) : undefined;
-    if (props.id === 'default:builtin:machine_fleet' && props.noMachine) {
-        // No machine yet (58d AF1, lab af-first): the real Machines empty state, the ways to add one.
+    if (props.id === HOME_SPECIMEN_FLEET_ID) {
         return (
-            <WidgetFrame testID={props.testID} frameStyle="card" placement="home" fill mark="desktop" title="Machines"
+            <WidgetFrame testID={props.testID} frameStyle="card" placement="home" fill mark="desktop" title={t('machines.widgets.machine_fleet')}
                 widgetPresentation={widgetPresentation}
-                body={{ kind: 'content', children: <MachineAddWays testIDPrefix={props.testID} /> }} />
+                body={{ kind: 'content', children: props.noMachine ? <MachineAddWays testIDPrefix={props.testID} />
+                    : <MachineFleetWidgetView testID={`${props.testID}.body`} input={fleetInput} model={populatedFleet}
+                        reportWindow={NEVER_OPENS} openMachine={NEVER_OPENS} openIndex={NEVER_OPENS} /> }} />
         );
     }
     if (props.id === 'default:builtin:usage_capacity') {
@@ -359,15 +328,6 @@ function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: Widge
                 widgetPresentation={widgetPresentation}
                 body={{ kind: 'empty', title: t('usage.board.plans.capacitySignInTitle'), reason: t('usage.board.plans.capacityNoneConnectedPromise'),
                     scene: 'connectAccount', action: { label: t('usage.board.plans.capacitySignIn'), onPress: NEVER_OPENS } }} />
-        );
-    }
-    if (props.id === 'default:builtin:machine_fleet') {
-        return (
-            // Content height, as the real Machines widget (`MachineFleetWidget`) asks: one row is not stretched on a phone.
-            <WidgetFrame testID={props.testID} frameStyle="card" placement="home" fill mark="desktop" title="Machines"
-                widgetPresentation={widgetPresentation} bodyHeight="content"
-                body={{ kind: 'content', children: <Item title="leeroy-mbp" subtitle="Offline · last seen 16 days ago" showChevron={false}
-                    icon={<Icon name="laptop" color={theme.colors.text.secondary} />} /> }} />
         );
     }
     if (props.id === 'default:builtin:local_services_app') {
@@ -386,14 +346,7 @@ function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: Widge
                 widgetPresentation={widgetPresentation} body={latestRunsEmptyBody(NEVER_OPENS)} />
         );
     }
-    const card = SHOWCASE[props.id];
-    if (!card) return null;
-    return (
-        <WidgetFrame testID={props.testID} frameStyle="card" placement="home" fill mark={card.mark} title={card.title}
-            source={card.source} widgetPresentation={widgetPresentation}
-            body={{ kind: 'empty', title: card.empty, reason: card.reason, scene: card.scene,
-                ...(card.action ? { action: { label: card.action, onPress: NEVER_OPENS } } : {}) }} />
-    );
+    return null;
 }
 
 export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null }>) {
@@ -415,13 +368,10 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
         // With no machine yet (`?showcase=1&firstRun=1`), Get set up keeps only what no widget covers (58d AF1).
         ...labSetup(phone).filter((item) => !(props.showcase && props.firstRun && FIRST_RUN_WIDGET_STEPS.has(item.id))),
     ], [phone, props.firstRun, props.showcase, props.voice, service]);
-    const widgets = React.useMemo(() => [LAB_WIDGET], []);
-    const layout = React.useMemo(() => (props.showcase ? getHomeHubDefaultLayoutV1()
-        : props.machines ? setHomeHubSectionHidden(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_SECTIONS, widgets, 'machines', false)
-        : getHomeHubDefaultLayoutV1()), [props.machines, props.showcase, widgets]);
+    const widgets = React.useMemo(() => [TRIAGE_WIDGET], []);
     const sections = React.useMemo(
-        () => resolveHomeHubLayout(layout, HOME_HUB_BUILTIN_SECTIONS, widgets).sections,
-        [layout, widgets],
+        () => resolveHomeHubSpecimenSections(widgets, props.machines || firstRunWorld),
+        [firstRunWorld, props.machines, widgets],
     );
 
     return (
@@ -435,7 +385,7 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                         actions={(
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
                                 {props.brief || phone ? null : <VoiceBriefButtonView onOpen={NEVER_OPENS} />}
-                                <HubCustomizeButton open={false} onOpenChange={NEVER_OPENS} />
+                                <HubCustomizeButton onPress={NEVER_OPENS} />
                             </View>
                         )}
                     />
@@ -450,7 +400,15 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                 leadCardId={firstRunWorld ? resolveHomeHubFirstRunLeadId(sections) : null}
                 renderSection={(section, _index, placement) => {
                     const testID = `home-hub.section.${section.id}`;
-                    if (props.showcase && (section.kind === 'widget' || section.id === 'automations')) {
+                    if (section.kind === 'widget' && section.widget?.key === TRIAGE_WIDGET.key) {
+                        const size = readHomeHubCardSizeV1(section);
+                        return <WidgetFrame key={section.id} testID={testID} frameStyle="card" placement="home" fill
+                            mark={section.widget.icon} title={section.widget.title} source={section.widget.pluginName}
+                            widgetPresentation={size ? resolveHomeHubCardPresentation(size, placement) : undefined}
+                            body={{ kind: 'content', children: <HomeTriageWidgetSpecimen empty={Boolean(props.showcase && !props.machines)} now={NOW} /> }}
+                            footer={{ kind: 'open', label: t('homeWidgets.open', { destination: section.widget.pluginName }), onPress: NEVER_OPENS }} />;
+                    }
+                    if (section.id === HOME_SPECIMEN_FLEET_ID || props.showcase && (section.kind === 'widget' || section.id === 'automations')) {
                         return <ShowcaseCard key={section.id} id={section.id} testID={testID} placement={placement}
                             size={readHomeHubCardSizeV1(section)} noMachine={props.firstRun} />;
                     }
@@ -481,28 +439,6 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                                 />
                             );
                         default:
-                            if (section.kind === 'widget' && section.widget) {
-                                return (
-                                    <WidgetFrame
-                                        key={section.id}
-                                        testID={testID}
-                                        frameStyle="card"
-                                        placement="home"
-                                        fill
-                                        mark={section.widget.icon}
-                                        title={section.widget.title}
-                                        source={section.widget.pluginName}
-                                        meta={<Text style={{  ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.link }}>4 new</Text>}
-                                        body={{ kind: 'content', children: <LabRows rows={[
-                                            ['git-pull-request', '#2493 Retry relay handshake on 503', 'Review requested · 12m'],
-                                            ['git-pull-request', '#2491 Settings search ranking', 'Your PR · checks passed'],
-                                            ['circle', '#918 Home popover shows raw host', 'Assigned to you · 1h'],
-                                            ['circle', '#915 Composer loses draft on resize', 'Mentioned you · 3h'],
-                                        ]} unread /> }}
-                                        footer={{ kind: 'open', label: t('homeWidgets.open', { destination: section.widget.pluginName }), onPress: NEVER_OPENS }}
-                                    />
-                                );
-                            }
                             return null;
                     }
                 }}

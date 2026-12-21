@@ -41,7 +41,7 @@ export type HomeHubLayout = Readonly<{
     addInstance: (instance: WidgetInstanceV1, size?: WidgetSizeV1, groupId?: string) => Promise<void>;
     remove: (instanceId: string) => Promise<void>;
     rename: (instanceId: string, displayName?: string) => Promise<void>;
-    setInputs: (instanceId: string, bindings: WidgetInputBindingsV1) => Promise<void>;
+    setInputs: (instanceId: string, bindings: WidgetInputBindingsV1, paths?: string[]) => Promise<void>;
     setSize: (instanceId: string, size: WidgetSizeV1) => Promise<void>;
     /** An HTML copy's network access, through the universal `widgets.item.network.set`. */
     setNetwork: (instanceId: string, network: UiSurfaceNetworkRequestV1) => Promise<void>;
@@ -84,6 +84,8 @@ export function useHomeHubLayoutReading(enabled = true) {
 export function useHomeHubLayout(prepaint = false): HomeHubLayout {
     const { state, layout, scope, layoutWidgets, resolved } = useHomeHubLayoutProjection(true, prepaint);
     const write = state.dispatch;
+    const { retry: retryLayout } = state;
+    const retry = React.useCallback(() => retryLayout(), [retryLayout]);
     const noticeKey = scope ? `home-layout-write:${serverAccountScopeKeySuffix(scope)}` : null;
     React.useEffect(() => {
         if (noticeKey && state.status === 'ready') retirePresentationNotice(noticeKey);
@@ -94,9 +96,9 @@ export function useHomeHubLayout(prepaint = false): HomeHubLayout {
         publishPresentationNotice({ key: noticeKey, severity: 'error',
             message: resolveActionExecutionErrorMessage(error, t('widgetAdd.saveFailed')),
             // Retry stays with the captured Account queue; a failed Retry restores its dismissed notice.
-            undo: { label: t('common.retry'), run: () => { void state.retry({ rethrow: true }).catch(notifyFailure); } },
+            undo: { label: t('common.retry'), run: () => { void retryLayout({ rethrow: true }).catch(notifyFailure); } },
         });
-    }, [noticeKey, scope, state.retry]);
+    }, [noticeKey, retryLayout, scope]);
     const dispatch = React.useCallback(async (intent: HomeHubLayoutIntent) => {
         try { await write(intent, { rethrow: true }); }
         catch (error) {
@@ -110,7 +112,7 @@ export function useHomeHubLayout(prepaint = false): HomeHubLayout {
         order: state.hasSnapshot ? resolved.order : [], sections: state.hasSnapshot ? resolved.sections : [], available: resolved.available,
         isDefault: layout.order.length === 0 && layout.hidden.length === 0 && layout.items.length === 0 && !layout.sections,
         hiddenSetupStepCount: listHiddenHomeSetupSteps(layout).length,
-        status: state.status, hasSnapshot: state.hasSnapshot, preview: state.preview, ...(state.errorCode ? { errorCode: state.errorCode } : {}), retry: state.retry,
+        status: state.status, hasSnapshot: state.hasSnapshot, preview: state.preview, ...(state.errorCode ? { errorCode: state.errorCode } : {}), retry,
         canCancelFailedIntent: Boolean(state.failedIntent), cancelFailedIntent: state.cancelFailedIntent,
         move: (sectionId, step) => dispatch({ kind: 'move', sectionId, step }),
         moveTo: (sectionId, position) => dispatch({ kind: 'move_to', sectionId, position }),
@@ -125,7 +127,7 @@ export function useHomeHubLayout(prepaint = false): HomeHubLayout {
         addInstance: (instance, size, groupId) => dispatch({ kind: 'widget_add', instance, ...(size ? { size } : {}), ...(groupId ? { groupId } : {}) }),
         remove: instanceId => dispatch({ kind: 'remove', instanceId }),
         rename: (instanceId, displayName) => dispatch({ kind: 'rename', instanceId, displayName: displayName ?? null }),
-        setInputs: (instanceId, bindings) => dispatch({ kind: 'widget_inputs', instanceId, bindings }),
+        setInputs: (instanceId, bindings, paths) => dispatch({ kind: 'widget_inputs', instanceId, bindings, ...(paths ? { paths } : {}) }),
         setSize: (instanceId, size) => dispatch({ kind: 'widget_size', instanceId, size }),
         setNetwork: (instanceId, network) => dispatch({ kind: 'network', instanceId, network }),
         createGroup: (groupId, instanceIds) => dispatch({ kind: 'group_create', groupId, instanceIds: [...instanceIds] }),
@@ -133,5 +135,5 @@ export function useHomeHubLayout(prepaint = false): HomeHubLayout {
         setGroup: (instanceId, options) => dispatch({ kind: 'group_set', instanceId, ...options }),
         setGroupInputs: (instanceId, bindings) => dispatch({ kind: 'group_inputs', instanceId, bindings }),
         moveItem: (instanceId, toIndex, groupId) => dispatch({ kind: 'move', instanceId, toIndex, ...(groupId === undefined ? {} : { groupId }) }),
-    }), [dispatch, layout, layoutWidgets, resolved, state.cancelFailedIntent, state.errorCode, state.failedIntent, state.hasSnapshot, state.preview, state.retry, state.status]);
+    }), [dispatch, layout, layoutWidgets, resolved, retry, state.cancelFailedIntent, state.errorCode, state.failedIntent, state.hasSnapshot, state.preview, state.status]);
 }

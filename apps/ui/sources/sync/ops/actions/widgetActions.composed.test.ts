@@ -258,11 +258,11 @@ describe('widget semantic Actions through production UI composition', () => {
         try {
             await createHomeHubArtifactPortV1(account.homeHubArtifactTransport, { accountId }).apply({ kind: 'widget_add', instance: instance('one') });
             setActionPolicy({ v: 1 });
-            const layout = await executeHomeHubLayoutIntent({ intent: { kind: 'widget_size', instanceId: 'one', size: 'full' },
-                scope: { serverId, accountId }, transport: account.homeHubArtifactTransport, execute: executor.execute,
+            await executeHomeHubLayoutIntent({ intent: { kind: 'widget_size', instanceId: 'one', size: 'full' },
+                scope: { serverId, accountId }, execute: executor.execute,
                 onApprovalPending: () => { throw new Error('Private resize incorrectly entered approval custody'); } });
+            const layout = HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)));
             expect(flattenWidgetLayoutWidgetsV1(layout.items).find(item => item.instance.id === 'one')?.size).toBe('full');
-            expect(HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)))).toEqual(layout);
             expect(Modal.confirm).not.toHaveBeenCalled();
         } finally { account.dispose(); }
     });
@@ -317,12 +317,11 @@ describe('widget semantic Actions through production UI composition', () => {
         expect(await executor.execute('widgets.group.create', { surface, groupId: 'group', instanceIds: ['one', 'two'] }, context()))
             .toMatchObject({ ok: true });
         const before = HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)));
-        const account = await captureLazyActionAccountContext(serverId);
         setActionPolicy({ v: 1, actions: { 'widgets.item.remove': { approvalRequiredSurfaces: ['ui'] } } });
         const removalDecision = createDeferred<boolean>();
         vi.mocked(Modal.confirm).mockImplementationOnce(() => removalDecision.promise);
         const pending = executeHomeHubLayoutIntent({ intent: { kind: 'remove', instanceId: 'group' },
-            scope: { serverId, accountId }, transport: account.homeHubArtifactTransport, execute: executor.execute,
+            scope: { serverId, accountId }, execute: executor.execute,
             onApprovalPending: () => { throw new Error('Native confirmation entered approval custody'); } })
             .catch((error: unknown) => error);
         try {
@@ -336,20 +335,19 @@ describe('widget semantic Actions through production UI composition', () => {
         expect(HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)))).toEqual(before);
         setActionPolicy({ v: 1 });
         await expect(executeHomeHubLayoutIntent({ intent: { kind: 'remove', instanceId: 'group' },
-            scope: { serverId, accountId }, transport: account.homeHubArtifactTransport, execute: executor.execute,
+            scope: { serverId, accountId }, execute: executor.execute,
             onApprovalPending: () => { throw new Error('Default confirmation incorrectly entered approval custody'); } }))
             .rejects.toMatchObject({ code: 'approval_canceled' });
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
         expect(HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)))).toEqual(before);
         waiveUiAction('widgets.item.remove');
-        const after = await executeHomeHubLayoutIntent({ intent: { kind: 'remove', instanceId: 'group' },
-            scope: { serverId, accountId }, transport: account.homeHubArtifactTransport, execute: createDefaultActionExecutor().execute,
+        await executeHomeHubLayoutIntent({ intent: { kind: 'remove', instanceId: 'group' },
+            scope: { serverId, accountId }, execute: createDefaultActionExecutor().execute,
             onApprovalPending: () => { throw new Error('Removal waiver was ignored'); } });
+        const after = HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)));
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
         expect(after.items.some(item => item.kind === 'group' && item.id === 'group')).toBe(false);
         expect(flattenWidgetLayoutWidgetsV1(after.items).some(item => ['one', 'two'].includes(item.instance.id))).toBe(false);
-        expect(HomeHubLayoutV1Schema.parse(storedBody(buildHomeHubArtifactIdV1(accountId)))).toEqual(after);
-        account.dispose();
     });
     it('projects untouched Usage defaults through the real host preset producer and preserves personalization through Reset and Undo', async () => {
         const executor = createDefaultActionExecutor();

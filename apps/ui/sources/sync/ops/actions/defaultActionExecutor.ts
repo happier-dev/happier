@@ -86,7 +86,7 @@ import { createWidgetAreaReadFailureV1, isSameWidgetDefinitionV1, widgetCandidat
 import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home';
+import { createHomeHubArtifactPortV1, projectHomeHubDefaultUsageBasisV1 } from '@happier-dev/protocol/home';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavoritesV1';
@@ -2872,6 +2872,10 @@ function deferActionPort<T>(create: () => T): () => T {
       homeHubArtifacts: createHomeHubArtifactPortV1(accountContext.homeHubArtifactTransport, {
       accountId: accountContext.accountId,
       shouldContinue: accountContext.accountLifetime.isCurrent,
+      readDefaultUsageBasis: async () => {
+        const { readConfirmedUsagePlanCount } = await import('@/sync/api/account/usageQueryInvalidation');
+        return projectHomeHubDefaultUsageBasisV1(readConfirmedUsagePlanCount(accountContext));
+      },
       readWidgets: async (signal, layout) => {
         accountContext.assertCurrent();
         const { readWidgetActionCandidatesV1, canReadActiveWidgetCatalogV1 } = await import('./widgetCatalogActionDeps');
