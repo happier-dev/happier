@@ -5,7 +5,10 @@ import {
     type TeamCredentialUsageLimitDecision, type TeamCredentialUsageLimitEvaluation,
     type TeamCredentialUsageLimitInputRow, type TeamCredentialUsageLimitRow,
 } from './teamCredentialUsageLimitEvaluation';
-import { evaluateTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
+import {
+    evaluateTeamCredentialUsageCountersInTx,
+    projectTeamCredentialUsageCountersInTx,
+} from './teamCredentialUsageCounters';
 export {
     canonicalUsageLimitMaximum, evaluateTeamCredentialUsageLimits,
     type TeamCredentialUsageLimitDecision, type TeamCredentialUsageLimitEvaluation,
@@ -64,11 +67,22 @@ export async function projectTeamCredentialUsageLimitsInTx(
     tx: Tx,
     input: Readonly<{
         resourceId: string;
+        custodianAccountId?: string;
         actorAccountId: string;
         limits: readonly TeamCredentialUsageLimitRow[];
         now?: Date;
     }>,
 ): Promise<TeamCredentialUsageLimitEvaluation> {
+    if (input.limits.length === 0) return { ok: true, applied: [] };
+    if (input.custodianAccountId !== undefined) {
+        return projectTeamCredentialUsageCountersInTx(tx, {
+            resourceId: input.resourceId,
+            custodianAccountId: input.custodianAccountId,
+            actorAccountId: input.actorAccountId,
+            limits: input.limits,
+            now: input.now ?? new Date(),
+        });
+    }
     return evaluateFromDatabaseInTx(tx, { ...input, includeAllSubjects: true, includeDisabled: true });
 }
 

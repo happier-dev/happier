@@ -10,7 +10,8 @@ import {
     evaluateResourcesFromDatabaseInTx, evaluateTeamCredentialUsageLimits, measureTeamCredentialUsageLimit,
     parseMaximum, parseUsageLimitRows, selectApplicableTeamCredentialUsageLimits,
     type TeamCredentialUsageLimitEvaluation, type TeamCredentialUsageLimitEvent,
-    type TeamCredentialUsageLimitInputRow, type TeamCredentialUsageLimitRow,
+    type TeamCredentialUsageLimitInputRow, type TeamCredentialUsageLimitMeasurement,
+    type TeamCredentialUsageLimitRow,
 } from './teamCredentialUsageLimitEvaluation';
 
 const kind = 'teamSpend';
@@ -263,6 +264,63 @@ export async function evaluateTeamCredentialUsageCountersInTx(tx: Tx, input: Rea
         return [snapshot.limitId, value] as const;
     }));
     return evaluateTeamCredentialUsageLimits({ ...input, limits, events: [], measurements });
+}
+
+/**
+ * Read-only projection for analytics and limit listings: reuses recorded
+ * `teamSpend` period counters without writing, and falls back to database
+ * evaluation strictly for limits whose current-period counter is absent.
+ */
+export async function projectTeamCredentialUsageCountersInTx(tx: Tx, input: Readonly<{
+    resourceId: string;
+    custodianAccountId: string;
+    actorAccountId: string;
+    limits: readonly TeamCredentialUsageLimitInputRow[];
+    now: Date;
+}>): Promise<TeamCredentialUsageLimitEvaluation> {
+    if (input.limits.length === 0) return { ok: true, applied: [] };
+    const limits = parseUsageLimitRows(input.limits);
+    const snapshots = limits
+        .filter((limit) => parseMaximum(limit.maximum) !== null)
+        .map((limit) => counterSnapshot(limit, input.actorAccountId, input.custodianAccountId, input.now));
+    const values = await readTeamCredentialUsageCountersInTx(tx, snapshots);
+    const measurements = new Map<string, TeamCredentialUsageLimitMeasurement>();
+    const missingSnapshots: CounterSnapshot[] = [];
+    for (const snapshot of snapshots) {
+        const value = values.get(teamCredentialUsageCounterKey(snapshot));
+        if (value) measurements.set(snapshot.limitId, value);
+        else missingSnapshots.push(snapshot);
+    }
+    if (missingSnapshots.length > 0) {
+        const evaluations = await evaluateResourcesFromDatabaseInTx(tx, {
+            requests: missingSnapshots.map((snapshot) => ({
+                resultKey: snapshot.limitId,
+                resourceId: snapshot.resourceId,
+                actorAccountId: input.actorAccountId,
+                limits: [{ ...snapshot.limit, maximum: '1' }],
+                includeAllSubjects: true,
+                includeDisabled: true,
+            })),
+            now: input.now,
+        });
+        for (const snapshot of missingSnapshots) {
+            const result = evaluations.get(snapshot.limitId);
+            if (!result) throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
+            const measurementUnavailable = !result.ok && 'unavailable' in result;
+            const recorded = 'applied' in result ? result.applied[0]?.recorded : 0;
+            if (recorded === undefined) throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
+            measurements.set(snapshot.limitId, { recorded, measurementUnavailable });
+        }
+    }
+    return evaluateTeamCredentialUsageLimits({
+        limits,
+        events: [],
+        measurements,
+        actorAccountId: input.actorAccountId,
+        includeAllSubjects: true,
+        includeDisabled: true,
+        now: input.now,
+    });
 }
 
 /** Source corrections, terminal observations and deletions own their existing consumed projections. */

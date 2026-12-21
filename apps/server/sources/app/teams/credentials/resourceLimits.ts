@@ -337,7 +337,10 @@ export async function listTeamCredentialUsageLimitsInTx(
         }
     }
     const evaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
-        resourceId: input.resourceId, actorAccountId: input.actorAccountId, limits: parsedRows,
+        resourceId: input.resourceId,
+        custodianAccountId: auth.resource.custodianAccountId,
+        actorAccountId: input.actorAccountId,
+        limits: parsedRows,
     });
     if (!evaluation.ok && 'unavailable' in evaluation) {
         return { ok: false as const, error: 'cost_limit_unavailable' as const };
@@ -434,6 +437,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
     const parsedRow = parseLimitRow(row);
     const projection = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: auth.resource.id,
+        custodianAccountId: auth.resource.custodianAccountId,
         actorAccountId: input.actorAccountId,
         limits: [parsedRow],
     });
